@@ -481,6 +481,8 @@ pub struct Session {
     /// An online server's word on who is cloaked ([`Session::set_cloaked`]): `None` passes
     /// on what each player's own state says.
     cloaked: Option<std::collections::HashSet<u8>>,
+    /// An online server's word on its players' states ([`Session::set_server_word`]).
+    server_word: HashMap<u8, crate::rules::ServerWord>,
     /// The players whose bodies stay when their games go ([`Session::set_bodies`]).
     bodies: HashMap<u8, (u32, Duration)>,
     per_address: usize,
@@ -496,6 +498,8 @@ pub struct Session {
     me: Option<PlayerId>,
     /// [`GuardCounts::other_builds`].
     other_builds: u64,
+    /// [`GuardCounts::wrong_way`], [`GuardCounts::last_wrong_way`].
+    wrong_way: (u64, Option<&'static str>),
     last_other_build: Option<(SocketAddr, u16)>,
     /// Voice (online-server.md §26.145, [`Session::send_voice`], [`Session::set_voice`]).
     voice: VoiceWire,
@@ -532,6 +536,10 @@ pub struct GuardCounts {
     /// stage 9) or another protocol version; and the last one's address and version.
     pub other_builds: u64,
     pub last_other_build: Option<(SocketAddr, u16)>,
+    /// A player's messages of a kind only the server sends, dropped ([`crate::rules`]): an
+    /// honest game sends none; and the last one's kind.
+    pub wrong_way: u64,
+    pub last_wrong_way: Option<&'static str>,
 }
 
 impl Session {
@@ -615,7 +623,7 @@ impl Session {
     }
 
     fn on(net: Transport, role: Role) -> Self {
-        Self { net, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None, me: None, other_builds: 0, last_other_build: None, bodies: HashMap::new(), voice: VoiceWire::default() }
+        Self { net, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, server_word: HashMap::new(), per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None, me: None, other_builds: 0, last_other_build: None, wrong_way: (0, None), bodies: HashMap::new(), voice: VoiceWire::default() }
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -673,6 +681,14 @@ impl Session {
     /// for these and for no one else, whatever their own games say.
     pub fn set_cloaked(&mut self, cloaked: std::collections::HashSet<u8>) {
         self.cloaked = Some(cloaked);
+    }
+
+    /// An online server's word on its players' states, by slot (online-server.md §26.165,
+    /// [`crate::rules::ServerWord`]): put on each state a player sends before the others
+    /// hear it; the game is told the state as the player sent it. A slot not named keeps
+    /// its own.
+    pub fn set_server_word(&mut self, word: HashMap<u8, crate::rules::ServerWord>) {
+        self.server_word = word;
     }
 
     /// The players whose bodies stay in an online server's world when their games go
@@ -826,7 +842,7 @@ impl Session {
     /// What the guard refused so far.
     pub fn guard_counts(&self) -> GuardCounts {
         let (links, kept) = self.net.guard_counts();
-        GuardCounts { links, per_address: self.refused_address, kept, other_builds: self.other_builds, last_other_build: self.last_other_build }
+        GuardCounts { links, per_address: self.refused_address, kept, other_builds: self.other_builds, last_other_build: self.last_other_build, wrong_way: self.wrong_way.0, last_wrong_way: self.wrong_way.1 }
     }
 
     /// A host's: which guests each guest hears (module notes): for each guest id, the
@@ -1746,6 +1762,12 @@ impl Session {
                 if let Some(c) = &self.cloaked {
                     state.more = if c.contains(&id) { state.more | more_flag::CLOAKED } else { state.more & !more_flag::CLOAKED };
                 }
+                // The game hears it as sent (its checks compare it with the stand-in); the
+                // others with the server's word on it.
+                let sent = state;
+                if let Some(w) = self.server_word.get(&id) {
+                    w.apply(&mut state);
+                }
                 p.state = Some(state);
                 p.relayed = p.relayed.wrapping_add(1);
                 // Named to the others by its public id, once it has one.
@@ -1754,7 +1776,7 @@ impl Session {
                 for addr in if self.held.contains(&id) || pid == NOBODY { Vec::new() } else { self.hearers(id) } {
                     self.sock_send(&relay, addr);
                 }
-                self.events.push(Event::State { id: PlayerId::from(id), state });
+                self.events.push(Event::State { id: PlayerId::from(id), state: sent });
             }
             Msg::Ping => {
                 let Some(p) = self.peers.iter_mut().find(|p| p.addr == Some(from)) else {
@@ -1865,7 +1887,11 @@ impl Session {
                 // One not passed on (a character's parts, its requests) is for the game's
                 // gate even from a player not let in yet: it makes its character so.
                 let Some(id) = self.peers.iter().find(|p| p.addr == Some(from)).map(|p| p.id) else { return };
-                if what.host_only() || (what.passed_on() && !self.admitted(id)) || !self.progress.first(PlayerId::from(id), seq) {
+                if what.host_only() {
+                    self.wrong_way(crate::rules::progress(&what).name);
+                    return;
+                }
+                if (what.passed_on() && !self.admitted(id)) || !self.progress.first(PlayerId::from(id), seq) {
                     return;
                 }
                 let pid = self.public_of(id);
@@ -1920,8 +1946,20 @@ impl Session {
                     self.voice.relayed += 1;
                 }
             }
-            Msg::Welcome { .. } | Msg::Full | Msg::Who | Msg::Npcs { .. } | Msg::Clock(_) | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Names { .. } | Msg::Actors { .. } | Msg::MoveAck(_) | Msg::Restarting => {}
+            // The server's own kinds (`crate::rules`): a player's is counted, from a known
+            // one (a stray packet of no player's says nothing of a client).
+            Msg::Welcome { .. } | Msg::Full | Msg::Who | Msg::Npcs { .. } | Msg::Clock(_) | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Names { .. } | Msg::Actors { .. } | Msg::MoveAck(_) | Msg::Restarting => {
+                if self.peers.iter().any(|p| p.addr == Some(from)) {
+                    self.wrong_way(msg_name(&msg));
+                }
+            }
         }
+    }
+
+    /// A player's message of a kind only the server sends, dropped: counted for the guard's
+    /// log ([`GuardCounts::wrong_way`]).
+    fn wrong_way(&mut self, kind: &'static str) {
+        self.wrong_way = (self.wrong_way.0 + 1, Some(kind));
     }
 
     /// A guest on a new stream of the host's: what it heard from the host so far counts
@@ -2347,6 +2385,39 @@ struct LockStats {
     by_line: Mutex<HashMap<u32, (u64, u64, u64)>>,
 }
 
+/// A message's kind, for the log.
+fn msg_name(msg: &Msg) -> &'static str {
+    match msg {
+        Msg::Hello { .. } => "hello",
+        Msg::Welcome { .. } => "welcome",
+        Msg::Full => "full",
+        Msg::Who => "who",
+        Msg::State { .. } => "state",
+        Msg::Ping => "ping",
+        Msg::Bye { .. } => "bye",
+        Msg::Restarting => "restarting",
+        Msg::Names { .. } => "names",
+        Msg::Look { .. } => "look",
+        Msg::Npcs { .. } => "NPCs",
+        Msg::Hit { .. } => "hit",
+        Msg::Unlock { .. } => "unlock",
+        Msg::Clock(_) => "clock",
+        Msg::Lines { .. } => "lines",
+        Msg::Presence { .. } => "presence",
+        Msg::Wear { .. } => "NPCs' wear",
+        Msg::Door { .. } => "door",
+        Msg::Campfire { .. } => "campfire",
+        Msg::Table { .. } => "table",
+        Msg::Anim { .. } => "animation",
+        Msg::Progress { .. } => "progress",
+        Msg::Rel { .. } => "reliable",
+        Msg::Actors { .. } => "actors",
+        Msg::Inputs { .. } => "inputs",
+        Msg::MoveAck(_) => "move ack",
+        Msg::Voice { .. } => "voice",
+    }
+}
+
 /// What went out by kind of message (`NVF_NET_LOCK_STATS`): packets and bytes, a reliable
 /// frame by its lane.
 static SENT_BY_KIND: Mutex<Option<HashMap<String, (u64, u64)>>> = Mutex::new(None);
@@ -2546,6 +2617,11 @@ impl Link {
     /// [`Session::hold`].
     pub fn hold(&self, held: std::collections::HashSet<u8>) {
         self.with(|s| s.hold(held));
+    }
+
+    /// [`Session::set_server_word`].
+    pub fn set_server_word(&self, word: HashMap<u8, crate::rules::ServerWord>) {
+        self.with(|s| s.set_server_word(word));
     }
 
     /// [`Session::set_cloaked`].

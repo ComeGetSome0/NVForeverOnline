@@ -10507,3 +10507,82 @@ whose own INI has Weightless and `tweak-run-ap-cost = 0` joins: its log says the
 still holds its own values after a change of another row, the page greys the rules, hides
 the Saving category and Aim Assist, ` does not open the console; an admin's does; back at
 the main menu its own values return.
+
+### 26.164 Who may send each message: one row per kind (2026-12-17, online/net-rules-0)
+
+The owner's "flags" (design doc "Флаги replication", after FOnline's property flags),
+step 1. The server's gate (`online/server/gate.rs`, §26.1) already held every message a
+player sends to its log-in phase, a rate and a size; what it did not say is *which side*
+sends a kind. That lived in two hand lists in the link (`Progress::host_only`,
+`Progress::passed_on`, the same list twice) and nowhere for the reliable items: a
+player's item of the server's own kinds (world changes, a notice) went through the gate
+under one shared row ("reliable item") and only no system taking it kept it harmless.
+
+- `nvf-net/src/rules.rs`: `Side` (Server, Client, Both), `Relay` (None, Others) and a
+  row (`Flow`: name, from, relay) for every kind of `Progress` (an exhaustive `match`: a
+  new kind does not build without its row) and every reliable item kind (a test fails for
+  a kind number with no row). `host_only` and `passed_on` read it. No client kind is
+  passed on today (`passed_on` was false for every kind a client may send already; the
+  link's code for it stays, for a kind that sets `Relay::Others`).
+- The link drops a player's message of a kind only the server sends (the Msg kinds a host
+  never takes: Welcome, Clock, Npcs, ...; a host-only `Progress`) as before, and now counts
+  it: `GuardCounts::wrong_way` and its last kind, logged by the gate's `guard:` line
+  ("N message(s) of a kind only the server sends dropped (last: clock)"). A stray packet
+  of no known player is not counted.
+- The gate gives each reliable kind its own row, named as `rules::item` names it: game
+  master, terminal, script window, party, house and faction had the one shared row (same
+  numbers, a bucket each now). World changes and notices are `Class::ServerOnly` and an
+  item of no kind `Class::Unknown`: dropped in any phase ("only the server sends it",
+  "no such kind"), before their rate counts.
+
+Not in this step (the doc's steps 2-4): who may see or set each field of a player's state
+(the next branch), role (admin) in the table (still `gm.rs`/`admin.rs`), rate numbers in
+server.toml, and kicking a player for such messages (the owner chose: log first).
+
+Checked: `cargo test -p nvf-net` (114, new: `a_players_server_only_messages_are_dropped_and_counted`
+with a forged client's KillCredit and Clock; the three `rules` tests); clippy of nvf-net
+and nvforever clean. The gate's new test (`each_reliable_kind_has_its_rules_row`) is
+written but not run: the nvforever test binary does not link in the cloud. No build, no
+live check (batch).
+
+### 26.165 The others see a player's health and gear by the server's word (2026-12-17, online/state-word-0)
+
+Step 2 of the owner's "flags" (on top of 26.164). The link passed a player's state to the
+others the moment it came, as its game wrote it, the cloak (§26.37) its one field set by
+the server: the bar over a player's head was its own game's number, and its worn armour
+and weapon in hand whatever it named. The server only logged a worn item its stand-in did
+not hold (`characters`, "wears ..., which its stand-in does not hold") and answered a
+health that parted from the stand-in's twice in a row with its own, to that player alone.
+
+- `nvf_net::rules::STATE_FIELDS`: every field of `PlayerState` with its source: `Server`
+  (health, `more`: the cloak), `Checked` by the server's movement check (place, feet, yaw),
+  by what the stand-in holds (weapon, its mods and ammunition, worn), by the weapon's pace
+  (flags, attacks, reloads) or reach (furniture), or `Cosmetic` (pitch, emote, Pip-Boy).
+  A test destructures the struct field by field, so a new field fails it until it has its
+  row.
+- `ServerWord { health, denied }` and `Session::set_server_word` (by slot): the link puts
+  it on each state before relaying it (health replaced; a denied item taken out of the worn
+  list, a denied weapon cleared with its mods and ammunition) and keeps that for the
+  repeats to newcomers; the game's `Event::State` is still the state as sent (the
+  holdings check compares it with the stand-in).
+- The server (`stand_ins`, beside the cloak) makes the word every frame for each player
+  with a stand-in: health in percent from the stand-in (`health_now_and_full`), and the
+  weapon and worn items of its newest state that are playable items its stand-in holds
+  none of (`characters::held_by` = 0; Fists, non-playable and unknown forms never denied).
+  An item new in a state is judged by the next frame, so a race (picked up and put on at
+  once) shows it a frame late at worst. When a player's denied list changes to a non-empty
+  one: `state: player N's state names 0x... its stand-in does not hold: the others do not
+  see it`.
+
+No protocol or schema change. The players' own screens are untouched (their own health
+and gear stay their game's; the server corrects those as before).
+
+Checked: `cargo test -p nvf-net` 117 pass (new: `the_others_hear_a_state_with_the_servers_word`,
+`every_state_field_has_its_source`, `the_servers_word_replaces_health_and_clears_what_is_not_held`);
+clippy nvf-net + nvforever clean. No build, no live check (batch). For the batch's live
+check: two clients, one hurt (bar on the other's screen follows the server's number, the
+log line on a forged worn item cannot be made without a forged client; a netbot sends no
+worn items); a player picking up armour and putting it on at once (no flicker seen by the
+other); a dead player's bar (§26.114); 10 netbots, frame time against the base.
+Risk: if a stand-in's full health parts from the player's (seen once: 260 against 200,
+batch 14), the others' bar shows the stand-in's percent.

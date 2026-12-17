@@ -67,7 +67,7 @@ use std::time::{Duration, Instant};
 
 /// The weapon a player's state names with nothing in hand (`0x000001F4`): no item of its
 /// [observed: the live check of 2026-12-01, every new character's state].
-const FISTS: u32 = 0x0000_01F4;
+pub(super) const FISTS: u32 = 0x0000_01F4;
 
 /// How far (percent) a client's health may part from its stand-in's before the server
 /// sends its own [design: the state's percent is rounded, and a hit lands a frame apart].

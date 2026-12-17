@@ -24,6 +24,11 @@
 //!   play, so only a flood or a forged client meets them].
 //! - **Size.** A message whose payload is over [`Rule::max_bytes`] is dropped (the
 //!   decoders already refuse what they cannot read; this is the second line).
+//! - **Direction** (§26.164, `nvf_net::rules`): a reliable item of a kind only the server
+//!   sends (its world changes, its notices), or of no kind at all, is dropped whatever the
+//!   player's phase: an honest game never sends one. Each kind of item has its own row
+//!   and bucket, named as `nvf_net::rules::item` names it. (The link drops a player's
+//!   other messages of the server's kinds itself, counted in the `guard:` line.)
 //!
 //! - **Sessions** (§26.43, `online::server::sessions`): a message is its slot's live
 //!   session's, and what it may do is that session's phase ([`Phase`]: logged in for an
@@ -53,6 +58,10 @@ pub enum Class {
     Action,
     /// Its movement (state, steps): taken only from a player with a character kept.
     Movement,
+    /// A kind only the server sends (`nvf_net::rules`): never taken from a player.
+    ServerOnly,
+    /// No kind any build sends: never taken.
+    Unknown,
 }
 
 /// The table's row for one kind of message.
@@ -96,7 +105,18 @@ const CARRY: Rule = row("object carried", Class::Action, 60.0, 60.0, nvf_net::re
 /// A digest goes every few seconds, in parts over a big area.
 const DIGEST: Rule = row("digest", Class::Action, 30.0, 120.0, nvf_net::rel::ITEM_MAX);
 const EFFECTS: Rule = row("effects", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
-const RELIABLE: Rule = row("reliable item", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
+/// The kinds below had one shared row ("reliable item") before §26.164: the same numbers,
+/// a bucket each now.
+const GM: Rule = row("game master", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
+const TERM: Rule = row("terminal", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
+const WINDOW: Rule = row("script window", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
+const PARTY: Rule = row("party", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
+const HOUSE: Rule = row("house", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
+const FACTION: Rule = row("faction", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
+/// The server's own kinds and kinds of no build: dropped before their rate counts.
+const WORLD_CHANGES: Rule = row("world changes", Class::ServerOnly, 0.0, 0.0, 0);
+const NOTICE: Rule = row("notice", Class::ServerOnly, 0.0, 0.0, 0);
+const UNKNOWN: Rule = row("reliable item of no kind", Class::Unknown, 0.0, 0.0, 0);
 /// Hits: an automatic weapon's rate, each sent in copies the link counts once.
 const HIT: Rule = row("hit", Class::Action, 30.0, 60.0, net::HIT_MAX);
 const UNLOCK: Rule = row("unlock", Class::Action, 5.0, 10.0, 0);
@@ -131,7 +151,15 @@ pub fn rule(e: &Event) -> Option<(u8, Rule, usize)> {
                 Some(repl::kind::CARRY) => CARRY,
                 Some(repl::kind::DIGEST) => DIGEST,
                 Some(repl::kind::EFFECTS) => EFFECTS,
-                _ => RELIABLE,
+                Some(repl::kind::GM) => GM,
+                Some(repl::kind::TERM) => TERM,
+                Some(repl::kind::WINDOW) => WINDOW,
+                Some(repl::kind::PARTY) => PARTY,
+                Some(repl::kind::HOUSE) => HOUSE,
+                Some(repl::kind::FACTION) => FACTION,
+                Some(repl::kind::CHANGES) => WORLD_CHANGES,
+                Some(repl::kind::NOTICE) => NOTICE,
+                _ => UNKNOWN,
             };
             (*id, r, item.len())
         }
@@ -170,6 +198,8 @@ pub fn class(e: &Event) -> Option<(u8, Class)> {
 pub fn refusal(e: &Event, phase: Phase) -> Option<Refused> {
     match class(e) {
         None | Some((_, Class::Link | Class::Account)) => None,
+        Some((_, Class::ServerOnly)) => Some(Refused::WrongWay),
+        Some((_, Class::Unknown)) => Some(Refused::NoKind),
         Some((_, Class::Action)) => (phase < Phase::Authenticated).then_some(Refused::NotLoggedIn),
         Some((_, Class::Movement)) if phase < Phase::Authenticated => Some(Refused::NotLoggedIn),
         Some((_, Class::Movement)) => (phase < Phase::CharacterLoaded).then_some(Refused::NoCharacter),
@@ -189,6 +219,10 @@ pub enum Refused {
     NoCharacter,
     TooBig,
     TooOften,
+    /// Only the server sends it.
+    WrongWay,
+    /// No build sends it.
+    NoKind,
 }
 
 impl Refused {
@@ -198,6 +232,8 @@ impl Refused {
             Refused::NoCharacter => "no character yet",
             Refused::TooBig => "too big",
             Refused::TooOften => "too often",
+            Refused::WrongWay => "only the server sends it",
+            Refused::NoKind => "no such kind",
         }
     }
 }
@@ -318,6 +354,11 @@ impl Gate {
         }
         // A game of another build (§26.58): its packets dropped unanswered, as the player
         // sees no answer; said here so the server's owner knows why it never joined.
+        // A player's messages of the server's own kinds, dropped by the link (§26.164).
+        let wrong = now.wrong_way.saturating_sub(last.wrong_way);
+        if wrong > 0 {
+            bevy::log::info!("guard: {wrong} message(s) of a kind only the server sends dropped (last: {})", now.last_wrong_way.unwrap_or("?"));
+        }
         let others = now.other_builds.saturating_sub(last.other_builds);
         if others > 0 {
             if let Some((addr, version)) = now.last_other_build {
@@ -459,8 +500,26 @@ mod tests {
     /// Every kind a player may send has a row with a sane rate (the table is whole).
     #[test]
     fn every_row_is_sane() {
-        for r in [STATE, NAME, LOOK, INPUTS, ACCOUNT, CHAT, ITEMS, STASH, TRADE, WAGER, LIFE, CARRY, DIGEST, EFFECTS, RELIABLE, HIT, UNLOCK, DOOR, CAMPFIRE, TABLE, ANIM, PROGRESS] {
+        for r in [STATE, NAME, LOOK, INPUTS, ACCOUNT, CHAT, ITEMS, STASH, TRADE, WAGER, LIFE, CARRY, DIGEST, EFFECTS, GM, TERM, WINDOW, PARTY, HOUSE, FACTION, HIT, UNLOCK, DOOR, CAMPFIRE, TABLE, ANIM, PROGRESS] {
             assert!(r.rate > 0.0 && r.burst >= r.rate.min(r.burst) && r.burst >= 1.0, "{r:?}");
         }
+    }
+
+    /// Each kind of reliable item has the row `nvf_net::rules` names, and the kinds only
+    /// the server sends are never taken from a player (§26.164).
+    #[test]
+    fn each_reliable_kind_has_its_rules_row() {
+        for k in 1..=repl::kind::FACTION {
+            let flow = nvf_net::rules::item(k).unwrap();
+            let e = Event::Reliable { id: 2, item: vec![k] };
+            let (_, r, _) = rule(&e).unwrap();
+            assert_eq!(r.kind, flow.name, "kind {k}");
+            assert_eq!(flow.from.from_client(), !matches!(r.class, Class::ServerOnly), "kind {k}");
+            if !flow.from.from_client() {
+                assert_eq!(refusal(&e, Phase::CharacterLoaded), Some(Refused::WrongWay), "kind {k}");
+            }
+        }
+        let none = Event::Reliable { id: 2, item: vec![200] };
+        assert_eq!(refusal(&none, Phase::CharacterLoaded), Some(Refused::NoKind));
     }
 }
