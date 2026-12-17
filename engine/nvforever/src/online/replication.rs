@@ -1489,6 +1489,8 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                                 Effect::Voice { on, range } => pres.voice = Some((on, range)),
                                 // An admin's flying and invisibility (`standing`, §26.154).
                                 Effect::Admin { fly, hidden } => pres.admin = Some((fly, hidden)),
+                                // Items to put on (`standing::equip_client`, §26.160).
+                                Effect::Equip { items } => pres.equip.extend(items.into_iter().map(|i| (i, 0))),
                                 Effect::Rules { friendly_fire, unlocked } => {
                                     if (online_state.friendly_fire, online_state.unlocked) != (friendly_fire, unlocked) {
                                         info!("replication: the host's rules: friendly fire {}, locks open for anyone: {}", if friendly_fire { "on" } else { "off" }, super::unlocked_name(unlocked));

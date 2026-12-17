@@ -10352,3 +10352,20 @@ Test build: Desktop\NVForever-online-test (nvforever, netbot, nvf-mcp replaced, 
 ones as *.old-3c62581c8 in NVForever-online-test-backups; scripts\ replaced by the
 branch's, the old folder kept there as scripts.before-0196546b1; server.toml untouched: it
 already lists MPPvPArena.esp), zip NVForever-online-test-0196546b1.zip.
+
+### 26.160 The arena's kit put on at once; the plugin's terminal and stands (2026-12-17, online/arena-1)
+
+The owner placed in MPPvPArena.esp the terminal `MPArenaTerminal` (the name package.toml
+already used) and three markers on the stands, `MPTribuneSpawn1`-`3` (XMarkerHeading, the
+east gallery, z 2672-2685) [observed: the plugin's records], and asked (2026-12-17) that a
+match's weapon and armour be put on at once. `stands` now names the three markers in place
+of the eight guessed spots.
+
+A kit's item with `equip = true` (each kit's first weapon and its leather armour) is put on
+when the match starts: the script's new `p:equip(item)` (permission `items`) has the server
+send the player's game `repl::Effect::Equip { items }` (code 18, an item of its own); the
+game keeps each until the player holds it (the give comes by its own way, perhaps a frame
+later; [`EQUIP_WAIT`] frames at most) and puts it on as the console's `player.EquipItem`
+(`client::standing::equip_client`), so the worn state reaches the server as the player's
+own equipping does. **Protocol 204**; `golden-packets.txt` gains the new sample and is
+rewritten by the batch (`NVF_GOLDEN_WRITE=1`). Checked: clippy only (batch rule).

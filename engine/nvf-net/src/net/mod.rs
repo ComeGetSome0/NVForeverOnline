@@ -228,7 +228,9 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// (`repl::Effect::Admin`).
 /// 203 (26.158, the arena): a `repl::Life::Body` of container 0 leaves no body: its player
 /// keeps what it carries (a script's respawn rule); a game of 202 would empty its own.
-pub const VERSION: u16 = 203;
+/// 204 (26.160, an arena's kit put on): the server asks a player's game to equip items
+/// (`repl::Effect::Equip`).
+pub const VERSION: u16 = 204;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);

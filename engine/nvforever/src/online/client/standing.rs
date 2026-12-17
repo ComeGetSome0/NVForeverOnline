@@ -120,3 +120,34 @@ fn admin_modes(was: (u8, bool), now: (u8, bool), noclip: Option<ResMut<nvf_play:
 /// height it may fly at].
 const LAND_UP: f32 = 32.0;
 const LAND_DOWN: f32 = 200_000.0;
+
+/// Frames an item the server asked this game to put on waits to be held (its give may come
+/// a little after), before it is let go [design: a few seconds].
+const EQUIP_WAIT: u16 = 600;
+
+/// A player's game, each frame: the items the server asked it to put on (`Effect::Equip`,
+/// §26.160), each once the player holds it, as the console's `player.EquipItem`.
+pub fn equip_client(mut pres: ResMut<crate::online::ClientPresentation>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+    if pres.equip.is_empty() {
+        return;
+    }
+    let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
+    let mut left = Vec::new();
+    for (item, waited) in std::mem::take(&mut pres.equip) {
+        let f = fnv_sim::FormId(item);
+        if sim.world.item_count(fnv_sim::FormId::PLAYER_REF, f).unwrap_or(0) <= 0 {
+            if waited < EQUIP_WAIT {
+                left.push((item, waited + 1));
+            } else {
+                warn!("standing: the server asked to put on {f}, which this player never held: let go");
+            }
+            continue;
+        }
+        let line = format!("player.EquipItem {f}");
+        match nvf_play::script::with_world(rt, sim, |rt| rt.game.run_console_line(&line, fnv_game::game::RunCtx::default())) {
+            Ok(_) => info!("standing: {f} put on (the server's word)"),
+            Err(e) => warn!("standing: {f} not put on: {e}"),
+        }
+    }
+    pres.equip = left;
+}

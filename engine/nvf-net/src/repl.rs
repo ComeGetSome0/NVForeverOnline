@@ -1892,6 +1892,9 @@ pub enum Effect {
     /// game is only told. Sent in an item of its own when the player's stream starts and
     /// when either changes.
     Admin { fly: u8, hidden: bool },
+    /// An online server to one player (online-server.md §26.160): items its game puts on
+    /// (weapons, armour), each once it holds it (a script's `p:equip`, an arena's kit).
+    Equip { items: Vec<u32> },
     /// A script played animation group `group` (the bytecode's code) on reference `on`
     /// with start flag `flag`. `settled`: what the host's scripts last asked of it before
     /// this guest's stream started, shown as a draw shows it, not played anew.
@@ -1970,6 +1973,14 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                 rec.push(17);
                 rec.push(*fly);
                 rec.push(u8::from(*hidden));
+            }
+            Effect::Equip { items } => {
+                rec.push(18);
+                let n = items.len().min(u8::MAX as usize);
+                rec.push(n as u8);
+                for i in &items[..n] {
+                    rec.extend_from_slice(&i.to_le_bytes());
+                }
             }
             Effect::Voice { on, range } => {
                 rec.push(16);
@@ -2073,6 +2084,10 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
             15 => Effect::QuickUse { ap: r.u16()?, cooldown_ms: r.u32()? },
             16 => Effect::Voice { on: r.u8()? != 0, range: r.u16()? },
             17 => Effect::Admin { fly: r.u8()?, hidden: r.u8()? != 0 },
+            18 => {
+                let n = r.u8()?;
+                Effect::Equip { items: (0..n).map(|_| r.u32()).collect::<Option<Vec<u32>>>()? }
+            }
             4 => Effect::Anim { on: r.u32()?, group: r.u16()?, flag: r.u8()?, settled: r.u8()? != 0 },
             5 => Effect::AnimReset { on: r.u32()? },
             // 6: a host's checkpoint, story online's (removed, protocol 144).
@@ -2844,6 +2859,7 @@ mod tests {
             Effect::Voice { on: false, range: 0 },
             Effect::Admin { fly: 5, hidden: true },
             Effect::Admin { fly: 0, hidden: false },
+            Effect::Equip { items: vec![0x0000_4336, 0x0002_0423] },
             Effect::Anim { on: 0x0008_D36C, group: 0x10, flag: 1, settled: false },
             Effect::Anim { on: 0xFF00_0001, group: 0x2A, flag: 0, settled: true },
             Effect::AnimReset { on: 0x0010_4C16 },

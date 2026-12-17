@@ -95,7 +95,8 @@ player `p`: `name`, `character_id`, `account`, `is_admin`, `ready`, `level`, `xp
 `hp_max`, `dead`, `cell`, `cell_name`, `interior`, `pos`, `valid`, `party` (its party's
 number, nil in none), `party_leader`; `p:party_members()` (players), `p:inventory()`,
 `p:count(item)`, `p:tell(text)` (chat), `p:notify(text)` (screen), `p:window{...}`,
-`p:close_window(id)`, `p:give(item, count, why)`, `p:take(...)`, `p:teleport(place)` (a
+`p:close_window(id)`, `p:give(item, count, why)`, `p:take(...)`, `p:equip(item)` (its
+game puts it on once it holds it; permission `items`), `p:teleport(place)` (a
 player, a reference's Editor ID, or a spot `{cell = "MPArena", x =, y =, z =, yaw =}`, yaw
 in degrees), `p:heal(amount?)`, `p:kill()`, `p:set_av(name, value)`, `p:kick(why)`,
 `p:respawn_rule{at = place or {places}, wait = 3, keep = true}` (its next deaths: back at

@@ -282,6 +282,8 @@ pub enum Action {
     /// `script:<package>`, kept in the database). `why`: the journal's detail.
     Give { session: u64, item: String, count: i32, why: String },
     Take { session: u64, item: String, count: i32, why: String },
+    /// A player's game puts an item on (a weapon, armour) once it holds it.
+    Equip { session: u64, item: String },
     /// Move a player.
     Teleport { session: u64, to: Target },
     /// The player's next deaths go by this rule (`None`: the server's own again).
@@ -321,7 +323,7 @@ impl Action {
             Action::Tell { .. } | Action::Notify { .. } | Action::Window { .. } | Action::CloseWindow { .. } | Action::AdminNotice { .. } => return None,
             Action::Broadcast { .. } | Action::NotifyAll { .. } => "chat",
             Action::Kick { .. } | Action::Teleport { .. } | Action::RespawnRule { .. } | Action::Heal { .. } | Action::Kill { .. } | Action::SetAv { .. } => "players.write",
-            Action::Give { .. } | Action::Take { .. } => "items",
+            Action::Give { .. } | Action::Take { .. } | Action::Equip { .. } => "items",
             Action::Spawn { .. } | Action::Lock { .. } | Action::Unlock { .. } | Action::Respawn { .. } | Action::EventOpen { .. } | Action::EventClose { .. } => "world.write",
             Action::Run { .. } => "world.console",
             Action::QuestStart { .. } | Action::QuestStage { .. } | Action::QuestParticipant { .. } => "quests",

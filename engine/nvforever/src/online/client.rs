@@ -80,6 +80,7 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, zones::safe_zones_client.after(replication::replicate))
         // The server's Hardcore mode and this player's godmode (`standing`, §26.25).
         .add_systems(Update, standing::standing_client.after(replication::replicate))
+        .add_systems(Update, standing::equip_client.after(replication::replicate))
         // Voice chat (`voice`, §26.145): this player's voice sent, the others' heard and their
         // mouths moved.
         .add_systems(Update, voice::voice_client.after(replication::replicate).after(take_events))

@@ -796,6 +796,13 @@ fn act(
             vet.authority.expect(s, place, pos, now);
             link.send_to(s, repl::pack_life(&repl::Life::SpawnAt { world, interior, pos, yaw, kit: Vec::new() }));
         }
+        Action::Equip { session, item } => {
+            let s = live(*session)?;
+            let f = form(&rt.game, item).filter(|f| sim.forms.item(*f).is_some()).ok_or_else(|| format!("{item} is no item"))?;
+            for bytes in repl::pack_effects(&[repl::Effect::Equip { items: vec![f.0] }], super::replication::ITEM) {
+                link.send_to(s, bytes);
+            }
+        }
         Action::RespawnRule { session, rule } => {
             let s = live(*session)?;
             let rule = match rule {

@@ -221,6 +221,13 @@ impl UserData for PlayerRef {
             }
             act(lua, Action::Take { session: p.session, item, count, why: why.unwrap_or_default() }).map(Some)
         });
+        // Its game puts the item on (a weapon, armour), once it holds it.
+        methods.add_method("equip", |lua, p, item: String| {
+            if !p.live(lua, "equip")? {
+                return Ok(None);
+            }
+            act(lua, Action::Equip { session: p.session, item }).map(Some)
+        });
         methods.add_method("teleport", |lua, p, to: Value| {
             if !p.live(lua, "teleport")? {
                 return Ok(None);

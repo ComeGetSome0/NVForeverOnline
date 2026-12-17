@@ -388,6 +388,11 @@ fight = function()
 					local n = it.count or 1
 					p:give(it.item, n, "arena kit")
 					given[it.item] = (given[it.item] or 0) + n
+					-- Put on at once (its weapon, its armour): the player's game does it
+					-- once the item has come.
+					if it.equip then
+						p:equip(it.item)
+					end
 				end
 			end
 			owe(ch, given)

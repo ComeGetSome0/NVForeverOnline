@@ -34,6 +34,7 @@ export type Player = {
 	take: (self: Player, item: string, count: number?, why: string?) -> number?,
 	teleport: (self: Player, to: Place) -> number?,
 	respawn_rule: (self: Player, rule: RespawnRule?) -> number?,
+	equip: (self: Player, item: string) -> number?,
 	heal: (self: Player, amount: number?) -> number?,
 	kill: (self: Player) -> number?,
 	set_av: (self: Player, av: string, value: number) -> number?,

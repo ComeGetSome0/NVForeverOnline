@@ -203,6 +203,9 @@ pub(crate) struct ClientPresentation {
     /// A player's: its admin's modes (flying at that many times its run, 0 not; hidden),
     /// as the server last said (`standing`, §26.154).
     pub(in crate::online) admin: Option<(u8, bool)>,
+    /// A player's: items the server asked it to put on (`Effect::Equip`, §26.160), each with
+    /// the frames it has waited to be held.
+    pub(in crate::online) equip: Vec<(u32, u16)>,
     /// A guest's: the lines the host's NPCs are saying, and when they came.
     pub(in crate::online) host_lines: Option<(f32, Vec<nvf_net::net::LineView>)>,
     pub(in crate::online) repl_hud: Option<String>,
