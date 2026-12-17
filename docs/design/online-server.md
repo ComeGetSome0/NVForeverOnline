@@ -10624,3 +10624,63 @@ folder and a file of its own.
   to `tools\`).
 - Checked: clippy (nvforever, nvf-server); the new module's and the templates' tests are
   for the batch's test run.
+
+### 26.167 Batch 19: the settings page's rules, who sends what, the others by the server's word, the server's folder (2026-12-18, online/batch-19)
+
+online/batch-19 = online/p1-server 0baac680c + online/online-settings-0 (26.163) +
+online/state-word-0 (26.165, with net-rules-0 under it, 26.164) + online/server-tidy-0
+dbc814bca (both its commits; it had written 26.163 too, so it became **26.166**, with its
+code comments, the template's header and the server window's). Conflicts: only the doc
+(both sections kept) and `server_config.rs`'s module comment (both lines kept). One commit
+of the batch's own: `golden-packets.txt` rewritten for protocol 205 (`NVF_GOLDEN_WRITE=1`;
+`cargo test -p nvf-net` 117 pass). **Protocol 205** (only online-settings raised it), schema
+unchanged (16). `python tools/smoke verify` fine; clippy -D warnings clean (nvf-net, nvf-play,
+nvforever, nvf-lua; fnv-game, nvf-settings-layout, nvf-server). Nothing else was fixed.
+
+**Tests run**: nvforever's gate test `each_reliable_kind_has_its_rules_row` (26.164: it had
+not run in the cloud) passes, with the gate's other tests, `server_lists` and `server_config`
+(the templates read) - 34 pass.
+
+**Live check** (one --release build; the server with a copy of the owner's server.toml in the
+new layout, `[settings] tweak-run-ap-cost = 0.5`, Tester1 an admin, Tester2 not; two windowed
+clients with the agent bridge):
+
+- Server's folder (26.166): the log says `settings from ...\server\server.toml`, `lang: en/ru:
+  171 texts from ...\server\lang`, the bank, parties and factions with the owner's values
+  read from their own files, `1 personal quests named in ...\quests\personal-quests.toml`,
+  `120 kept by the list`, `6 spawn points (4 of plugins, 2 listed), 1 first-join points, a
+  starting kit of 5 stacks`, the three Lua packages from `server\scripts`. nvf-server.exe
+  with no argument started the server with `server\server.toml` beside it and made its home
+  beside the exe. The owner's real test-folder config (after the move) loaded the same way.
+- Settings page (26.163): each client logs `online settings: the server's word taken: 221
+  rule(s), 79 hidden row(s)` with `tweak-run-ap-cost 0.5` and `aim-assist 0`; the page greys
+  the rules with "Greyed out: Set by the server" (Action Points per Second Running shows the
+  server's 10, i.e. 0.5 of 20); Tester2's Debug tab is empty ("No settings here.") and its `
+  does not open the console (`console: not opened: on this server only an admin opens it`);
+  the admin's Debug tab has its five rows and its console opens. Tester2's NVForever.ini kept
+  its own `tweak-run-ap-cost=0.00`, `tweak-weightless-armor=1`, `aim-assist=1`.
+- The others by the server's word (26.165): Tester2's leather armour, put on after the start,
+  is seen on Tester2 from Tester1's screen; a shotgun hit (196 of 200) shows a near-full bar
+  over Tester2's name tag on Tester1's screen. More hits were refused by the arena's script
+  (`Here only the fighters of a match hurt one another`), so a deeper wound was not seen.
+- Nine netbots (`bots 10`; NetBot1's log-in was refused by this kit's old account of that
+  name, not by the batch) with both players: 11 players, 30 fps, frame 33.6 ms, work 9-10 ms;
+  no panic, no `wrong way` drop.
+
+Seen, not explained: each client logs the server's word twice at the log-in, first "0 rule(s)
+named, admin no", then after the stream starts again "1 rule(s) named" with the right admin
+flag; the first lasts under a second. Not checked: running AP drained at 0.5 in play, the
+Debug tab's name still on a non-admin's rail (26.163 says so), a dead player's bar, the
+forged worn-item log line (needs a forged client).
+
+Test build: Desktop\NVForever-online-test in the new layout: `server\server.toml` with the
+owner's values (only the paths new, `[settings]` as the template's comment, `[bank]`,
+`[party]`, `[faction]` moved to `economy\bank.toml`, `players\party.toml`,
+`players\factions.toml`), its lists as TOML (start kit with Stimpak 100, personal quest
+OnlineDaily), events/loot/vendors/housing/building as they were, `server\lang\` kept,
+`scripts\` moved to `server\scripts\`, `examples\` the new templates; `sample-daily\` and the
+top-level server.toml gone; `netbot-*.txt` and `masters-report.*` in `tools\` (the .cmd
+calls `..\fnvtool.exe`); start-server*.cmd point at `server\server.toml` without the copy
+line. nvforever, netbot, nvf-server, fnvtool replaced. Everything old in
+NVForever-online-test-backups\batch-19\ (`*.old-06e03d00a`). build-id 47d44a8f7, zip
+NVForever-online-test-47d44a8f7.zip (85 files, no home-*, ads_sway.ini or dlss).
