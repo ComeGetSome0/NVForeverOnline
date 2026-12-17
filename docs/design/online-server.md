@@ -10262,3 +10262,41 @@ sphere (now: the reference's volume when it has one).
 (old ones `*.old-5bb0557c0` in NVForever-online-test-backups), build-id 3c62581c8,
 server.toml unchanged (no new keys); zip `NVForever-online-test-3c62581c8.zip` (74 files,
 no home-*, ads_sway.ini or dlss).
+
+### 26.160 Containers in the world filled by loot presets: the owner's trail caches (2026-12-17, online/world-loot-0)
+
+The owner put containers along the trails in his plugin `trails.esp`, Editor IDs beginning
+`MPtrailscontainer`, and asked for their loot (2026-12-17). Loot presets (§26.33) filled
+only an event dungeon's containers and merchants' goods; now a preset can name placed
+containers itself:
+
+- `loot.toml`: a preset's new key `containers = ['<Editor ID beginning>', ...]`. Every
+  placed container (`REFR` of a `CONT`) whose Editor ID, or its base's, begins with one of
+  them, any case, is that preset's (by Editor ID, never by FormID, so a plugin's new
+  containers need no number). A container two presets name takes the first.
+- `world_loot` (server, every 5 s, after the kept containers are put on the world, like
+  the merchants' restock): a container still as its plugin made it (no contents of its own
+  in the server's world: never filled, or made anew since) is emptied and given a roll of
+  its preset (`loot::give`, leveled lists rolled as AddItem does). That is at the server's
+  start and again whenever the world respawn (§26.28, `[respawn] container-hours`, 72
+  game hours by default) or the original's cell reset makes it anew. A container a player
+  took from keeps what is left until then.
+- The bases of the containers found are made to respawn for the run
+  (`World::set_container_respawns`, as SetContainerRespawns), whatever the plugin's
+  Respawns flag, so a container a player changed starts its clock (`stash`). [design]
+  A vanilla base named only through a reference's Editor ID would make the base's other
+  references respawn too; the owner's containers are matched by name, so name the base.
+- Each fill is one database operation (`loot`, the container's rows as they are, §26.45):
+  a restart neither loses nor rolls it again.
+- Template: `tools/online/loot.toml`'s `[trails]` (`containers = ['MPtrailscontainer']`,
+  2-4 draws: caps, common ammunition, Stimpaks, RadAway, Rad-X, Med-X, rarely a Stealth Boy
+  or a Super Stimpak); its numbers are a start for the owner to change. The server needs
+  `loot = 'server/loot.toml'` in server.toml (empty by default) and `trails.esp` in its
+  load order.
+- Log: `world loot: [trails]: N containers (...)` once, a warning when a preset's names
+  match nothing, and one `world loot: <container> <ref> (<cell>) from [trails]: ...` line a
+  fill. No protocol or schema change; server only.
+
+Checked: clippy (`-p nvforever`), unit tests of the key and the name match written (not run,
+batch testing). Not checked live: waits for a batch (a server with trails.esp loaded, a
+container opened, `respawn now <ref>` then the refill).

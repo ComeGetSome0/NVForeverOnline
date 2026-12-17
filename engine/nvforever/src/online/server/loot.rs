@@ -11,6 +11,10 @@
 //! - with `picks`, that many lines (a number from a to b) are drawn, no line twice, the
 //!   chances as weights.
 //!
+//! - `containers` (§26.160): Editor ID beginnings; every placed container whose Editor ID,
+//!   or its base's, starts with one is filled by this preset on its own, not by an event
+//!   (`world_loot`).
+//!
 //! A container a preset fills loses what it held first (`RemoveAllItems`), so the preset
 //! is its loot. Rolled with the server's own random source (not saved).
 
@@ -46,6 +50,9 @@ pub struct Preset {
     pub name: String,
     pub picks: Option<Span>,
     pub entries: Vec<Entry>,
+    /// The placed containers this preset fills by itself (`containers`, §26.160): Editor
+    /// ID beginnings, of a placed container or of its base, any case.
+    pub containers: Vec<String>,
 }
 
 /// The loot file read (TOML: a table a preset, `picks` and `items`, an item a string); an
@@ -61,7 +68,7 @@ pub fn parse(text: &str) -> Result<Vec<Preset>, String> {
         if name.contains(char::is_whitespace) || out.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
             return Err(format!("a preset needs a name of its own, one word: [{name}]"));
         }
-        let mut p = Preset { name: name.to_string(), picks: None, entries: Vec::new() };
+        let mut p = Preset { name: name.to_string(), picks: None, entries: Vec::new(), containers: Vec::new() };
         for (key, val) in &s.keys {
             let at = |e: String| format!("[{name}] {key}: {e}");
             match key.as_str() {
@@ -88,7 +95,20 @@ pub fn parse(text: &str) -> Result<Vec<Preset>, String> {
                         p.entries.push(e);
                     }
                 }
-                _ => return Err(at("unknown key (picks and items are)".into())),
+                "containers" => {
+                    let names = match val {
+                        Val::One(v) => vec![v.clone()],
+                        Val::Many(v) => v.clone(),
+                    };
+                    for n in names {
+                        let n = n.trim();
+                        if n.is_empty() || n.contains(char::is_whitespace) {
+                            return Err(at(format!("a container is an Editor ID's beginning, one word, not {n:?}")));
+                        }
+                        p.containers.push(n.to_string());
+                    }
+                }
+                _ => return Err(at("unknown key (picks, items and containers are)".into())),
             }
         }
         out.push(p);
@@ -114,6 +134,11 @@ pub fn set_file(path: Option<&std::path::Path>) -> Result<usize, String> {
     let n = presets.len();
     let _ = PRESETS.set(presets);
     Ok(n)
+}
+
+/// Every preset of the loot file.
+pub fn presets() -> &'static [Preset] {
+    PRESETS.get().map_or(&[], Vec::as_slice)
 }
 
 /// The preset `name`.
@@ -235,6 +260,15 @@ mod tests {
         assert!(parse("items = ['Stimpak']\n").is_err());
         assert!(parse("[a]\nitems = ['Stimpak 5-2']\n").is_err());
         assert!(parse("[a]\nitems = ['Stimpak 120%']\n").is_err());
+    }
+
+    #[test]
+    fn a_preset_names_the_containers_it_fills() {
+        let p = parse("[trails]\ncontainers = ['MPtrailscontainer', 'MPcache']\nitems = ['Stimpak 1']\n[plain]\nitems = ['Stimpak 1']\n").unwrap();
+        assert_eq!(p[0].containers, vec!["MPtrailscontainer".to_string(), "MPcache".to_string()]);
+        assert!(p[1].containers.is_empty());
+        assert_eq!(parse("[a]\ncontainers = 'MPtrails'\nitems = ['Stimpak 1']\n").unwrap()[0].containers, vec!["MPtrails".to_string()]);
+        assert!(parse("[a]\ncontainers = ['MP trails']\nitems = ['Stimpak 1']\n").is_err());
     }
 
     #[test]
