@@ -29,6 +29,47 @@ pub(super) const RETRY_AFTER: f32 = 10.0;
 /// The longest spawn point name offered (characters).
 pub(super) const NAME_MAX: usize = 48;
 
+/// A script's respawn rule for one player (`p:respawn_rule`, online-server.md §26.158): its
+/// next deaths bring it back at one of `at` in turn (worldspace, interior, feet, yaw),
+/// `wait` seconds after; `keep`: what it carried stays with it, no body is left (an arena's
+/// fighters). The server's own way again once the script takes it back.
+#[derive(Clone, Debug)]
+pub struct Rule {
+    pub at: Vec<(u32, u32, [f32; 3], f32)>,
+    pub wait: f32,
+    pub keep: bool,
+    pub package: String,
+}
+
+/// The players' rules, by session; and the rule each dead player died under (with the
+/// place it comes back at), held until it is back.
+static RULES: std::sync::Mutex<std::collections::BTreeMap<nvf_net::sessions::SessionId, Rule>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+static HELD: std::sync::Mutex<std::collections::BTreeMap<nvf_net::sessions::SessionId, (Rule, usize)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// The rules' places are taken in turn (one counter for all, so fighters spread out).
+static TURN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Set (or take back, `None`) player `s`'s respawn rule (a script's action).
+pub(in crate::online) fn set_rule(s: nvf_net::sessions::SessionId, rule: Option<Rule>) {
+    if let Ok(mut r) = RULES.lock() {
+        match rule {
+            Some(rule) => {
+                r.insert(s, rule);
+            }
+            None => {
+                r.remove(&s);
+            }
+        }
+    }
+}
+
+fn rule_of(s: nvf_net::sessions::SessionId) -> Option<Rule> {
+    RULES.lock().ok()?.get(&s).cloned()
+}
+
+fn held(s: nvf_net::sessions::SessionId) -> Option<(Rule, usize)> {
+    HELD.lock().ok()?.get(&s).cloned()
+}
+
 pub(super) fn settings() -> Settings {
     SETTINGS.get().cloned().unwrap_or(Settings { corpse_minutes: 10.0, respawn_seconds: RESPAWN_AFTER, ..Default::default() })
 }
@@ -206,6 +247,12 @@ pub(in crate::online) fn lives_server(
     // Deaths are the server's word (module notes): a stand-in out of health.
     // Held while its session is open (closing or not), as its stand-in is.
     st.dead.retain(|s| sessions.get(*s).is_some());
+    if let Ok(mut r) = RULES.lock() {
+        r.retain(|s, _| sessions.get(*s).is_some());
+    }
+    if let Ok(mut h) = HELD.lock() {
+        h.retain(|s, _| sessions.get(*s).is_some() && st.dead.contains(s));
+    }
     let mut died = Vec::new();
     for (session, (actor, _)) in online_state.peers.stand_ins(&sessions) {
         let id = session;
@@ -226,6 +273,28 @@ pub(in crate::online) fn lives_server(
             st.fell_at.insert(session, (FormId(cell), pos, yaw));
         }
         st.died_at.insert(session, now);
+        // A script's rule (an arena's fighter): back at its place after its wait; with
+        // `keep`, no body and nothing taken from it (§26.158).
+        let rule = rule_of(session);
+        if let Some(rule) = &rule {
+            let turn = TURN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % rule.at.len().max(1);
+            if let Ok(mut h) = HELD.lock() {
+                h.insert(session, (rule.clone(), turn));
+            }
+        }
+        if let Some(rule) = rule.as_ref().filter(|r| r.keep) {
+            st.order.remove(&session);
+            info!("life: {} died in {cell:#010X} at {pos:?} (the server's word) under lua[{}]'s rule: no body, it keeps what it carries, back in {:.0} s", name(id), rule.package, rule.wait);
+            super::scripting::emit(nvf_lua::Event::Death { who: super::scripting::who(online_state, &sessions, id), killer: None });
+            super::factions::died(id);
+            if let Some(store) = chars.characters.store() {
+                store.audit("died", &name(id), &format!("in {cell:#010X} at {:.0} {:.0} {:.0}, under lua[{}]'s rule, no body", pos[0], pos[1], pos[2], rule.package));
+            }
+            chars.characters.save_soon(id);
+            // Container 0: no body, the player's game keeps what it carries (protocol 203).
+            link.send_to(id, repl::pack_life(&Life::Body { container: 0, points: Vec::new(), wait: rule.wait.ceil() as u16 }));
+            continue;
+        }
         // Only the nearest is offered (the owner's rule, §26.103).
         let order: Vec<FormId> = nearest(&sim.world, &res.doors, &res.spawns, (cell != 0).then_some((FormId(cell), pos))).into_iter().collect();
         let points: Vec<String> = order.iter().take(repl::POINTS_MAX).map(|r| res.names.get(r).map_or("?", String::as_str).chars().take(NAME_MAX).collect()).collect();
@@ -282,7 +351,8 @@ pub(in crate::online) fn lives_server(
         }
         // Its character as it died goes to the database soon (§26.54).
         chars.characters.save_soon(id);
-        link.send_to(id, repl::pack_life(&Life::Body { container: body.0, points, wait: set.respawn_seconds }));
+        let wait = rule.as_ref().map_or(set.respawn_seconds, |r| r.wait.ceil() as u16);
+        link.send_to(id, repl::pack_life(&Life::Body { container: body.0, points, wait }));
     }
     for (id, m) in heard {
         // The session it is held dead in, if any.
@@ -309,9 +379,11 @@ pub(in crate::online) fn lives_server(
     // checks (somewhere to go), then applied (whole again, the kit as an operation of its
     // own), then its word to the client (`Life::SpawnAt`). One that cannot come back now
     // (its session not live, nowhere to send it) is tried again [`RETRY_AFTER`] later.
-    let wait = f32::from(set.respawn_seconds);
-    let due: Vec<nvf_net::sessions::SessionId> = st.died_at.iter().filter(|(s, t)| st.dead.contains(s) && now - **t >= wait).map(|(s, _)| *s).collect();
+    let wait_all = f32::from(set.respawn_seconds);
+    let wait_of = |s: nvf_net::sessions::SessionId| held(s).map_or(wait_all, |(r, _)| r.wait);
+    let due: Vec<nvf_net::sessions::SessionId> = st.died_at.iter().filter(|(s, t)| st.dead.contains(s) && now - **t >= wait_of(**s)).map(|(s, _)| *s).collect();
     for id in due {
+        let wait = wait_of(id);
         let later = now - wait + RETRY_AFTER;
         let act = match persist.ops.begin(sessions.if_live(id), "respawn") {
             Ok(a) => a,
@@ -321,6 +393,29 @@ pub(in crate::online) fn lives_server(
                 continue;
             }
         };
+        // A script's rule: its place, no kit (§26.158).
+        if let Some((rule, turn)) = held(id) {
+            if let Ok(mut h) = HELD.lock() {
+                h.remove(&id);
+            }
+            let (world, interior, pos, yaw) = rule.at[turn.min(rule.at.len().saturating_sub(1))];
+            let m = Life::SpawnAt { world, interior, pos, yaw, kit: Vec::new() };
+            info!("life: {} comes back by lua[{}]'s rule at ({:.0}, {:.0}, {:.0}) in {}, {wait:.0} s after it died", name(id), rule.package, pos[0], pos[1], pos[2], if interior != 0 { format!("interior {interior:#010X}") } else { format!("worldspace {world:#010X}") });
+            super::scripting::emit(nvf_lua::Event::Respawn { who: super::scripting::who(online_state, &sessions, id) });
+            st.dead.remove(&id);
+            st.died_at.remove(&id);
+            st.order.remove(&id);
+            if let Some(a) = online_state.peers.stand_in(id) {
+                super::holdings::heal_whole(&mut rt.game, a);
+            }
+            if let Some(store) = chars.characters.store() {
+                store.audit("respawn", &name(id), &format!("by lua[{}]'s rule at {:.0} {:.0} {:.0}", rule.package, pos[0], pos[1], pos[2]));
+            }
+            expect(&mut vet.authority, sessions.if_live(id), &m, now);
+            link.send_to(id, repl::pack_life(&m));
+            persist.ops.done(act);
+            continue;
+        }
         // The nearest where it fell, as told with its body.
         let point = match st.order.get(&id) {
             Some(o) => o.first().copied(),

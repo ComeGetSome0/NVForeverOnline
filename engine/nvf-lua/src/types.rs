@@ -129,6 +129,9 @@ pub enum Event {
     PartyLeave { who: Who, party: u32 },
     /// The server made (or refused) an action a script asked for ([`Action`]).
     ActionDone { package: String, id: u64, ok: bool, why: String },
+    /// A player used a terminal the package named (`nvf.world.terminal`), within reach:
+    /// the reference as the script named it.
+    Activate { who: Who, package: String, reference: String },
 }
 
 /// What died in a [`Event::Kill`].
@@ -169,13 +172,14 @@ impl Event {
             Event::PartyLeave { .. } => "party_leave",
             Event::Ui { .. } => "ui",
             Event::ActionDone { .. } => "action_done",
+            Event::Activate { .. } => "activate",
         }
     }
 
     /// The one package an event is for, when it is not for every listener.
     pub fn package(&self) -> Option<&str> {
         match self {
-            Event::Command { package, .. } | Event::Ui { package, .. } | Event::ActionDone { package, .. } => Some(package),
+            Event::Command { package, .. } | Event::Ui { package, .. } | Event::ActionDone { package, .. } | Event::Activate { package, .. } => Some(package),
             _ => None,
         }
     }
@@ -184,7 +188,7 @@ impl Event {
 /// The names `nvf.on` takes (an unknown one is an error at its call, so a typo shows at
 /// load).
 pub const EVENTS: &[&str] = &[
-    "load", "unload", "server_start", "server_stop", "server_restart", "player_join", "player_ready", "player_leave", "chat", "kill", "death", "respawn", "cell_enter", "level_up", "xp", "item_op", "event_open", "event_close", "object_respawn", "quest_start", "quest_refused", "party_join", "party_leave", "action_done",
+    "load", "unload", "server_start", "server_stop", "server_restart", "player_join", "player_ready", "player_leave", "chat", "kill", "death", "respawn", "cell_enter", "level_up", "xp", "item_op", "event_open", "event_close", "object_respawn", "quest_start", "quest_refused", "party_join", "party_leave", "action_done", "activate",
 ];
 
 /// A question the server asks the scripts in the middle of its own work, for one value
@@ -246,6 +250,19 @@ pub enum Target {
     Reference(String),
     /// Beside another player.
     Player(u64),
+    /// A place of a cell (its Editor ID): feet and heading (degrees), for a spot no
+    /// reference marks.
+    Spot { cell: String, pos: [f32; 3], yaw: f32 },
+}
+
+/// Where a player comes back after a death while a script's rule holds it
+/// ([`Action::RespawnRule`]): one of `at` in turn, `wait` seconds after it died; `keep`:
+/// what it carried stays with it (no body is left).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RespawnRule {
+    pub at: Vec<Target>,
+    pub wait: f32,
+    pub keep: bool,
 }
 
 /// What a script asks the server to do ([`crate::Host::take_actions`]); the server makes it
@@ -267,6 +284,8 @@ pub enum Action {
     Take { session: u64, item: String, count: i32, why: String },
     /// Move a player.
     Teleport { session: u64, to: Target },
+    /// The player's next deaths go by this rule (`None`: the server's own again).
+    RespawnRule { session: u64, rule: Option<RespawnRule> },
     /// Health back (`None`: all of it); the player dies; an actor value set.
     Heal { session: u64, amount: Option<f32> },
     Kill { session: u64 },
@@ -301,7 +320,7 @@ impl Action {
         Some(match self {
             Action::Tell { .. } | Action::Notify { .. } | Action::Window { .. } | Action::CloseWindow { .. } | Action::AdminNotice { .. } => return None,
             Action::Broadcast { .. } | Action::NotifyAll { .. } => "chat",
-            Action::Kick { .. } | Action::Teleport { .. } | Action::Heal { .. } | Action::Kill { .. } | Action::SetAv { .. } => "players.write",
+            Action::Kick { .. } | Action::Teleport { .. } | Action::RespawnRule { .. } | Action::Heal { .. } | Action::Kill { .. } | Action::SetAv { .. } => "players.write",
             Action::Give { .. } | Action::Take { .. } => "items",
             Action::Spawn { .. } | Action::Lock { .. } | Action::Unlock { .. } | Action::Respawn { .. } | Action::EventOpen { .. } | Action::EventClose { .. } => "world.write",
             Action::Run { .. } => "world.console",

@@ -73,7 +73,7 @@ warns.
 `xp(p, amount)`, `item_op(p, kind, lines)`, `event_open(name)`, `event_close(name)`,
 `object_respawn(reference)`, `quest_start(p?, quest)`, `quest_refused(p?, quest, why)`, `party_join(p, party)`, `party_leave(p, party)`,
 `action_done(id, ok, why)` (every action returns an id), `ui(p, window, button, selected,
-input)`.
+input)`, `activate(p, reference)` (a player used one of the package's terminals, below).
 
 **Hooks** `nvf.hook(name, fn)` (permission `hooks`), each package asked in turn:
 `chat_filter(p, text, channel)` → text, `false` (drop) or `nil` (keep);
@@ -96,15 +96,20 @@ player `p`: `name`, `character_id`, `account`, `is_admin`, `ready`, `level`, `xp
 number, nil in none), `party_leader`; `p:party_members()` (players), `p:inventory()`,
 `p:count(item)`, `p:tell(text)` (chat), `p:notify(text)` (screen), `p:window{...}`,
 `p:close_window(id)`, `p:give(item, count, why)`, `p:take(...)`, `p:teleport(place)` (a
-player or a reference's Editor ID), `p:heal(amount?)`, `p:kill()`, `p:set_av(name, value)`,
-`p:kick(why)`.
+player, a reference's Editor ID, or a spot `{cell = "MPArena", x =, y =, z =, yaw =}`, yaw
+in degrees), `p:heal(amount?)`, `p:kill()`, `p:set_av(name, value)`, `p:kick(why)`,
+`p:respawn_rule{at = place or {places}, wait = 3, keep = true}` (its next deaths: back at
+one of the places in turn after `wait` seconds, no kit; `keep`: no body, it keeps what it
+carries; `p:respawn_rule(nil)` gives it the server's own way again).
 
 **Windows** `p:window{id, title, text, list = {...}, buttons = {"ok", {id=, label=}},
 input = "hint", on = fn(p, button, selected, input)}`: drawn by the player's game with its
 own widgets (Up/Down a line, Left/Right a button, Enter, Esc closes as `close`). A press
 closes the window.
 
-**World** `nvf.world.spawn(form, count, place)`, `lock(reference, level)`,
+**World** `nvf.world.terminal(reference)` (a placed terminal, by Editor ID: its use no
+longer opens its own screen but is heard as `activate`, within the player's reach),
+`nvf.world.spawn(form, count, place)`, `lock(reference, level)`,
 `unlock(reference)`, `respawn(reference)`, `run(line, p?)`, `hour()`, `days()`;
 `nvf.events.list()`, `status(name)` (`never`, `running`, `passed`, `finished`), `count(name)`,
 `open(name)`, `close(name)`; `nvf.chat.broadcast(text, from?)`,
@@ -125,6 +130,11 @@ the rule (its starts' times kept across restarts); `start(edid)`, `stage(edid, n
 
 - `daily-reward`: caps and an item once every 20 h of real time, by character; `/daily`.
 - `online`: `/online` shows who is on, their levels and places, in a window.
-- `arena`: players hurt one another only in the arena's cell (set `cell` in its
-  `package.toml`, and `pvp = 'on'` in server.toml); a win pays caps; `/arena top`,
-  `/arena join`, and for admins `/arena open|close`.
+- `arena`: the PvP arena of MPPvPArena.esp (its cell `MPArena`; `pvp = 'on'` in
+  server.toml). Its terminal (`terminal`, a placed terminal's Editor ID) or `/arena` inside
+  it opens the queues: 1x1, 2x2, 3x3. A full queue starts a match: each fighter picks a kit
+  (energy weapons, unarmed, melee, guns: `[config.presets.*]`), the teams go to their ends
+  with it; the fallen come back on the stands at once and keep what they carry; the last
+  team standing wins caps; the kits are then taken back (a fighter who left gives them back
+  at its next log-in). Inside the arena only a match's opponents hurt one another;
+  `/arena leave`, `/arena top`, and for admins `/arena open|close|stop`.

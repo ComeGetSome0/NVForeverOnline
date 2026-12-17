@@ -1043,10 +1043,13 @@ impl Runner {
         } else if let Some(l) = repl::unpack_life(item) {
             match l {
                 Life::Body { container, points, wait } => {
-                    // Dead: what it held and wore is in the body now.
+                    // Dead: what it held and wore is in the body now (container 0: no
+                    // body, it keeps them, a script's rule).
                     self.down = true;
-                    self.weapon = 0;
-                    self.worn.clear();
+                    if container != 0 {
+                        self.weapon = 0;
+                        self.worn.clear();
+                    }
                     self.vars.insert("body".into(), container);
                     self.note(format!("its body is {container:#010X}; it can come back in {wait} s; points: {}", points.join(", ")), false);
                 }

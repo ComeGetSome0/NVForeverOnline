@@ -75,6 +75,12 @@ pub fn lives_client(
                     let _ = rt.game.kill(FormId::PLAYER_REF, None);
                     st.fell_told = true;
                 }
+                // No body (container 0, protocol 203): a script's rule keeps what it
+                // carries with it (an arena's fighter, §26.158).
+                if container == 0 {
+                    info!("life: this player died and keeps what it carries (no body); it comes back in {wait} s");
+                    continue;
+                }
                 let carried: Vec<(FormId, i32)> = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map(|i| i.iter().collect()).unwrap_or_default();
                 let mut moved = 0;
                 for (item, n) in carried {
