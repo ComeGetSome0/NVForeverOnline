@@ -10407,3 +10407,47 @@ containers itself:
 Checked: clippy (`-p nvforever`), unit tests of the key and the name match written (not run,
 batch testing). Not checked live: waits for a batch (a server with trails.esp loaded, a
 container opened, `respawn now <ref>` then the refill).
+
+### 26.162 Batch 18: the arena's terminal and kit, the trail caches (2026-12-17, online/batch-18)
+
+online/batch-18 = online/batch-17 (26.159, not yet in p1-server) + online/arena-1 (26.160,
+a fast-forward: it was made on batch-17) + online/world-loot-0 (26.161, made on p1-server
+e761b2962). The one conflict was the section number: both branches wrote 26.160, so
+world-loot's became 26.161 (its code comments and loot.toml's too). Then one commit of the
+batch's own: `golden-packets.txt` rewritten for protocol 204 (`NVF_GOLDEN_WRITE=1`, the
+test passes). **Protocol 204**, schema unchanged (16). Nothing else was fixed.
+
+**Live check** (one --release build, server with the owner's server.toml copy, its
+`loot = 'server/loot.toml'` plus the `[trails]` preset, the owner's latest trails.esp and
+MPPvPArena.esp; two windowed clients with the agent bridge):
+
+- Arena: the server finds `MPArenaTerminal` (0x12000C9C); `tp <player> MPArenaTerminal`,
+  then activating it opens the arena's window (1x1, 2x2, 3x3 with their counts). Both
+  players join 1x1, the match is announced, the kit window opens; with no pick in 20 s both
+  get Guns, are moved to MPArenaSpawn1 and 2 and told "Fight!", and each holds the hunting
+  shotgun and wears the leather armour already (inventory: equipped; the HUD shows the
+  weapon's condition and ammunition) [observed]. Shotgun hits take the other from 200 HP to
+  0; the beaten one stands on the east gallery (-16969, -5150, 2673) 3 s later, the winner
+  is moved there too after the match, the kits are taken back from both, 50 caps to the
+  winner.
+- Trail caches: at the start `world loot: [trails]: 38 containers (MPtrailscontainer)`, all
+  in goodspringstrail, each with its roll logged. One opened (0x0D000D08) held the logged
+  Stealth Boy and Stimpak; taken, the server started its clock (`respawn: ... was changed`);
+  `respawn now 0x0D000D08` put it back and world_loot gave it a new roll (2 Stimpaks,
+  5.56mm, 20 gauge, a Super Stimpak), which the opened box showed.
+- Ten netbots (`bots 10 150`) with both players on: 12 players, 30 fps, frame 33.6 ms, work
+  8.5-9.8 ms, memory 1548 MB steady; no panic or error. `stop` ended the server cleanly.
+
+Seen, not explained: both clients vanished at once (19:40:25-27) with no line in their logs
+and no crash report, the server untouched; started again the same way (nohup) they ran
+through the netbot test. The likeliest cause is the shell that had started them, not the
+game [hypothesis]. Still seen from 26.159: the kit window's Energy line runs past its right
+edge at 1280x720. Not checked: a kit picked by click (the bridge's clicks on the window's
+rows did not take this time), 2x2/3x3, a container's 72-hour respawn by the clock.
+
+Test build: Desktop\NVForever-online-test (nvforever, netbot, nvf-mcp replaced, the old ones
+as *.old-0196546b1 in NVForever-online-test-backups; scripts\ replaced, the old folder kept
+there as scripts.before-06e03d00a; server\loot.toml gains the `[trails]` preset, the old
+file kept as loot.toml.before-06e03d00a; server.toml untouched: it already has `loot` and
+trails.esp), build-id 06e03d00a, zip NVForever-online-test-06e03d00a.zip (74 files, no
+home-*, ads_sway.ini or dlss).
