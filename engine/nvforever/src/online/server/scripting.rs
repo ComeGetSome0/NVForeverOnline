@@ -54,6 +54,10 @@ static INBOX: Mutex<Vec<Event>> = Mutex::new(Vec::new());
 static CONSOLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The scripts' commands (name, admin only, help, package), for the chat and the console.
 static COMMANDS: Mutex<Vec<(String, bool, String, String)>> = Mutex::new(Vec::new());
+/// The terminals the scripts named (`nvf.world.terminal`): reference, (the name the script
+/// gave it, its package). The bank's terminals' system (`server::terminals`) tells the
+/// players' games of them and sends their uses back as `activate`.
+static TERMINALS: Mutex<BTreeMap<u32, (String, String)>> = Mutex::new(BTreeMap::new());
 /// The scripts' time in the last status line's second: most in a frame, on average (ms).
 static LAST_MS: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
 
@@ -126,6 +130,11 @@ pub(in crate::online) fn command(name: &str) -> Option<(bool, String)> {
 /// The scripts' commands, for `help` and the chat's list: name, help.
 pub(in crate::online) fn commands() -> Vec<(String, bool, String)> {
     COMMANDS.lock().map(|c| c.iter().map(|c| (c.0.clone(), c.1, c.2.clone())).collect()).unwrap_or_default()
+}
+
+/// The scripts' terminals (module notes of [`TERMINALS`]).
+pub(in crate::online) fn terminals() -> BTreeMap<u32, (String, String)> {
+    TERMINALS.lock().map(|t| t.clone()).unwrap_or_default()
 }
 
 /// For the status line: the scripts' milliseconds (most in a frame, average) of the last
@@ -210,6 +219,8 @@ pub struct Scripts {
     rules_set: Vec<nvf_lua::QuestRule>,
     /// The players with a window open: package, window id.
     windows: BTreeMap<(SessionId, String), String>,
+    /// The terminals the packages named, as last resolved.
+    terminals_named: Vec<(String, String)>,
 }
 
 impl Scripts {
@@ -442,6 +453,24 @@ pub(in crate::online) fn scripts_server(
     if let Ok(mut c) = COMMANDS.lock() {
         *c = host.commands();
     }
+    let named = host.terminals();
+    if named != scripts.terminals_named {
+        let mut found = BTreeMap::new();
+        for (name, package) in &named {
+            match reference(rt, name) {
+                Ok(r) if rt.game.data.terminals.contains_key(&rt.game.world.placed.get(r).map_or(FormId(0), |p| p.base)) => {
+                    info!("lua[{package}]: terminal {name} is {r}");
+                    found.insert(r.0, (name.clone(), package.clone()));
+                }
+                Ok(r) => warn!("lua[{package}]: terminal {name} ({r}) is no terminal: a player's game opens only a terminal's screen"),
+                Err(e) => warn!("lua[{package}]: terminal {name}: {e}"),
+            }
+        }
+        if let Ok(mut t) = TERMINALS.lock() {
+            *t = found;
+        }
+        scripts.terminals_named = named;
+    }
     if now - scripts.last_status >= 1.0 {
         scripts.last_status = now;
         let w = host.window(f64::from(now));
@@ -655,6 +684,14 @@ fn spot_of(online_state: &OnlineState, rt: &nvf_play::script::Runtime, t: &Targe
                 None => (0, p.cell.map_or(0, |c| c.0), p.pos, p.rot[2]),
             })
         }
+        Target::Spot { cell, pos, yaw } => {
+            let c = form(&rt.game, cell).filter(|c| rt.game.data.edid_of.contains_key(c)).ok_or_else(|| format!("no cell {cell:?}"))?;
+            let placed = rt.game.world.placed;
+            Ok(match placed.world_of(c) {
+                Some(w) => (w.0, 0, *pos, *yaw),
+                None => (0, c.0, *pos, *yaw),
+            })
+        }
         Target::Player(k) => {
             let (_, st) = online_state.peers.of(session_of(*k)).and_then(|p| p.samples.back()).ok_or("that player is not in the world")?;
             Ok(match st.place {
@@ -759,6 +796,17 @@ fn act(
             vet.authority.expect(s, place, pos, now);
             link.send_to(s, repl::pack_life(&repl::Life::SpawnAt { world, interior, pos, yaw, kit: Vec::new() }));
         }
+        Action::RespawnRule { session, rule } => {
+            let s = live(*session)?;
+            let rule = match rule {
+                Some(r) => {
+                    let at = r.at.iter().map(|t| spot_of(online_state, rt, t)).collect::<Result<Vec<_>, String>>()?;
+                    Some(super::life::Rule { at, wait: r.wait, keep: r.keep, package: package.to_string() })
+                }
+                None => None,
+            };
+            super::life::set_rule(s, rule);
+        }
         Action::Heal { session, amount } => {
             let s = live(*session)?;
             let actor = online_state.peers.stand_in(s).ok_or("the player has no body here")?;
@@ -790,6 +838,7 @@ fn act(
                     let r = reference(rt, r)?;
                     run(rt, sim, &format!("{r}.PlaceAtMe {base} {count}"))?;
                 }
+                Target::Spot { .. } => return Err("a spawn goes beside a player or a reference, not at a spot".into()),
             }
         }
         Action::Lock { reference, level } => {

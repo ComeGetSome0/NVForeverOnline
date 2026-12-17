@@ -88,14 +88,45 @@ impl PlayerRef {
     }
 }
 
-/// A teleport's or a spawn's place: a player handle or a reference's Editor ID.
+/// A teleport's or a spawn's place: a player handle, a reference's Editor ID, or a spot of
+/// a cell (`{cell = "MPArena", x =, y =, z =, yaw =}`, yaw in degrees).
 fn target(v: Value) -> mlua::Result<Target> {
     match v {
         Value::UserData(u) => Ok(Target::Player(u.borrow::<PlayerRef>()?.session)),
         Value::String(s) => Ok(Target::Reference(s.to_str()?.to_string())),
         Value::Integer(n) => Ok(Target::Reference(format!("{n:08X}"))),
-        _ => Err(mlua::Error::runtime("a place is a player or a reference's Editor ID")),
+        Value::Table(t) => {
+            let cell: String = t.get::<Option<String>>("cell")?.ok_or_else(|| mlua::Error::runtime("a spot names its cell: {cell =, x =, y =, z =}"))?;
+            let n = |k: &str| -> mlua::Result<f32> {
+                let v: Option<f64> = t.get(k)?;
+                match v {
+                    Some(v) if v.is_finite() => Ok(v as f32),
+                    None if k == "yaw" => Ok(0.0),
+                    _ => Err(mlua::Error::runtime(format!("a spot's {k}: a number"))),
+                }
+            };
+            Ok(Target::Spot { cell, pos: [n("x")?, n("y")?, n("z")?], yaw: n("yaw")?.to_radians() })
+        }
+        _ => Err(mlua::Error::runtime("a place is a player, a reference's Editor ID or a spot {cell =, x =, y =, z =}")),
     }
+}
+
+/// A respawn rule from a script's table (`p:respawn_rule{at = ..., wait =, keep =}`).
+fn respawn_rule(t: &Table) -> mlua::Result<RespawnRule> {
+    let at = match t.get::<Value>("at")? {
+        Value::Table(list) if list.contains_key("cell")? => vec![target(Value::Table(list))?],
+        Value::Table(list) => list.sequence_values::<Value>().map(|v| target(v?)).collect::<mlua::Result<Vec<_>>>()?,
+        Value::Nil => return Err(mlua::Error::runtime("respawn_rule: at = a place or a list of places")),
+        v => vec![target(v)?],
+    };
+    if at.is_empty() || at.len() > 64 {
+        return Err(mlua::Error::runtime("respawn_rule: 1 to 64 places"));
+    }
+    let wait: f64 = t.get::<Option<f64>>("wait")?.unwrap_or(3.0);
+    if !wait.is_finite() || !(0.0..=600.0).contains(&wait) {
+        return Err(mlua::Error::runtime("respawn_rule: wait, 0 to 600 seconds"));
+    }
+    Ok(RespawnRule { at, wait: wait as f32, keep: t.get::<Option<bool>>("keep")?.unwrap_or(true) })
 }
 
 impl UserData for PlayerRef {
@@ -195,6 +226,14 @@ impl UserData for PlayerRef {
                 return Ok(None);
             }
             act(lua, Action::Teleport { session: p.session, to: target(to)? }).map(Some)
+        });
+        // Its next deaths go by this rule (nil: the server's own again).
+        methods.add_method("respawn_rule", |lua, p, rule: Option<Table>| {
+            if !p.live(lua, "respawn_rule")? {
+                return Ok(None);
+            }
+            let rule = rule.as_ref().map(respawn_rule).transpose()?;
+            act(lua, Action::RespawnRule { session: p.session, rule }).map(Some)
         });
         methods.add_method("heal", |lua, p, amount: Option<f32>| {
             if !p.live(lua, "heal")? {
@@ -343,6 +382,7 @@ pub(crate) fn event_args(lua: &Lua, e: &Event) -> mlua::Result<Vec<Value>> {
         Event::QuestStart { who, quest } => vec![opt(who)?, s(quest)?],
         Event::QuestRefused { who, quest, why } => vec![opt(who)?, s(quest)?, s(why)?],
         Event::ActionDone { id, ok, why, .. } => vec![Value::Integer(*id as i64), Value::Boolean(*ok), s(why)?],
+        Event::Activate { who, reference, .. } => vec![p(who)?, s(reference)?],
     })
 }
 
@@ -611,6 +651,27 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
 
     // nvf.world
     let world = lua.create_table()?;
+    // A terminal of the world whose use the package hears (`activate`) in place of its own
+    // screen: by Editor ID or hex id.
+    world.set(
+        "terminal",
+        lua.create_function(|lua, reference: Value| {
+            let r = match reference {
+                Value::String(s) => s.to_str()?.trim().to_string(),
+                Value::Integer(n) => format!("{n:08X}"),
+                _ => return Err(mlua::Error::runtime("nvf.world.terminal: a reference's Editor ID")),
+            };
+            if r.is_empty() || r.len() > 64 {
+                return Err(mlua::Error::runtime("nvf.world.terminal: a reference's Editor ID"));
+            }
+            let mut c = ctx(lua)?;
+            if c.terminals.len() >= 32 && !c.terminals.contains(&r) {
+                return Err(mlua::Error::runtime("nvf.world.terminal: 32 terminals at most"));
+            }
+            c.terminals.insert(r);
+            Ok(())
+        })?,
+    )?;
     world.set(
         "spawn",
         lua.create_function(|lua, (form, count, at): (String, Option<u32>, Value)| {

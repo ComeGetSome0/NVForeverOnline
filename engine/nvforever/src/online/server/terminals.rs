@@ -175,7 +175,11 @@ pub(in crate::online) fn terminals_server(
     // though the actor has nothing to say to a guest (no service of its own, or its
     // quest not running on this server: `server-quests = 'own'`), and opens its screen
     // (`nvf_play::activate::server_talkers`; the owner's test of 2026-12-12).
-    let screens: Vec<u32> = t.refs.iter().copied().chain(t.bankers.keys().copied()).collect();
+    // The scripts' terminals too (`nvf.world.terminal`, §26.158): their uses go to the
+    // scripts (`activate`).
+    let script_terms = super::scripting::terminals();
+    let mut screens: Vec<u32> = t.refs.iter().copied().chain(t.bankers.keys().copied()).collect();
+    screens.extend(script_terms.keys().copied().filter(|r| !t.refs.contains(r) && !t.bankers.contains_key(r)));
     for e in sessions.iter().filter(|e| e.closing.is_none() && e.account.is_some()) {
         if online_state.peers.of(e.id).is_none() || t.told.get(&e.id) == Some(&screens) {
             continue;
@@ -297,6 +301,19 @@ pub(in crate::online) fn terminals_server(
             continue;
         }
         let banker = t.bankers.get(&reference).cloned();
+        // A script's terminal: its screen shuts, the script hears the use within reach.
+        if let Some((name, package)) = script_terms.get(&reference).filter(|_| !t.refs.contains(&reference) && banker.is_none()) {
+            send(closing(reference));
+            let (Some(actor), true, Asked::Open) = (online_state.peers.stand_in(id), sessions.live(id), &asked) else { continue };
+            if let Some(why) = out_of_reach(&sim.world, actor, reference) {
+                info!("terminals: {who} used lua[{package}]'s terminal {name} ({reference:08X}): {why}");
+                link.send_to(id, repl::pack_notice(&lang::text(l, why, &[])));
+                continue;
+            }
+            info!("terminals: {who} used lua[{package}]'s terminal {name} ({reference:08X})");
+            super::scripting::emit(nvf_lua::Event::Activate { who: super::scripting::who_in(&online_state.peers, &sessions, id), package: package.clone(), reference: name.clone() });
+            continue;
+        }
         if !t.refs.contains(&reference) && banker.is_none() {
             info!("terminals: {who} asked {reference:08X}, not one of the server's terminals");
             send(closing(reference));

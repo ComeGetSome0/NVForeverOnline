@@ -32,13 +32,18 @@ export type Player = {
 	kick: (self: Player, why: string?) -> number?,
 	give: (self: Player, item: string, count: number?, why: string?) -> number?,
 	take: (self: Player, item: string, count: number?, why: string?) -> number?,
-	teleport: (self: Player, to: Player | string) -> number?,
+	teleport: (self: Player, to: Place) -> number?,
+	respawn_rule: (self: Player, rule: RespawnRule?) -> number?,
 	heal: (self: Player, amount: number?) -> number?,
 	kill: (self: Player) -> number?,
 	set_av: (self: Player, av: string, value: number) -> number?,
 	window: (self: Player, spec: Window) -> number?,
 	close_window: (self: Player, id: string) -> number?,
 }
+
+export type Spot = { cell: string, x: number, y: number, z: number, yaw: number? }
+export type Place = Player | string | Spot
+export type RespawnRule = { at: Place | { Place }, wait: number?, keep: boolean? }
 
 export type Button = string | { id: string, label: string? }
 
@@ -77,7 +82,8 @@ declare nvf: {
 		by_character: (id: string) -> Player?,
 	},
 	world: {
-		spawn: (form: string, count: number?, at: Player | string) -> number,
+		terminal: (reference: string) -> (),
+		spawn: (form: string, count: number?, at: Place) -> number,
 		lock: (reference: string, level: number?) -> number,
 		unlock: (reference: string) -> number,
 		respawn: (reference: string) -> number,

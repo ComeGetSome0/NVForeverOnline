@@ -277,7 +277,8 @@ fn the_memory_limit_holds() {
 }
 
 /// The examples in tools/online/scripts load, and do what their README says: /online shows
-/// a window, the daily reward gives once a day, the arena refuses a hit outside it.
+/// a window, the daily reward gives once a day, the arena refuses a hit inside it outside a
+/// match and its terminal opens the queues.
 #[test]
 fn the_example_packages_load_and_work() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/scripts");
@@ -293,7 +294,47 @@ fn the_example_packages_load_and_work() {
     let gives = acts.iter().filter(|a| matches!(a, Action::Give { .. })).count();
     assert_eq!(gives, 2, "caps and the item, once: {acts:?}");
     assert!(matches!(acts.last(), Some(Action::Notify { text, .. }) if text.starts_with("Your daily reward is ready again in")), "{acts:?}");
+    // Outside the arena the server's own PvP rules stand; inside it only a match's
+    // opponents hurt one another.
+    let outside = h.hook(&Hook::CanDamage { attacker: who(7, "Ann"), victim: who(7, "Ann") });
+    assert!(matches!(outside, Some(Answer::Allow(Ok(())))), "{outside:?}");
+    assert!(h.take_store_writes().iter().any(|(p, k, _)| p == "daily-reward" && k == "last:Ann-1"));
+    let mut v = one_player();
+    v.players[0].cell = "MPArena".into();
+    h.set_view(v);
     let refused = h.hook(&Hook::CanDamage { attacker: who(7, "Ann"), victim: who(7, "Ann") });
     assert!(matches!(refused, Some(Answer::Allow(Err(_)))), "{refused:?}");
-    assert!(h.take_store_writes().iter().any(|(p, k, _)| p == "daily-reward" && k == "last:Ann-1"));
+    // Its terminal opens the queues.
+    h.emit(Event::Activate { who: who(7, "Ann"), package: "arena".into(), reference: "MPArenaTerminal".into() });
+    h.tick(clock(2.0), 8.0);
+    let acts: Vec<Action> = h.take_actions().into_iter().map(|a| a.2).collect();
+    assert!(acts.iter().any(|a| matches!(a, Action::Window { window, .. } if window.id == "arena-menu" && window.list.len() == 3)), "{acts:?}");
+    assert_eq!(h.terminals(), vec![("MPArenaTerminal".to_string(), "arena".to_string())]);
+}
+
+/// A respawn rule takes places (a reference, a spot of a cell) and a wait; `nil` takes it
+/// back.
+#[test]
+fn a_respawn_rule_names_its_places() {
+    let dir = folder(
+        "respawn-rule",
+        &[(
+            "rules",
+            r#"
+            nvf.on("player_ready", function(p)
+              p:respawn_rule({ at = { "MarkerA", { cell = "Arena", x = 1, y = 2, z = 3, yaw = 90 } }, wait = 2, keep = true })
+              p:respawn_rule(nil)
+            end)
+            "#,
+            "permissions = [\"players.write\"]",
+        )],
+    );
+    let mut h = Host::new(&dir, Limits::default());
+    assert_eq!(h.load_all(), vec!["rules".to_string()]);
+    h.set_view(one_player());
+    h.emit(Event::PlayerReady { who: who(7, "Ann") });
+    h.tick(clock(1.0), 8.0);
+    let acts: Vec<Action> = h.take_actions().into_iter().map(|a| a.2).collect();
+    let spot = Target::Spot { cell: "Arena".into(), pos: [1.0, 2.0, 3.0], yaw: 90f32.to_radians() };
+    assert_eq!(acts, vec![Action::RespawnRule { session: 7, rule: Some(RespawnRule { at: vec![Target::Reference("MarkerA".into()), spot], wait: 2.0, keep: true }) }, Action::RespawnRule { session: 7, rule: None }]);
 }

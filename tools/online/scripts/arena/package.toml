@@ -1,15 +1,95 @@
-# A PvP arena (online-server.md 26.63): players hurt one another only inside the arena's
-# cell; a win there pays caps; /arena top shows the best. Needs pvp = 'on' in server.toml
-# (with it off no player's hit on another reaches a script).
+# The PvP arena (online-server.md 26.158): a terminal puts players in a queue (1x1, 2x2,
+# 3x3); a full queue starts a match, each fighter picks a kit, the fallen come back on the
+# stands at once and keep what they carry; the last team standing wins caps. Needs
+# pvp = 'on' in server.toml (with it off no player's hit on another reaches a script).
+# The places below are MPPvPArena.esp's: the cell MPArena, its markers MPArenaSpawn1 and 2.
 enabled = true
 permissions = ["hooks", "items", "chat", "players.write"]
 
 [config]
-# The arena's cell, by Editor ID (an interior; '' for none: then no player hurts another
-# anywhere), and the marker players are sent to (a
-# placed reference's Editor ID, '' for none: /arena join then only tells them where).
-cell = ""
-marker = ""
-# Caps for a win; the damage taken inside, times this.
+# The arena's cell, by Editor ID (an interior; '' for none: then no match starts and nobody
+# is hurt inside it).
+cell = "MPArena"
+# The terminal that opens the queues, a placed reference's Editor ID (a terminal: its base
+# is a TERM). '' for none: then only /arena inside the arena opens them.
+terminal = "MPArenaTerminal"
+# "en" or "ru": the words players read.
+lang = "en"
+# false: no player hurts another outside the arena (the server's PvP rules else).
+pvp_elsewhere = true
+# Caps for each fighter of the winning team; the damage fighters take, times this.
 prize = 50
 damage = 1.0
+# Seconds: to pick a kit, from the move to the first hit, a match at most, a fallen
+# fighter's wait before it is on the stands, from the win to the kits taken back.
+kit_seconds = 20
+ready_seconds = 5
+match_seconds = 300
+respawn_seconds = 3
+end_seconds = 4
+
+# Where the teams start (the n-th fighter at the n-th place) and where the fallen come back
+# (one of them in turn): a placed reference's Editor ID, or { x, y, z, yaw } in the cell
+# (yaw in degrees, 0 = north). Team A by MPArenaSpawn1, team B by MPArenaSpawn2; the stands
+# behind the benches of the gallery all round [a guess from the plugin's layout: place
+# XMarkerHeading references there in the GECK and name them here to be sure].
+team_a = ["MPArenaSpawn1", { x = -18068, y = -6256, z = 2310, yaw = 0 }, { x = -18324, y = -6256, z = 2310, yaw = 0 }]
+team_b = ["MPArenaSpawn2", { x = -18068, y = -4116, z = 2310, yaw = 180 }, { x = -18324, y = -4116, z = 2310, yaw = 180 }]
+stands = [
+  { x = -19480, y = -5600, z = 2700, yaw = 90 },
+  { x = -19480, y = -4800, z = 2700, yaw = 90 },
+  { x = -16850, y = -5800, z = 2700, yaw = 270 },
+  { x = -16850, y = -4600, z = 2700, yaw = 270 },
+  { x = -18700, y = -6500, z = 2700, yaw = 0 },
+  { x = -17700, y = -6500, z = 2700, yaw = 0 },
+  { x = -18700, y = -3860, z = 2700, yaw = 180 },
+  { x = -17700, y = -3860, z = 2700, yaw = 180 },
+]
+
+# The kits, in the window's order; a fighter who picks none gets default_kit. Items by
+# Editor ID (FalloutNV.esm); `about` is the line the window shows. Taken back at the
+# match's end (what is left of them).
+kits = ["energy", "unarmed", "melee", "guns"]
+default_kit = "guns"
+
+[config.presets.energy]
+name = "Energy weapons"
+name_ru = "Энергооружие"
+about = "laser rifle, laser pistol, leather armor, 3 stimpaks"
+about_ru = "лазерная винтовка, лазерный пистолет, кожаная броня, 3 стимулятора"
+items = [
+  { item = "WeapLaserRifle" }, { item = "AmmoMicroFusionCell", count = 120 },
+  { item = "WeapLaserPistol" }, { item = "AmmoSmallEnergyCell", count = 60 },
+  { item = "ArmorLeather" }, { item = "Stimpak", count = 3 },
+]
+
+[config.presets.unarmed]
+name = "Unarmed"
+name_ru = "Рукопашка"
+about = "power fist, spiked knuckles, leather armor, 3 stimpaks"
+about_ru = "силовой кулак, кастет с шипами, кожаная броня, 3 стимулятора"
+items = [
+  { item = "WeapPowerFist" }, { item = "WeapSpikedKnuckles" },
+  { item = "ArmorLeather" }, { item = "Stimpak", count = 3 },
+]
+
+[config.presets.melee]
+name = "Melee weapons"
+name_ru = "Холодное оружие"
+about = "super sledge, machete, leather armor, 3 stimpaks"
+about_ru = "супермолот, мачете, кожаная броня, 3 стимулятора"
+items = [
+  { item = "WeapSuperSledge" }, { item = "WeapNVMachete" },
+  { item = "ArmorLeather" }, { item = "Stimpak", count = 3 },
+]
+
+[config.presets.guns]
+name = "Guns"
+name_ru = "Обычное оружие"
+about = "9mm pistol, hunting shotgun, leather armor, 3 stimpaks"
+about_ru = "9-мм пистолет, охотничий дробовик, кожаная броня, 3 стимулятора"
+items = [
+  { item = "WeapNV9mmPistol" }, { item = "Ammo9mm", count = 60 },
+  { item = "WeapNVHuntingShotgun" }, { item = "Ammo12Ga", count = 40 },
+  { item = "ArmorLeather" }, { item = "Stimpak", count = 3 },
+]

@@ -126,6 +126,8 @@ pub(crate) struct Ctx {
     /// Windows shown, by player and window id, and the functions their buttons call.
     pub windows: BTreeSet<(u64, String)>,
     pub window_fns: BTreeMap<(u64, String), Function>,
+    /// Terminals whose use it hears (`nvf.world.terminal`), as it named them.
+    pub terminals: BTreeSet<String>,
 }
 
 impl Ctx {
@@ -390,6 +392,7 @@ impl Host {
             config,
             windows: BTreeSet::new(),
             window_fns: BTreeMap::new(),
+            terminals: BTreeSet::new(),
         });
         api::install(&lua).map_err(|e| e.to_string())?;
         lua.sandbox(true).map_err(|e| e.to_string())?;
@@ -761,6 +764,22 @@ impl Host {
                 for (n, cmd) in &c.commands {
                     if !out.iter().any(|o| &o.0 == n) {
                         out.push((n.clone(), cmd.admin, cmd.help.clone(), p.name.clone()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The terminals the packages named (`nvf.world.terminal`): reference as named,
+    /// package. A reference two packages name is the first's.
+    pub fn terminals(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for p in self.packages.iter().filter(|p| p.off.is_none()) {
+            if let Some(c) = p.lua.app_data_ref::<Ctx>() {
+                for r in &c.terminals {
+                    if !out.iter().any(|o| o.0.eq_ignore_ascii_case(r)) {
+                        out.push((r.clone(), p.name.clone()));
                     }
                 }
             }

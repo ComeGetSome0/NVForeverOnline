@@ -226,7 +226,9 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// (`repl::Effect::Voice`).
 /// 202 (26.154, an admin's fly and invisibility): the server tells an admin its modes
 /// (`repl::Effect::Admin`).
-pub const VERSION: u16 = 202;
+/// 203 (26.158, the arena): a `repl::Life::Body` of container 0 leaves no body: its player
+/// keeps what it carries (a script's respawn rule); a game of 202 would empty its own.
+pub const VERSION: u16 = 203;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);

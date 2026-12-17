@@ -10262,3 +10262,57 @@ sphere (now: the reference's volume when it has one).
 (old ones `*.old-5bb0557c0` in NVForever-online-test-backups), build-id 3c62581c8,
 server.toml unchanged (no new keys); zip `NVForever-online-test-3c62581c8.zip` (74 files,
 no home-*, ads_sway.ini or dlss).
+
+### 26.158 The PvP arena: queues at a terminal, kits, the fallen on the stands (2026-12-17, online/arena-0)
+
+The owner made MPPvPArena.esp (an interior cell `MPArena`: a pit, a gallery with benches
+all round, the markers `MPArenaSpawn1`, `MPArenaSpawn2` at the pit's two ends, a door out)
+and asked (2026-12-17) for it to work through the server's Lua: a terminal where a player
+queues for a fight of 1x1, 2x2 or "3x2" (taken as 3x3, asked of the owner); a full queue
+starts the fight; before it a window to pick a kit (energy weapons, unarmed, melee, guns);
+whoever dies in the arena in this mode comes back at once on the arena's top rows.
+
+**The script** (`tools/online/scripts/arena`, rewritten): the queues (a player in one at a
+time), one match at a time. A full queue's players (alive and in the game; teams in turn of
+joining) get the kit window (`kit_seconds`, 20; a fighter who picks none gets
+`default_kit`); then each is healed, moved to its team's place (`team_a`, `team_b`: the
+markers and two spots beside each), given its kit (kept in the store as owed) and a respawn
+rule (below); hits count after `ready_seconds` (5). A fallen fighter is out (the chat says
+who beat whom); the last team standing wins (`prize` caps each, its wins in the store, `/arena
+top`); after `match_seconds` (300) the team with more standing wins, else a draw. Then the
+rules are taken back, the kits too (what is left of them, no more than the player holds),
+and everyone is on the stands. A fighter who leaves is out; what it owes is taken back at
+its next log-in (and after a restart or a `lua reload`: the store keeps it). Inside the
+arena only a match's opponents hurt one another (spectators cannot be hurt); outside, the
+server's own PvP rules stand (`pvp_elsewhere = false`: no hit outside, the old example's
+rule). Words in English or Russian (`lang`). The kits' items are FalloutNV.esm's, their
+Editor IDs checked against its records [observed: a scan of the master's EDIDs].
+
+**What the server gained for it** (the Lua API, README):
+
+- `nvf.world.terminal(reference)`: a placed terminal (its base a TERM) whose use the
+  package hears as `activate(p, reference)` in place of its own screen. The server names it
+  to the players' games with the bank's terminals (`repl::Term::Remote`, `server::terminals`):
+  activated, the game asks the server (`Term::Open`), which shuts the screen (page 0) and,
+  within reach (`out_of_reach`, as the bank's), tells the script. No protocol change.
+- `p:respawn_rule{at, wait, keep}` (permission `players.write`; `nil` takes it back): the
+  player's next deaths bring it back at one of `at` in turn after `wait` seconds, without the
+  starting kit; `keep`: no body is laid and nothing leaves its inventory (`server::life`:
+  `Life::Body` with container 0). The rule is the server's (`life::set_rule`, by session,
+  gone with the session); a death under it is held with its place until the player is back.
+- A place may be a spot of a cell: `{cell = "MPArena", x, y, z, yaw}` (yaw in degrees),
+  for `teleport` and the rules, where no reference marks it.
+
+**Protocol 203**: a `Life::Body` of container 0 leaves no body, its player's game keeps what
+it carries (`client::life`, the netbot too); a game of 202 would empty its own inventory, so
+the version goes up. `golden-packets.txt` still reads protocol 201 (it was not rewritten at
+202 either): the batch rewrites it (`NVF_GOLDEN_WRITE=1`).
+
+**Open**: the plugin has no terminal and no marker on the stands. The terminal is named
+`MPArenaTerminal` in package.toml (a terminal reference the owner places in the GECK with
+that Editor ID; until then `/arena` inside the arena opens the queues). The stands are eight
+spots behind the gallery's benches worked out from the plugin's layout (the gallery's floor
+pieces at z 2688, the benches' rows) [hypothesis: not walked in a game]; XMarkerHeading
+references named in `stands` replace them. A kit is given, not equipped (the server cannot
+equip a player's item on its game). Checked: clippy only (batch rule); the live check (two
+netbots or clients queue 1x1, a death on the stands, the kits back) is the batch's.
