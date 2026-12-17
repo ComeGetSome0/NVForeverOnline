@@ -1,0 +1,15 @@
+# The players' factions' settings (server.toml's [faction] file = ..., online-server.md
+# section 26.123), each key at the top of this file (no [table]).
+# The players' own factions (online-server.md sections 26.123, 26.129): founded and run in a window
+# of their own (F6 in the game, or the chat's /faction). Each key may be left out: its
+# default is given.
+# The players found factions: true or false.
+enabled = true
+# Caps a faction is founded for, taken from its founder.
+price = 5000
+# The most members in one faction (2 to 64).
+max-members = 30
+# Who takes caps out of a faction's treasury and items out of its vault, both at a bank
+# (sections 26.129, 26.135; any member puts in):
+# 'leader', 'officer' (the officers and the leader) or 'member' (anyone of it).
+treasury-withdraw = 'officer'

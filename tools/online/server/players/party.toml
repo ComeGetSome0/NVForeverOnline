@@ -1,0 +1,11 @@
+# The parties' settings (server.toml's [party] file = ..., online-server.md section 26.84),
+# each key at the top of this file (no [table]).
+# Parties of players (online-server.md section 26.84): made on the interaction wheel or with
+# the chat's /party. Each key may be left out: its default is given.
+# The most players in one party (2 to 16).
+max-members = 6
+# How near a kill a party's member earns its part of the kill's XP, in game units.
+xp-range = 5000
+# Percent of a kill's XP added for each member beyond the first before it is split between
+# them (0: the XP is only split).
+xp-bonus = 0

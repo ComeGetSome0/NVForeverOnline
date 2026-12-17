@@ -8,9 +8,9 @@
 # The server's folder (online-server.md 26.163): this file in server\ beside nvf-server.exe,
 # each list or rule set in a TOML file of its own beside it, by subject:
 #   quests\    keep-quests.toml, personal-quests.toml
-#   players\   spawn-points.toml, first-join.toml, start-kit.toml
+#   players\   spawn-points.toml, first-join.toml, start-kit.toml, party.toml, factions.toml
 #   world\     safe-zones.toml, events.toml
-#   economy\   loot.toml, vendors.toml
+#   economy\   loot.toml, vendors.toml, bank.toml
 #   housing\   housing.toml, building.toml
 #   lang\      the server's words in each language;  scripts\  the Lua packages
 #   examples\  every file as it ships, to copy from
@@ -210,79 +210,17 @@ lua-hook-ms = 0.5
 lua-memory-mb = 64
 
 [bank]
-# The bank (one caps balance for each character, at the bank terminals; online-server.md
-# section 26.59). Each key may be left out: its default is given.
-# The bank's name on its terminals.
-name = "Mojave Credit Union"
-# Fees in percent of the amount (0 to 100), at least fee-min caps when above 0.
-deposit-fee = 0
-withdraw-fee = 2
-transfer-fee = 2
-fee-min = 1
-# No account above this many caps.
-max-balance = 1000000000
-# No bank use while the player is in combat.
-no-combat = true
-# The terminal the server's command bank place puts down when given none (an Editor ID or a
-# FormID): the game's unlocked desk terminal by default.
-terminal-base = "DefaultDeskTerminalUnlocked"
-# References of the world that are bank terminals (Editor IDs or FormIDs), a list. Terminals
-# placed with bank place are kept by the server and need no line here.
-terminals = []
-# Transfers between players (section 26.61): the most caps one account may send in 24 hours
-# (0: no limit).
-daily-transfer-limit = 0
-# The chat's /pay <name> <caps> works anywhere (true) or only within reach of a bank
-# terminal (false).
-pay-anywhere = false
-# A transfer of this many caps or more is a warning in the log and the window (0: none); more
-# than 20 transfers from one account in an hour is one too.
-alert-over = 10000
-# Vaults (section 26.83): a container whose Editor ID starts with NVFBankVault (its own or its
-# base's) shows each player its own vault at that bank. The most stacks and weight a vault
-# holds.
-vault-stacks = 20
-vault-weight = 200
-# The container the server's command bank vault-place puts down when the plugin's NVFBankVault
-# is not loaded (an Editor ID or a FormID).
-vault-base = "LootSafeEmpty"
-# Bankers (section 26.105): an actor whose Editor ID (its own or its base's) starts with
-# NVFBanker is one: NVFBankerPrimm banks at NVFBankVaultPrimm, plain NVFBanker at its cell's
-# bank. Others by their Editor ID (a reference's, or a base's: every reference of it), with
-# =<bank> after it, else the bank of its cell (NVFBankVault and the cell's Editor ID, first
-# letter upper case: cell banknovac banks at NVFBankVaultBanknovac). A talk with a banker
-# opens the bank; a master's merchant keeps its talk, the chat's /bank beside it opens it.
-# bankers = ["bankcashier", "VFSAtomicWranglerCashier=NVFBankVaultFreeside"]
-# The banks' names on their screens (else the cell's name, else the name above).
-# bank-names = ["NVFBankVaultBank=Goodsprings Bank"]
-# A container of vault-base's base (the game's safe) in a banker's cell is that bank's vault.
-banker-cell-vaults = true
+# The bank (online-server.md 26.59): its settings in a file of their own. Its keys may
+# stand here instead of file (not both). Empty: the defaults.
+file = 'economy/bank.toml'
 
 [party]
-# Parties of players (online-server.md section 26.84): made on the interaction wheel or with
-# the chat's /party. Each key may be left out: its default is given.
-# The most players in one party (2 to 16).
-max-members = 6
-# How near a kill a party's member earns its part of the kill's XP, in game units.
-xp-range = 5000
-# Percent of a kill's XP added for each member beyond the first before it is split between
-# them (0: the XP is only split).
-xp-bonus = 0
+# Parties of players (online-server.md 26.84): their settings in a file of their own.
+file = 'players/party.toml'
 
 [faction]
-# The players' own factions (online-server.md sections 26.123, 26.129): founded and run in a window
-# of their own (F6 in the game, or the chat's /faction). Each key may be left out: its
-# default is given.
-# The players found factions: true or false.
-enabled = true
-# Caps a faction is founded for, taken from its founder.
-price = 5000
-# The most members in one faction (2 to 64).
-max-members = 30
-# Who takes caps out of a faction's treasury and items out of its vault, both at a bank
-# (sections 26.129, 26.135; any member puts in):
-# 'leader', 'officer' (the officers and the leader) or 'member' (anyone of it).
-treasury-withdraw = 'officer'
+# The players' own factions (online-server.md 26.123): their settings in a file of their own.
+file = 'players/factions.toml'
 
 [experiments]
 # The server predicts players' movement from their key presses: on or off.

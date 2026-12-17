@@ -10474,6 +10474,12 @@ folder and a file of its own.
   the settings file, so it stays where it is. The server's `lang` is `lang\` beside a
   `server\server.toml`, `server\lang\` beside an older top-level one (whose `lang\` is the
   game's own words).
+- **The bank's, the parties' and the factions' settings in files of their own** (the owner,
+  same day: "давай в отдельные"): `[bank]`, `[party]` and `[faction]` of server.toml may hold
+  only `file = '<path>'` (`economy/bank.toml`, `players/party.toml`,
+  `players/factions.toml` in the template), whose keys, at the file's top with no table,
+  are then that section's (`server_config::own_keys`). The keys in server.toml itself still
+  work; both at once, or a table in the file, is an error naming the section.
 - **Handed out**: `server/server.toml` and `server/server.ini*` are kept out of the build the
   server gives players, as the top-level ones were.
 - Left at the top of a test build on purpose: `build-id.txt` (the launcher's build id) and
