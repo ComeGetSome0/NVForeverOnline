@@ -10316,3 +10316,39 @@ pieces at z 2688, the benches' rows) [hypothesis: not walked in a game]; XMarker
 references named in `stands` replace them. A kit is given, not equipped (the server cannot
 equip a player's item on its game). Checked: clippy only (batch rule); the live check (two
 netbots or clients queue 1x1, a death on the stands, the kits back) is the batch's.
+
+### 26.159 Batch 17: the PvP arena (2026-12-17, online/batch-17)
+
+online/batch-17 = p1-server e761b2962 (26.157) + online/arena-0 (26.158), merged without a
+conflict, then two commits of the batch's own: `golden-packets.txt` rewritten for protocol
+203 (`NVF_GOLDEN_WRITE=1`, the one test run), and a fix the live check found.
+
+**Fixed: a script window's line counted from 0.** The game sends the picked line of a
+window's list counted from 0 (`nvf_play::script_window`), and nvf-lua passed it on as is,
+while scripts index their lists from 1 as Lua does. The arena's menu so answered "pick a
+line first" for the first queue (1x1), joined 1x1 from the 2x2 line, and gave the kit one
+line down (the Guns line gave none: the default). nvf-lua now adds 1 at the boundary
+(`selected` is `list[selected]`; README and nvf.d.luau say so); its window test picks the
+second line and reads 2. No other script used `selected`.
+
+**Live check** (one --release build, server with the owner's server.toml copy plus
+MPPvPArena.esp, two windowed clients with the agent bridge, admins): `/arena` opens the
+menu (an admin anywhere, anyone inside the arena); both join 1x1, the match is announced,
+each picks a kit in the window (Guns and Energy weapons after the fix: the right items,
+logged as `arena kit`), both are moved to MPArenaSpawn1 and 2 (-18196, -6256 / -4116) and
+told "Fight!" after 5 s. A laser rifle's hits on the other player count (20.3 each, 200 HP
+to 0); the beaten one comes back by the arena's rule at a stands spot 3 s after it died,
+keeping what it held, no body; the winner gets 50 caps; the kits are taken back from both
+(only what is left). `/arena stop` (admin) calls a running match off and takes the kits
+back. The stands spots are on the gallery above the pit (seen in a screenshot from
+-17700, -3860, 2673) [observed]. Ten netbots of protocol 203 join and log in.
+
+Seen, not fixed (small): the kit window's longest line (Energy weapons, its items) runs past
+the window's right edge at 1280x720; the chat shows "Arena: Arena 1x1: ..." (the sender's
+name and the line both say Arena). Still open from 26.158: no MPArenaTerminal in the plugin
+(the server warns `no reference "MPArenaTerminal"`), kits are given, not equipped.
+
+Test build: Desktop\NVForever-online-test (nvforever, netbot, nvf-mcp replaced, the old
+ones as *.old-3c62581c8 in NVForever-online-test-backups; scripts\ replaced by the
+branch's, the old folder kept there as scripts.before-0196546b1; server.toml untouched: it
+already lists MPPvPArena.esp), zip NVForever-online-test-0196546b1.zip.
