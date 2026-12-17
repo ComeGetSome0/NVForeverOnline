@@ -2,10 +2,11 @@
 //! (docs/design/online-server.md §26.59; the bank's terminals are the first to use them,
 //! other server pages may use the same files).
 //!
-//! - **Files**: `<the folder of server.toml>/server/lang/<language>.toml`, one per language
+//! - **Files**: `server/lang/<language>.toml` (beside `server/server.toml`, §26.166; with the
+//!   older `server.toml` beside the game, its `server/lang`), one per language
 //!   (`en`, `ru`, ...: the id the player's game chose, `fnv_util::words::language`). Keys are
 //!   dotted (`bank.deposited`, a table `[bank]` with `deposited = "..."`), values text with
-//!   `{name}` places the server fills. The ones this build ships (tools/online/lang) are
+//!   `{name}` places the server fills. The ones this build ships (tools/online/server/lang) are
 //!   written there at the server's start when absent; a file there is never overwritten
 //!   (the owner's edits stay), and a key it lacks comes from the build's own copy of that
 //!   language. Without a server.toml the build's own copies serve.
@@ -26,7 +27,7 @@ use std::sync::Mutex;
 pub const ENGLISH: &str = "en";
 
 /// The languages this build ships, as written to the server's folder.
-const SHIPPED: &[(&str, &str)] = &[("en", include_str!("../../../../../tools/online/lang/en.toml")), ("ru", include_str!("../../../../../tools/online/lang/ru.toml"))];
+const SHIPPED: &[(&str, &str)] = &[("en", include_str!("../../../../../tools/online/server/lang/en.toml")), ("ru", include_str!("../../../../../tools/online/server/lang/ru.toml"))];
 
 /// Every language's texts by key.
 #[derive(Default)]

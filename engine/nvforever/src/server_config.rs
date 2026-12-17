@@ -1,7 +1,7 @@
 //! An online server's settings file (`--server-config <file>`, docs/design/online-server.md
 //! §26, §26.58): `server.toml`, the server's options as TOML keys, read before the command
 //! line is parsed and added to it as the options they name. What the command line says
-//! itself wins. The template, with every key and what it does: `tools/online/server.toml`.
+//! itself wins. The template, with every key and what it does: `tools/online/server/server.toml`.
 //!
 //! - `[section]` tables are only headings; a key is an option's name without its dashes
 //!   (`max-players`, `timescale`); `port` is `--host`'s. Only the keys in [`KEYS`] are
@@ -15,6 +15,8 @@
 //! - `[party]` is the parties' settings (§26.84, `online::party::KEYS`), not options.
 //! - `[faction]` is the players' factions' settings (§26.123, `online::factions::KEYS`),
 //!   not options.
+//! - Each of those three may instead hold only `file = '<path>'`: its keys are then that
+//!   file's (§26.166, [`own_keys`]).
 //! - `[settings]` is the server's rules of the settings page (§26.163): a row's key as
 //!   `NVForever.ini` names it (`tweak-run-ap-cost = 0.5`), one of
 //!   `nvf_settings_layout::online::SERVER`; not options.
@@ -294,6 +296,48 @@ fn list(value: &str) -> Result<Vec<String>, String> {
     Ok(out.into_iter().filter(|s| !s.trim().is_empty()).collect())
 }
 
+/// The server's folder for a settings file in `dir` (online-server.md §26.166): `dir` itself
+/// when it is a `server` folder (`server\server.toml`), else the `server` folder beside the
+/// file (the older layout, `server.toml` beside the game, whose `lang` there is the game's).
+fn server_folder(dir: &Path) -> PathBuf {
+    if dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("server")) {
+        dir.to_path_buf()
+    } else {
+        dir.join("server")
+    }
+}
+
+/// A section's own settings (`[bank]`, `[party]`, `[faction]`; online-server.md §26.166):
+/// its keys in the settings file, or, when it holds only `file = '<path>'`, that file's keys
+/// (TOML, at its top; the path relative to the settings file's folder `dir`). Both at once is
+/// an error, so a value is never read from two places.
+fn own_keys(sections: &[Section], name: &str, dir: &Path) -> Result<Vec<(String, Val)>, String> {
+    let keys: Vec<(String, Val)> = sections.iter().filter(|s| s.name == name).flat_map(|s| s.keys.iter().cloned()).collect();
+    let Some(file) = keys.iter().find(|(k, _)| k == "file").map(|(_, v)| v.clone()) else { return Ok(keys) };
+    if keys.len() > 1 {
+        return Err(format!("[{name}] holds file = ... or its keys, not both"));
+    }
+    let file = file.one(&format!("[{name}] file"))?.trim().to_string();
+    if file.is_empty() {
+        return Ok(Vec::new());
+    }
+    let path = if Path::new(&file).is_absolute() { PathBuf::from(&file) } else { dir.join(&file) };
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("[{name}] file {}: {e}", path.display()))?;
+    file_keys(&text).map_err(|e| format!("[{name}] file {}: {e}", path.display()))
+}
+
+/// The keys at the top of a section's own file ([`own_keys`]); a table in it is an error.
+fn file_keys(text: &str) -> Result<Vec<(String, Val)>, String> {
+    let mut out = Vec::new();
+    for s in read_toml(text)? {
+        if !s.name.is_empty() {
+            return Err(format!("[{}]: this file holds its keys at the top, with no [table]", s.name));
+        }
+        out.extend(s.keys);
+    }
+    Ok(out)
+}
+
 /// The command line with the options of the settings file it names added (module notes);
 /// unchanged without one. A file of the builds before online stage 9 (`server.ini`, named
 /// or beside the `server.toml` named) is converted first, once
@@ -316,26 +360,26 @@ pub fn with_server_config(mut args: Vec<String>) -> Vec<String> {
         }
     };
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    // The server's own pages' texts, beside it (online-server.md §26.59).
-    for line in crate::online::lang::load(Some(&dir.join("server").join("lang"))) {
+    // The server's own pages' texts, beside it (online-server.md §26.59, §26.166).
+    for line in crate::online::lang::load(Some(&server_folder(&dir).join("lang"))) {
         eprintln!("server: {line}");
     }
     let bank = |s: &[Section]| -> Result<(), String> {
-        let keys: Vec<(String, Val)> = s.iter().filter(|s| s.name == "bank").flat_map(|s| s.keys.iter().cloned()).collect();
+        let keys = own_keys(s, "bank", &dir)?;
         let b = crate::online::bank::settings_from(&keys)?;
         eprintln!("server: the bank: {}", crate::online::bank::shown(&b));
         crate::online::bank::set_settings(b);
         Ok(())
     };
     let party = |s: &[Section]| -> Result<(), String> {
-        let keys: Vec<(String, Val)> = s.iter().filter(|s| s.name == "party").flat_map(|s| s.keys.iter().cloned()).collect();
+        let keys = own_keys(s, "party", &dir)?;
         let p = crate::online::party::settings_from(&keys)?;
         eprintln!("server: the parties: {}", crate::online::party::shown(&p));
         crate::online::party::set_settings(p);
         Ok(())
     };
     let faction = |s: &[Section]| -> Result<(), String> {
-        let keys: Vec<(String, Val)> = s.iter().filter(|s| s.name == "faction").flat_map(|s| s.keys.iter().cloned()).collect();
+        let keys = own_keys(s, "faction", &dir)?;
         let f = crate::online::factions::settings_from(&keys)?;
         eprintln!("server: the factions: {}", crate::online::factions::shown(&f));
         crate::online::factions::set_settings(f);
@@ -418,19 +462,44 @@ mod tests {
     fn the_npc_multipliers_are_values() {
         let got = opts("npc-health = 2\nnpc-damage = 1.5\n", Path::new("."), &line(&["--npc-damage", "3"])).unwrap();
         assert_eq!(got, ["--npc-health", "2"], "the command line's npc-damage wins");
-        let template = opts(include_str!("../../../tools/online/server.toml"), Path::new("."), &line(&[])).unwrap();
+        let template = opts(include_str!("../../../tools/online/server/server.toml"), Path::new("."), &line(&[])).unwrap();
         assert!(template.windows(2).any(|w| w == ["--npc-health", "1"]) && template.windows(2).any(|w| w == ["--npc-damage", "1"]), "the template names both at 1");
     }
 
     #[test]
+    fn a_section_reads_its_own_file_or_its_keys_never_both() {
+        let dir = std::env::temp_dir().join(format!("nvf-own-keys-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("economy")).unwrap();
+        std::fs::write(dir.join("economy/bank.toml"), "# the bank\nwithdraw-fee = 3\n").unwrap();
+        let s = read_toml("[bank]\nfile = 'economy/bank.toml'\n").unwrap();
+        assert_eq!(own_keys(&s, "bank", &dir).unwrap(), [("withdraw-fee".to_string(), Val::One("3".into()))]);
+        let s = read_toml("[bank]\nwithdraw-fee = 4\n").unwrap();
+        assert_eq!(own_keys(&s, "bank", &dir).unwrap(), [("withdraw-fee".to_string(), Val::One("4".into()))]);
+        assert!(own_keys(&read_toml("[bank]\nfile = 'economy/bank.toml'\nfee-min = 1\n").unwrap(), "bank", &dir).is_err());
+        assert!(own_keys(&read_toml("[bank]\nfile = 'nowhere.toml'\n").unwrap(), "bank", &dir).unwrap_err().contains("nowhere.toml"));
+        std::fs::write(dir.join("t.toml"), "[bank]\nfee-min = 1\n").unwrap();
+        assert!(own_keys(&read_toml("[bank]\nfile = 't.toml'\n").unwrap(), "bank", &dir).is_err(), "no table in the file");
+        assert!(own_keys(&read_toml("[party]\nmax-members = 4\n").unwrap(), "bank", &dir).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_server_folder_is_the_settings_files_own_or_beside_it() {
+        assert_eq!(server_folder(Path::new("build/server")), Path::new("build/server"));
+        assert_eq!(server_folder(Path::new("build")), Path::new("build/server"));
+    }
+
+    #[test]
     fn the_template_reads_without_error() {
-        let text = include_str!("../../../tools/online/server.toml");
+        let text = include_str!("../../../tools/online/server/server.toml");
         assert!(opts(text, Path::new("."), &line(&[])).is_ok());
-        let keys: Vec<(String, Val)> = read_toml(text).unwrap().into_iter().filter(|s| s.name == "bank").flat_map(|s| s.keys).collect();
-        assert_eq!(crate::online::bank::settings_from(&keys), Ok(crate::online::bank::Settings::default()), "the template's [bank] is the defaults");
-        let keys: Vec<(String, Val)> = read_toml(text).unwrap().into_iter().filter(|s| s.name == "party").flat_map(|s| s.keys).collect();
-        assert_eq!(crate::online::party::settings_from(&keys), Ok(crate::online::party::Settings::default()), "the template's [party] is the defaults");
-        let keys: Vec<(String, Val)> = read_toml(text).unwrap().into_iter().filter(|s| s.name == "faction").flat_map(|s| s.keys).collect();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/server");
+        let sections = read_toml(text).unwrap();
+        let keys = own_keys(&sections, "bank", &dir).unwrap();
+        assert_eq!(crate::online::bank::settings_from(&keys), Ok(crate::online::bank::Settings::default()), "the template's bank file is the defaults");
+        let keys = own_keys(&sections, "party", &dir).unwrap();
+        assert_eq!(crate::online::party::settings_from(&keys), Ok(crate::online::party::Settings::default()), "the template's party file is the defaults");
+        let keys = own_keys(&sections, "faction", &dir).unwrap();
         assert_eq!((keys.len(), crate::online::factions::settings_from(&keys)), (crate::online::factions::KEYS.len(), Ok(crate::online::factions::Settings::default())), "the template's [faction] names every key at its default");
     }
 }

@@ -1,0 +1,13 @@
+# Safe zones: where no player can hurt another (NPCs still fight; server.toml's safe-zones,
+# docs/design/online-server.md section 9.5). One entry each:
+#   { cell = "<EditorID>", name = "..." }                    a whole cell, e.g. an interior
+#   { place = "<reference>", radius = 500, name = "..." }    round a placed reference, by
+#       Editor ID or hex FormID; without a radius, its trigger box when it has one, else
+#       500 units
+# A plugin's references whose Editor ID starts with NVFSafeZone are zones too, with no line
+# here (section 26.155). Remove the # in front of a line to use it.
+
+zones = [
+  # { cell = "GSProspectorSaloonInterior", name = "Prospector Saloon" },
+  # { place = "0x00107583", radius = 3000, name = "Goodsprings" },
+]

@@ -7,7 +7,7 @@
 //! furniture that works are later stages.
 //!
 //! **The catalogue** is a file of its own (server.toml's `building`, `--building <file>`;
-//! the template `tools/online/building.toml`), TOML, one `[name]` table a thing to build:
+//! the template `tools/online/server/housing/building.toml`), TOML, one `[name]` table a thing to build:
 //!
 //! - `base`: the base object it is (an Editor ID, a load-order FormID, or
 //!   `plugin.esp:<its FormID in the plugin>`): a static, a piece of furniture, a
@@ -727,7 +727,7 @@ mod tests {
     /// The template names the rules at their defaults and things to build.
     #[test]
     fn the_template_is_the_defaults() {
-        let (rules, things) = parse(include_str!("../../../../../tools/online/building.toml")).expect("the template is read");
+        let (rules, things) = parse(include_str!("../../../../../tools/online/server/housing/building.toml")).expect("the template is read");
         assert_eq!(rules, Settings::default());
         assert!(!things.is_empty());
     }

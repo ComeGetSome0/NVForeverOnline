@@ -1,0 +1,6 @@
+# Where a character new to this server starts (server.toml's first-join): a placed
+# reference (`place`, Editor ID or hex FormID) and its name; the first entry is taken.
+
+points = [
+  { place = "0x00107583", name = "Goodsprings mailbox" },
+]

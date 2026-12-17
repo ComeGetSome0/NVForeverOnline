@@ -14,7 +14,8 @@ pub(super) const BUILD_MOST_FILES: usize = 20_000;
 
 /// A file of the build's folder (its path there, `/` between folders) the server never lists:
 /// the players' own (`home-*` folders, ads_sway.ini, the server's settings `server.toml` and
-/// the `server.ini` it was converted from with its backups, the launcher's settings) and
+/// the `server.ini` it was converted from with its backups, beside the game or in `server/`
+/// (§26.166), the launcher's settings) and
 /// what is not the build (zips, half-fetched files, locks, logs).
 pub fn build_keeps_out(rel: &str) -> bool {
     let lower = rel.to_ascii_lowercase();
@@ -22,6 +23,8 @@ pub fn build_keeps_out(rel: &str) -> bool {
     let top = !lower.contains('/');
     first.starts_with("home-")
         || (top && (matches!(lower.as_str(), "ads_sway.ini" | "server.toml" | "nvfo-launcher.ini") || lower.starts_with("server.ini")))
+        || lower == "server/server.toml"
+        || lower.starts_with("server/server.ini")
         || [".zip", ".part", ".lock", ".log", ".old", ".tmp", ".pdb"].iter().any(|e| lower.ends_with(e))
 }
 
@@ -91,6 +94,7 @@ mod tests {
     fn a_build_is_listed_without_the_players_own() {
         assert!(build_keeps_out("home-player/x.ini") && build_keeps_out("server.ini") && build_keeps_out("ads_sway.ini") && build_keeps_out("x.zip"));
         assert!(build_keeps_out("server.toml") && build_keeps_out("server.ini.bak") && !build_keeps_out("server/events.toml"));
+        assert!(build_keeps_out("server/server.toml") && build_keeps_out("Server/server.ini.bak") && !build_keeps_out("server/world/events.toml") && !build_keeps_out("server/examples/server.toml"));
         assert!(!build_keeps_out("nvforever.exe") && !build_keeps_out("server/server.ini") && !build_keeps_out("schemas/fnv/a.json"));
         let dir = std::env::temp_dir().join(format!("nvf-build-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

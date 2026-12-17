@@ -35,9 +35,10 @@
 //!   (`Life::SpawnAt` without a death); with no list, it stays where its game started
 //!   (the server has no player to stand beside, online-server.md §20).
 //! - **Settings** (the server's command line): `--spawn-points <file>` and `--first-join
-//!   <file>` (one reference a line: an Editor ID or hex FormID, of an XMarker or any
-//!   placed reference, then the name the downed screen shows for it, else its cell's or
-//!   its own; `#` for comments), `--start-kit <file>` (`<form> <count>` a line),
+//!   <file>` (TOML `points = [{ place, name }]`, `crate::server_lists`: a reference, an
+//!   Editor ID or hex FormID, of an XMarker or any placed reference, and the name the
+//!   downed screen shows for it, else its cell's or its own; the older text file, one a
+//!   line, is still read), `--start-kit <file>` (`items = [{ form, count }]`),
 //!   `--corpse-minutes <n>` (10 by default), `--respawn-seconds <n>` (120 by default).
 //!
 //! Not yet [design]: a body drawn as the character's corpse (a bag stands for it),
@@ -72,24 +73,14 @@ pub struct Settings {
 
 pub(crate) static SETTINGS: OnceLock<Settings> = OnceLock::new();
 
-/// The lines of a settings file: blank lines and `#` comments left out.
-pub(crate) fn lines(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty())
-}
-
 /// Read the server's settings (main, at start). Errors name the file and the line.
 pub fn set_settings(spawn_points: Option<&std::path::Path>, first_join: Option<&std::path::Path>, start_kit: Option<&std::path::Path>, corpse_minutes: f32, respawn_seconds: u16) -> Result<(), String> {
-    let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
-    let list = |p: Option<&std::path::Path>| -> Result<Vec<String>, String> {
-        match p {
-            Some(p) => Ok(lines(&read(p)?).map(str::to_string).collect()),
-            None => Ok(Vec::new()),
-        }
-    };
+    use crate::server_lists::{read, List};
+    let list = |p: Option<&std::path::Path>| -> Result<Vec<String>, String> { p.map_or(Ok(Vec::new()), |p| read(p, List::Points)) };
     let (spawn_points, first_join) = (list(spawn_points)?, list(first_join)?);
     let mut kit = Vec::new();
     if let Some(p) = start_kit {
-        for l in lines(&read(p)?) {
+        for l in read(p, List::Kit)? {
             let mut w = l.split_whitespace();
             let (Some(form), count) = (w.next(), w.next().map(str::parse::<i32>)) else { continue };
             match count {

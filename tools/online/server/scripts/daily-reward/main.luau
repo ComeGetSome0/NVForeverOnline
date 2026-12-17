@@ -1,5 +1,5 @@
 --!strict
--- A daily reward (tools/online/scripts/README.md): once every `hours` of real time each
+-- A daily reward (tools/online/server/scripts/README.md): once every `hours` of real time each
 -- character gets `caps` caps and `count` x `item`. The last time is kept in the
 -- package's store, by character, so a restart forgets nothing.
 

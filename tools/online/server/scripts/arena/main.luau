@@ -1,5 +1,5 @@
 --!nonstrict
--- The PvP arena (tools/online/scripts/README.md, online-server.md §26.158).
+-- The PvP arena (tools/online/server/scripts/README.md, online-server.md §26.158).
 --
 -- A terminal of the arena (its Editor ID in package.toml's `terminal`; `/arena` inside the
 -- arena does the same) puts a player in a queue: 1x1, 2x2 or 3x3. Once a queue holds its

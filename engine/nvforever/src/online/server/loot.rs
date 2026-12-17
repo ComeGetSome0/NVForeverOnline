@@ -2,7 +2,7 @@
 //! with counts and chances that the server rolls into containers, an event dungeon's at
 //! each opening (`events`; owner, 2026-12-06: random loot in the crates, as presets).
 //!
-//! The file (server.toml's `loot`, `--loot <file>`; the template `tools/online/loot.toml`),
+//! The file (server.toml's `loot`, `--loot <file>`; the template `tools/online/server/economy/loot.toml`),
 //! TOML: one `[name]` table a preset, its `items` a list of `'<form> [count or a-b] [chance%]'`
 //! (an Editor ID or a FormID; a leveled list is rolled by the game's AddItem as a script's
 //! is), and optionally `picks = a-b`:

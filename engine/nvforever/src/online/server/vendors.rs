@@ -3,7 +3,7 @@
 //! server's operator (owner, 2026-12-06: "trade presets for the merchants").
 //!
 //! The file (server.toml's `vendors`, `--vendors <file>`; the template
-//! `tools/online/vendors.toml`), TOML, one `[name]` table a rule:
+//! `tools/online/server/economy/vendors.toml`), TOML, one `[name]` table a rule:
 //!
 //! - `merchant`: who the rule is for: a placed merchant (an Editor ID, a load-order FormID
 //!   or `plugin.esp:<FormID>`), an NPC or creature base (every placed merchant of it), or

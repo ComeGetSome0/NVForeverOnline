@@ -18,7 +18,7 @@ and FormIDs of the master are written (Chet's base GSChet 0x00104C78), no game c
 
     python tools/online/make_daily_sample.py <folder> [--cooldown SECONDS]
 
-The folder gets OnlineDailySample.esp and personal-quests.txt. Put the plugin in each
+The folder gets OnlineDailySample.esp and personal-quests.toml (server.toml's personal-quests). Put the plugin in each
 game's NVForever home `mods` folder (never the game's Data folder) and name it last in
 --plugins on the server and the clients.
 """
@@ -149,8 +149,8 @@ def main() -> None:
     a = ap.parse_args()
     a.folder.mkdir(parents=True, exist_ok=True)
     (a.folder / PLUGIN).write_bytes(plugin(a.cooldown))
-    (a.folder / "personal-quests.txt").write_text("# OnlineDailySample.esp's personal quest\nOnlineDaily\n", encoding="ascii")
-    print(f"wrote {a.folder / PLUGIN} and personal-quests.txt (cooldown {a.cooldown} s)")
+    (a.folder / "personal-quests.toml").write_text("# OnlineDailySample.esp's personal quest\nquests = [\"OnlineDaily\"]\n", encoding="ascii")
+    print(f"wrote {a.folder / PLUGIN} and personal-quests.toml (cooldown {a.cooldown} s)")
 
 
 if __name__ == "__main__":

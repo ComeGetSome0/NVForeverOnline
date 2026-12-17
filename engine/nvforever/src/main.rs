@@ -26,6 +26,8 @@ macro_rules! eprintln {
 mod activators;
 mod agent_bridge;
 mod server_config;
+/// The online server's list files (keep and personal quests, spawn points, kit, safe zones).
+mod server_lists;
 /// One-shot: the online server's settings files of the builds before online stage 9.
 mod config_migration;
 mod fos_start;
@@ -945,31 +947,31 @@ struct Args {
     safe_zones: Option<std::path::PathBuf>,
     /// Online server (online-server.md §26.32): the server's events, a `[name]` block each
     /// (a dungeon's door that opens on a schedule, its warnings in the chat, the dungeon
-    /// made anew at each opening); the template is tools/online/events.toml.
+    /// made anew at each opening); the template is tools/online/server/world/events.toml.
     #[arg(long, requires = "server")]
     events: Option<std::path::PathBuf>,
     /// Online server (online-server.md §26.104): the houses players buy, a `[name]` block
     /// each (its door, price and upkeep) and the rules in `[housing]`; the template is
-    /// tools/online/housing.toml.
+    /// tools/online/server/housing/housing.toml.
     #[arg(long, requires = "server")]
     housing: Option<std::path::PathBuf>,
     /// Online server (online-server.md §26.130): what a house's owner builds inside it, a
     /// `[name]` block each (its base object and price) and the rules in `[building]`; the
-    /// template is tools/online/building.toml.
+    /// template is tools/online/server/housing/building.toml.
     #[arg(long, requires = "server")]
     building: Option<std::path::PathBuf>,
     /// Online server (online-server.md §26.33): loot presets, a `[name]` block each (items
-    /// with counts and chances) that events roll into containers; tools/online/loot.toml.
+    /// with counts and chances) that events roll into containers; tools/online/server/economy/loot.toml.
     #[arg(long, requires = "server")]
     loot: Option<std::path::PathBuf>,
     /// Online server (online-server.md §26.35): merchants' presets, a `[name]` block each
     /// (goods from loot presets, caps, restock minutes, price multipliers);
-    /// tools/online/vendors.toml.
+    /// tools/online/server/economy/vendors.toml.
     #[arg(long, requires = "server")]
     vendors: Option<std::path::PathBuf>,
     /// Online server (online-server.md §26.63): the folder of the server's Lua script
     /// packages (a folder each, its `main.luau` and `package.toml`); none: no scripts.
-    /// tools/online/scripts holds the examples.
+    /// tools/online/server/scripts holds the examples.
     #[arg(long, requires = "server")]
     scripts: Option<std::path::PathBuf>,
     /// Online server (§26.63): the scripts' time a frame, all packages (ms).
@@ -997,7 +999,7 @@ struct Args {
     #[arg(long, requires = "server", value_parser = ["doors", "all", "none"], default_value = "doors")]
     unlock: String,
     /// Online server: a settings file of its options, `key = value` a line (online-server.md
-    /// §26, `server_config.rs`; the template: tools/online/server.toml); the command line's
+    /// §26, `server_config.rs`; the template: tools/online/server/server.toml); the command line's
     /// own options win.
     #[arg(long, requires = "server")]
     server_config: Option<std::path::PathBuf>,
@@ -1984,9 +1986,8 @@ fn main() -> AppExit {
     // An online server's `quests = own` (online-server.md §4): the masters' quests do not
     // run, but for the keep list's.
     if let Some(path) = args.personal_quests.as_ref().filter(|_| args.server) {
-        match std::fs::read_to_string(path) {
-            Ok(t) => {
-                let names = fnv_game::quest_gate::QuestGate::parse_list(&t);
+        match server_lists::read(path, server_lists::List::Quests) {
+            Ok(names) => {
                 eprintln!("server: {} personal quests named in {}", names.len(), path.display());
                 nvf_play::script::set_personal_quests(names);
             }
@@ -1998,8 +1999,8 @@ fn main() -> AppExit {
     }
     if args.server && args.server_quests == "own" {
         let text = match &args.keep_quests {
-            Some(path) => match std::fs::read_to_string(path) {
-                Ok(t) => t,
+            Some(path) => match server_lists::read(path, server_lists::List::Quests) {
+                Ok(names) => names.join("\n"),
                 Err(e) => {
                     eprintln!("error: --keep-quests {}: {e}", path.display());
                     return AppExit::error();

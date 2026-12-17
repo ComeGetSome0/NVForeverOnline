@@ -5,7 +5,7 @@
 //! opening.
 //!
 //! The rules are in a file of their own (server.toml's `events`, `--events <file>`; the
-//! template `tools/online/events.toml`), TOML, one `[name]` table an event:
+//! template `tools/online/server/world/events.toml`), TOML, one `[name]` table an event:
 //!
 //! - `door`: the door outside (an Editor ID, a load-order FormID, or `plugin.esp:<its
 //!   FormID in the plugin>` for a door without an Editor ID); it must lead somewhere (a

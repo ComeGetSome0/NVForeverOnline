@@ -1,5 +1,5 @@
 //! The `nvf` table a package's scripts call (docs/design/online-server.md §26.63; the types
-//! for editors: tools/online/scripts/nvf.d.luau). Every name is NVForever's own.
+//! for editors: tools/online/server/scripts/nvf.d.luau). Every name is NVForever's own.
 
 use crate::*;
 use mlua::{AnyUserData, LuaSerdeExt, MultiValue, Table, UserData, UserDataFields, UserDataMethods};
