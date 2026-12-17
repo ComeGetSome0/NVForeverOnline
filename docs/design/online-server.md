@@ -10488,3 +10488,45 @@ with a forged client's KillCredit and Clock; the three `rules` tests); clippy of
 and nvforever clean. The gate's new test (`each_reliable_kind_has_its_rules_row`) is
 written but not run: the nvforever test binary does not link in the cloud. No build, no
 live check (batch).
+
+### 26.165 The others see a player's health and gear by the server's word (2026-12-17, online/state-word-0)
+
+Step 2 of the owner's "flags" (on top of 26.164). The link passed a player's state to the
+others the moment it came, as its game wrote it, the cloak (§26.37) its one field set by
+the server: the bar over a player's head was its own game's number, and its worn armour
+and weapon in hand whatever it named. The server only logged a worn item its stand-in did
+not hold (`characters`, "wears ..., which its stand-in does not hold") and answered a
+health that parted from the stand-in's twice in a row with its own, to that player alone.
+
+- `nvf_net::rules::STATE_FIELDS`: every field of `PlayerState` with its source: `Server`
+  (health, `more`: the cloak), `Checked` by the server's movement check (place, feet, yaw),
+  by what the stand-in holds (weapon, its mods and ammunition, worn), by the weapon's pace
+  (flags, attacks, reloads) or reach (furniture), or `Cosmetic` (pitch, emote, Pip-Boy).
+  A test destructures the struct field by field, so a new field fails it until it has its
+  row.
+- `ServerWord { health, denied }` and `Session::set_server_word` (by slot): the link puts
+  it on each state before relaying it (health replaced; a denied item taken out of the worn
+  list, a denied weapon cleared with its mods and ammunition) and keeps that for the
+  repeats to newcomers; the game's `Event::State` is still the state as sent (the
+  holdings check compares it with the stand-in).
+- The server (`stand_ins`, beside the cloak) makes the word every frame for each player
+  with a stand-in: health in percent from the stand-in (`health_now_and_full`), and the
+  weapon and worn items of its newest state that are playable items its stand-in holds
+  none of (`characters::held_by` = 0; Fists, non-playable and unknown forms never denied).
+  An item new in a state is judged by the next frame, so a race (picked up and put on at
+  once) shows it a frame late at worst. When a player's denied list changes to a non-empty
+  one: `state: player N's state names 0x... its stand-in does not hold: the others do not
+  see it`.
+
+No protocol or schema change. The players' own screens are untouched (their own health
+and gear stay their game's; the server corrects those as before).
+
+Checked: `cargo test -p nvf-net` 117 pass (new: `the_others_hear_a_state_with_the_servers_word`,
+`every_state_field_has_its_source`, `the_servers_word_replaces_health_and_clears_what_is_not_held`);
+clippy nvf-net + nvforever clean. No build, no live check (batch). For the batch's live
+check: two clients, one hurt (bar on the other's screen follows the server's number, the
+log line on a forged worn item cannot be made without a forged client; a netbot sends no
+worn items); a player picking up armour and putting it on at once (no flicker seen by the
+other); a dead player's bar (§26.114); 10 netbots, frame time against the base.
+Risk: if a stand-in's full health parts from the player's (seen once: 260 against 200,
+batch 14), the others' bar shows the stand-in's percent.

@@ -479,6 +479,8 @@ pub struct Session {
     /// An online server's word on who is cloaked ([`Session::set_cloaked`]): `None` passes
     /// on what each player's own state says.
     cloaked: Option<std::collections::HashSet<u8>>,
+    /// An online server's word on its players' states ([`Session::set_server_word`]).
+    server_word: HashMap<u8, crate::rules::ServerWord>,
     /// The players whose bodies stay when their games go ([`Session::set_bodies`]).
     bodies: HashMap<u8, (u32, Duration)>,
     per_address: usize,
@@ -619,7 +621,7 @@ impl Session {
     }
 
     fn on(net: Transport, role: Role) -> Self {
-        Self { net, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None, me: None, other_builds: 0, last_other_build: None, wrong_way: (0, None), bodies: HashMap::new(), voice: VoiceWire::default() }
+        Self { net, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, server_word: HashMap::new(), per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None, me: None, other_builds: 0, last_other_build: None, wrong_way: (0, None), bodies: HashMap::new(), voice: VoiceWire::default() }
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -677,6 +679,14 @@ impl Session {
     /// for these and for no one else, whatever their own games say.
     pub fn set_cloaked(&mut self, cloaked: std::collections::HashSet<u8>) {
         self.cloaked = Some(cloaked);
+    }
+
+    /// An online server's word on its players' states, by slot (online-server.md §26.165,
+    /// [`crate::rules::ServerWord`]): put on each state a player sends before the others
+    /// hear it; the game is told the state as the player sent it. A slot not named keeps
+    /// its own.
+    pub fn set_server_word(&mut self, word: HashMap<u8, crate::rules::ServerWord>) {
+        self.server_word = word;
     }
 
     /// The players whose bodies stay in an online server's world when their games go
@@ -1750,6 +1760,12 @@ impl Session {
                 if let Some(c) = &self.cloaked {
                     state.more = if c.contains(&id) { state.more | more_flag::CLOAKED } else { state.more & !more_flag::CLOAKED };
                 }
+                // The game hears it as sent (its checks compare it with the stand-in); the
+                // others with the server's word on it.
+                let sent = state;
+                if let Some(w) = self.server_word.get(&id) {
+                    w.apply(&mut state);
+                }
                 p.state = Some(state);
                 p.relayed = p.relayed.wrapping_add(1);
                 // Named to the others by its public id, once it has one.
@@ -1758,7 +1774,7 @@ impl Session {
                 for addr in if self.held.contains(&id) || pid == NOBODY { Vec::new() } else { self.hearers(id) } {
                     self.sock_send(&relay, addr);
                 }
-                self.events.push(Event::State { id: PlayerId::from(id), state });
+                self.events.push(Event::State { id: PlayerId::from(id), state: sent });
             }
             Msg::Ping => {
                 let Some(p) = self.peers.iter_mut().find(|p| p.addr == Some(from)) else {
@@ -2599,6 +2615,11 @@ impl Link {
     /// [`Session::hold`].
     pub fn hold(&self, held: std::collections::HashSet<u8>) {
         self.with(|s| s.hold(held));
+    }
+
+    /// [`Session::set_server_word`].
+    pub fn set_server_word(&self, word: HashMap<u8, crate::rules::ServerWord>) {
+        self.with(|s| s.set_server_word(word));
     }
 
     /// [`Session::set_cloaked`].

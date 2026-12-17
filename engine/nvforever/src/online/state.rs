@@ -89,6 +89,9 @@ pub(crate) struct ServerCharacters {
     /// The server: the players cloaked by a Stealth Boy's field on their stand-ins
     /// (§26.37), as last passed on.
     pub(in crate::online) cloaked: std::collections::HashSet<u8>,
+    /// The server: the items each player's state named that its stand-in does not hold, as
+    /// last passed to the link (§26.165, `nvf_net::rules::ServerWord`), for the log.
+    pub(in crate::online) denied: std::collections::HashMap<u8, Vec<u32>>,
 }
 
 /// The server's replication (stage 5): what it sent to whom and when (the stream's host

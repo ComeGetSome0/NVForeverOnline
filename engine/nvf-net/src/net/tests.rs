@@ -488,6 +488,34 @@ fn host_relays_between_guests() {
     run(&mut [&mut host, &mut b], &mut clock, step, |seen| seen[0].contains(&Event::Left(PlayerId::from(ida))) && seen[1].contains(&Event::Left(PlayerId::from(ida))));
 }
 
+/// An online server's word on a player's state (§26.165): the other player hears the
+/// server's health and nothing the stand-in does not hold; the host's game hears the state
+/// as it was sent.
+#[test]
+fn the_others_hear_a_state_with_the_servers_word() {
+    let (mut host, mut g, _) = host_and(2);
+    let mut b = g.pop().unwrap();
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))) && seen[2].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let ida = a.id().unwrap();
+    let mut sent = state(10.0);
+    (sent.health, sent.weapon, sent.ammo) = (100, 0x0BAD, 0x0A30);
+    sent.worn[..2].copy_from_slice(&[0x0A01, 0x0BAD]);
+    sent.worn_len = 2;
+    host.set_server_word(HashMap::from([(ida, crate::rules::ServerWord { health: Some(35), denied: vec![0x0BAD] })]));
+    a.set_state(sent);
+    let mut heard = sent;
+    (heard.health, heard.weapon, heard.ammo) = (35, 0, 0);
+    heard.worn = [0; MAX_WORN];
+    heard.worn[0] = 0x0A01;
+    heard.worn_len = 1;
+    run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| {
+        seen[0].contains(&Event::State { id: PlayerId::from(ida), state: sent }) && seen[2].contains(&Event::State { id: PlayerId::from(ida), state: heard })
+    });
+}
+
 /// A guest's table view reaches the host and the other guest, again while it stays;
 /// leaving says so; an action sent three times is taken once everywhere.
 #[test]

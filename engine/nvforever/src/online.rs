@@ -2951,6 +2951,42 @@ fn stand_ins(
                 chars.cloaked = cloaked.clone();
             }
             link.set_cloaked(cloaked);
+            // The server's word on each player's state (§26.165, `nvf_net::rules::
+            // STATE_FIELDS`): the others see its health as its stand-in has it, and none of
+            // the items its state names that the stand-in does not hold (worn, or in hand
+            // with its mods and ammunition). The link puts it on each state as it comes;
+            // a new item is judged here by the next frame.
+            let word: HashMap<u8, nvf_net::rules::ServerWord> = nvf_play::script::with_world(rt, sim, |rt| {
+                online_state
+                    .peers
+                    .slots()
+                    .filter_map(|(id, p)| {
+                        let (a, s) = (p.actor?, sessions.session(id)?);
+                        let (now, full) = rt.game.health_now_and_full(a);
+                        let health = (full > 0.0).then(|| (now / full * 100.0).clamp(0.0, 100.0).round() as u8);
+                        let denied: Vec<u32> = p
+                            .samples
+                            .back()
+                            .map(|(_, st)| {
+                                std::iter::once(st.weapon)
+                                    .chain(st.worn().iter().copied())
+                                    .filter(|&f| f != 0 && f != characters::FISTS && rt.game.world.forms.item(FormId(f)).is_some_and(|i| !i.non_playable))
+                                    .filter(|&f| characters::held_by(&chars.characters, Some(a), &rt.game.world, s, f) == Some(0))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        Some((id, nvf_net::rules::ServerWord { health, denied }))
+                    })
+                    .collect()
+            });
+            for (id, w) in &word {
+                if !w.denied.is_empty() && chars.denied.get(id) != Some(&w.denied) {
+                    let list: Vec<String> = w.denied.iter().map(|f| format!("{f:#010X}")).collect();
+                    info!("state: player {}'s state names {} its stand-in does not hold: the others do not see it", id + 1, list.join(", "));
+                }
+            }
+            chars.denied = word.iter().filter(|(_, w)| !w.denied.is_empty()).map(|(id, w)| (*id, w.denied.clone())).collect();
+            link.set_server_word(word);
             // Whose body stays in the world when its game goes, and for how long
             // (`offline_body`, §26.132): told to the link when it changes.
             let at = time.elapsed_secs();

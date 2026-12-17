@@ -6,8 +6,12 @@
 //! server's gate (`engine/nvforever/src/online/server/gate.rs`) drops a reliable item of
 //! such a kind the same way. What a message may *do* (reach, holdings, price) stays with
 //! the system that takes it.
+//!
+//! The fields of a player's state have their row too ([`STATE_FIELDS`], §26.165): whose
+//! word each is. The server's fields (health, the cloak) and the items its stand-in does
+//! not hold are put on each state before the others hear it ([`ServerWord`]).
 
-use crate::net::Progress;
+use crate::net::{PlayerState, Progress};
 use crate::repl::kind;
 
 /// Which side sends a kind of message.
@@ -110,6 +114,91 @@ pub fn item_of(bytes: &[u8]) -> Option<Flow> {
     bytes.first().copied().and_then(item)
 }
 
+/// Whose word a field of a player's state ([`PlayerState`]) is, as the others see it
+/// (§26.165): the server's, its player's checked by the server, or its player's alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The server's: what the player's game says is replaced before the others hear it
+    /// ([`ServerWord`]).
+    Server,
+    /// The player's, judged by the server: by its movement check (`move`, a refused step
+    /// pulls the player back), by what its stand-in holds (`holds`, a field naming an item
+    /// it does not hold is cleared for the others) or by its weapon's pace (`act`).
+    Checked(&'static str),
+    /// The player's own look: only its range matters.
+    Cosmetic,
+}
+
+/// One field of [`PlayerState`] and whose word it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Field {
+    pub name: &'static str,
+    pub source: Source,
+}
+
+const fn field(name: &'static str, source: Source) -> Field {
+    Field { name, source }
+}
+
+/// Every field of [`PlayerState`] with its source, in the struct's order (a test holds
+/// the list to the struct: a new field fails it until it has its row).
+pub const STATE_FIELDS: &[Field] = &[
+    field("place", Source::Checked("move")),
+    field("feet", Source::Checked("move")),
+    field("yaw", Source::Checked("move")),
+    field("pitch", Source::Cosmetic),
+    field("flags", Source::Checked("act")),
+    field("weapon", Source::Checked("holds")),
+    field("attacks", Source::Checked("act")),
+    field("attack_kind", Source::Checked("act")),
+    field("reloads", Source::Checked("act")),
+    field("worn", Source::Checked("holds")),
+    field("worn_len", Source::Checked("holds")),
+    field("pipboy", Source::Cosmetic),
+    field("furniture", Source::Checked("reach")),
+    field("more", Source::Server),
+    field("emote", Source::Cosmetic),
+    field("health", Source::Server),
+    field("weapon_mods", Source::Checked("holds")),
+    field("ammo", Source::Checked("holds")),
+];
+
+/// The server's word on one player's state (§26.165, `Session::set_server_word`), put on
+/// each state of the player's before the others hear it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerWord {
+    /// Its health in percent, as its stand-in has it; `None`: the player's own stays.
+    pub health: Option<u8>,
+    /// Items the player's state named that its stand-in does not hold: taken out of its
+    /// worn list, and out of its hand (the weapon, its mods and its ammunition) for the
+    /// others.
+    pub denied: Vec<u32>,
+}
+
+impl ServerWord {
+    /// Whether it changes nothing.
+    pub fn is_empty(&self) -> bool {
+        self.health.is_none() && self.denied.is_empty()
+    }
+
+    /// `state` as the others hear it.
+    pub fn apply(&self, state: &mut PlayerState) {
+        if let Some(h) = self.health {
+            state.health = h.min(100);
+        }
+        if self.denied.is_empty() {
+            return;
+        }
+        if state.weapon != 0 && self.denied.contains(&state.weapon) {
+            (state.weapon, state.weapon_mods, state.ammo) = (0, 0, 0);
+        }
+        let kept: Vec<u32> = state.worn().iter().copied().filter(|f| !self.denied.contains(f)).collect();
+        let mut worn = [0; crate::net::MAX_WORN];
+        worn[..kept.len()].copy_from_slice(&kept);
+        (state.worn, state.worn_len) = (worn, kept.len() as u8);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,5 +255,34 @@ mod tests {
         for p in &server {
             assert_eq!(progress(p).from, Side::Server, "{}", progress(p).name);
         }
+    }
+
+    /// The field list is the struct's, field by field (a destructuring with no `..`: a new
+    /// field does not build here until it is named).
+    #[test]
+    fn every_state_field_has_its_source() {
+        let s = PlayerState::at(crate::net::Place::Exterior(0), [0.0; 3], 0.0);
+        let PlayerState { place: _, feet: _, yaw: _, pitch: _, flags: _, weapon: _, attacks: _, attack_kind: _, reloads: _, worn: _, worn_len: _, pipboy: _, furniture: _, more: _, emote: _, health: _, weapon_mods: _, ammo: _ } = s;
+        let names = ["place", "feet", "yaw", "pitch", "flags", "weapon", "attacks", "attack_kind", "reloads", "worn", "worn_len", "pipboy", "furniture", "more", "emote", "health", "weapon_mods", "ammo"];
+        assert_eq!(STATE_FIELDS.iter().map(|f| f.name).collect::<Vec<_>>(), names);
+        assert_eq!(STATE_FIELDS.iter().filter(|f| f.source == Source::Server).map(|f| f.name).collect::<Vec<_>>(), ["more", "health"]);
+    }
+
+    #[test]
+    fn the_servers_word_replaces_health_and_clears_what_is_not_held() {
+        let mut s = PlayerState::at(crate::net::Place::Exterior(0), [0.0; 3], 0.0);
+        (s.health, s.weapon, s.weapon_mods, s.ammo) = (100, 0x10, 3, 0x20);
+        let worn = [0xA1, 0xA2, 0xA3];
+        s.worn[..3].copy_from_slice(&worn);
+        s.worn_len = 3;
+        let mut heard = s;
+        ServerWord::default().apply(&mut heard);
+        assert_eq!(heard, s, "no word: as sent");
+        ServerWord { health: Some(40), denied: vec![0xA2] }.apply(&mut heard);
+        assert_eq!((heard.health, heard.weapon, heard.weapon_mods, heard.ammo), (40, 0x10, 3, 0x20));
+        assert_eq!(heard.worn(), [0xA1, 0xA3]);
+        assert_eq!(heard.worn[2], 0, "the freed place is cleared");
+        ServerWord { health: Some(250), denied: vec![0x10, 0xA1, 0xA3] }.apply(&mut heard);
+        assert_eq!((heard.health, heard.weapon, heard.weapon_mods, heard.ammo, heard.worn_len), (100, 0, 0, 0, 0));
     }
 }
