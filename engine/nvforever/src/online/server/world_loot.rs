@@ -1,0 +1,144 @@
+//! Containers in the world filled by loot presets on their own (private fork,
+//! docs/design/online-server.md §26.161; owner, 2026-12-17: the containers they put along the
+//! trails in his plugin, Editor IDs beginning `MPtrailscontainer`, "need their loot").
+//!
+//! A preset of the loot file (§26.33) that has `containers = ['<Editor ID beginning>', ...]`
+//! fills every placed container whose Editor ID, or its base's, begins with one of them
+//! (any case), by Editor ID, never by FormID, so a plugin's new containers need no number:
+//!
+//! - **When**: a container still as its plugin made it (no contents of its own in the
+//!   server's world: never filled, or made anew since) is emptied and given a roll of its
+//!   preset, at the server's start and again whenever it is made anew. A container a player
+//!   took from keeps what is left until then.
+//! - **Made anew**: the world respawn's container clock (`respawn`, §26.28: `[respawn]`
+//!   `container-hours`, the plugins' `iHoursToRespawnCell` when none, 72 game hours), out of
+//!   every player's sight, or the original's cell reset. The bases of the containers found
+//!   respawn on the server (`SetContainerRespawns 1`, for the run) whatever their plugin's
+//!   Respawns flag, so their clock runs.
+//! - **Kept**: each fill is one operation of the database (the container's rows as they
+//!   are, §26.45), so a restart neither loses nor rolls it again.
+//! - A container two presets name takes the first. Log: `world loot: ...`.
+
+use crate::online::OnlineState;
+use bevy::prelude::*;
+use fnv_sim::FormId;
+
+/// Seconds between the rounds.
+const EVERY: f32 = 5.0;
+
+/// The server's state of it.
+#[derive(Resource, Default)]
+pub struct WorldLoot {
+    last: f32,
+    /// The containers found (once, the world there): each with its preset's place in the
+    /// loot file.
+    found: Option<Vec<(FormId, usize)>>,
+    rng: Option<super::loot::Rng>,
+}
+
+/// Whether Editor ID `edid` begins with one of `starts` (any case).
+fn named(starts: &[String], edid: &str) -> bool {
+    starts.iter().any(|s| edid.len() >= s.len() && edid.is_char_boundary(s.len()) && edid[..s.len()].eq_ignore_ascii_case(s))
+}
+
+/// The placed containers each preset names (module notes), their bases made to respawn.
+fn find(game: &mut fnv_game::Game<'_>, presets: &[super::loot::Preset]) -> Vec<(FormId, usize)> {
+    let placed = game.world.placed;
+    let forms = game.world.forms;
+    let mut out = Vec::new();
+    let mut per = vec![0usize; presets.len()];
+    let mut bases = std::collections::BTreeSet::new();
+    for (r, p) in &placed.refs {
+        if &p.sig != b"REFR" || forms.sig(p.base).as_ref() != Some(b"CONT") {
+            continue;
+        }
+        let base_edid = game.data.edid_of.get(&p.base);
+        let Some(i) = presets.iter().position(|x| !x.containers.is_empty() && (p.edid.as_deref().is_some_and(|e| named(&x.containers, e)) || base_edid.is_some_and(|e| named(&x.containers, e)))) else { continue };
+        out.push((*r, i));
+        per[i] += 1;
+        bases.insert(p.base);
+    }
+    for &b in &bases {
+        game.world.set_container_respawns(b, true);
+    }
+    for (i, x) in presets.iter().enumerate().filter(|(_, x)| !x.containers.is_empty()) {
+        if per[i] == 0 {
+            warn!("world loot: [{}]: no placed container's Editor ID, nor its base's, begins with {} (is its plugin loaded?)", x.name, x.containers.join(" or "));
+        } else {
+            info!("world loot: [{}]: {} containers ({}), filled while as their plugin made them", x.name, per[i], x.containers.join(", "));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The server, every few seconds (module notes).
+pub(in crate::online) fn world_loot_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, mut st: ResMut<WorldLoot>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+    let now = time.elapsed_secs();
+    if now - st.last < EVERY {
+        return;
+    }
+    st.last = now;
+    let presets = super::loot::presets();
+    if !presets.iter().any(|p| !p.containers.is_empty()) {
+        return;
+    }
+    if !online_state.link.as_ref().is_some_and(|l| l.is_host()) {
+        return;
+    }
+    // After the containers the database keeps are on the world: a fill is not undone, and
+    // a container kept is not filled again.
+    if !online_state.stash.kept_put() {
+        return;
+    }
+    let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
+    let st = &mut *st;
+    if st.found.is_none() {
+        st.found = Some(nvf_play::script::with_world(rt, sim, |rt| find(&mut rt.game, presets)));
+    }
+    let Some(found) = st.found.as_ref() else { return };
+    // Still as their plugin made them: no contents of their own in the world.
+    let due: Vec<(FormId, usize)> = found.iter().copied().filter(|(r, _)| sim.world.peek(*r).is_none_or(|s| s.inventory.is_none() && !s.deleted())).collect();
+    if due.is_empty() {
+        return;
+    }
+    let rng = st.rng.get_or_insert_with(super::loot::Rng::new);
+    let filled: Vec<FormId> = nvf_play::script::with_world(rt, sim, |rt| {
+        let game = &mut rt.game;
+        let mut filled = Vec::new();
+        for (r, i) in due {
+            let preset = &presets[i];
+            let _ = game.world.remove_all_items(r);
+            let got = super::loot::give(game, r, preset, rng, "world loot");
+            let base = game.world.placed.get(r).map_or(r, |p| p.base);
+            info!("world loot: {} {r} ({}) from [{}]: {}", game.data.name(base), game.world.placed.get(r).and_then(|p| p.cell).map_or_else(|| "?".into(), |c| game.data.name(c)), preset.name, if got.is_empty() { "nothing this time".into() } else { got.join(", ") });
+            filled.push(r);
+        }
+        filled
+    });
+    // Each fill kept as one operation, the container's rows as they are now (§26.45), and
+    // a player who has it open sees it anew.
+    use super::ops::{Command, Holder, Live};
+    let chars = &mut *chars;
+    for r in filled {
+        online_state.stash.touched(r.0, false);
+        let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Default::default() };
+        persist.ops.keep(&mut live, Command::new("loot", "server", format!("{:#010X}: world loot", r.0), fnv_game::online::ops::Plan::new()).rows_of(Holder::Container(r)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_editor_id_is_named_by_its_beginning_in_any_case() {
+        let starts = vec!["MPtrailscontainer".to_string()];
+        assert!(named(&starts, "MPtrailscontainer"));
+        assert!(named(&starts, "MPtrailscontainer01"));
+        assert!(named(&starts, "mptrailsContainer_Ammo"));
+        assert!(!named(&starts, "MPtrails"));
+        assert!(!named(&starts, "NVMPtrailscontainer"));
+        assert!(!named(&[], "MPtrailscontainer"));
+    }
+}

@@ -8,6 +8,32 @@
 # `picks = a-b`, that many lines are drawn (a number from a to b), no line twice, the
 # chances as weights. A container a preset fills is emptied first: the preset is its loot.
 # Events name the containers each preset fills (events.toml's `loot = ['<container>: <preset>']`).
+#
+# A preset can fill containers out in the world on its own (section 26.161): `containers =
+# ['<Editor ID beginning>', ...]` names every placed container whose Editor ID, or its base's,
+# begins with one (any case). Such a container is filled at the server's start and again each
+# time the world respawn makes it anew ([respawn] container-hours); one a player took from
+# keeps what is left until then.
+
+# The owner's trail caches (trails.esp, Editor IDs MPtrailscontainer..., 2026-12-17): a few
+# everyday finds, now and then something better.
+[trails]
+containers = ['MPtrailscontainer']
+picks = '2-4'
+items = [
+  'Caps001 15-60 70%',
+  'Ammo9mm 12-30 40%',
+  'Ammo10mm 12-30 35%',
+  'Ammo556mm 10-20 25%',
+  'Ammo20Ga 6-12 25%',
+  'Ammo308 5-10 15%',
+  'Stimpak 1-2 45%',
+  'RadAway 1 20%',
+  'RadX 1-2 20%',
+  'Morphine 1 12%',
+  'StealthBoy 1 4%',
+  'NVSuperStimpak 1 4%',
+]
 
 # The Enclave bunker's loot (events.toml's bunker): high end, the owner's wish (2026-12-06).
 

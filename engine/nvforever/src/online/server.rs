@@ -35,6 +35,7 @@ pub(super) mod sessions;
 pub mod snapshot;
 pub(super) mod teleport;
 pub mod vendors;
+pub mod world_loot;
 pub(super) mod world;
 pub(super) mod replication;
 pub(super) mod content_http;
@@ -67,6 +68,7 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Last, admin::frame_ended)
         .init_resource::<events::Events>()
         .init_resource::<vendors::Vendors>()
+        .init_resource::<world_loot::WorldLoot>()
         .init_resource::<housing::Housing>()
         .init_resource::<building::Building>()
         .init_resource::<factions::Factions>()
@@ -94,8 +96,9 @@ pub(super) fn add(app: &mut App) {
                 (plugin_sync::plugin_sync_server, accounts::accounts_server, creation::make_characters_server).chain(),
                 // Deaths and respawns (`life`): a dead player's things go to its body before
                 // the stash's moves are read; merchants' presets and restocks (§26.35) after
-                // the kept containers are put.
-                (life::lives_server, stash::share_containers_server, vendors::vendors_server).chain(),
+                // the kept containers are put, and the containers loot presets name by
+                // Editor ID (`world_loot`, §26.161).
+                (life::lives_server, stash::share_containers_server, vendors::vendors_server, world_loot::world_loot_server).chain(),
                 // The chat's lines passed on (`chat`); the game master's asks (`gm`, §26.26);
                 // barter and crafting (`trade`, §18.3); stakes, wins and trades between
                 // players (`wagers`, §26.6); the safe zones (`zones`); Hardcore mode and
