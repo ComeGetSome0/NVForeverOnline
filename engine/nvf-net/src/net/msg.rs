@@ -586,9 +586,9 @@ pub fn inventory_sum(counts: impl IntoIterator<Item = (u32, i32)>) -> u32 {
 pub const CHAR_DELTA_ITEMS: usize = 64;
 
 impl Progress {
-    /// Only the host may send it (a guest's is dropped).
+    /// Only the host may send it (a guest's is dropped): its row of [`crate::rules::progress`].
     pub fn host_only(&self) -> bool {
-        !matches!(self, Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. } | Progress::Intents { .. } | Progress::InvCheck { .. } | Progress::Gain { .. } | Progress::Hurt { .. } | Progress::LevelUp { .. } | Progress::Special { .. })
+        !crate::rules::progress(self).from.from_client()
     }
 
     /// The one player a host's message is for, when it is for one alone: it is sent to
@@ -611,10 +611,11 @@ impl Progress {
         }
     }
 
-    /// Whether the host passes a guest's on to the other guests: not an online server's
-    /// requests and characters, which are the host's alone.
+    /// Whether the host passes a guest's on to the other guests: its row of
+    /// [`crate::rules::progress`] (none is today: an online server's requests and
+    /// characters are the server's alone).
     pub fn passed_on(&self) -> bool {
-        !matches!(self, Progress::TalkStart { .. } | Progress::TalkChoose { .. } | Progress::TalkLeave | Progress::CharacterPart { .. } | Progress::Intents { .. } | Progress::InvCheck { .. } | Progress::Gain { .. } | Progress::Hurt { .. } | Progress::LevelUp { .. } | Progress::Special { .. })
+        crate::rules::progress(self).relay == crate::rules::Relay::Others
     }
 }
 

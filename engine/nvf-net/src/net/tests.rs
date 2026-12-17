@@ -175,6 +175,35 @@ fn progress_reaches_everyone_once() {
     assert!(progress(&seen[2]).is_empty(), "{:?}", progress(&seen[2]));
 }
 
+/// A player's message of a kind only the server sends (`crate::rules`, §26.164) is
+/// dropped and counted for the guard's log, with its kind.
+#[test]
+fn a_players_server_only_messages_are_dropped_and_counted() {
+    let (mut host, mut guests, addr) = host_and(1);
+    let a = &mut guests[0];
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(20);
+    run(&mut [&mut host, a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let ida = a.id().unwrap();
+    // A forged client: past its own send_progress, which refuses these.
+    a.sock_send(&Msg::Progress { id: 0, seq: 9, what: Progress::KillCredit { to: ida, target: 1, target_base: 1, npc: true, xp: 900, karma: 0, killer: true, infamy: Vec::new() } }, addr);
+    a.sock_send(&Msg::Clock(ClockView::default()), addr);
+    let mut heard = Vec::new();
+    for _ in 0..200 {
+        clock += step;
+        host.tick(clock);
+        a.tick(clock);
+        heard.extend(host.take_events());
+        if host.guard_counts().wrong_way >= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!heard.iter().any(|e| matches!(e, Event::Progress { .. } | Event::Clock(_))), "{heard:?}");
+    let g = host.guard_counts();
+    assert_eq!((g.wrong_way, g.last_wrong_way), (2, Some("clock")));
+}
+
 /// A host takes as many guests as its cap says; one more is told the game is full.
 #[test]
 fn a_host_takes_guests_up_to_its_cap() {
