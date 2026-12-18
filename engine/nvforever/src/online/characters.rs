@@ -1009,7 +1009,7 @@ fn server_holdings(
                         k.quick.credit(id, form, value, Instant::now());
                         Ok(())
                     } else if kind == intent::USE && sig == Some(*b"ALCH") && current && rt.game.is_poison(f) {
-                        // A weapon poison (§26.180): on the stand-in's weapon in hand, for
+                        // A weapon poison (§26.182): on the stand-in's weapon in hand, for
                         // the hits the server takes from this player; the stand-in does
                         // not drink it (before, `consume` poisoned the player itself).
                         let a = actor.expect("current");

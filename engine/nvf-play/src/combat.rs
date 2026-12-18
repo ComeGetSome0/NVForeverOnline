@@ -4967,7 +4967,7 @@ fn remote_hits(
 /// object effect (EXPL `EITM`, the weapon's explosion: an incendiary grenade's), else the
 /// weapon's object effect or the attacker's unarmed attack effect ([`hit_items`]) and
 /// the weapon's critical effect, and on an online server the poison the player put on
-/// its weapon (`Game::take_online_poison_hit`, §26.180; before, it was that player's
+/// its weapon (`Game::take_online_poison_hit`, §26.182; before, it was that player's
 /// game's alone and reached nobody, §26.73).
 fn remote_hit_effects(c: &Combat, mut script: Option<&mut ScriptState>, sim: &mut SimState, stats: &mut CombatStats, by: FormId, hit: &RelayedHit) -> (Vec<FormId>, Option<(FormId, bool)>) {
     if hit.blast_at.is_some() {

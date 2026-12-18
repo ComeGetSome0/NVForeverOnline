@@ -42,7 +42,7 @@ pub fn standing_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<
             info!("standing: stand-in {:#010X} is no ghost: its admin is seen again", a.0);
         }
         *ghosted = hidden;
-        // A weapon's poison (§26.180) leaves with its player's stand-in.
+        // A weapon's poison (§26.182) leaves with its player's stand-in.
         if !rt.game.online_weapon_poisons.is_empty() {
             let here: BTreeSet<FormId> = online_state.peers.slots().filter_map(|(_, p)| p.actor).collect();
             rt.game.online_weapon_poisons.retain(|(a, _), _| here.contains(a));

@@ -11160,7 +11160,7 @@ exactly seven effects ("+1").
 in NVForever-online-test-backups\batch-22\; the zip NVForever-online-test-311e87b4b.zip
 without `home-*`, `ads_sway.ini` and `server\discord.toml`.
 
-### 26.180 The poison on a player's weapon is the server's (2026-12-18, online/weapon-poison-0)
+### 26.182 The poison on a player's weapon is the server's (2026-12-18, online/weapon-poison-0)
 
 **What was asked**: the owner's pick from the list of what a client still decides
 (§26.177's list): "what a shot does". Read again, most of it is the server's already

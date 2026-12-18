@@ -17,7 +17,7 @@
 //!   the first use.
 //! - **How long it lasts**: [`POISON_HITS`] hits that land [hypothesis: not in the data;
 //!   observer check 189]. A second poison on the same weapon replaces the first.
-//! - **On an online server** the poison is the server's (online-server.md §26.180): the
+//! - **On an online server** the poison is the server's (online-server.md §26.182): the
 //!   player's use of it puts it on its stand-in's weapon ([`Game::use_poison_online`],
 //!   `Game::online_weapon_poisons`, not kept through a restart or a rejoin), and the
 //!   hits the server takes from that player carry it ([`Game::take_online_poison_hit`]).
@@ -108,7 +108,7 @@ impl Game<'_> {
     /// for [`POISON_HITS`] of its hits the server takes
     /// ([`Game::take_online_poison_hit`]), or there is no weapon for it. The caller takes
     /// the item off the stand-in when it was [`PoisonUse::Applied`]; the stand-in does
-    /// not drink it (online-server.md §26.180).
+    /// not drink it (online-server.md §26.182).
     pub fn use_poison_online(&mut self, actor: FormId, item: FormId) -> PoisonUse {
         let Some(weapon) = crate::functions::items::equipped_weapon(self, actor).filter(|&w| self.poisonable(w)) else {
             return PoisonUse::NoWeapon;

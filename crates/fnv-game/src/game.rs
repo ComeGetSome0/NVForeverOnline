@@ -1906,7 +1906,7 @@ pub struct Game<'a> {
     /// as the player's own god mode keeps its health ([`Game::is_immune`]).
     pub online_gods: BTreeSet<FormId>,
     /// An online server: the poisons its players put on their weapons, by (stand-in,
-    /// weapon) (`crate::weapon_poison`, online-server.md §26.180).
+    /// weapon) (`crate::weapon_poison`, online-server.md §26.182).
     pub online_weapon_poisons: BTreeMap<(FormId, FormId), crate::weapon_poison::WeaponPoison>,
     /// An online server's `npc-health` (online-server.md §26.36): every actor that is not
     /// a player's (nor a teammate) has its full Health times this ([`Game::max_health`]).
