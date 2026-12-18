@@ -11460,3 +11460,40 @@ first build whole; `--update` again: only that file fetched, switched to the sec
 `--rollback`: the first build back. Not checked: Windows (a file held open by a running
 game, the launcher replacing itself), the window's button. For the live check: update
 the test folder from the server with the game closed and with it open.
+
+### 26.192 The launcher's look, and the patch notes on top (2026-12-18, online/launcher-look-0)
+
+The owner: "можешь его еще красивее сделать, например с патч ноутом сверху". On top of
+online/launcher-staged-0 (§26.191). The number is provisional: a batch renumbers.
+
+- **Patch notes.** A build's folder may hold `patch-notes.txt` (`update::NOTES`): plain
+  text the server's owner writes, UTF-8, any language. The server lists and hands it out
+  like any other file of the build (nothing changed on the server; `nvfo-publish` sends
+  it with the rest). The launcher shows this folder's at its start and, once the server
+  answered its list, the server's: read from this folder when it is the same file, else
+  fetched by its hash and checked (`fetch_notes`, at most 256 KB), before anything else
+  is fetched. So a player reads what the update brings before taking it.
+- **Its marks** (`look::marks`): `# words` a title (a build, a day; amber), `## words` a
+  heading, `- words` or `* words` a bullet, an empty line a gap, anything else words.
+  Nothing more is read into it: no links, no pictures, no HTML.
+- **The window** (760 x 720, `look.rs`): the NVForever Online logo on its own dark ground
+  as the header (the owner's logo, `assets/logo-online.png`), with the folder's build and
+  a framed word beside it: "up to date", "update: build <id>", "asking the server…"; the
+  patch notes in a card filling the middle; the server and the game's folder in a card
+  under it; **Update and play** as the one amber button, the others (Update, Check, Play
+  without updating, Roll back) plain at its right; the fetch's bar in amber; the log
+  folded to its last line under **Details** (opened by a click, and by an error). The
+  colours are the logo's (dark olive, amber, cream); the font the system's interface font
+  (Segoe UI on Windows), as nvf-launcher takes it, since the notes may be in any language.
+- **Asked at its start.** With a server remembered, the window asks it once as it opens
+  (the same as **Check**: its list and its notes, nothing fetched), so the header says
+  whether an update waits.
+
+For the owner: write `patch-notes.txt` in the test build's folder (the newest build on
+top) before `nvfo-publish`; a build without the file shows "No patch notes yet."
+
+Checked: `cargo test -p nvf-online-launcher` (new: `the_notes_marks_are_read`), clippy
+clean. Seen in the cloud under a virtual display against a small HTTP server speaking the
+server's list (Linux, software OpenGL): the window with Russian notes, the "update:
+build ..." word, the fields (the picture: project files, launcher-look/). Not checked:
+Windows (Segoe UI, the Browse… button), a long fetch's bar, the window at its smallest.

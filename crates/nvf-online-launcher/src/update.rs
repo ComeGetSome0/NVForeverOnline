@@ -46,9 +46,17 @@ pub const SETTINGS: &str = "nvfo-launcher.ini";
 pub const STAGING: &str = "launcher-update";
 const JOURNAL: &str = "applying.tmp";
 
+/// The build's file the window shows on top as what is new (§26.192): plain text the
+/// server's owner writes, handed out with the build like any other file.
+pub const NOTES: &str = "patch-notes.txt";
+/// The most of it that is fetched to be shown.
+const NOTES_MOST: u64 = 256 * 1024;
+
 /// What the worker says while it works.
 pub enum Note {
     Line(String),
+    /// The server's build's patch notes, read before anything is fetched.
+    Notes(String),
     /// Bytes fetched so far of the bytes to fetch.
     Progress(u64, u64),
     /// Done: the server's build's name, how many files were fetched, and whether the
@@ -165,6 +173,28 @@ pub fn fetch_manifest(base: &str) -> Result<(String, Vec<Entry>), String> {
     }
     let text = resp.into_body().into_with_config().limit(16 << 20).read_to_string().map_err(|e| format!("the build list stopped coming: {e}"))?;
     parse_manifest(&text)
+}
+
+/// The server's patch notes: the list's [`NOTES`], from this folder when it is the same
+/// file, else fetched by its hash and checked. None when the build has none (or too long).
+fn fetch_notes(base: &str, dir: &Path, entries: &[Entry]) -> Option<String> {
+    let e = entries.iter().find(|e| e.path.eq_ignore_ascii_case(NOTES)).filter(|e| e.size <= NOTES_MOST)?;
+    let here = dir.join(NOTES);
+    let bytes = if std::fs::metadata(&here).is_ok_and(|m| m.len() == e.size) && hash_file(&here).is_ok_and(|h| h == e.sha256) {
+        std::fs::read(&here).ok()?
+    } else {
+        let resp = agent().get(&format!("{base}/files/{}", e.sha256)).call().ok()?;
+        if resp.status().as_u16() != 200 {
+            return None;
+        }
+        let bytes = resp.into_body().into_with_config().limit(NOTES_MOST + 1).read_to_vec().ok()?;
+        let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        if hash != e.sha256 {
+            return None;
+        }
+        bytes
+    };
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The files of `entries` that differ here, with the paths they go to.
@@ -392,6 +422,9 @@ pub fn run(dir: PathBuf, address: String, apply: bool, tx: Sender<Note>) {
         let _ = tx.send(Note::Line(format!("asking {base} for its build…")));
         let (id, entries) = fetch_manifest(&base)?;
         let _ = tx.send(Note::Line(format!("the server's build: {id} ({} files); comparing with this folder…", entries.len())));
+        if let Some(notes) = fetch_notes(&base, &dir, &entries) {
+            let _ = tx.send(Note::Notes(notes));
+        }
         let need = needed(&dir, &entries, &tx)?;
         let total: u64 = need.iter().map(|(e, _)| e.size).sum();
         if !apply {
