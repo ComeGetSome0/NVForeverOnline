@@ -11436,3 +11436,27 @@ still coming; a connection closed on unread bytes is reset, and the refusal's te
   a file that could not be written.
 - Checked: clippy (nvforever, nvf-online-launcher), the launcher's tests. For the batch: a
   publish with a wrong key against a live server says "the server refused the key".
+
+### 26.186 The server from a console, where its window cannot open (2026-12-18, online/server-cli-0)
+
+The owner (2026-12-18): on the rented server "не открывается сервер с окном". The window
+(nvf-server.exe) is drawn through OpenGL (eframe's glow), and a rented Windows server with
+no graphics card gives a Remote Desktop session only OpenGL 1.1, so the window cannot be made
+and the program ended without a word [hypothesis: not seen on that server; a Mesa
+`opengl32.dll` beside the exe would show it]. A new build (§26.169) is put in place by the
+window, so a server started from a .cmd there took the files and restarted with nobody to
+swap them.
+
+- **nvf-server-cli.exe** (crates/nvf-server/src/cli.rs, a console program): the window's
+  work without drawing. It starts nvforever.exe beside it with `server\server.toml` (or the
+  file named), prints its log and answers, sends each line typed to it as a command, puts a
+  new build in place before each start and the old one back when the new one does not start
+  (the window's own `update` module), starts the server again after `restart`, and after it
+  ended by itself with a code other than 0, at most 5 times in 10 minutes. `stop` ends both.
+  The server shares its console, so Ctrl+C ends both at once (the world not kept first).
+- **nvf-server.exe** writes why its window could not open to `nvf-server.log` beside it,
+  naming nvf-server-cli.exe.
+- Checked: clippy and tests (nvf-server); on Linux with a script standing in for
+  nvforever: a command passed on, a restart, a new build put in place and seen running, a
+  build that ends at once undone and the old one started. For the batch: nvf-server-cli.exe
+  in the test build; a run on Windows with the real server.

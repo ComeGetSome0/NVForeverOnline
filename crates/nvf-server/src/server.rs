@@ -71,8 +71,10 @@ pub fn home_of(exe: &Path) -> PathBuf {
 }
 
 impl Server {
-    /// Start `exe` as a server with the settings file `config`.
-    pub fn start(exe: &Path, config: &Path) -> Result<Server, String> {
+    /// Start `exe` as a server with the settings file `config`. `hidden`: with no console
+    /// window of its own (the window's); else it shares its starter's console, so Ctrl+C
+    /// there ends both (`nvf-server-cli`).
+    pub fn start(exe: &Path, config: &Path, hidden: bool) -> Result<Server, String> {
         let home = home_of(exe);
         std::fs::create_dir_all(home.join("mods")).map_err(|e| format!("{}: {e}", home.display()))?;
         let mut cmd = Command::new(exe);
@@ -80,12 +82,16 @@ impl Server {
         if let Some(dir) = exe.parent() {
             cmd.current_dir(dir);
         }
+        #[cfg(not(windows))]
+        let _ = hidden;
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             // No console window of its own: its output comes here.
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            if hidden {
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
         }
         let mut child = cmd.spawn().map_err(|e| format!("{} did not start: {e}", exe.display()))?;
         let (tx, rx) = channel();
