@@ -1,4 +1,4 @@
-//! Repairs on an online server (docs/design/online-server.md §26.192): what a player's
+//! Repairs on an online server (docs/design/online-server.md §26.199): what a player's
 //! game tells of the repairs it made, for the server to make them on the player's
 //! character there (its skill, the parts or the caps taken by the server).
 //!

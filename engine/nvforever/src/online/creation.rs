@@ -16,7 +16,7 @@
 //!   different taggable skills, at most the load order's number of traits, a name, a
 //!   playable adult race of the actor records), and answers. A taken sheet's character is
 //!   made on the server and written to the database first; once it is read back the player
-//!   is answered and let in (§26.191), its character kept from then on
+//!   is answered and let in (§26.196), its character kept from then on
 //!   (`characters::Kept::made_here`) and brought to the first-join point with the starting
 //!   kit (`online::life`); a refused one is in the audit.
 //!

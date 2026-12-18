@@ -403,7 +403,7 @@ pub fn share_containers_server(
                     }
                 }
                 let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers, &sessions) };
-                // The units the player's game named for this move (§26.193).
+                // The units the player's game named for this move (§26.200).
                 let rows: Vec<(u8, Option<f32>, i32)> = key.and_then(|k| st.named.remove(&(k.session, serial))).unwrap_or_default().into_iter().filter(|u| u.0 == item && u.1 > 0).map(|(_, n, c, mods)| (mods, repl::condition_of_unit(c), n)).collect();
                 let (done, reply, why) = stash_move_units(&mut persist.ops, &mut live, key, &name(id), (id, put), (there, container, item, count), reach, &rows);
                 if !why.is_empty() {
@@ -590,7 +590,7 @@ pub fn share_containers_server(
             Some((a, b)) => chars.characters.banks.vault(a, b).map(|inv| inv.iter().map(|(f, n)| (f.0, n)).collect::<BTreeMap<u32, i32>>().into_iter().collect()).unwrap_or_default(),
             None => shown(sim, script.as_deref().and_then(|s| s.rt.as_ref()), c).into_iter().collect(),
         };
-        // The units that are not plain first (§26.193): the view that follows lists them so.
+        // The units that are not plain first (§26.200): the view that follows lists them so.
         let told = match vault_for(c, s) {
             Some((a, b)) => crate::online::stash::told_units(chars.characters.banks.vault(a, b)),
             None => crate::online::stash::told_units(sim.world.peek(FormId(c)).and_then(|x| x.inventory.as_ref())),
@@ -621,7 +621,7 @@ pub(in crate::online) fn stash_move(ops: &mut super::server::ops::Ops, h: &mut i
     stash_move_units(ops, h, key, who, (id, put), (there, container, item, count), reach, &[])
 }
 
-/// [`stash_move`], the units moved named (§26.193): `rows` (mods, condition, count) of the
+/// [`stash_move`], the units moved named (§26.200): `rows` (mods, condition, count) of the
 /// side they leave, taken first.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn stash_move_units(ops: &mut super::server::ops::Ops, h: &mut impl Holdings, key: Option<Key>, who: &str, (id, put): (nvf_net::sessions::SessionId, bool), (there, container, item, count): (Holder, u32, u32, i32), reach: Result<(), String>, rows: &[super::ops::UnitRow]) -> (i32, Option<Vec<u8>>, String) {

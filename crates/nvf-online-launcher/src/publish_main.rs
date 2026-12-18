@@ -3,7 +3,7 @@
 //! `nvfo-publish` reads the server and the key from `nvfo-publish.ini`;
 //! `nvfo-publish <address> <key>` takes them from the command line. `--no-wait` ends
 //! without waiting for Enter (for scripts). Exit code 0 when the server took the build.
-//! A build is signed before it is sent (`trust`, §26.193): `--make-key` makes the signing
+//! A build is signed before it is sent (`trust`, §26.195): `--make-key` makes the signing
 //! key once (kept in nvfo-publish.ini) and says its public key, `--sign` only signs this
 //! folder's build (for a server run from this folder), `--public-key` says the key again.
 

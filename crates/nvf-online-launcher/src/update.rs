@@ -11,7 +11,7 @@
 //!
 //! and hands out each file at `GET /files/<sha256>` (engine/nvforever/src/online/content_http.rs).
 //! A file here that already has the size and hash is kept. The others are an update, taken
-//! whole or not at all (§26.191):
+//! whole or not at all (§26.193):
 //!
 //! 1. Each is fetched into `launcher-update/new/<path>.part` (resumed when one is there)
 //!    and checked by hash. Nothing of the build is touched yet: a fetch that stops, a wrong
@@ -46,7 +46,7 @@ pub const SETTINGS: &str = "nvfo-launcher.ini";
 pub const STAGING: &str = "launcher-update";
 const JOURNAL: &str = "applying.tmp";
 
-/// The build's file the window shows on top as what is new (§26.192): plain text the
+/// The build's file the window shows on top as what is new (§26.194): plain text the
 /// server's owner writes, handed out with the build like any other file.
 pub const NOTES: &str = "patch-notes.txt";
 /// The most of it that is fetched to be shown.
@@ -190,7 +190,7 @@ fn fetch_small(base: &str, e: &Entry, most: u64) -> Option<Vec<u8>> {
     (hash == e.sha256).then_some(bytes)
 }
 
-/// The server's list as far as its owner signed it (`trust`, §26.193): the list unchanged
+/// The server's list as far as its owner signed it (`trust`, §26.195): the list unchanged
 /// when this launcher holds no key or the server is this computer.
 fn signed(base: &str, address: &str, id: &str, entries: Vec<Entry>, keys: &[&str], tx: &Sender<Note>) -> Result<Vec<Entry>, String> {
     if keys.is_empty() {

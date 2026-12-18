@@ -559,7 +559,7 @@ pub enum Trade {
     /// follows is the new stock, not another player's barter.
     Restocked { stock: u32 },
     /// Client to server, just before its [`Trade::Barter`] of the same `serial`: which
-    /// units that barter sells and buys (online-server.md §26.193), each
+    /// units that barter sells and buys (online-server.md §26.200), each
     /// [`TradeUnit`]. The server moves and prices those units; a barter without it is
     /// made of any units, at the bounds.
     Units { serial: u32, sold: Vec<TradeUnit>, bought: Vec<TradeUnit> },
@@ -1214,7 +1214,7 @@ pub enum Stash {
     /// comes near and again whenever they changed, so its game knows what lies there
     /// (the crosshair's "[Empty]", Quick Loot) without opening it. As [`Stash::View`]'s.
     Glance { container: u32, serial: u32, page: u16, pages: u16, items: Vec<(u32, i32)> },
-    /// Which units, either way (online-server.md §26.193), each a [`TradeUnit`]. Server
+    /// Which units, either way (online-server.md §26.200), each a [`TradeUnit`]. Server
     /// to client, before the pages of the [`Stash::View`] of the same `serial`: the units
     /// of `container` that are not plain (a condition, mods), so its menu lists them as
     /// the server holds them; more than one message for many. Client to server, before

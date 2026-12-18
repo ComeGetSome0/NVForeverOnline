@@ -234,10 +234,10 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// settings page (`repl::Effect::SettingsFrom`, `repl::Effect::Setting`).
 /// 206 (26.177, the server deals blackjack): a table's blobs of blackjack changed
 /// (`BlackjackAction::Sit` carries the bet limits; the server's table is an action).
-/// 207 (26.192, repairs made by the server): a player's repair is told
+/// 207 (26.199, repairs made by the server): a player's repair is told
 /// (`intent::REPAIR` after `intent::REPAIR_PART`, `REPAIR_KIT` or `REPAIR_VENDOR`); a
 /// server of 206 would drop the whole message of intents.
-/// 208 (26.193, an item's condition goes with it): a barter's and a container move's
+/// 208 (26.200, an item's condition goes with it): a barter's and a container move's
 /// units are named (`repl::Trade::Units`, `repl::Stash::Units` from a client), and a
 /// container's view tells its units' condition and mods (`repl::Stash::Units` from the
 /// server).

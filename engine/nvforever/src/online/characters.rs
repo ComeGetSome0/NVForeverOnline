@@ -251,7 +251,7 @@ pub struct Kept {
     /// The server: quick slots' Action Points and the healing items' wait (§26.141).
     quick: super::server::quick_use::QuickUses,
     /// What each player's next repair is made with (`intent::REPAIR_PART` and the like,
-    /// §26.192): kind, form, value.
+    /// §26.199): kind, form, value.
     repair_with: std::collections::BTreeMap<SessionId, (u8, u32, i32)>,
     to_check: Vec<SessionId>,
     pub(super) suspects: Vec<(String, Vec<String>)>,
@@ -706,7 +706,7 @@ pub(crate) struct SyncBody {
     /// game reads past it.
     pub(crate) needs: Option<[f64; 4]>,
     /// The units that are not plain (a condition, mods; not the worn ones), which the
-    /// player's game takes with the counts (§26.193, `stash::told_units`). An older game
+    /// player's game takes with the counts (§26.200, `stash::told_units`). An older game
     /// reads past it.
     pub(crate) units: Option<Vec<nvf_net::repl::TradeUnit>>,
 }
@@ -990,7 +990,7 @@ fn truth<'a>(k: &'a mut std::collections::BTreeMap<SessionId, Last>, world: &'a 
     }
 }
 
-/// The server's repair of a player's item (online-server.md §26.192): the unit of
+/// The server's repair of a player's item (online-server.md §26.199): the unit of
 /// `target` nearest the condition the player's game told (`from`, scaled) is repaired on
 /// the stand-in with what the intent before named (`with`), by the server's rules:
 ///
@@ -1200,7 +1200,7 @@ fn server_holdings(
                             }
                         }
                     } else if matches!(kind, intent::REPAIR_PART | intent::REPAIR_KIT | intent::REPAIR_VENDOR) {
-                        // What the repair that follows is made with (§26.192).
+                        // What the repair that follows is made with (§26.199).
                         k.repair_with.insert(id, (kind, form, value));
                         Ok(())
                     } else if kind == intent::REPAIR {
@@ -1691,7 +1691,7 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
             _ => continue,
         };
         let changed = super::holdings::take_counts(&mut sim.world, p, &items, whole);
-        // The units as the server holds them (§26.193): their condition and mods.
+        // The units as the server holds them (§26.200): their condition and mods.
         if let (Some(told), Ok(inv)) = (units, sim.world.inventory_mut(p)) {
             *inv = super::stash::with_units(inv, &told);
         }
@@ -1797,7 +1797,7 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
     for f in nvf_play::online::quick_use::take_quick() {
         k.tracker.quick(f);
     }
-    // Repairs the game made (§26.192): the server makes them on its own copy.
+    // Repairs the game made (§26.199): the server makes them on its own copy.
     for t in nvf_play::online::repairs::take() {
         k.tracker.repair(t, now);
     }
@@ -2045,7 +2045,7 @@ pub fn keep_characters(
                         k.returning.push((id, cell, player.actor.pos, player.actor.rot[2]));
                     } else if l.first && never_entered(player.actor.cell, rows, player.character.xp) {
                         // Made and kept, and its link went before it entered the world
-                        // (§26.191): it starts as a new one does, with the kit it never got.
+                        // (§26.196): it starts as a new one does, with the kit it never got.
                         info!("characters: {} was made and never entered the world: it starts at the first-join point", l.name);
                         k.new_here.push(id);
                     }

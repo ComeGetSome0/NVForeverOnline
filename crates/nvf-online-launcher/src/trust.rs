@@ -1,4 +1,4 @@
-//! Whose build it is (docs/design/online-server.md §26.193). The server's file port is
+//! Whose build it is (docs/design/online-server.md §26.195). The server's file port is
 //! plain HTTP: the list and the files come unprotected, and the hashes in the list say
 //! only that a file is the one the list names. So the server's owner signs the build:
 //!

@@ -44,7 +44,7 @@
 //!   `World::reset_containers`), so the two never reset one object twice. Locks are only
 //!   ever reset here (the cell reset leaves them as they are).
 //! - An object whose cell is outside every player's loaded area is reset by its own clock
-//!   all the same (online-server.md §26.191; owner's report 2026-12-18: in his plugins'
+//!   all the same (online-server.md §26.197; owner's report 2026-12-18: in his plugins'
 //!   interiors nothing came back). It used to wait for the cell reset there, and the cell
 //!   reset counts its hours from the last visit: an interior players came back to more
 //!   often than `iHoursToRespawnCell` never had one, and inside it every player sees every

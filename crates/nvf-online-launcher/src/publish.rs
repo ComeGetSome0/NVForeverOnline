@@ -144,7 +144,7 @@ fn setting(dir: &Path, name: &str) -> String {
     text.lines().filter(|l| !l.trim_start().starts_with([';', '#'])).filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().trim_matches(['"', '\'']).to_string()).unwrap_or_default()
 }
 
-/// Sign this folder's build with the settings file's `sign-key` (`trust`, §26.193): its
+/// Sign this folder's build with the settings file's `sign-key` (`trust`, §26.195): its
 /// list written with the signature into the build's folder. `false`: the file names no
 /// key and the build stays unsigned (a signature left by an older build is removed, so no
 /// launcher takes it for this build's).

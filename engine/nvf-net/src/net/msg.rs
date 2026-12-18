@@ -551,7 +551,7 @@ pub mod intent {
     /// slot (a hotkey or the weapon wheel), which costs Action Points on an online server
     /// (online-server.md §26.141). Takes nothing itself; the [`USE`] it goes with does.
     pub const QUICK: u8 = 6;
-    /// What the [`REPAIR`] that follows is made with (online-server.md §26.192): a like
+    /// What the [`REPAIR`] that follows is made with (online-server.md §26.199): a like
     /// item's parts (`form` the item used up, `value` its condition times
     /// [`super::CONDITION_SCALE`]).
     pub const REPAIR_PART: u8 = 7;

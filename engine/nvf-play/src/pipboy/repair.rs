@@ -457,7 +457,7 @@ pub fn keys(
                 });
                 let mut next = None;
                 if done {
-                    // An online server makes the repair on its own copy (§26.192).
+                    // An online server makes the repair on its own copy (§26.199).
                     let with = if part.kit { crate::online::repairs::With::Kit { item: part.item.0 } } else { crate::online::repairs::With::Part { item: part.item.0, condition: part.condition } };
                     crate::online::repairs::told(crate::online::repairs::Told { item: o.item.0, from: o.condition, with });
                     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {

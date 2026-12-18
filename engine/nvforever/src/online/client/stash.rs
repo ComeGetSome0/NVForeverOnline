@@ -92,7 +92,7 @@ pub fn share_containers_client(
                     chars.characters.excuse(f, d);
                 }
                 info!("stash: this player {} {} of {}: told the server", if d < 0 { "took" } else { "put in" }, d.abs(), sim.name(FormId(f)).unwrap_or("?"));
-                // Which units (§26.193): those that left the container (a take) or came
+                // Which units (§26.200): those that left the container (a take) or came
                 // into it (a put) since its units were last known.
                 let rows: Vec<repl::TradeUnit> = units_now
                     .iter()
@@ -159,7 +159,7 @@ pub fn share_containers_client(
     for (_, m) in heard {
         match m {
             Stash::Units { container, serial, units } if Some(container) == st.open => {
-                // The units of the view coming (§26.193).
+                // The units of the view coming (§26.200).
                 if st.view_units.0 != Some(serial) {
                     st.view_units = (Some(serial), Vec::new());
                 }
@@ -226,7 +226,7 @@ pub fn share_containers_client(
                     })));
                     st.view_dirty = true;
                 }
-                // Its units as the server holds them (§26.193), told before the pages.
+                // Its units as the server holds them (§26.200), told before the pages.
                 if st.view_units.0 == Some(serial) {
                     let told = std::mem::take(&mut st.view_units).1;
                     if !st.pocket {

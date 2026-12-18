@@ -5,7 +5,7 @@
 //! (`fnv_game::object_respawn`: dead actors with Respawn, respawning containers a player
 //! changed (`stash`), opened authored locks), and resets each object whose clock ran out.
 //! Mobs and loot (dead actors, containers, taken loose items) come back whoever stands by
-//! ([`waits_unseen`], §26.191); a lock locks again and a body goes only when no player
+//! ([`waits_unseen`], §26.197); a lock locks again and a body goes only when no player
 //! can see it:
 //!
 //! - **Who sees what** [design, a start]: an object (its authored place, and for an actor
@@ -31,7 +31,7 @@
 //!
 //! The original's cell reset still runs for cells nobody is in (`fnv_game::respawn`);
 //! the two never reset one object twice (`fnv_game::object_respawn`). An object in a cell
-//! no player's area holds is reset by its own clock too (§26.191): it does not wait for
+//! no player's area holds is reset by its own clock too (§26.197): it does not wait for
 //! the cell reset, which an interior visited often never has.
 //!
 //! Log: `respawn: ...`, one line a reset.
@@ -166,7 +166,7 @@ pub(in crate::online) fn seen(placed: &fnv_sim::refs::RefTable, players: &[(Plac
 }
 
 /// Whether a `kind` clock that ran out still waits until no player sees its object
-/// (§26.191; owner, 2026-12-18: "loot and mobs must always respawn, even with a player
+/// (§26.197; owner, 2026-12-18: "loot and mobs must always respawn, even with a player
 /// beside them"): mobs back alive, containers' contents and taken loose items do not wait;
 /// a lock locking again and a body taken away do.
 pub(in crate::online) fn waits_unseen(kind: ClockKind) -> bool {

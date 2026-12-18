@@ -1,4 +1,4 @@
-//! The window's look (§26.192): the colours of the NVForever Online logo (its dark olive
+//! The window's look (§26.194): the colours of the NVForever Online logo (its dark olive
 //! ground, its amber, its cream letters), the system's interface font, and the patch
 //! notes' few marks.
 

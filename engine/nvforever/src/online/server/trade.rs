@@ -34,13 +34,13 @@
 //!   with every mod they can carry, less what the items bought cost at the lowest
 //!   condition the merchant holds them at ([`most_paid`]).
 //!
-//! - **The units of a barter** (§26.193): the player's game names the rows it sells and
+//! - **The units of a barter** (§26.200): the player's game names the rows it sells and
 //!   buys ([`Trade::Units`], each item's condition and mods) just before the barter; the
 //!   server moves those units (`ops::take_rows`: the like ones it holds) and prices them
 //!   as it holds them ([`rows_worth`]), so a worn item sold as a whole one is refused.
 //!   The merchant's goods are told with their condition (`Stash::Units`), and a
 //!   container's take and put name their units the same way.
-//! - **A recipe's skill** (§26.191) is asked of the player's character on the server; a
+//! - **A recipe's skill** (§26.198) is asked of the player's character on the server; a
 //!   recipe made below it is refused. **What a sale fetches by the units held**
 //!   ([`held_most`]): only logged and written to the audit for now, never refused.
 //!
@@ -68,7 +68,7 @@ pub(super) fn unit_most(forms: &fnv_sim::forms::FormStore, item: u32) -> f32 {
 
 /// What `n` units of `item` fetch at most by what `holder` (a player's stand-in) holds:
 /// its `n` dearest units of it, each at its own condition and mods, times `sell_m` and
-/// rounded as the menu rounds a line (§26.191). Units it does not hold fetch nothing.
+/// rounded as the menu rounds a line (§26.198). Units it does not hold fetch nothing.
 pub(super) fn held_most(world: &fnv_sim::World<'_>, prices: &Prices, holder: FormId, sell_m: f32, item: u32, n: i32) -> f64 {
     let v = world.forms.item(FormId(item)).and_then(|i| i.worth()).unwrap_or(0).max(0);
     let groups = world.peek(holder).and_then(|s| s.inventory.as_ref()).into_iter().flat_map(|i| i.groups()).filter(|g| g.0 .0 == item);
@@ -91,7 +91,7 @@ pub(super) type FormRows = BTreeMap<u32, Vec<super::ops::UnitRow>>;
 /// [`UNITS`]' table.
 type Named = BTreeMap<(nvf_net::sessions::SessionId, u32), [Vec<nvf_net::repl::TradeUnit>; 2]>;
 
-/// The units each player's next barter moves ([`Trade::Units`], §26.193), by session and
+/// The units each player's next barter moves ([`Trade::Units`], §26.200), by session and
 /// the barter's serial: sold, bought. One a session: a new one drops the old.
 pub(super) static UNITS: std::sync::Mutex<Named> = std::sync::Mutex::new(BTreeMap::new());
 
@@ -329,7 +329,7 @@ pub(super) fn barter(online_state: &mut OnlineState, chars: &mut crate::online::
             return refuse("Your character is not ready on the server");
         }
     };
-    // The units the player's game named for this barter (§26.193): moved as named and
+    // The units the player's game named for this barter (§26.200): moved as named and
     // priced as the server holds them. Without them (an older game, a bot): any units, at
     // the bounds.
     let named = key.and_then(|k| UNITS.lock().ok().and_then(|mut u| u.remove(&(k.session, serial))));
@@ -358,7 +358,7 @@ pub(super) fn barter(online_state: &mut OnlineState, chars: &mut crate::online::
         // With its units named, the price parts only by their condition: said so.
         return refuse(if by_units.is_some() { "Not the price of those items as the server holds them" } else { "That is not the merchant's price" });
     }
-    // What the stand-in's own units fetch (§26.191): the condition and mods the server
+    // What the stand-in's own units fetch (§26.198): the condition and mods the server
     // holds them at. Only said for now: a player's game keeps its units' condition
     // itself (a repair is not the server's yet), so the two may part honestly.
     if by_units.is_none() {
@@ -440,7 +440,7 @@ pub(super) fn craft(online_state: &mut OnlineState, chars: &mut crate::online::S
         warn!("trade: {who} made {:?} with {uses:?} into {makes:?}; the server's recipe is {ours_in:?} into {ours_out:?}: refused", r.name);
         return Err("That recipe is not the server's".into());
     }
-    // The recipe's skill, of the player's character on the server (§26.191).
+    // The recipe's skill, of the player's character on the server (§26.198).
     if let Some((code, level)) = r.skill.filter(|&(_, level)| level > 0) {
         let actor = online_state.peers.stand_in(id);
         match super::characters::as_character(&chars.characters, id, actor, rt, sim, |g| fnv_game::functions::actor_value_capped(g, FormId::PLAYER_REF, code)) {

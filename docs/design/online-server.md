@@ -3069,7 +3069,7 @@ comes back on its own clock when nobody sees it. Stage R1 [design]:
   plugins' Respawn flag decides for them as for anyone.
 - **The cell reset stays** for cells nobody is in, and the two never reset one object
   twice: an actor or container whose authored cell is outside every loaded area waits for
-  the cell reset ("its cell is not loaded"; no longer since §26.191: it is reset by its own
+  the cell reset ("its cell is not loaded"; no longer since §26.197: it is reset by its own
   clock there too), and a cell reset stops the clocks of what it
   made anew (`Game::recreate`, `World::reset_containers`). Locks are only reset here (the
   cell reset leaves them). An encounter zone with "Never Resets" resets nothing either way.
@@ -11709,10 +11709,9 @@ NVForever-online-test-0addab400.zip without `home-*`, `ads_sway.ini`,
 `server\discord.toml` and, new, `nvfo-publish.ini` (it holds the rented server's
 update-key; the zips of batches 20 to 23 carry it).
 
-### 26.189 A loop of masters moves no plugin (2026-12-18, online/loadorder-loop-0)
+### 26.191 A loop of masters moves no plugin (2026-12-18, online/loadorder-loop-0)
 
-From the owner's review of 288a9b920 (its P2.4). The number is provisional: a batch
-renumbers.
+From the owner's review of 288a9b920 (its P2.4).
 
 `fnv_esm::loadorder::after_masters` (§26.19: an online server's list, each plugin after
 the masters it names) says a loop moves nothing, and its test said so, but the test
@@ -11731,10 +11730,10 @@ also holds a list with a loop, a plugin that needs the loop and one listed befor
 master); clippy fnv-esm clean. No build, no live check (batch); nothing to see in play
 without a loop among the server's plugins. No protocol or schema change.
 
-### 26.190 A move that takes more than a character is kept with is not kept (2026-12-18, online/move-items-0)
+### 26.192 A move that takes more than a character is kept with is not kept (2026-12-18, online/move-items-0)
 
 From the owner's review of 288a9b920 (its P2.1). On top of online/store-atomic-0
-(§26.187), which it needs. The number is provisional: a batch renumbers.
+(§26.188), which it needs.
 
 `Store::move_items` (§16.3, the way before operations, §26.44) takes each character's
 change by form: above 0 added as a row, below 0 taken out of its stacks, oldest first.
@@ -11744,11 +11743,11 @@ experiment gave 5 caps for an item the character did not have.
 
 Now a shortfall is an error naming the character, the form and how many are short, and
 nothing of the move is kept: the synchronous call drops its transaction, the queue's
-`Op::MoveItems` its savepoint (§26.187), and the flush after it says so.
+`Op::MoveItems` its savepoint (§26.188), and the flush after it says so.
 
 The one caller today, `stash.rs` keeping a container touched elsewhere (a trade, a
 restock), passes no character changes, and `respawn.rs` keeps a container with
-`save_items`: both replace a container's rows only, whole or not at all since §26.187.
+`save_items`: both replace a container's rows only, whole or not at all since §26.188.
 Trades and crafts go by operations (`Store::commit`), which carry whole rows and never
 came this way. So nothing in play changes; the hole was the old call's, for whoever used
 it next.
@@ -11758,10 +11757,9 @@ Checked: `cargo test -p nvf-store --lib` 36 of 36
 `a_queued_move_that_falls_short_keeps_neither_side`); clippy nvf-store clean. No build,
 no live check (batch). No protocol or schema change.
 
-### 26.191 The launcher takes an update whole or not at all (2026-12-18, online/launcher-staged-0)
+### 26.193 The launcher takes an update whole or not at all (2026-12-18, online/launcher-staged-0)
 
-From the owner's review of 288a9b920 (its P2.6, the first half). The number is
-provisional: a batch renumbers.
+From the owner's review of 288a9b920 (its P2.6, the first half).
 
 `nvfo-launcher` (§26.18) fetched each differing file into `<file>.part` and put it in
 place at once, one by one. A fetch that stopped, a file that came wrong or a file held
@@ -11802,10 +11800,10 @@ first build whole; `--update` again: only that file fetched, switched to the sec
 game, the launcher replacing itself), the window's button. For the live check: update
 the test folder from the server with the game closed and with it open.
 
-### 26.192 The launcher's look, and the patch notes on top (2026-12-18, online/launcher-look-0)
+### 26.194 The launcher's look, and the patch notes on top (2026-12-18, online/launcher-look-0)
 
 The owner: "можешь его еще красивее сделать, например с патч ноутом сверху". On top of
-online/launcher-staged-0 (§26.191). The number is provisional: a batch renumbers.
+online/launcher-staged-0 (§26.193).
 
 - **Patch notes.** A build's folder may hold `patch-notes.txt` (`update::NOTES`): plain
   text the server's owner writes, UTF-8, any language. The server lists and hands it out
@@ -11839,11 +11837,10 @@ server's list (Linux, software OpenGL): the window with Russian notes, the "upda
 build ..." word, the fields (the picture: project files, launcher-look/). Not checked:
 Windows (Segoe UI, the Browse… button), a long fetch's bar, the window at its smallest.
 
-### 26.193 Only a build its owner signed is taken (2026-12-19, online/launcher-signed-0)
+### 26.195 Only a build its owner signed is taken (2026-12-19, online/launcher-signed-0)
 
 From the owner's review of 288a9b920 (its P2.6, the second half). On top of
-online/launcher-look-0 (§26.192). The owner: "да ключ у меня пусть будет". The number is
-provisional: a batch renumbers.
+online/launcher-look-0 (§26.194). The owner: "да ключ у меня пусть будет".
 
 The server's file port is plain HTTP (§26.18): its list and its files come unprotected,
 and the hashes in the list say only that a file is the one the list names. Who stands
@@ -11875,7 +11872,7 @@ program. Now the owner signs a build and the launcher takes nothing else
   names with the same hash and size (and the signature's file). A file the server lists
   that the owner did not sign (changed, or added) is left out and counted in the log. No
   signature, a wrong one or another build's: nothing is fetched, with the reason. The
-  patch notes are read the same way (§26.192), so they are the owner's too.
+  patch notes are read the same way (§26.194), so they are the owner's too.
 - **This computer.** A server at 127.0.0.1 or localhost is not asked for a signature
   (nobody stands between; the owner's own tries and the batches' live checks go on).
 - **What it does not close.** The game's own link has its own keys (§20); the server's
@@ -11901,11 +11898,9 @@ build from 127.0.0.1 is taken. Not checked: Windows, the owner's own key end to 
 crates; advisories fail on yanked `serde` 1.0.229 and `pin-project-lite` 0.2.17, which
 were in the lock before this branch.
 
-### 26.191 A new character is in the database before its player is let in (2026-12-19, online/new-char-saved-0)
+### 26.196 A new character is in the database before its player is let in (2026-12-19, online/new-char-saved-0)
 
-From the owner's review of 288a9b920 (its P1.3). From p1-server c138854f8. The number is
-provisional: a batch renumbers (the launcher's and the load order's branches of the same
-night wrote the same numbers).
+From the owner's review of 288a9b920 (its P1.3). From p1-server c138854f8.
 
 A taken sheet (§17.3) let the player in at once (`Kept::made_here`,
 `Sessions::character_loaded`) with nothing in the database: the first row came with its
@@ -11919,7 +11914,7 @@ again at the next log-in.
 - **Kept, then let in.** The row goes to the database with the account and the public id
   reserved for it (`Kept::making_id`), and the same queue is asked to read it back
   (`StoreThread::load_character`: answered once the write before it is committed, or with
-  why it was not; a failed write keeps none of itself since §26.187). Only on that answer
+  why it was not; a failed write keeps none of itself since §26.188). Only on that answer
   does the player get its `SheetAnswer`, `made_here` and `character_loaded`
   (`Creation::pending`). Not kept: an error line and "the server could not keep the
   character: try again"; the session stays making, so the sheet can be sent again. A
@@ -11951,11 +11946,10 @@ plays as before; then a new account whose game is closed (the process ended) rig
 the menus: at the next log-in no menus, `characters: ... was made and never entered the
 world`, the first-join point, the kit once. No protocol or schema change.
 
-### 26.191 Mobs and loot always come back: interiors, and with players beside them (2026-12-18, online/interior-respawn-0)
+### 26.197 Mobs and loot always come back: interiors, and with players beside them (2026-12-18, online/interior-respawn-0)
 
 Owner's report (2026-12-18): "in the mod's ESP the mobs and the loot do not respawn",
-then: "loot and mobs must always respawn, even with a player beside them". Number
-provisional until its batch.
+then: "loot and mobs must always respawn, even with a player beside them".
 
 - **Cause** [read in the code, not yet seen live]: nothing in the respawn looks at which
   plugin a reference is from; the plugins' places are interiors, and that is what it was.
@@ -11989,7 +11983,7 @@ provisional until its batch.
   `time +73`: both back within 2 s; the same with a container's window open (its view
   should show the new contents) and with the mob's body being looted.
 
-### 26.191 A recipe's skill is the server's; a sale's price by the units held is noted (2026-12-18, online/barter-check-0)
+### 26.198 A recipe's skill is the server's; a sale's price by the units held is noted (2026-12-18, online/barter-check-0)
 
 **What was asked**: the owner's next pick from the list of what a client still decides:
 barter and repair.
@@ -12026,9 +12020,9 @@ line above (an honest menu does not offer it, so by a character whose skill a ch
 raised and lost, or not at all); selling a worn weapon logs nothing when the server's
 condition is the game's, or the `noted` line when they part.
 
-### 26.192 A repair is made by the server (2026-12-19, online/repair-server-0)
+### 26.199 A repair is made by the server (2026-12-19, online/repair-server-0)
 
-**What was asked**: after §26.191 the owner said yes to the next step: the condition of
+**What was asked**: after §26.198 the owner said yes to the next step: the condition of
 a player's items and their repair on the server (a protocol change allowed).
 
 **What was wrong** [observed in the code]: a repair was made by the player's game alone.
@@ -12057,7 +12051,7 @@ next join, and at the server's price of it.
 **Not done**: the server's conditions are not told to a running game (it has its own
 reckoning, the same by the same skill; a refused repair shows repaired until the next
 join). The units' condition in the other moves (a barter, a stash, a drop: form and
-count), so §26.191's price by the units held stays a note in the log. A kit used as an
+count), so §26.198's price by the units held stays a note in the log. A kit used as an
 aid item goes as any use (`Game::consume` on the stand-in), as before. The Barter
 discount tweak of a vendor's price is the player's own and is not the server's price.
 
@@ -12070,9 +12064,9 @@ server logs `holdings: <name>'s <item> repaired 40% -> 55% with <part> (Repair N
 leave and join again: the condition is the repaired one. The same at a repairing vendor
 (`... by <vendor> for N caps`), the vendor holding the caps after.
 
-### 26.193 An item's condition goes with it (2026-12-19, online/unit-condition-0)
+### 26.200 An item's condition goes with it (2026-12-19, online/unit-condition-0)
 
-**What was asked**: after §26.192 the owner said yes to the rest: an item keeps its
+**What was asked**: after §26.199 the owner said yes to the rest: an item keeps its
 condition through a barter, a container and a drop, and a worn item sold at a whole
 one's price is refused.
 
@@ -12091,7 +12085,7 @@ merchant's goods showed whole), and so was the inventory sent at a sync.
   `take_like`) and prices them as it holds them (`trade::rows_worth`, on a copy of the
   holder's items by the same taking): caps above that (a hundredth and a cap of slack)
   are refused, "Not the price of those items as the server holds them". A barter
-  without rows (a bot) is made as before, at the bounds, and §26.191's note stays for it.
+  without rows (a bot) is made as before, at the bounds, and §26.198's note stays for it.
 - **A container**: the server tells the units that are not plain before each view
   (`Stash::Units`, the vault's too), and the game lists them so (`stash::with_units`);
   a merchant's goods show the condition the server holds them at. A take or a put

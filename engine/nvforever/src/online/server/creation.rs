@@ -23,7 +23,7 @@ pub fn make_characters_server(
         return;
     };
     // New characters on their way to the database: each is let in once it is read back
-    // from there, and not before (§26.191).
+    // from there, and not before (§26.196).
     for p in std::mem::take(&mut chars.creation.pending) {
         let read = match p.answer.lock() {
             Ok(r) => r.try_recv(),
@@ -90,7 +90,7 @@ pub fn make_characters_server(
                 // The character the sheet makes, by the game's rules on the server, goes
                 // to the database first; the player is let in when it is read back (above).
                 // Before, nothing was kept until its game's first copy came, seconds later:
-                // a link lost in between lost the character (§26.191).
+                // a link lost in between lost the character (§26.196).
                 let made = nvf_play::script::with_world(rt, sim, |rt| new_character(&mut rt.game, &sheet));
                 match (store, made) {
                     (Some(s), Ok(player)) => {

@@ -334,7 +334,7 @@ fn repair_one(rt: &mut crate::script::Runtime, vendor: FormId, r: &RowView) -> R
         // the caps in the merchant's container, out of a pickpocket's reach [design: docs/design/tweaks.md].
         let to = if rt.game.tweaks.repair_caps_to_container { rt.game.merchant_container(vendor).unwrap_or(vendor) } else { vendor };
         let _ = rt.game.world.add_item(to, CAPS, cost as i32);
-        // An online server makes the repair on its own copy (§26.192).
+        // An online server makes the repair on its own copy (§26.199).
         crate::online::repairs::told(crate::online::repairs::Told { item: r.item.0, from: r.extra.condition_or_whole(), with: crate::online::repairs::With::Vendor { vendor: vendor.0, cost } });
     }
     Ok((to, cost))

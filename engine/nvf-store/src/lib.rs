@@ -1569,7 +1569,7 @@ fn move_items_in(db: &Connection, owner_kind: &str, owner: &str, rows: &[ItemRow
             }
             // It put in more than it is kept with: the move is not kept at all (its
             // caller's transaction or savepoint goes), rather than the container's side
-            // and the other changes without this one (§26.190).
+            // and the other changes without this one (§26.192).
             if left > 0 {
                 return Err(Error::InvalidParameterName(format!("{character} is kept with {} of form {form:#010X}, {left} short of the {} it put in", -n - left, -n)));
             }

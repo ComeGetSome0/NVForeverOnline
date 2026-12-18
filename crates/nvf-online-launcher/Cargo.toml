@@ -22,7 +22,7 @@ eframe = { version = "0.37", default-features = false, features = ["clipboard", 
 ureq = { version = "3", default-features = false }
 # Each file's SHA-256, as the server lists it.
 sha2 = "0.10"
-# The owner's signature on a build's list (§26.193): Ed25519, made by nvfo-publish and
+# The owner's signature on a build's list (§26.195): Ed25519, made by nvfo-publish and
 # checked by the launcher. BSD-3-Clause; pure Rust.
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 # A new signing key's 32 bytes from the system (nvfo-publish --make-key).

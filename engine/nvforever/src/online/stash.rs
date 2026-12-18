@@ -84,12 +84,12 @@ pub struct Stashes {
     pub(crate) open: Option<u32>,
     pub(crate) known: BTreeMap<u32, i32>,
     /// The client: the open container's units as last known (item, condition's wire
-    /// value, mods), to tell the server which a move was of (§26.193); and the units the
+    /// value, mods), to tell the server which a move was of (§26.200); and the units the
     /// server told of for the view coming (its serial).
     pub(crate) known_units: BTreeMap<(u32, i32, u8), i32>,
     pub(crate) view_units: (Option<u32>, Vec<repl::TradeUnit>),
     /// The server: the units each player's next take or put names, by session and the
-    /// move's serial (§26.193).
+    /// move's serial (§26.200).
     pub(in crate::online) named: BTreeMap<(SessionId, u32), Vec<repl::TradeUnit>>,
     pub(crate) pages: BTreeMap<u16, Vec<(u32, i32)>>,
     pub(crate) page_serial: Option<u32>,
@@ -230,12 +230,12 @@ pub(crate) fn units(world: &fnv_sim::World<'_>, c: u32) -> BTreeMap<(u32, i32, u
 }
 
 /// The units of `inv` that are not plain (a condition, mods; not worn), for a view's
-/// [`repl::Stash::Units`] (§26.193).
+/// [`repl::Stash::Units`] (§26.200).
 pub(crate) fn told_units(inv: Option<&fnv_sim::Inventory>) -> Vec<repl::TradeUnit> {
     inv.into_iter().flat_map(|i| i.groups()).filter(|(_, e, _)| !e.equipped && !e.live && (e.condition.is_some() || e.mods != 0)).map(|(f, e, n)| (f.0, n, repl::unit_condition(e.condition), e.mods)).collect()
 }
 
-/// `inv` with the units the server told of (§26.193): of each item named, so many of its
+/// `inv` with the units the server told of (§26.200): of each item named, so many of its
 /// plain units (not worn, no condition or mods of this game's own) are these.
 pub(crate) fn with_units(inv: &fnv_sim::Inventory, told: &[repl::TradeUnit]) -> fnv_sim::Inventory {
     use fnv_sim::inventory::Extra;

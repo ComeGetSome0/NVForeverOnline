@@ -153,7 +153,7 @@ impl Tracker {
         self.out.push((intent::QUICK, form, 1));
     }
 
-    /// The player's game made a repair (§26.192): told at once, what it was made with
+    /// The player's game made a repair (§26.199): told at once, what it was made with
     /// first; the part or kit used up and the caps paid are the server's to take, not a
     /// spend of the player's.
     pub fn repair(&mut self, t: nvf_play::online::repairs::Told, now: f32) {
@@ -412,7 +412,7 @@ pub fn nearest_unit(inv: &Inventory, item: FormId, condition: f32, spare: Option
     })
 }
 
-/// A repair with a like item's parts on the stand-in's inventory (§26.192): the unit of
+/// A repair with a like item's parts on the stand-in's inventory (§26.199): the unit of
 /// `target` nearest the condition `from` the player's game told is raised to what
 /// `merged` makes of it and of the unit of `source` nearest `source_at` (target's
 /// condition, source's), and that source unit is used up. The conditions before and
@@ -439,7 +439,7 @@ pub fn repair_with_part(inv: &mut Inventory, target: FormId, from: f32, source: 
 }
 
 /// A unit of `target` nearest the condition `from` raised to `to(its condition)` on the
-/// stand-in's inventory (a kit's or a vendor's repair, §26.192): the unit's condition
+/// stand-in's inventory (a kit's or a vendor's repair, §26.199): the unit's condition
 /// before and after, or why not. `to` answering `None` refuses it.
 pub fn repair_unit(inv: &mut Inventory, target: FormId, from: f32, to: impl FnOnce(f32) -> Option<f32>) -> Result<(f32, f32), String> {
     let t = nearest_unit(inv, target, from, None).ok_or_else(|| format!("{:#010X} repaired, none held", target.0))?;

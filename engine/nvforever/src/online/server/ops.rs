@@ -75,7 +75,7 @@ pub(in crate::online) enum Holder {
     Vault(u32, u16),
 }
 
-/// A row of units a take is made of ([`Command::units`], §26.193): mod flags, condition,
+/// A row of units a take is made of ([`Command::units`], §26.200): mod flags, condition,
 /// how many.
 pub(in crate::online) type UnitRow = (u8, Option<f32>, i32);
 /// Each holder's rows of a form.
@@ -138,7 +138,7 @@ pub(in crate::online) struct Command {
     pub detail: String,
     pub plan: Plan<Holder>,
     pub how: BTreeMap<(Holder, u32), How>,
-    /// Takes made row by row (a barter's units, §26.193): of each holder's form, so many
+    /// Takes made row by row (a barter's units, §26.200): of each holder's form, so many
     /// units like these mods and condition ([`How::Like`]'s rule), in this order; what a
     /// take asks beyond them is taken as `how` says.
     pub units: UnitRows,

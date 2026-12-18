@@ -1145,7 +1145,7 @@ impl OnlineTrade {
 
 /// The units of one row a barter moves ([`TradeAsk::Barter`]'s `units`, sold then
 /// bought): the item, how many, their condition (`None`: a whole one) and mod flags, so
-/// the server moves and prices those very units (online-server.md §26.193).
+/// the server moves and prices those very units (online-server.md §26.200).
 pub type TradeUnits = (u32, i32, Option<f32>, u8);
 
 /// A trade's units on one side, a row each.
