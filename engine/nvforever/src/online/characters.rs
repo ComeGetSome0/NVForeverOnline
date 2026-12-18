@@ -193,6 +193,9 @@ pub struct Kept {
     /// and when: the player's own hurts of its world within [`FALL_HURT_WINDOW`] are put
     /// down to it first and not taken again.
     pub(super) fall_credit: std::collections::BTreeMap<SessionId, (f32, Instant)>,
+    /// The server: what each player's game told of its world's hurts lately, which the
+    /// server's own drowning damage is put down to first (`server::drowning`, §26.185).
+    pub(super) world_told: super::server::drowning::Told,
     /// The client: its watch over its items (`online::holdings`), and the forged item of a
     /// test (`NVF_ONLINE_TEST_FORGE`) added.
     pub(crate) tracker: super::holdings::Tracker,
@@ -492,6 +495,7 @@ impl Kept {
         self.advanced.retain(|(id, _), _| other(id));
         self.mod_credit.retain(|(id, _), _| other(id));
         self.fall_credit.remove(&slot);
+        self.world_told.forget(slot);
         self.health_parted.remove(&slot);
         self.progress_in.retain(|(id, _, _)| other(id));
         self.xp_due.remove(&slot);
@@ -1170,6 +1174,7 @@ fn server_holdings(
                     }
                 }
                 debug!("holdings: {} hurt by its world ({cause}): {amount:.1}", name(k, id));
+                k.world_told.add(id, amount, Instant::now());
                 super::holdings::hurt_stand_in(&mut rt.game, a, amount);
             }
             net::Progress::Gain { serial, reference, form, count } => {

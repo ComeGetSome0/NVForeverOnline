@@ -135,6 +135,8 @@ pub(crate) struct ServerChecks {
     pub(in crate::online) hits: super::hits::Hits,
     /// Its players' bodies that stay when their games go (`server::offline_body`).
     pub(in crate::online) bodies: super::server::offline_body::Bodies,
+    /// Its players' breath under water, reckoned by the server itself (`server::drowning`).
+    pub(in crate::online) breaths: super::server::drowning::Breaths,
 }
 
 /// A player's game's copy of its server's world (stage 5): the server's own state as

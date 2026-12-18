@@ -289,7 +289,7 @@ fn progress_check(p: &net::Progress) -> Option<Check> {
         P::Intents { .. } => by("holds: each intent against the stand-in's items (holdings.rs)"),
         P::InvCheck { .. } => by("none: a checksum the server answers with its own items"),
         P::Gain { .. } => by("reach, rules: the reference near the stand-in and what it gives (characters.rs)"),
-        P::Hurt { .. } => gap("bound: a loss only, within a bound (characters.rs)", "the cause (a fall, fire, a trap) is the player's word"),
+        P::Hurt { .. } => gap("bound: a loss only, within a bound (characters.rs)", "fire, traps and water indoors are the player's word; falls and drowning outdoors are the server's (§26.185)"),
         P::LevelUp { .. } => by("rules: the level-up by the game's rules (characters.rs)"),
         P::Special { .. } => by("rules: a point a perk opened (characters.rs)"),
     })
@@ -302,7 +302,7 @@ pub fn check_of(e: &Event) -> Option<Check> {
         Event::State { .. } | Event::Inputs { .. } => gap("move: speed, jumps and walls, a refused step pulls back (authority.rs); the others' copy by the server's word (§26.165)", "sneaking, aiming and the attack and reload counters reach the others as sent"),
         Event::Named { .. } => by("none: shown nowhere once logged in (the account's name is)"),
         Event::Look { .. } => gap("none: its own face and body", "the look is the player's word (size-capped)"),
-        Event::Hit { .. } => gap("hit: weapon held, distance, line of sight, ammunition, pace (hits.rs, authority.rs)", "a power attack and a sneak attack are partly the player's word"),
+        Event::Hit { .. } => gap("hit: weapon held, distance, line of sight, ammunition, pace (hits.rs, authority.rs)", "whether a shot hit (its spread, the aimed shot's chance) is the player's word"),
         Event::Unlocked { .. } => by("reach, rules: near, and the key or the skill (checks.rs)"),
         Event::Door { .. } => by("reach: near and not locked (checks.rs)"),
         Event::Campfire { .. } => by("reach: near the campfire (campfires.rs)"),

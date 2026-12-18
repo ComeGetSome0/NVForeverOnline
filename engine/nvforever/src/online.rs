@@ -2816,7 +2816,7 @@ fn stand_ins(
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
     combat: Option<Res<nvf_play::combat::Combat>>,
     mut drained: Local<HashMap<(FormId, FormId), f32>>,
-    mut scripts: Option<NonSendMut<server::scripting::Scripts>>,
+    (mut scripts, play): (Option<NonSendMut<server::scripting::Scripts>>, Option<Res<nvf_play::PlayWorld>>),
 ) {
     let vet = &mut *vet;
     let srepl = &mut *srepl;
@@ -3197,6 +3197,49 @@ fn stand_ins(
             });
             chars.characters.fall_credit.insert(session, (dmg, std::time::Instant::now()));
             info!("falls: player {} ({who}) landed from {height:.0} units: {dmg:.1} fall damage on the server, health {health:.0}/{full:.0}, leg {leg} at {cond:.0}{}", id + 1, if crippled { ", crippled" } else { "" });
+        }
+    }
+    // Drowning is the server's (`server::drowning`, §26.185): each player's breath by where
+    // the server has its stand-in, in the cell water of its worldspace.
+    if let (true, Some(play)) = (server(), play.as_deref()) {
+        use server::drowning;
+        let wall = std::time::Instant::now();
+        vet.breaths.keep(|s| sessions.live(s));
+        let players: Vec<(u8, SessionId, FormId, Place, bool)> = online_state.peers.slots().filter_map(|(id, p)| Some((id, sessions.session(id)?, p.actor?, p.samples.back()?.1.place, p.lost))).collect();
+        for (id, session, a, place, lost) in players {
+            let Some(feet) = sim.world.peek(a).map(|s| s.pos) else { continue };
+            if lost || rt.game.is_dead(a) || chars.life.holds_dead(session) || roles::is_god(&sessions, session) {
+                vet.breaths.forget(session);
+                continue;
+            }
+            let surface = drowning::surface(play.index, place, feet);
+            let under = drowning::under(surface, feet);
+            let (rules, breathes) = nvf_play::script::with_world(rt, sim, |rt| (rt.game.breath_rules(a), under && rt.game.breathes_water(a)));
+            let (hits, turn) = vet.breaths.step(session, &rules, under, breathes, time.delta_secs());
+            let who = chars.characters.name_of(session);
+            match turn {
+                Some(drowning::Turn::Went { breath }) => info!("drowning: player {} ({who}) under water ({:.0} below the surface), breath {breath:.1} of {:.1} s{}", id + 1, surface.unwrap_or(feet[2]) - feet[2] - nvf_play::player::EYE_HEIGHT, rules.seconds, if breathes { ", breathes water" } else { "" }),
+                Some(drowning::Turn::Out) => info!("drowning: player {} ({who}) out of breath: {:.0} health a second on the server", id + 1, rules.damage),
+                Some(drowning::Turn::Rose) => info!("drowning: player {} ({who}) above water", id + 1),
+                None => {}
+            }
+            let mut dealt = 0.0;
+            for hit in hits {
+                // Not what its own game told already; and what the server takes is not
+                // taken again when its game tells it (as a fall's, §26.31).
+                let own = hit - chars.characters.world_told.take(session, hit, wall);
+                if own <= 0.0 {
+                    continue;
+                }
+                nvf_play::script::with_world(rt, sim, |rt| holdings::hurt_stand_in(&mut rt.game, a, own));
+                let credit = chars.characters.fall_credit.entry(session).or_insert((0.0, wall));
+                *credit = (credit.0.max(0.0) + own, wall);
+                dealt += own;
+            }
+            if dealt > 0.0 {
+                let (health, full) = nvf_play::script::with_world(rt, sim, |rt| rt.game.health_now_and_full(a));
+                debug!("drowning: player {} ({who}): {dealt:.1} damage on the server, health {health:.0}/{full:.0}", id + 1);
+            }
         }
     }
     // A player whose moves the server keeps refusing is put back where it last was right,

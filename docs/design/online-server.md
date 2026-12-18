@@ -11416,3 +11416,52 @@ kind other than chat.
 the owner's `server\server.toml` (no value changed), the old files in
 NVForever-online-test-backups\batch-23\; the zip NVForever-online-test-9e088cc7d.zip
 without `home-*`, `ads_sway.ini` and `server\discord.toml`.
+
+### 26.185 Drowning is the server's (2026-12-18, online/world-hurt-0)
+
+**What was asked**: the owner's pick from the list of what a client still decides: the
+hurt of the world (fire, traps, water) reckoned by the server from where it has the
+stand-in.
+
+**What was found** [observed in the code]: all three reach the server only as the
+player's own word, `Progress::Hurt` (a loss within a bound, §25 stage 2): a game that
+tells none stands in fire or under water for good. Fire and traps are made by the
+player's game alone (the grass fire, the hazards and the traps' scripts run there), so
+the server has nothing to reckon them from yet. Water it has: the cells' water is in the
+plugins, and the breath's rule is the game's (`fnv_game::breath`).
+
+**What was done** (`online/server/drowning.rs`, the `stand_ins` system):
+- Each frame the server takes where it has each player's stand-in (a taken move's
+  place) and the water of that exterior cell from the plugins
+  (`fnv_world::Cell::water_surface`, by the worldspace the player is in). The server's
+  physics water is not used: it is one worldspace's and does not say which space a point
+  is in.
+- The head ([`EYE_HEIGHT`] over the feet) more than 40 units under the surface is under
+  water [design: the margin keeps the server from drowning a swimmer its own game keeps
+  at the surface]. The breath by the stand-in's Endurance, then the rule's damage a
+  second in hits of a quarter second, dealt to the stand-in (`holdings::hurt_stand_in`);
+  the breath is whole again above the water.
+- Not for one that breathes water, in godmode, dead, waiting to respawn or away.
+- Not twice: a hit is first put down to what the player's own game told of its world in
+  the last 3 s (`Kept::world_told`), and what the server deals is credited against the
+  hurts that game tells after (`Kept::fall_credit`, as a fall's, §26.31).
+- The gate's list of checks (§26.175): the `hurt` row says what is left, and the `hit`
+  row no longer names the power and sneak attacks, which are the server's (§26.37); its
+  gap is whether a shot hit.
+
+No protocol or schema change; a server-only change.
+
+**Not done**: a placed water volume (an interior's pool, a water plane of a reference),
+fire, traps and hazards: there the player's own bounded hurt still stands. They need the
+server to run the traps and hazards itself.
+
+**Checked**: clippy for nvforever (`--release --all-targets`, `-D warnings`) clean. Three
+unit tests written in `drowning.rs`, not run (the batch: `cargo test -p nvforever
+drowning::`). No build, no live check (batch rule).
+
+**Live check for the batch**: a player dives in a lake (Lake Mead, the Colorado) and
+stays under: the server's log `drowning: player N (who) under water …`, after the breath
+`… out of breath: D health a second on the server`, the health falls at the same pace as
+before (not double), on the others' screens too; up for air: `… above water`. A swimmer
+at the surface and a wader are not hurt. With `/god`, dead, and with a rebreather
+(breathes water) no damage.
