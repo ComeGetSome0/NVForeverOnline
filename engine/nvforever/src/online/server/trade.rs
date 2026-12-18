@@ -34,13 +34,17 @@
 //!   with every mod they can carry, less what the items bought cost at the lowest
 //!   condition the merchant holds them at ([`most_paid`]).
 //!
+//! - **The units of a barter** (§26.193): the player's game names the rows it sells and
+//!   buys ([`Trade::Units`], each item's condition and mods) just before the barter; the
+//!   server moves those units (`ops::take_rows`: the like ones it holds) and prices them
+//!   as it holds them ([`rows_worth`]), so a worn item sold as a whole one is refused.
+//!   The merchant's goods are told with their condition (`Stash::Units`), and a
+//!   container's take and put name their units the same way.
 //! - **A recipe's skill** (§26.191) is asked of the player's character on the server; a
 //!   recipe made below it is refused. **What a sale fetches by the units held**
 //!   ([`held_most`]): only logged and written to the audit for now, never refused.
 //!
-//! Not yet [design]: an item's condition and mods (the server moves form and count; the
-//! view lists the merchant's goods whole; a player's game keeps its own units' condition,
-//! a repair too), a recipe's conditions, a script's discount (`ShowBarterMenu`) and
+//! Not yet [design]: a recipe's conditions, a script's discount (`ShowBarterMenu`) and
 //! SetBarterPriceMult, which run in the player's game. Log: `trade: ...`.
 //!
 //! The player's side, `trades_client`, is `online::client::trade` (online-server.md §26.156).
@@ -351,7 +355,8 @@ pub(super) fn barter(online_state: &mut OnlineState, chars: &mut crate::online::
         if let Some(store) = chars.characters.store() {
             store.audit("refused", who, &format!("barter at {merchant:#010X}: {paid} caps, at most {most} at the server's prices"));
         }
-        return refuse("That is not the merchant's price");
+        // With its units named, the price parts only by their condition: said so.
+        return refuse(if by_units.is_some() { "Not the price of those items as the server holds them" } else { "That is not the merchant's price" });
     }
     // What the stand-in's own units fetch (§26.191): the condition and mods the server
     // holds them at. Only said for now: a player's game keeps its units' condition

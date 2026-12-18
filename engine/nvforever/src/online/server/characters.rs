@@ -129,7 +129,7 @@ mod tests {
         }
         assert_eq!(SyncBody::from_bytes(&whole.unwrap()).unwrap(), body);
         // With the character and its attributes.
-        let whole = SyncBody { items: counts, character: Some(fnv_game::online::character::Character { level: Some(7), xp: 2100.0, ..Default::default() }), special: Some([("Strength".to_string(), 6.0)].into_iter().collect()), needs: Some([10.0, 120.5, 40.0, 0.0]) };
+        let whole = SyncBody { items: counts, character: Some(fnv_game::online::character::Character { level: Some(7), xp: 2100.0, ..Default::default() }), special: Some([("Strength".to_string(), 6.0)].into_iter().collect()), needs: Some([10.0, 120.5, 40.0, 0.0]), units: Some(vec![(0x0002_9F21, 1, 4200, 3)]) };
         assert_eq!(SyncBody::from_bytes(&whole.to_bytes()).unwrap(), whole);
     }
 

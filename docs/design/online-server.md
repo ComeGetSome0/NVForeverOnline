@@ -11788,3 +11788,46 @@ the batch's live check: repair a worn weapon in the Pip-Boy with a second one: t
 server logs `holdings: <name>'s <item> repaired 40% -> 55% with <part> (Repair N)`;
 leave and join again: the condition is the repaired one. The same at a repairing vendor
 (`... by <vendor> for N caps`), the vendor holding the caps after.
+
+### 26.193 An item's condition goes with it (2026-12-19, online/unit-condition-0)
+
+**What was asked**: after §26.192 the owner said yes to the rest: an item keeps its
+condition through a barter, a container and a drop, and a worn item sold at a whole
+one's price is refused.
+
+**What was found** [observed in the code]: the server's moves already carry a unit's
+condition and mods from holder to holder (`ops::apply`'s pool), and a drop names its
+unit (`How::Like`, §26.41). What was missing: *which* units a barter or a container move
+takes (any, `Inventory::take`), and the player's game never learned the server's units:
+a container's view was form and count (the game kept its own roll's condition, a
+merchant's goods showed whole), and so was the inventory sent at a sync.
+
+**What it is now** (protocol 208):
+
+- **A barter**: the game sends the rows it sells and buys (`Trade::Units`: item, count,
+  condition, mods) just before the barter. The server checks they add up to the
+  barter's lines, takes those units (`ops::take_rows`: the like ones it holds, by
+  `take_like`) and prices them as it holds them (`trade::rows_worth`, on a copy of the
+  holder's items by the same taking): caps above that (a hundredth and a cap of slack)
+  are refused, "Not the price of those items as the server holds them". A barter
+  without rows (a bot) is made as before, at the bounds, and §26.191's note stays for it.
+- **A container**: the server tells the units that are not plain before each view
+  (`Stash::Units`, the vault's too), and the game lists them so (`stash::with_units`);
+  a merchant's goods show the condition the server holds them at. A take or a put
+  names the units it moved (`Stash::Units` from the game, by the difference of the
+  container's units), and the server moves those (`stash_move_units`).
+- **The player's items**: a whole sync of the character (`SyncBody::units`) carries the
+  units that are not plain; the game takes them with the counts.
+
+**Not done**: the sync after two parted checksums sends counts alone (the checksum is
+form and count: units that part in condition only are not found; the next join gives
+the server's). A worn unit's condition is told only as it falls (`intent::WEAR`). A
+pocket's view keeps this game's units. A glance (`Stash::Glance`) is counts.
+
+**Checks**: clippy `-D warnings` for nvf-net, nvf-play and nvforever; nvf-net's stash,
+trade and golden packets tests run (golden packets rewritten for 208). No nvforever
+test, build or live check (batch). For the batch's live check: two pistols of unlike
+condition in a crate: take the better one, the server logs the take and a rejoin shows
+the same one; sell a worn weapon: the menu's price is taken (`trade: ... traded`); with
+`NVF_PLAY_TEST_BARTER_OVERASK=50` the barter is refused with the line above; a
+merchant's worn goods show worn and cost less than whole ones.

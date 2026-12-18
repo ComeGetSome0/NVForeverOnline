@@ -694,6 +694,10 @@ pub(crate) struct SyncBody {
     /// The server's needs (§26.31, `needs::ORDER`), which the player's game takes. An older
     /// game reads past it.
     pub(crate) needs: Option<[f64; 4]>,
+    /// The units that are not plain (a condition, mods; not the worn ones), which the
+    /// player's game takes with the counts (§26.193, `stash::told_units`). An older game
+    /// reads past it.
+    pub(crate) units: Option<Vec<nvf_net::repl::TradeUnit>>,
 }
 
 impl SyncBody {
@@ -709,6 +713,9 @@ impl SyncBody {
         if let Some(n) = &self.needs {
             v["needs"] = serde_json::to_value(n).unwrap_or_default();
         }
+        if let Some(u) = &self.units {
+            v["units"] = serde_json::to_value(u).unwrap_or_default();
+        }
         serde_json::to_vec(&v).unwrap_or_default()
     }
 
@@ -719,12 +726,13 @@ impl SyncBody {
         let character = v.get("character").map(|c| serde_json::from_value(c.clone())).transpose().map_err(|e| e.to_string())?;
         let special = v.get("special").map(|c| serde_json::from_value(c.clone())).transpose().map_err(|e| e.to_string())?;
         let needs = v.get("needs").map(|c| serde_json::from_value(c.clone())).transpose().map_err(|e| e.to_string())?;
-        Ok(SyncBody { items, character, special, needs })
+        let units = v.get("units").map(|c| serde_json::from_value(c.clone())).transpose().map_err(|e| e.to_string())?;
+        Ok(SyncBody { items, character, special, needs, units })
     }
 
     /// The whole of `p`: its items, character and attributes.
     fn of(p: &fnv_game::online::character::OnlineCharacter) -> SyncBody {
-        SyncBody { items: super::holdings::counts(p.actor.inventory.as_ref()), character: Some(p.character.clone()), special: Some(p.actor.actor_values.clone()), needs: Some(super::needs::of_extra(&p.extra)) }
+        SyncBody { items: super::holdings::counts(p.actor.inventory.as_ref()), character: Some(p.character.clone()), special: Some(p.actor.actor_values.clone()), needs: Some(super::needs::of_extra(&p.extra)), units: Some(super::stash::told_units(p.actor.inventory.as_ref())) }
     }
 }
 
@@ -1623,7 +1631,7 @@ fn server_progress(
 fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, heard: Vec<(SessionId, net::Progress)>, levelups: Vec<fnv_game::online::rules::LevelUpChoice>, out: &mut Vec<net::Progress>) {
     let p = FormId::PLAYER_REF;
     for (_, what) in heard {
-        let (items, whole) = match what {
+        let (items, whole, units) = match what {
             net::Progress::CharSync { to, serial, index, total, bytes } if Some(to) == me => {
                 let Some(whole) = k.parts.take(SessionId::SERVER, serial, index, total, bytes) else { continue };
                 match SyncBody::from_bytes(&whole) {
@@ -1644,7 +1652,7 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
                             nvf_play::script::with_world(rt, sim, |rt| super::needs::set(&mut rt.game, p, n));
                             debug!("holdings: the server's needs taken: rads {:.0}, water {:.0}, food {:.0}, sleep {:.0}", n[0], n[1], n[2], n[3]);
                         }
-                        (body.items, true)
+                        (body.items, true, body.units)
                     }
                     Err(e) => {
                         warn!("holdings: the server's character does not read: {e}");
@@ -1667,11 +1675,15 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
                 if items.is_empty() {
                     continue;
                 }
-                (items.into_iter().collect(), false)
+                (items.into_iter().collect(), false, None)
             }
             _ => continue,
         };
         let changed = super::holdings::take_counts(&mut sim.world, p, &items, whole);
+        // The units as the server holds them (§26.193): their condition and mods.
+        if let (Some(told), Ok(inv)) = (units, sim.world.inventory_mut(p)) {
+            *inv = super::stash::with_units(inv, &told);
+        }
         k.tracker.rebase(sim.world.peek(p).and_then(|s| s.inventory.as_ref()));
         info!("holdings: the server's {} taken ({} items listed): {} changed here {changed:?}", if whole { "items" } else { "counts" }, items.len(), changed.len());
     }

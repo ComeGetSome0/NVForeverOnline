@@ -237,7 +237,11 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// 207 (26.192, repairs made by the server): a player's repair is told
 /// (`intent::REPAIR` after `intent::REPAIR_PART`, `REPAIR_KIT` or `REPAIR_VENDOR`); a
 /// server of 206 would drop the whole message of intents.
-pub const VERSION: u16 = 207;
+/// 208 (26.193, an item's condition goes with it): a barter's and a container move's
+/// units are named (`repl::Trade::Units`, `repl::Stash::Units` from a client), and a
+/// container's view tells its units' condition and mods (`repl::Stash::Units` from the
+/// server).
+pub const VERSION: u16 = 208;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);
