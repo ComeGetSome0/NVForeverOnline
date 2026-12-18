@@ -805,7 +805,13 @@ pub struct Store {
     /// The file (none in memory): the account checks open it for reading on threads of
     /// their own ([`StoreThread`]).
     path: Option<std::path::PathBuf>,
+    /// The writes that failed since the last flush was answered (the newest
+    /// [`UNFLUSHED_MAX`]), which the next flush answers with ([`StoreThread::flush`]).
+    unflushed: Vec<String>,
 }
+
+/// How many failed writes a flush names at most.
+const UNFLUSHED_MAX: usize = 32;
 
 impl Store {
     /// Open (or make) the database at `path` and bring its schema up to date. A file of an
@@ -867,7 +873,7 @@ impl Store {
             tx.pragma_update(None, "user_version", (i + 1) as i64)?;
             tx.commit()?;
         }
-        Ok(Store { db, notes, path: None })
+        Ok(Store { db, notes, path: None, unflushed: Vec::new() })
     }
 
     /// What opening the file changed in it (schema 11's conversion), a line each.
@@ -1290,12 +1296,18 @@ impl Store {
     }
 
     /// Run `ops` in one transaction, in order (a read sees the writes before it); each
-    /// op's error is reported on its own and the others still go. Readers and flushes are
-    /// answered once the transaction is committed (or with the commit's error).
+    /// op's error is reported on its own and the others still go: each write is in a
+    /// savepoint of its own, so one that fails keeps none of its steps. Readers and flushes
+    /// are answered once the transaction is committed (or with the commit's error); a flush
+    /// is answered with every write that failed since the flush before it, in this batch
+    /// or an earlier one (but an operation answered on a reply of its own).
     pub fn apply(&mut self, ops: Vec<Op>) -> Vec<String> {
         let mut errors = Vec::new();
         let mut answers: Vec<(Sender<Loaded>, Loaded)> = Vec::new();
-        let mut flushes: Vec<Sender<()>> = Vec::new();
+        // The failures whose asker is told on its own reply.
+        let mut answered: Vec<String> = Vec::new();
+        // Each with how many of `errors` were before it.
+        let mut flushes: Vec<(Sender<Result<(), String>>, usize)> = Vec::new();
         let mut accounts: Vec<(Sender<AccountAnswer>, AccountAnswer)> = Vec::new();
         let mut commits: Vec<(Sender<CommitAnswer>, CommitAnswer)> = Vec::new();
         // `Op::ForgetOwners`, run after the commit.
@@ -1304,28 +1316,30 @@ impl Store {
             Ok(tx) => tx,
             Err(e) => {
                 errors.push(format!("a batch could not begin: {e}"));
+                let failed = self.unflushed.iter().chain(&errors).cloned().collect::<Vec<_>>().join("; ");
                 for op in ops {
                     match op {
                         Op::LoadCharacter { reply, .. } => drop(reply.send(Err(e.to_string()))),
-                        Op::Flush(done) => drop(done.send(())),
+                        Op::Flush(done) => drop(done.send(Err(failed.clone()))),
                         Op::Register { reply, .. } | Op::LogIn { reply, .. } => drop(reply.send(Err(format!("the database is not answering ({e})")))),
                         Op::Commit { reply: Some(reply), .. } => drop(reply.send(Err(format!("a batch could not begin: {e}")))),
                         Op::ForgetOwners { reply, .. } => drop(reply.send(Err(format!("a batch could not begin: {e}")))),
                         _ => {}
                     }
                 }
+                keep_unflushed(&mut self.unflushed, &errors);
                 return errors;
             }
         };
         for op in ops {
             match op {
                 Op::SaveCharacter { name, row } => {
-                    if let Err(e) = save_character_in(&tx, &name, &row) {
+                    if let Err(e) = alone(&mut tx, |tx| save_character_in(tx, &name, &row)) {
                         errors.push(format!("{name}'s character could not be kept: {e}"));
                     }
                 }
                 Op::SaveItems { owner_kind, owner, items } => {
-                    if let Err(e) = save_items_in(&tx, &owner_kind, &owner, &items) {
+                    if let Err(e) = alone(&mut tx, |tx| save_items_in(tx, &owner_kind, &owner, &items)) {
                         errors.push(format!("the items of {owner_kind} {owner} could not be kept: {e}"));
                     }
                 }
@@ -1335,27 +1349,27 @@ impl Store {
                     }
                 }
                 Op::MoveItems { owner_kind, owner, rows, moved } => {
-                    if let Err(e) = move_items_in(&tx, &owner_kind, &owner, &rows, &moved) {
+                    if let Err(e) = alone(&mut tx, |tx| move_items_in(tx, &owner_kind, &owner, &rows, &moved)) {
                         errors.push(format!("the move of items with {owner_kind} {owner} could not be kept: {e}"));
                     }
                 }
                 Op::SaveWorld { bytes, rev } => {
-                    if let Err(e) = save_world_in(&tx, &bytes, rev) {
+                    if let Err(e) = alone(&mut tx, |tx| save_world_in(tx, &bytes, rev)) {
                         errors.push(format!("a world snapshot of {} bytes (revision {rev}) could not be kept: {e}", bytes.len()));
                     }
                 }
                 Op::Fact(f) => {
-                    if let Err(e) = fact_in(&tx, &f) {
+                    if let Err(e) = alone(&mut tx, |tx| fact_in(tx, &f)) {
                         errors.push(format!("the world fact {} of {:#010X} could not be kept: {e}", f.kind, f.reference));
                     }
                 }
                 Op::Meta { key, value } => {
-                    if let Err(e) = set_meta_in(&tx, &key, &value) {
+                    if let Err(e) = alone(&mut tx, |tx| set_meta_in(tx, &key, &value)) {
                         errors.push(format!("the store's {key} could not be kept: {e}"));
                     }
                 }
                 Op::Script { package, key, value } => {
-                    if let Err(e) = set_script_in(&tx, &package, &key, value.as_deref()) {
+                    if let Err(e) = alone(&mut tx, |tx| set_script_in(tx, &package, &key, value.as_deref())) {
                         errors.push(format!("script {package}'s {key} could not be kept: {e}"));
                     }
                 }
@@ -1366,43 +1380,43 @@ impl Store {
                     }
                 }
                 Op::Audit { kind, who, detail } => {
-                    if let Err(e) = audit_in(&tx, &kind, &who, &detail) {
+                    if let Err(e) = alone(&mut tx, |tx| audit_in(tx, &kind, &who, &detail)) {
                         errors.push(format!("the audit entry {kind} of {who} could not be kept: {e}"));
                     }
                 }
                 Op::SetLoose { put, gone, seeded } => {
-                    if let Err(e) = set_loose_in(&tx, &put, &gone, seeded) {
+                    if let Err(e) = alone(&mut tx, |tx| set_loose_in(tx, &put, &gone, seeded)) {
                         errors.push(format!("{} loose references could not be kept ({} gone): {e}", put.len(), gone.len()));
                     }
                 }
                 Op::SetPlaced { put, gone, seeded } => {
-                    if let Err(e) = set_placed_in(&tx, &put, &gone, seeded) {
+                    if let Err(e) = alone(&mut tx, |tx| set_placed_in(tx, &put, &gone, seeded)) {
                         errors.push(format!("{} placed containers could not be kept ({} gone): {e}", put.len(), gone.len()));
                     }
                 }
                 Op::ReserveRefs(next) => {
-                    if let Err(e) = reserve_refs_in(&tx, next) {
+                    if let Err(e) = alone(&mut tx, |tx| reserve_refs_in(tx, next)) {
                         errors.push(format!("the run-time numbers below {next:#010X} could not be reserved: {e}"));
                     }
                 }
                 Op::BankFrozen { account, frozen, who, reason } => {
-                    if let Err(e) = set_frozen_in(&tx, account, frozen, &who, &reason) {
+                    if let Err(e) = alone(&mut tx, |tx| set_frozen_in(tx, account, frozen, &who, &reason)) {
                         errors.push(format!("account {account} could not be {}: {e}", if frozen { "frozen" } else { "thawed" }));
                     }
                 }
                 Op::Property(p) => {
-                    if let Err(e) = property_in(&tx, &p) {
+                    if let Err(e) = alone(&mut tx, |tx| property_in(tx, &p)) {
                         errors.push(format!("the property change {p:?} could not be kept: {e}"));
                     }
                 }
                 Op::Faction(f) => {
-                    if let Err(e) = faction_in(&tx, &f) {
+                    if let Err(e) = alone(&mut tx, |tx| faction_in(tx, &f)) {
                         errors.push(format!("the faction change {f:?} could not be kept: {e}"));
                     }
                 }
                 Op::Read(f) => f(&tx),
                 Op::LoadCharacter { name, reply } => answers.push((reply, lookup_in(&tx, &name).map_err(|e| e.to_string()))),
-                Op::Flush(done) => flushes.push(done),
+                Op::Flush(done) => flushes.push((done, errors.len())),
                 forget @ Op::ForgetOwners { .. } => forgets.push(forget),
                 Op::Register { name, password, reply } => accounts.push((reply, register_in(&tx, &name, &password).unwrap_or_else(|e| Err(format!("the account could not be made ({e})"))))),
                 Op::LogIn { name, password, reply } => accounts.push((reply, log_in_in(&tx, &name, &password).unwrap_or_else(|e| Err(format!("the log-in could not be checked ({e})"))))),
@@ -1416,7 +1430,9 @@ impl Store {
                         Err(e) => Err(e.to_string()),
                     };
                     if let Err(e) = &answer {
-                        errors.push(format!("operation {} ({} of {}) could not be kept: {e}", op.op, op.kind, op.who));
+                        // One whose asker is answered is no flush's news.
+                        let told = if reply.is_some() { &mut answered } else { &mut errors };
+                        told.push(format!("operation {} ({} of {}) could not be kept: {e}", op.op, op.kind, op.who));
                     }
                     if let Some(reply) = reply {
                         commits.push((reply, answer));
@@ -1435,8 +1451,13 @@ impl Store {
             };
             let _ = reply.send(answer);
         }
-        for done in flushes {
-            let _ = done.send(());
+        // A flush names what failed before it; a batch that was not committed failed whole.
+        let mut told = 0;
+        for (done, before) in flushes {
+            let upto = if committed.is_ok() { before } else { errors.len() };
+            let failed: Vec<String> = std::mem::take(&mut self.unflushed).into_iter().chain(errors[told.min(upto)..upto].iter().cloned()).collect();
+            told = told.max(upto);
+            let _ = done.send(if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) });
         }
         for (reply, answer) in accounts {
             let answer = match &committed {
@@ -1461,8 +1482,27 @@ impl Store {
             }
             let _ = reply.send(answer);
         }
+        keep_unflushed(&mut self.unflushed, &errors[told..]);
+        errors.extend(answered);
         errors
     }
+}
+
+/// The failed writes no flush was told of yet, with `more`: the newest [`UNFLUSHED_MAX`].
+fn keep_unflushed(unflushed: &mut Vec<String>, more: &[String]) {
+    unflushed.extend(more.iter().cloned());
+    let over = unflushed.len().saturating_sub(UNFLUSHED_MAX);
+    unflushed.drain(..over);
+}
+
+/// One write of a batch in a savepoint of its own: when any step of it fails none of it is
+/// kept (a character's row without its items, half of a container's rows), and the batch's
+/// other writes stay.
+fn alone<T>(tx: &mut rusqlite::Transaction, write: impl FnOnce(&Connection) -> Result<T, Error>) -> Result<T, Error> {
+    let sp = tx.savepoint()?;
+    let done = write(&sp)?;
+    sp.commit()?;
+    Ok(done)
 }
 
 fn save_character_in(db: &Connection, name: &str, row: &CharacterRow) -> Result<(), Error> {
@@ -1802,7 +1842,8 @@ pub enum Op {
     /// Answered on `reply` once its batch is committed.
     LoadCharacter { name: String, reply: Sender<Loaded> },
     /// Answered once everything queued before it is committed.
-    Flush(Sender<()>),
+    /// with the writes that failed since the flush before it (none: `Ok`).
+    Flush(Sender<Result<(), String>>),
     /// [`Store::register`] and [`Store::log_in`], answered on `reply` once committed.
     Register { name: String, password: String, reply: Sender<AccountAnswer> },
     LogIn { name: String, password: String, reply: Sender<AccountAnswer> },
@@ -2089,11 +2130,13 @@ impl StoreThread {
         answer
     }
 
-    /// Wait until everything queued so far is committed.
-    pub fn flush(&self) {
+    /// Wait until everything queued so far is committed. An error when any write since the
+    /// flush before this one was not kept (it names them), the batch was not committed, or
+    /// the database's thread is gone: what was queued may not be in the file.
+    pub fn flush(&self) -> Result<(), String> {
         let (done, wait) = channel();
         self.send(Op::Flush(done));
-        let _ = wait.recv();
+        wait.recv().unwrap_or_else(|_| Err("the database's thread is gone".to_string()))
     }
 
     /// The errors the thread met since last asked.
@@ -2458,6 +2501,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A character's save that fails on any of its items (the first, a middle one, the
+    /// last) keeps none of it: the level, state and items of the save before stay, and the
+    /// batch's other writes are kept. The flush after it says so, once.
+    #[test]
+    fn a_failed_save_of_a_character_keeps_the_one_before_whole() {
+        let item = |form| ItemRow { form, count: 1, ..Default::default() };
+        for refused in [21u32, 22, 23] {
+            let dir = temp(&format!("save-fail-{refused}"));
+            let path = dir.join("server.sqlite3");
+            let t = StoreThread::spawn(Store::open(&path).unwrap());
+            t.save_character("Benny", CharacterRow { level: 1, ..row(b"old", vec![item(11), item(12)]) });
+            assert_eq!(t.flush(), Ok(()));
+            // The database refuses one item (as a full disk would), from another connection.
+            let side = Connection::open(&path).unwrap();
+            side.execute_batch(&format!("CREATE TRIGGER no_item BEFORE INSERT ON items WHEN NEW.form = {refused} BEGIN SELECT RAISE(ABORT, 'disk full'); END;")).unwrap();
+            t.save_character("Benny", CharacterRow { level: 2, ..row(b"new", vec![item(21), item(22), item(23)]) });
+            t.audit("join", "Cass", "");
+            let told = t.flush().expect_err("the flush names the failed save");
+            assert!(told.contains("Benny"), "{told}");
+            assert_eq!(t.flush(), Ok(()), "told once");
+            drop(t);
+            let look = Store::open(&path).unwrap();
+            let kept = look.load_character("Benny").unwrap().unwrap();
+            assert_eq!((kept.level, kept.state.as_slice()), (1, b"old".as_slice()), "refused item {refused}");
+            assert_eq!(kept.items, vec![item(11), item(12)], "refused item {refused}");
+            assert_eq!(look.recent_audit(5).unwrap().len(), 1, "the rest of the batch kept");
+            drop((look, side));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A container's rows replaced by a save that fails midway stay as they were.
+    #[test]
+    fn a_failed_save_of_items_keeps_the_rows_before() {
+        let item = |form| ItemRow { form, count: 1, ..Default::default() };
+        let dir = temp("items-fail");
+        let path = dir.join("server.sqlite3");
+        let t = StoreThread::spawn(Store::open(&path).unwrap());
+        t.save_items(OWNER_CONTAINER, "0x00104C40", vec![item(11), item(12)]);
+        assert_eq!(t.flush(), Ok(()));
+        let side = Connection::open(&path).unwrap();
+        side.execute_batch("CREATE TRIGGER no_item BEFORE INSERT ON items WHEN NEW.form = 22 BEGIN SELECT RAISE(ABORT, 'disk full'); END;").unwrap();
+        t.save_items(OWNER_CONTAINER, "0x00104C40", vec![item(21), item(22)]);
+        t.move_items(OWNER_CONTAINER, "0x00104C40", vec![item(21), item(22)], Vec::new());
+        assert!(t.flush().is_err());
+        drop(t);
+        let look = Store::open(&path).unwrap();
+        assert_eq!(look.items_of(OWNER_CONTAINER, "0x00104C40").unwrap(), vec![item(11), item(12)]);
+        drop((look, side));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A flush is answered with a write that failed in a batch before its own, and with
+    /// an error when the database's thread is gone.
+    #[test]
+    fn a_flush_tells_of_a_failure_in_an_earlier_batch() {
+        let mut s = Store::in_memory().unwrap();
+        s.db.execute_batch("CREATE TRIGGER no_item BEFORE INSERT ON items BEGIN SELECT RAISE(ABORT, 'disk full'); END;").unwrap();
+        let item = ItemRow { form: 0x0F, count: 1, ..Default::default() };
+        assert_eq!(s.apply(vec![Op::SaveItems { owner_kind: OWNER_CONTAINER.into(), owner: "0x00104C40".into(), items: vec![item] }]).len(), 1);
+        let (done, wait) = channel();
+        assert!(s.apply(vec![Op::Flush(done)]).is_empty());
+        assert!(wait.recv().unwrap().is_err_and(|e| e.contains("0x00104C40")));
+        let (done, wait) = channel();
+        s.apply(vec![Op::Flush(done)]);
+        assert_eq!(wait.recv().unwrap(), Ok(()));
+        let t = StoreThread { ops: None, errors: Mutex::new(channel().1), thread: None, auth: None, auth_threads: Vec::new() };
+        assert!(t.flush().is_err());
+    }
+
     /// A write that fails keeps none of its operation, nothing else of the batch is lost,
     /// and the same operation sent again once the database writes again is kept.
     #[test]
@@ -2467,7 +2580,7 @@ mod tests {
         let caps = |n| ItemRow { form: 0x0F, count: n, ..Default::default() };
         let t = StoreThread::spawn(Store::open(&path).unwrap());
         t.save_character("Benny", row(b"x", vec![caps(5)]));
-        t.flush();
+        t.flush().unwrap();
         // The database refuses operations (as a full disk would), from another connection.
         let side = Connection::open(&path).unwrap();
         side.execute_batch("CREATE TRIGGER no_ops BEFORE INSERT ON operations BEGIN SELECT RAISE(ABORT, 'disk full'); END;").unwrap();
@@ -2597,7 +2710,7 @@ mod tests {
         let path = dir.join("server.sqlite3");
         let t = StoreThread::spawn(Store::open(&path).unwrap());
         t.save_character("Veronica", row(b"scribe", Vec::new()));
-        t.flush();
+        t.flush().unwrap();
         // Another connection sees it: committed, not only queued.
         assert!(Store::open(&path).unwrap().load_character("Veronica").unwrap().is_some());
         drop(t);
@@ -2759,7 +2872,7 @@ mod tests {
         let answers: Vec<_> = (0..8).map(|i| if i % 2 == 0 { t.log_in("arcade", "followers") } else { t.log_in("arcade", "wrong-one!") }).collect();
         let started = std::time::Instant::now();
         t.save_character("Arcade", row(b"a", Vec::new()));
-        t.flush();
+        t.flush().unwrap();
         let flushed = started.elapsed();
         let early: Vec<Option<AccountAnswer>> = answers.iter().map(|a| a.try_recv().ok()).collect();
         let pending = early.iter().filter(|a| a.is_none()).count();
@@ -2823,7 +2936,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         t.read(move |db| drop(tx.send(bank_check_in(db).map_err(|e| e.to_string()))));
         assert_eq!(rx.recv().unwrap().unwrap().len(), 1, "a read on the thread sees the writes queued before it");
-        t.flush();
+        t.flush().unwrap();
         assert_eq!(look.bank_frozen().unwrap(), vec![7]);
         let mut empty = deposit("r:3", 100, 0, -50);
         empty.banks = vec![(7, Vec::new())];
