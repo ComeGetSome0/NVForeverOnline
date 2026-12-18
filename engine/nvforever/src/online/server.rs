@@ -58,12 +58,14 @@ pub(super) mod standing;
 pub(super) mod trade;
 pub(super) mod creation;
 pub(super) mod wagers;
+mod blackjack;
 
 /// The server's systems, each in its phase ([`OnlineSet`], stage 5, online-server.md
 /// §26.47). Within a phase the order is said where one system needs another's work.
 pub(super) fn add(app: &mut App) {
     use OnlineSet::*;
     app.init_resource::<admin::Admin>()
+        .init_resource::<blackjack::BlackjackTables>()
         // The frame's work timed for the status line (`work_ms`, §26.60).
         .add_systems(First, admin::frame_began)
         .add_systems(Last, admin::frame_ended)
@@ -120,6 +122,9 @@ pub(super) fn add(app: &mut App) {
                 // The server's own terminals: the bank's pages (`terminals`, §26.59).
                 terminals::terminals_server,
                 trade::trades_server,
+                // The blackjack tables the server deals (`blackjack`, §26.174), before the
+                // stakes and wins they pay.
+                blackjack::blackjack_server.before(wagers::wagers_server),
                 wagers::wagers_server,
                 zones::safe_zones_server,
                 standing::standing_server.before(nvf_play::PlaySet::Scripts),

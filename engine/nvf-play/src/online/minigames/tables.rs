@@ -8,9 +8,9 @@
 //!   the fillet round ([`summary`]). It shows while playing and at a table of one's own,
 //!   but not the players at the same table (their game is on its felt).
 //! - **Sitting together.** In online play a blackjack table is shared
-//!   (`fnv_game::blackjack::shared`): the first player to sit at a casino's table owns it,
-//!   the others near it who open blackjack at the same casino take a seat at it
-//!   (`crate::blackjack`). A darts board takes a second player instead of the opponent;
+//!   (`fnv_game::blackjack::shared`) and dealt by the server (online-server.md §26.174):
+//!   a player who opens blackjack takes a seat at the table of the players near it at
+//!   the same casino, or at a new one (`crate::blackjack`). A darts board takes a second player instead of the opponent;
 //!   a fillet table is played one at a time, watched by the others. A roulette wheel is
 //!   shared the same way: the others bet at the owner's wheel and its spin is theirs
 //!   (`crate::roulette`).
@@ -441,20 +441,28 @@ impl BlackjackView {
     }
 }
 
-/// A player's choice at a shared blackjack table, for its owner.
+/// A player's choice at a blackjack table, for the server that deals it (online-server.md
+/// §26.174). `Sit` carries the bet limits its game's script opened the table with: a new
+/// table takes them (the server holds them within the casino's own limit), a table
+/// already there keeps its own. The `chips` of `Bet` and `Act` are the player's game's
+/// word, which the server does not take: it counts the chips on its own character.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlackjackAction {
-    Sit,
+    Sit { min_bet: u32, max_bet: u32 },
     Leave,
     Bet { bet: u32, chips: u32 },
     Act { action: Action, chips: u32 },
 }
 
+/// The first byte of the server's own blackjack message: a table as it stands
+/// ([`blackjack_table`]); no player's choice has it.
+const BLACKJACK_TABLE: u8 = 4;
+
 impl BlackjackAction {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = W::default();
         match *self {
-            BlackjackAction::Sit => w.u8(0),
+            BlackjackAction::Sit { min_bet, max_bet } => w.u8(0).u32(min_bet).u32(max_bet),
             BlackjackAction::Leave => w.u8(1),
             BlackjackAction::Bet { bet, chips } => w.u8(2).u32(bet).u32(chips),
             BlackjackAction::Act { action, chips } => w.u8(3).u8(action_code(action)).u32(chips),
@@ -465,13 +473,30 @@ impl BlackjackAction {
     pub fn decode(b: &[u8]) -> Option<BlackjackAction> {
         let mut r = R(b);
         let a = match r.u8()? {
-            0 => BlackjackAction::Sit,
+            0 => BlackjackAction::Sit { min_bet: r.u32()?, max_bet: r.u32()? },
             1 => BlackjackAction::Leave,
             2 => BlackjackAction::Bet { bet: r.u32()?, chips: r.u32()? },
             3 => BlackjackAction::Act { action: action_of(r.u8()?)?, chips: r.u32()? },
             _ => return None,
         };
         r.done().then_some(a)
+    }
+}
+
+/// The server's word of a blackjack table it deals (§26.174), sent as an action of the
+/// table's casino to the players: the table as it stands, which each seat's game plays
+/// its round from.
+pub fn blackjack_table(view: &BlackjackView) -> Vec<u8> {
+    let mut b = vec![BLACKJACK_TABLE];
+    b.extend(view.encode());
+    b
+}
+
+/// The table of a [`blackjack_table`] message; `None` for a player's choice.
+pub fn blackjack_table_of(blob: &[u8]) -> Option<BlackjackView> {
+    match blob.split_first() {
+        Some((&BLACKJACK_TABLE, view)) => BlackjackView::decode(view),
+        _ => None,
     }
 }
 
@@ -1398,6 +1423,12 @@ mod tests {
         let b = v.encode();
         assert!(b.len() < nvf_net_table_max(), "{} bytes", b.len());
         assert_eq!(BlackjackView::decode(&b), Some(v.clone()));
+        // The server's message of it: one byte more, and no player's choice.
+        let told = blackjack_table(&v);
+        assert!(told.len() <= nvf_net_table_max(), "{} bytes", told.len());
+        assert_eq!(blackjack_table_of(&told), Some(v.clone()));
+        assert_eq!(BlackjackAction::decode(&told), None);
+        assert_eq!(blackjack_table_of(&BlackjackAction::Leave.encode()), None);
         assert!(BlackjackView::decode(&b[..b.len() - 1]).is_none());
         let tables = Tables::default();
         let lines = summary(&tables, "Host", game::BLACKJACK, &b);
@@ -1411,7 +1442,7 @@ mod tests {
 
     #[test]
     fn actions_and_views_round_trip() {
-        for a in [BlackjackAction::Sit, BlackjackAction::Leave, BlackjackAction::Bet { bet: 50, chips: 900 }, BlackjackAction::Act { action: Action::Split, chips: 12 }] {
+        for a in [BlackjackAction::Sit { min_bet: 5, max_bet: 200 }, BlackjackAction::Leave, BlackjackAction::Bet { bet: 50, chips: 900 }, BlackjackAction::Act { action: Action::Split, chips: 12 }] {
             assert_eq!(BlackjackAction::decode(&a.encode()), Some(a));
         }
         for a in [DartsAction::Join, DartsAction::Leave, DartsAction::Next, DartsAction::Throw(1.5, -7.25)] {

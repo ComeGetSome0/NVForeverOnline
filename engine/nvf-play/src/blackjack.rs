@@ -16,12 +16,15 @@
 //!   lockpicking's (`crate::lockpick::help`).
 //! - It is a `PlayState::Menu`: the world and the game clock stand still (in online play they
 //!   go on, `crate::online::minigames::tables`).
-//! - **In online play the table is shared** (`fnv_game::blackjack::shared`): opened where
-//!   another player near this one already sits at the same casino's table, it takes a seat
-//!   at theirs ([`SharedSeat`]); else this game owns a new one ([`SharedBlackjack`]) that
-//!   the others can sit at. Deal says the player is ready with the bet; the round is dealt
-//!   when every seat is ready, and every seat's game plays its own seat from the owner's
-//!   log ([`follow_shared`]), with the same cards, chips and sounds as alone. The others'
+//! - **In online play the table is shared and the server deals it**
+//!   (`fnv_game::blackjack::shared`, online-server.md §26.174): the shoe, the dealer's
+//!   cards and every seat are the server's, so no player's game picks a card. Opening
+//!   the menu asks the server for a seat ([`SharedSeat`]): at the table of the players
+//!   near this one at the same casino, or at a new one. Deal says the player is ready
+//!   with the bet; the server deals the round when every seat is ready, and every seat's
+//!   game plays its own seat from the server's log ([`hear_server`], [`follow_shared`]),
+//!   with the same cards, chips and sounds as alone; the chips won are paid by the server
+//!   as its own round ended (nvforever `online::wagers`). The others'
 //!   seats are played the same way for the felt ([`OtherSeat`]): their cards dealt at
 //!   their places beside this player's, their stakes in chips there.
 //!
@@ -224,29 +227,28 @@ fn after_discard(discard: &Option<(f32, Vec<Shown>)>, t: f32) -> f32 {
 /// This player's seat at a shared online table.
 #[derive(Debug, Clone)]
 pub struct SharedSeat {
-    /// The table's owner (this player, when it is this game's [`SharedBlackjack`]).
-    pub owner: PlayerId,
     pub me: PlayerId,
     follow: Follow,
-    /// The table as this player shows it to the others (the owner's view).
+    /// The table as this player shows it to the others (the server's view).
     pub view: Option<Vec<u8>>,
-    /// When a seat was last asked for; since when the owner's table is not heard.
+    /// When a seat was last asked for; since when the server's table is not heard.
     asked: f32,
     gone_since: Option<f32>,
 }
 
-impl SharedSeat {
-    pub fn owns(&self) -> bool {
-        self.owner == self.me
-    }
-}
-
-/// The shared table this game owns, if any (online).
+/// The table the server deals this player a seat at, as last heard (online): the casino,
+/// the table, when ([`hear_server`]).
 #[derive(Resource, Default)]
-pub struct SharedBlackjack(pub Option<Shared>);
+pub struct ServerBlackjack(pub Option<(u32, SharedView, f32)>);
 
-/// Seconds without the owner's table before a seat gives up [design].
+/// Seconds without the server's table before a seat gives up [design].
 pub const OWNER_GONE: f32 = 4.0;
+
+/// A table for an online server to deal (nvforever `online::server::blackjack`): the
+/// casino's shoe, shuffled from `seed`.
+pub fn server_table(rules: Rules, decks: u32, shuffle_share: f32, seed: u64) -> Shared {
+    Shared::new(rules, decks, shuffle_share, ChaCha8Rng::seed_from_u64(seed))
+}
 
 impl Session {
     /// The menu's buttons wait for the cards.
@@ -420,14 +422,14 @@ impl Plugin for BlackjackPlugin {
             Err(_) => Vec::new(),
         };
         app.init_resource::<BlackjackScreen>()
-            .init_resource::<SharedBlackjack>()
+            .init_resource::<ServerBlackjack>()
             .init_resource::<BlackjackStats>()
             .insert_resource(BlackjackAid { steps, ..default() })
             .add_message::<OpenBlackjack>()
             .add_message::<BlackjackInput>()
             .add_systems(
                 Update,
-                (run_aid, scripts_open, open, (keys, buttons, auto_play, apply, follow_shared, step).chain().run_if(in_state(PlayState::Menu)), screen::draw, screen::fade)
+                (hear_server, run_aid, scripts_open, open, (keys, buttons, auto_play, apply, follow_shared, step).chain().run_if(in_state(PlayState::Menu)), screen::draw, screen::fade)
                     .chain()
                     .after(crate::menu::open_menus)
                     .in_set(PlaySet::Ui),
@@ -547,7 +549,7 @@ fn open(
     mut aid: ResMut<BlackjackAid>,
     time: AidTime,
     (mut stats, mut corner, mut sounds, bindings): (ResMut<BlackjackStats>, Option<ResMut<crate::corner_messages::CornerMessages>>, MessageWriter<UiSound>, Res<crate::bindings::Bindings>),
-    (mut tables, mut owned, play): (Option<ResMut<Tables>>, ResMut<SharedBlackjack>, Option<Res<crate::PlayWorld>>),
+    (mut tables, play): (Option<ResMut<Tables>>, Option<Res<crate::PlayWorld>>),
 ) {
     let Some(OpenBlackjack(r)) = requests.read().last().copied() else { return };
     stats.asked += 1;
@@ -585,24 +587,13 @@ fn open(
     stats.opened += 1;
     let rng = ChaCha8Rng::seed_from_u64(aid.seed.unwrap_or_else(|| seed(r.casino, now)));
     let table_rules = Rules { min_bet: r.min_bet, max_bet: r.max_bet, payout: def.payout, stay_soft17: def.stay_soft17 };
-    // In online play: a seat at a near player's table at this casino, else a table of our own.
+    // In online play the server deals: a seat asked of it (at the table of the players near
+    // this one at this casino, or a new one).
     let shared = tables.as_deref_mut().filter(|t| t.on).and_then(|t| {
         let me = t.me?;
-        let theirs = t.near_at(r.casino.0, game::BLACKJACK).and_then(|(_, b)| SharedView::decode(b)).map(|v| v.owner).filter(|o| *o != me);
-        Some(match theirs {
-            Some(owner) => {
-                info!("blackjack: sitting at {}'s table", t.name(owner));
-                t.send(r.casino.0, game::BLACKJACK, BlackjackAction::Sit.encode());
-                SharedSeat { owner, me, follow: Follow::default(), view: None, asked: now, gone_since: None }
-            }
-            None => {
-                let mut own = Shared::new(table_rules, def.decks, def.shuffle_share, ChaCha8Rng::seed_from_u64(seed(r.casino, now + 1.0)));
-                own.sit(me);
-                owned.0 = Some(own);
-                info!("blackjack: a shared table at {} (online): the others can sit at it", def.name);
-                SharedSeat { owner: me, me, follow: Follow::default(), view: None, asked: now, gone_since: None }
-            }
-        })
+        info!("blackjack: a seat asked of the server at {} (online)", def.name);
+        t.send(r.casino.0, game::BLACKJACK, BlackjackAction::Sit { min_bet: r.min_bet, max_bet: r.max_bet }.encode());
+        Some(SharedSeat { me, follow: Follow::default(), view: None, asked: now, gone_since: None })
     });
     let mut table = Table::new(table_rules, def.decks, def.shuffle_share, rng);
     table.stack(&std::mem::take(&mut aid.stack));
@@ -770,7 +761,7 @@ fn apply(
     time: AidTime,
     mut stats: ResMut<BlackjackStats>,
     mut sounds: MessageWriter<UiSound>,
-    (mut tables, mut owned): (Option<ResMut<Tables>>, ResMut<SharedBlackjack>),
+    mut tables: Option<ResMut<Tables>>,
 ) {
     let now = time.elapsed_secs();
     for &cmd in input.read() {
@@ -796,45 +787,28 @@ fn apply(
         if matches!(cmd, BlackjackInput::Deal | BlackjackInput::Bet { .. } | BlackjackInput::MaxBet | BlackjackInput::SetBet(_)) && s.betting() && now >= s.busy_until {
             s.paid = None;
         }
-        // At a shared table, Deal and the choices go to the table's owner.
-        if let Some((owns, me)) = s.shared.as_ref().map(|sh| (sh.owns(), sh.me)) {
+        // At a shared table, Deal and the choices go to the server, which deals it.
+        if s.shared.is_some() {
             let casino = s.casino.0;
-            let to_owner = |tables: &mut Option<ResMut<Tables>>, owned: &mut SharedBlackjack, a: BlackjackAction| -> Result<(), Refusal> {
-                if owns {
-                    let Some(t) = owned.0.as_mut() else { return Err(Refusal::NotNow) };
-                    match a {
-                        BlackjackAction::Bet { bet, chips } => t.bet(me, bet, chips),
-                        BlackjackAction::Act { action, chips } => t.act(me, action, chips),
-                        _ => Ok(()),
-                    }
-                } else {
-                    if let Some(t) = tables.as_deref_mut() {
-                        t.send(casino, game::BLACKJACK, a.encode());
-                    }
-                    Ok(())
+            let to_server = |tables: &mut Option<ResMut<Tables>>, a: BlackjackAction| {
+                if let Some(t) = tables.as_deref_mut() {
+                    t.send(casino, game::BLACKJACK, a.encode());
                 }
             };
             match cmd {
                 BlackjackInput::Deal if s.betting() => {
                     s.bet = s.table.clamp_bet(s.bet, s.chips);
-                    match to_owner(&mut tables, &mut owned, BlackjackAction::Bet { bet: s.bet, chips: s.chips }) {
-                        Ok(()) => {
-                            info!("blackjack: ready with {} at the shared table", s.bet);
-                            s.status = None;
-                        }
-                        Err(Refusal::Chips) => s.status = Some(format!("You don't have enough {}s.", s.chip_name)),
-                        Err(e) => info!("blackjack: bet refused ({e:?})"),
-                    }
+                    to_server(&mut tables, BlackjackAction::Bet { bet: s.bet, chips: s.chips });
+                    info!("blackjack: ready with {} at the shared table", s.bet);
+                    s.status = None;
                     continue;
                 }
                 BlackjackInput::Play(a) if !s.betting() => {
                     if !s.table.legal(s.chips).allows(a) {
                         continue;
                     }
-                    if let Err(e) = to_owner(&mut tables, &mut owned, BlackjackAction::Act { action: a, chips: s.chips }) {
-                        info!("blackjack: {} refused ({e:?})", a.name());
-                    }
-                    // Taken when the owner's table has it (`follow_shared`).
+                    to_server(&mut tables, BlackjackAction::Act { action: a, chips: s.chips });
+                    // Taken when the server's table has it (`follow_shared`).
                     s.busy_until = now + 0.15;
                     continue;
                 }
@@ -906,13 +880,34 @@ fn apply(
 }
 
 /// Chips from the player to the table.
-/// A shared table's round: the owner takes the others' actions and deals when all are
-/// ready; every seat plays its own seat from the owner's log, as `apply` plays a table
-/// alone (the chips staked as the cards come, the payout as it settles).
+/// What the server says of the blackjack tables it deals (online-server.md §26.174),
+/// every frame, a menu open or not: the table this player has a seat at is kept for
+/// [`follow_shared`]; the other tables' and the other players' choices (every table
+/// action reaches every game) are dropped.
+fn hear_server(tables: Option<ResMut<Tables>>, mut server: ResMut<ServerBlackjack>, time: AidTime) {
+    let Some(mut t) = tables.filter(|t| t.on && !t.host) else { return };
+    let Some(me) = t.me else { return };
+    let now = time.elapsed_secs();
+    for (from, casino, blob) in t.take_actions(game::BLACKJACK) {
+        if from != crate::online::SERVER {
+            continue;
+        }
+        if let Some(v) = crate::online::minigames::tables::blackjack_table_of(&blob).filter(|v| v.seats.iter().any(|x| x.player == me)) {
+            server.0 = Some((casino, v, now));
+        }
+    }
+    if server.0.as_ref().is_some_and(|x| now - x.2 > crate::online::minigames::tables::VIEW_STALE) {
+        server.0 = None;
+    }
+}
+
+/// A shared table's round: the server takes every seat's choices and deals when all are
+/// ready ([`hear_server`]); every seat plays its own seat from the server's log, as `apply`
+/// plays a table alone (the chips staked as the cards come, the payout as it settles).
 #[allow(clippy::too_many_arguments)]
 fn follow_shared(
     mut screen: ResMut<BlackjackScreen>,
-    (mut owned, mut tables): (ResMut<SharedBlackjack>, Option<ResMut<Tables>>),
+    (server, mut tables): (Res<ServerBlackjack>, Option<ResMut<Tables>>),
     mut sim: ResMut<SimState>,
     mut script: Option<ResMut<ScriptState>>,
     time: AidTime,
@@ -922,50 +917,22 @@ fn follow_shared(
     let Some(mut sh) = s.shared.take() else { return };
     let now = time.elapsed_secs();
     let casino = s.casino.0;
-    let view = if sh.owns() {
-        owned.0.as_mut().map(|t| {
-            if let Some(tb) = tables.as_deref_mut() {
-                for (from, table, blob) in tb.take_actions(game::BLACKJACK) {
-                    let Some(a) = BlackjackAction::decode(&blob).filter(|_| table == casino) else { continue };
-                    let done = match a {
-                        BlackjackAction::Sit => t.sit(from).then_some(()).ok_or(Refusal::NotNow),
-                        BlackjackAction::Leave => {
-                            t.leave(from);
-                            Ok(())
-                        }
-                        BlackjackAction::Bet { bet, chips } => t.bet(from, bet, chips),
-                        BlackjackAction::Act { action, chips } => t.act(from, action, chips),
-                    };
-                    info!("blackjack: {} at the shared table: {a:?} ({done:?})", tb.name(from));
-                }
-            }
-            if t.ready() && now >= s.busy_until {
-                let _ = t.deal();
-                info!("blackjack: shared round {} dealt to {} seats", t.round, t.seats.len());
-            }
-            SharedView::of(sh.me, t)
-        })
-    } else {
-        tables.as_deref().and_then(|t| t.view(sh.owner)).filter(|v| v.0 == casino && v.1 == game::BLACKJACK).and_then(|v| SharedView::decode(v.2)).filter(|v| v.owner == sh.owner)
-    };
+    let view = server.0.as_ref().filter(|x| x.0 == casino).map(|x| x.1.clone());
     let Some(v) = view else {
+        // No seat heard of (yet, or any more): asked again, and given up after a while.
+        if now - sh.asked >= 1.0 {
+            if let Some(t) = tables.as_deref_mut() {
+                t.send(casino, game::BLACKJACK, BlackjackAction::Sit { min_bet: s.table.rules.min_bet, max_bet: s.table.rules.max_bet }.encode());
+            }
+            sh.asked = now;
+        }
         let since = *sh.gone_since.get_or_insert(now);
         if now - since >= OWNER_GONE && s.leaving.is_none() {
-            // The round will never settle: the chips staked come back.
-            let back = if s.table.phase == Phase::Playing { s.table.staked() } else { 0 };
-            if back > 0 {
-                if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
-                    let chip = s.chip;
-                    with_world(rt, &mut sim, |rt| {
-                        let _ = rt.game.world.add_item(FormId::PLAYER_REF, chip, back as i32);
-                    });
-                    s.chips += back;
-                    crate::wager::casino(game::BLACKJACK, s.casino, chip, i64::from(back));
-                }
-            }
-            info!("blackjack: the shared table's owner is gone ({back} chips back)");
+            // The round will never settle here: the server keeps the stake until it deals
+            // this player again or starts anew, and its count of the chips is the truth.
+            info!("blackjack: the server's table is not heard");
             s.status = Some("The dealer has left the table.".into());
-            s.begin_leaving(now, "the table's owner left");
+            s.begin_leaving(now, "the server's table is gone");
         }
         s.shared = Some(sh);
         return;
@@ -973,15 +940,6 @@ fn follow_shared(
     sh.gone_since = None;
     sh.view = Some(v.encode());
     let Some(seat) = v.seats.iter().find(|x| x.player == sh.me) else {
-        if now - sh.asked >= 1.0 {
-            if let Some(t) = tables.as_deref_mut() {
-                t.send(casino, game::BLACKJACK, BlackjackAction::Sit.encode());
-            }
-            sh.asked = now;
-            if v.seats.len() >= fnv_game::blackjack::shared::MAX_SEATS {
-                s.status = Some("The table is full.".into());
-            }
-        }
         s.shared = Some(sh);
         return;
     };
@@ -1043,7 +1001,7 @@ fn follow_shared(
     s.shared = Some(sh);
 }
 
-/// The other seats of the owner's table: each played on a table of its own from its log,
+/// The other seats of the server's table: each played on a table of its own from its log,
 /// its cards put on the felt at its place one after another as this player's are.
 fn follow_others(s: &mut Session, v: &SharedView, me: PlayerId, my_round: u32, now: f32) {
     let mine = v.seats.iter().position(|x| x.player == me).unwrap_or(0) as i32;
@@ -1389,16 +1347,15 @@ fn close(
     script: Option<ResMut<ScriptState>>,
     mut sounds: MessageWriter<UiSound>,
     mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>,
-    (mut tables, mut owned): (Option<ResMut<Tables>>, ResMut<SharedBlackjack>),
+    (mut tables, mut server): (Option<ResMut<Tables>>, ResMut<ServerBlackjack>),
 ) {
     let Some(s) = screen.0.take() else { return };
-    // Up from a shared table: the owner's goes with it (the others see it gone).
-    if let Some(sh) = &s.shared {
-        if sh.owns() {
-            owned.0 = None;
-        } else if let Some(t) = tables.as_deref_mut() {
+    // Up from a shared table: the server is told, and its table is this player's no more.
+    if s.shared.is_some() {
+        if let Some(t) = tables.as_deref_mut() {
             t.send(s.casino.0, game::BLACKJACK, BlackjackAction::Leave.encode());
         }
+        server.0 = None;
     }
     sounds.write(UiSound { menu: UiMenu::Blackjack, event: UiEvent::Closed });
     if s.banned_at.is_some() {

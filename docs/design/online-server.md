@@ -11008,3 +11008,66 @@ own work; the bar only says so now), `HOLD_AWAY` (1 s after the answer) and `ASK
 No protocol change. **Checks**: clippy -D warnings (nvf-play, nvforever) in the cloud
 container; the tests of both files were changed with the code and not run (the batch's
 build is the first run and the first look).
+
+### 26.174 The server deals blackjack (2026-12-18, online/blackjack-server-0)
+
+Branch `online/blackjack-server-0` (from `online/p1-server` e23489cf0). Protocol 206 (the
+blackjack blobs of a table changed); no database or save change. The section's number is
+provisional: a batch may renumber it.
+
+**What was wrong** [observed in the code]: a shared blackjack table belonged to the first
+player who sat at it. Its game held the shoe, the dealer's cards and every seat
+(`fnv_game::blackjack::shared::Shared` in `nvf_play::blackjack::SharedBlackjack`), dealt the
+others from it and told them the result; the server only held each win to three chips for
+one staked (`wagers::best`). A forged game could deal itself a blackjack every hand, and
+deal the others at its table what it liked. §26.60 left this as "next".
+
+**What it is now**:
+
+- **The tables are the server's** (`online::server::blackjack`, `BlackjackTables`). The same
+  `Shared` runs there, unchanged: a player who opens blackjack asks the server for a seat
+  (`BlackjackAction::Sit`, with the bet limits its script opened the menu with), and is
+  seated at the table of a player near it at that casino (same place, `tables::WATCH_RANGE`)
+  with a seat free, else at a new table with the casino's own decks, shuffle share, payout
+  and soft-17 rule (CSNO). The server does not run the table's script, so the bet limits
+  of a new table are the first player's word, held to at least one chip and at most the
+  casino's winnings limit [design].
+- **Every game follows.** No game owns a table any more: bets and choices go to the server,
+  which tells the table as it changes and once a second (`tables::blackjack_table`, an
+  action from the server; a game drops the tables it has no seat at). Each seat's game plays
+  its round from the seat's log exactly as it did from an owner's (`follow_shared`), so the
+  felt, the chips and the sounds are as before. `SharedBlackjack` and the owner's half of
+  `open`, `apply`, `follow_shared` and `close` are gone.
+- **The chips are the server's count.** A bet is taken against the chips of the casino on
+  the player's character on the server, not the number its game sends; a double or a split
+  against what is left of them. A player banned at the casino is dealt no hand.
+- **The pay is the server's round.** As a seat's round ends the server notes what its hands
+  staked and bring back (`Ledger::rolls`, as the slots and the roulette wheel), and
+  `wagers` gives a win at blackjack only when the stake up equals that round's and only so
+  much; with no round of the server's, nothing (before: up to three times the stake).
+  `wagers::best` is gone.
+- **Stakes left up.** A deal waits up to 5 s while a seat's win of the round before is
+  still on its way. What a seat still has up from an earlier round as the next is dealt is
+  lost (its player never asked for the pay). A player who leaves, or goes, in the middle
+  of a round loses what it staked there [design: the menu itself lets nobody up before the
+  round is over].
+
+**Not yet** [design]: the dealer's hole card is in the table the games are told (a seat's
+log holds it from the deal, the games draw it face down), so a forged game can read it and
+play knowing it; keeping it back needs the seat's log and `Follow` to take the hole card
+late. The test aid's stacked cards (`NVF_PLAY_TEST_BLACKJACK stack:`) are a table's own
+and do nothing at a server's table. Poker, darts, pool, fillet and caravan are still
+played by the players' games within `wagers`' limits.
+
+**Checks**: clippy -D warnings (nvf-net, nvf-play, nvforever). New tests, not run here
+(the owner's rule: no engine test runs): `server::blackjack`
+`a_new_tables_limits_are_held_to_the_casinos`, `a_seats_pay_is_known_when_its_round_is_over`;
+`tables` `a_shared_blackjack_table_round_trips_and_fits` takes the server's message too.
+`golden-packets.txt` carries the new protocol number in its first line (no packet's bytes
+changed: the blobs are the games' own).
+
+**For the batch's live check**: a server and two clients at one casino's table: both are
+seated at one table (`blackjack: <name> sits at ...`), a round is dealt when both bet
+(`round N dealt to 2 seats`), each win is paid by `wagers: ... is paid N ... (blackjack`
+after `blackjack: <name>'s round N ... is over: S staked, P back`; a client alone at a table;
+leaving between rounds; a bet with fewer chips than the game says is not taken.
