@@ -19,9 +19,18 @@
 //!   server's values (`characters::SyncBody::needs`) when they part by more than
 //!   [`PARTED`], and every [`TELL_EVERY`] seconds in Hardcore.
 //!
-//! Not yet: the stages' effects (radiation sickness, the needs' penalties) on the stand-in
-//! (the player's game gives them by the server's values); the world's radiation on the
-//! server; sleep's hours (taken from the player's game near furniture).
+//! - **The world's radiation** (§26.183): each stand-in takes the rads of the radiation
+//!   markers and explosion zones where it stands ([`tick`],
+//!   `Game::online_stand_in_radiation`), whatever its player's game says; the player's
+//!   word above still counts within [`RAD_RISE`] for the water it wades in, which the
+//!   server does not see.
+//! - **The stages' effects** (§26.183; radiation sickness, the needs' penalties and
+//!   their deaths) are given to the stand-in by its values each [`LOOK_EVERY`]
+//!   (`Game::online_need_stages`), so what the server judges of the player (its health,
+//!   its hits) counts them; the player's game gives itself the same by the server's values.
+//!
+//! Not yet: irradiated water on the server; sleep's hours (taken from the player's game
+//! near furniture).
 //!
 //! Log: `needs: player N (name)'s <need> <client> not taken (the server's <value>): why`.
 
@@ -58,6 +67,8 @@ pub struct Needs {
     /// When each player's game last said its needs, and was last told the server's.
     said: BTreeMap<SessionId, f32>,
     told: BTreeMap<SessionId, f32>,
+    /// The players whose stand-ins stand in the world's radiation now (for the log).
+    in_rads: std::collections::BTreeSet<SessionId>,
     /// The last frame's time, and the last look round.
     last: Option<f32>,
     looked: f32,
@@ -195,17 +206,28 @@ impl Needs {
 /// game's rates, and where each stand-in stands near placed water or furniture is noted.
 pub fn tick(n: &mut Needs, stand_ins: &[(SessionId, FormId)], hardcore: bool, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, now: f32) {
     let dt = f64::from(n.last.replace(now).map_or(0.0, |t| (now - t).clamp(0.0, 1.0)));
-    if hardcore && dt > 0.0 {
+    if dt > 0.0 {
         nvf_play::script::with_world(rt, sim, |rt| {
             let g = &mut rt.game;
-            let rates: Vec<(u16, f64)> = fnv_game::needs::NEEDS.iter().map(|&(c, _, _)| (c, g.need_rate(c))).collect();
-            for &(_, r) in stand_ins {
+            let rates: Vec<(u16, f64)> = if hardcore { fnv_game::needs::NEEDS.iter().map(|&(c, _, _)| (c, g.need_rate(c))).collect() } else { Vec::new() };
+            for &(id, r) in stand_ins {
                 if g.extra.get(&r).is_some_and(|x| x.dead) {
                     continue;
                 }
                 for &(c, rate) in &rates {
                     let v = fnv_game::functions::actor_value(g, r, c).unwrap_or(0.0);
                     let _ = fnv_game::functions::set_actor_value_current(g, r, c, (v + dt / rate).max(0.0));
+                }
+                // The world's radiation where the stand-in stands (§26.183).
+                let rads = g.online_stand_in_radiation(r, dt);
+                if (rads > 0.0) != n.in_rads.contains(&id) {
+                    if rads > 0.0 {
+                        n.in_rads.insert(id);
+                        info!("needs: {} stands in radiation, {rads:.1} rads a second", g.data.name(r));
+                    } else {
+                        n.in_rads.remove(&id);
+                        info!("needs: {} left the radiation", g.data.name(r));
+                    }
                 }
             }
         });
@@ -214,6 +236,19 @@ pub fn tick(n: &mut Needs, stand_ins: &[(SessionId, FormId)], hardcore: bool, rt
         return;
     }
     n.looked = now;
+    // The stages' effects (radiation sickness, the needs' penalties) on the stand-ins
+    // (§26.183).
+    nvf_play::script::with_world(rt, sim, |rt| {
+        let g = &mut rt.game;
+        for &(_, r) in stand_ins {
+            for (code, spell) in g.online_need_stages(r) {
+                match spell {
+                    Some(s) => info!("needs: {}'s {} reaches {}", g.data.name(r), name(code), g.data.name(s)),
+                    None => info!("needs: {}'s {} has no stage now", g.data.name(r), name(code)),
+                }
+            }
+        }
+    });
     for &(id, r) in stand_ins {
         let (water, bed) = near_water_and_bed(rt, sim, r);
         if water {

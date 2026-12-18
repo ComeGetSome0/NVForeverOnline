@@ -11286,3 +11286,44 @@ live check (batch). For the batch's live check: a player with a melee weapon use
 the player's health does not fall; its next hits on an NPC or another player log
 `combat: ... hit carries the poison ...` and the target loses health over time; after 5
 hits `poison: ... has used its ...`.
+
+### 26.183 The world's radiation and the needs' stages on the stand-in (2026-12-18, online/need-stages-0)
+
+**What was asked**: the owner's second pick from the list of what a client still decides:
+the world round the player (radiation, fire, traps, a fall, the needs' stages).
+
+**What was found** [observed in the code]: a fall is the server's already (§26.31, the
+fall credit in `server_holdings`). The needs' values are the server's (§26.31), but
+their stages' effects (radiation sickness, the Hardcore penalties, the last stage's
+death) were given by the player's game alone: the stand-in had none, so the server
+judged the player with its full attributes and no forged game ever died of a need. The
+world's radiation was the player's word within `needs::RAD_RISE`: a game that said
+nothing took none.
+
+**What it is now**:
+
+- `Game::online_stand_in_radiation` (fnv-game radiation.rs): a stand-in takes the rads
+  of the radiation markers and explosion zones where it stands, cut by its Rad
+  Resistance, each frame of `needs::tick`; not in godmode. The player's word above the
+  server's still counts within `RAD_RISE`, for irradiated water, which the server does
+  not see; both are levels, not additions, so nothing is counted twice.
+- `Game::online_need_stages` (fnv-game needs.rs): each second the stand-in gets the
+  effect of the stage each need and its rads have reached and loses those of the stages
+  left (the needs' only in Hardcore), by the spells the actor holds, so a stand-in made
+  from a kept character goes on from its stage. The player's game still gives itself
+  the same by the server's values (its HUD and words).
+
+**Not done**: fire, traps, drowning and damaging water stay the player's word
+(`Progress::Hurt`, at most `HURT_MAX` at once): the server does not run its traps and
+hazards on a stand-in, and the owner asked not to guard that hard. Irradiated water on
+the server. A stage's effect that takes health at once would be taken twice (the
+stand-in's and the player's hurt) [hypothesis: the masters' stages change attributes
+and the last kills; not run].
+
+**Checks**: clippy `-D warnings` for fnv-game and nvforever. No build, test or live check
+(batch). For the batch's live check: a player walks into a radiation place (Camp
+Searchlight), the
+server logs `needs: <name> stands in radiation, N rads a second` and later
+`needs: <name>'s radiation reaches <stage>`; RadAway brings `has no stage now`; in
+Hardcore, long play brings `dehydration reaches ...`; the player's Health bar and the
+bar others see agree while sick.

@@ -413,6 +413,34 @@ impl Game<'_> {
         }
     }
 
+    /// An online server: `dt` seconds of the world's radiation for a player's stand-in
+    /// (online-server.md §26.183): the markers and explosion zones where it stands, cut by
+    /// its Rad Resistance, as [`Game::tick_actor_radiation`] gives any actor (no water:
+    /// the server does not know what its player wades in). The rads a second it took.
+    /// Nothing for a dead one, one in godmode, or when the Character Radiation tweak
+    /// gives it already.
+    pub fn online_stand_in_radiation(&mut self, actor: FormId, dt: f64) -> f64 {
+        if dt <= 0.0 || self.tweaks.character_radiation || self.online_gods.contains(&actor) || self.is_dead(actor) {
+            return 0.0;
+        }
+        let Some((Some(cell), pos)) = self.world.peek(actor).map(|s| (s.cell, s.pos)) else { return 0.0 };
+        let space = self.world.placed.world_of(cell).unwrap_or(cell);
+        let list = self.radiation_markers_in(space);
+        let world = &self.world;
+        let (m, _) = marker_level(&list, pos, |id| world.is_enabled(id).unwrap_or(true));
+        let (z, _) = zone_level(&self.senses.rad_zones, space, pos);
+        let level = m.max(z);
+        if level <= 0.0 {
+            return 0.0;
+        }
+        let resist = fa::actor_value(self, actor, RAD_RESISTANCE).unwrap_or(0.0);
+        let rate = taken(level, resist, setting(self, "fRadiationAccumulationRate", 1.0));
+        if rate > 0.0 {
+            let _ = fa::shift_base(self, actor, RAD_LEVEL, rate * dt);
+        }
+        rate
+    }
+
     /// The radiation stage effect `actor`'s Rads call for, on it alone (the tweak's stages
     /// option): the masters' stages by their thresholds, as the player's (`crate::needs`).
     fn actor_radiation_stage(&mut self, actor: FormId) {
