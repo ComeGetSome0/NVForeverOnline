@@ -9,7 +9,8 @@
 //!    and `nvfo-publish.ini` with its key). The folder must hold `build-id.txt`.
 //! 2. The server's build list (`GET /build/manifest`; none on a server with no build yet)
 //!    says what it has; every file whose hash it lacks is sent
-//!    (`PUT /update/files/<sha256>`, the key in `x-nvf-update-key`).
+//!    (`PUT /update/files/<sha256>`, the key in `x-nvf-update-key`), after the key is
+//!    checked with a request that sends nothing.
 //! 3. The whole list goes as `POST /update/apply`: the server answers what changes and
 //!    counts down to its restart; the server window puts the files in place.
 
@@ -25,6 +26,9 @@ pub const SETTINGS: &str = "nvfo-publish.ini";
 const HEADER: &str = "x-nvf-update-key";
 /// The most files a build may hold (as the server's `BUILD_MOST_FILES`).
 const MOST_FILES: usize = 20_000;
+
+/// The server refused the key.
+const WRONG_KEY: &str = "the server refused the key: the key of nvfo-publish.ini is not the update-key of the server's server.toml (the same characters, no quotes in the ini; restart the server after changing its key)";
 
 const TEMPLATE: &str = "; nvfo-publish: puts this folder's build on the online server (online-server.md §26.169).
 ; The server's address (as players type it) and the update-key of its server.toml.
@@ -142,6 +146,17 @@ pub fn run(dir: &Path, address: &str, key: &str, say: &mut dyn FnMut(String)) ->
         }
         s => return Err(format!("the server answered {s} for its build list")),
     };
+    // The key first, with a request that sends nothing: a refusal of a file half sent is
+    // lost when the server closes the line. An empty list is refused with 409 by a server
+    // that takes the key.
+    let resp = agent().post(&format!("{base}/update/apply")).header(HEADER, key).send(&[] as &[u8]).map_err(|e| format!("the key's check: {e}"))?;
+    let code = resp.status().as_u16();
+    let text = resp.into_body().read_to_string().unwrap_or_default();
+    match code {
+        403 => return Err(WRONG_KEY.into()),
+        404 => return Err(format!("the server takes no builds: {}", text.trim())),
+        _ => say("the server takes the key".into()),
+    }
     let mut sent = BTreeSet::new();
     let to_send: Vec<_> = mine.iter().filter(|(sha, ..)| !theirs.contains(sha) && sent.insert(sha.clone())).collect();
     let total: u64 = to_send.iter().map(|(_, size, ..)| size).sum();
@@ -156,13 +171,13 @@ pub fn run(dir: &Path, address: &str, key: &str, say: &mut dyn FnMut(String)) ->
             .header(HEADER, key)
             .header("Content-Length", &size.to_string())
             .send(ureq::SendBody::from_reader(&mut body))
-            .map_err(|e| format!("{rel}: {e}"))?;
+            .map_err(|e| format!("{rel}: {e} (the server's Log says why on a line starting with \"update:\")"))?;
         eprintln!();
         let code = resp.status().as_u16();
         let text = resp.into_body().read_to_string().unwrap_or_default();
         match code {
             200 => {}
-            403 => return Err("the server refused the key (server.toml update-key)".into()),
+            403 => return Err(WRONG_KEY.into()),
             404 => return Err(format!("the server takes no builds: {}", text.trim())),
             _ => return Err(format!("{rel}: the server answered {code}: {}", text.trim())),
         }
@@ -173,7 +188,7 @@ pub fn run(dir: &Path, address: &str, key: &str, say: &mut dyn FnMut(String)) ->
     let text = resp.into_body().read_to_string().unwrap_or_default();
     match code {
         200 => Ok(text.trim().to_string()),
-        403 => Err("the server refused the key (server.toml update-key)".into()),
+        403 => Err(WRONG_KEY.into()),
         _ => Err(format!("the server answered {code}: {}", text.trim())),
     }
 }
