@@ -1215,7 +1215,7 @@ fn lobby(
         }
     }
     state.set_if_neq(LobbyState { players, joining: online_state.joining.clone(), guest: online_state.is_guest() });
-    // The window's title says what this game is in online play (§26.175).
+    // The window's title says what this game is in online play (§26.179).
     let what = match online_state.link.as_ref().map(|l| (l.is_host(), l.id().is_some())) {
         None => "NVForever".to_string(),
         Some((true, _)) => format!("NVForever server (port {})", online_state.port),
@@ -1685,7 +1685,7 @@ fn place_of(loc: &Location) -> Place {
     loc.interior.map_or(Place::Exterior(loc.world), Place::Interior)
 }
 
-/// A player's window's title on a server (§26.175): the server's name and the character's,
+/// A player's window's title on a server (§26.179): the server's name and the character's,
 /// each once it is known. The player's number on the wire is the server's own business (it
 /// is a slot, given again to the next player), so the title never shows it.
 fn player_title(joined: bool, server: &str, me: &str) -> String {
@@ -4240,7 +4240,7 @@ fn act(
 mod tests {
     use super::*;
 
-    /// §26.175: a player's window is named by its server and its character, never by the
+    /// §26.179: a player's window is named by its server and its character, never by the
     /// player's number on the wire.
     #[test]
     fn a_players_window_is_named_by_its_server_and_character() {

@@ -10878,7 +10878,7 @@ build (47d44a8f7) over batch 20's; it will do so again until that server has the
 `server\examples\discord.toml` only, so that unpacking it never replaces a filled-in
 `server\discord.toml`; the old files in NVForever-online-test-backups\batch-21\.
 
-### 26.175 A player's window is titled by its server and character, not its number (2026-12-18, online/window-title-0)
+### 26.179 A player's window is titled by its server and character, not its number (2026-12-18, online/window-title-0)
 
 The owner asked why a client's window said "NVForever online (player 3)". The number was the
 player's number on the wire plus one: the slot the server gave this connection, the same one
