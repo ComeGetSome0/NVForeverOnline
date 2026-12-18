@@ -1008,6 +1008,24 @@ fn server_holdings(
                         // A quick slot's word for the use it goes with (§26.141).
                         k.quick.credit(id, form, value, Instant::now());
                         Ok(())
+                    } else if kind == intent::USE && sig == Some(*b"ALCH") && current && rt.game.is_poison(f) {
+                        // A weapon poison (§26.182): on the stand-in's weapon in hand, for
+                        // the hits the server takes from this player; the stand-in does
+                        // not drink it (before, `consume` poisoned the player itself).
+                        let a = actor.expect("current");
+                        let has = sim.world.item_count(a, f).unwrap_or(0);
+                        if has < value || value <= 0 {
+                            Err(format!("{value} of {form:#010X} used, {has} held"))
+                        } else {
+                            nvf_play::script::with_world(rt, sim, |rt| match rt.game.use_poison_online(a, f) {
+                                fnv_game::weapon_poison::PoisonUse::Applied { weapon } => {
+                                    let _ = rt.game.world.remove_item(a, f, value);
+                                    info!("holdings: {}'s {} poisoned with {}", name(k, id), rt.game.data.name(weapon), rt.game.data.name(f));
+                                    Ok(())
+                                }
+                                _ => Err(format!("poison {form:#010X}: no weapon in hand that takes one")),
+                            })
+                        }
                     } else if kind == intent::USE && sig == Some(*b"ALCH") && current {
                         let a = actor.expect("current");
                         let has = sim.world.item_count(a, f).unwrap_or(0);

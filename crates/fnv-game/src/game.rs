@@ -1905,6 +1905,9 @@ pub struct Game<'a> {
     /// each frame, online-server.md §26.25): no hit, blast or effect takes their health,
     /// as the player's own god mode keeps its health ([`Game::is_immune`]).
     pub online_gods: BTreeSet<FormId>,
+    /// An online server: the poisons its players put on their weapons, by (stand-in,
+    /// weapon) (`crate::weapon_poison`, online-server.md §26.182).
+    pub online_weapon_poisons: BTreeMap<(FormId, FormId), crate::weapon_poison::WeaponPoison>,
     /// An online server's `npc-health` (online-server.md §26.36): every actor that is not
     /// a player's (nor a teammate) has its full Health times this ([`Game::max_health`]).
     /// Changed only by [`Game::set_npc_health_mult`], which keeps each actor's share of
@@ -3076,6 +3079,7 @@ impl<'a> Game<'a> {
             no_pause: false,
             online_talking: BTreeSet::new(),
             online_gods: BTreeSet::new(),
+            online_weapon_poisons: BTreeMap::new(),
             npc_health_mult: 1.0,
             npc_damage_mult: 1.0,
             online_talk_kill: true,
