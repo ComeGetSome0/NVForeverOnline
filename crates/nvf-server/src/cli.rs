@@ -50,6 +50,38 @@ fn starts_again(code: Option<i32>, recent: &[Duration]) -> bool {
     code != Some(0) && recent.iter().filter(|d| **d <= CRASHES_IN).count() < CRASHES_MOST
 }
 
+/// The text of a log line that is the server's own copy of an answer (`admin: <text>`,
+/// engine/nvforever's `online::server::admin`; a command's echo `admin: > ...` is not one).
+fn admin_said(log: &str) -> Option<&str> {
+    let (_, said) = log.split_once("::admin: admin: ")?;
+    (!said.starts_with("> ")).then_some(said)
+}
+
+/// An answer comes twice, as its answer line and as the log's copy of it, on two pipes
+/// in no set order: the console shows the first of the two.
+#[derive(Default)]
+struct Once {
+    replies: Vec<String>,
+    logs: Vec<String>,
+}
+
+impl Once {
+    /// Whether to show this text, an answer line (`reply`) or the log's copy of one: not
+    /// when the other of the pair was shown already.
+    fn shown(&mut self, text: &str, reply: bool) -> bool {
+        let (mine, other) = if reply { (&mut self.replies, &mut self.logs) } else { (&mut self.logs, &mut self.replies) };
+        if let Some(k) = other.iter().position(|t| t == text) {
+            other.remove(k);
+            return false;
+        }
+        mine.push(text.to_string());
+        if mine.len() > 256 {
+            mine.remove(0);
+        }
+        true
+    }
+}
+
 fn main() -> ExitCode {
     let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
     let config = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| default_config(&dir));
@@ -91,13 +123,22 @@ fn main() -> ExitCode {
         };
         println!("-- server started with {} (type help for its commands, stop to end it)", config.display());
         let mut input_open = true;
+        let mut once = Once::default();
         // How this run ended: its exit code, or why a new build is undone.
         let (code, failed) = loop {
             let ended = server.ended();
             for l in server.lines.try_iter().take(2000) {
                 match l {
-                    Line::Reply(r) => println!("{r}"),
-                    Line::Log { text, .. } => println!("{text}"),
+                    Line::Reply(r) => {
+                        if once.shown(&r, true) {
+                            println!("{r}");
+                        }
+                    }
+                    Line::Log { text, .. } => {
+                        if admin_said(&text).is_none_or(|said| once.shown(said, false)) {
+                            println!("{text}");
+                        }
+                    }
                     Line::Status(_) => {
                         if let Some((_, a)) = trial.take() {
                             println!("-- update: build {} runs", a.id);
@@ -167,5 +208,18 @@ mod tests {
         assert!(starts_again(Some(1), &[]) && starts_again(None, &[s(5), s(700), s(900)]));
         assert!(!starts_again(Some(1), &[s(1), s(2), s(3), s(4), s(5)]));
         assert!(starts_again(Some(1), &[s(1), s(2), s(3), s(4), s(601)]));
+    }
+
+    #[test]
+    fn an_answer_is_shown_once_whichever_copy_comes_first() {
+        let log = "2026-12-18T21:19:08.734863Z  INFO nvforever::online::server::admin: admin: nobody is on the server";
+        assert_eq!(admin_said(log), Some("nobody is on the server"));
+        assert_eq!(admin_said("2026-12-18T21:19:08Z  INFO nvforever::online::server::admin: admin: > players"), None, "a command's echo");
+        assert_eq!(admin_said("2026-12-18T21:19:08Z  INFO nvforever::sky: sky: 17:08"), None);
+        let mut o = Once::default();
+        assert!(o.shown("a", true) && !o.shown("a", false), "the answer, then its copy");
+        assert!(o.shown("b", false) && !o.shown("b", true), "the copy first");
+        assert!(o.shown("a", true) && o.shown("a", true), "the same answer twice is two answers");
+        assert!(!o.shown("a", false) && !o.shown("a", false) && o.shown("a", false));
     }
 }
