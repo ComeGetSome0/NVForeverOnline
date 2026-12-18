@@ -11159,6 +11159,7 @@ exactly seven effects ("+1").
 `nvf-mcp.exe`, `nvf-discord.exe` and `server\examples\discord.toml` replaced, the old ones
 in NVForever-online-test-backups\batch-22\; the zip NVForever-online-test-311e87b4b.zip
 without `home-*`, `ads_sway.ini` and `server\discord.toml`.
+
 ### 26.179 A player's window is titled by its server and character, not its number (2026-12-18, online/window-title-0)
 
 The owner asked why a client's window said "NVForever online (player 3)". The number was the
