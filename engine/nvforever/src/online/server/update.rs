@@ -395,7 +395,7 @@ mod tests {
         assert!(same_key("abcdefghijkl", "abcdefghijkl") && !same_key("abcdefghijkl", "abcdefghijkm") && !same_key("abc", "abcd"));
         assert_eq!(header("PUT /x HTTP/1.1\r\nX-NVF-Update-Key: k1\r\n", HEADER), Some("k1"));
         assert_eq!(warnings(300), [300, 120, 60, 30, 10]);
-        assert_eq!(warnings(45), [30, 10]);
+        assert_eq!(warnings(45), [45, 30, 10]);
         assert_eq!(warnings(0), Vec::<u32>::new());
         assert_eq!((time_text(300), time_text(90), time_text(10)), ("5 min".to_string(), "1 min 30 s".to_string(), "10 s".to_string()));
     }

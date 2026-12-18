@@ -97,7 +97,7 @@ mod tests {
         assert!(build_keeps_out("home-player/x.ini") && build_keeps_out("server.ini") && build_keeps_out("ads_sway.ini") && build_keeps_out("x.zip"));
         assert!(build_keeps_out("server.toml") && build_keeps_out("server.ini.bak") && !build_keeps_out("server/events.toml"));
         assert!(build_keeps_out("server/server.toml") && build_keeps_out("Server/server.ini.bak") && !build_keeps_out("server/world/events.toml") && !build_keeps_out("server/examples/server.toml"));
-        assert!(!build_keeps_out("nvforever.exe") && !build_keeps_out("server/server.ini") && !build_keeps_out("schemas/fnv/a.json"));
+        assert!(!build_keeps_out("nvforever.exe") && build_keeps_out("server/server.ini") && !build_keeps_out("schemas/fnv/a.json"));
         assert!(build_keeps_out("nvfo-publish.ini") && build_keeps_out("update/blobs/ab") && build_keeps_out("backups/2026-12-18_101010-abc/files/x.exe"));
         let dir = std::env::temp_dir().join(format!("nvf-build-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

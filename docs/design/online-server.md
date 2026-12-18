@@ -10725,7 +10725,7 @@ a build on the server updates the players too.
 - `update\` and `backups\` are never handed out to players nor taken by a publish
   (`build_keeps_out`, the launcher's `is_players_own`).
 - Done here: clippy (nvforever, nvf-server, nvf-online-launcher); the window's and the
-  launcher's new tests pass; the server's (`online::server::update`) are for the batch's test run. For the
+  launcher's new tests pass, and so do the server's (`online::server::update`, `content_http`, `admin`, `server_config`: 17). For the
   batch: a live check with a server and nvfo-publish against it (a changed file sent, the
   countdown seen by a client or netbot, the swap and a forced rollback), and on the rented
   server `update-key` set in server\server.toml.
