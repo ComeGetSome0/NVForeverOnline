@@ -10842,3 +10842,38 @@ The owner (2026-12-18), after 26.168: "я вообще хотел бота ко�
   stand-in gateway (identify with the status, heartbeat and ack, op 3 on a change, op 7
   connects again). Not seen against Discord itself (the cloud may not reach it, and it needs
   the owner's token): the batch's live check.
+
+### 26.172 Batch 21: the Discord bot's status line (2026-12-18, online/batch-21)
+
+online/batch-21 = online/p1-server 377f0cc90 + online/discord-presence-0 8d5bca634 (26.171),
+no conflicts. **Protocol 205, schema 16**, unchanged: only `crates/nvf-discord`, its template
+and Cargo.lock differ.
+
+**Fixed on the way** (8ec511555): once the wait between gateway connections had grown to 5 min
+it never went back to 5 s, whatever 26.171 says, so after one long outage every ordinary
+reconnect would have left the bot offline for 5 min. `wait_after` decides it now, with a test.
+
+**Checks**: clippy -D warnings clean (nvf-discord, nvf-server); `cargo test -p nvf-discord` 10
+pass. `cargo deny` in the root workspace: licences, bans and sources fine with tungstenite,
+`advisories` still fails (as in 26.170).
+
+**Live check** (a copy of the server's settings with an admin added, 8 netbots, one headless
+client; 30 fps, no panic):
+
+- `GET /status`: the players in the world by number and name: 10; 9 without the admin after
+  `hide`, 10 again after `hide off`. Players logged in but not yet let into the world are not
+  counted (netbots whose spot the server refused).
+- `--print`: "🟢 Онлайн: 9/150"; with the server stopped "🔴 Сервер недоступен". `mode`
+  status, message and both are read; another word, or no token, is one line saying so.
+- The status line against a stand-in gateway (`NVF_DISCORD_GATEWAY`, a made-up token): the
+  status in the identify, op 3 at 10, 9 and 10 players, back 5 s after op 7, and "dnd" with
+  the red text after the server stopped.
+- Not checked: Discord itself (no `NVF_DISCORD_TOKEN` on the machine); the message and the
+  counter channel, which need it too.
+
+**Seen, not changed**: the online launcher in the test folder fetched the rented server's older
+build (47d44a8f7) over batch 20's; it will do so again until that server has the new build.
+
+**Test build**: NVForever-online-test, build-id 8ec511555; the zip has the template as
+`server\examples\discord.toml` only, so that unpacking it never replaces a filled-in
+`server\discord.toml`; the old files in NVForever-online-test-backups\batch-21\.
