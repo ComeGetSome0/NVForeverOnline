@@ -11159,3 +11159,37 @@ exactly seven effects ("+1").
 `nvf-mcp.exe`, `nvf-discord.exe` and `server\examples\discord.toml` replaced, the old ones
 in NVForever-online-test-backups\batch-22\; the zip NVForever-online-test-311e87b4b.zip
 without `home-*`, `ads_sway.ini` and `server\discord.toml`.
+
+### 26.179 A server's tables name their players by public id (2026-12-18, online/table-ids-0)
+
+Branch `online/table-ids-0` (from `online/p1-server` 973544bb0). No protocol, database or
+save change. The number is provisional.
+
+**What was wrong** [observed in the code; batch 22 saw it live at the blackjack table,
+§26.178]: a server hears a table's message (`net::Event::Table`) from its sender's *slot*,
+and `take_events` put that number into `Tables` as it was, while every table's code, the
+players' games and `wagers` name a player by its *public id* (§26.57). The two are the
+same number only by chance (a fresh database: characters 1, 2 in slots 1, 2). Where they
+differ:
+
+- **The slots**: the server's roll was sent to "player <slot>" and its pay noted for the
+  session of public id <slot>: the player's game never heard its roll (it spun by itself
+  after its wait, and `wagers` then gave only the bet back, or another player's roll).
+- **The roulette wheel**: the same for the owner's `Roll`; the others at the wheel were
+  looked for by `owner == <slot>` and not found, so only their bets came back.
+- **Arm wrestling** (the server's match, §26.60): the seats were the slots, so a player's
+  game did not find itself in the server's view.
+- The names in the server's table lines were those of other players, or "Player N".
+
+**What it is now**: in one place, `take_events`, a server turns the sender's slot into
+the public id of the session live there before `Tables` takes the message or the view
+(none: dropped); `tables` gives the server's `Tables` its names by public id and drops what
+it holds of a player who is gone (`leave_world` no longer takes a slot for a public id
+there). `server::blackjack` takes the sender as the public id again (batch 22 had turned
+it there). A player's game is unchanged: it always heard public ids.
+
+**Checks**: clippy -D warnings (nvforever). **For the batch's live check**: two clients
+whose slots are not their public ids (an old database, or join in another order than the
+characters were made): the slots pay a winning line (`wagers: ... is paid` after `slots
+online: rolled spin`), the roulette wheel pays both players at one wheel, arm wrestling
+between them starts and ends on both screens.
