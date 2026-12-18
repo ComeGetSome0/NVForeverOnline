@@ -1925,7 +1925,7 @@ pub fn keep_characters(
             // told the server's now and then.
             let placed: Vec<(nvf_net::sessions::SessionId, FormId)> = actors.iter().filter(|(id, _)| k.last.get(id).is_some_and(|l| !l.to_put)).filter_map(|(id, (a, _))| Some((*id, (*a)?))).collect();
             let hardcore = super::server_hardcore();
-            super::needs::tick(&mut chars.needs, &placed, hardcore, rt, sim, now);
+            super::needs::tick(&mut chars.needs, &placed, &|id| k.last.get(&id).map_or_else(|| format!("player {}", id.slot() + 1), |l| l.name.clone()), hardcore, rt, sim, now);
             for &(session, a) in &placed {
                 let id = session;
                 if !chars.needs.tell(session, false, hardcore, now) {

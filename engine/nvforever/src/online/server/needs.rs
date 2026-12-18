@@ -204,7 +204,7 @@ impl Needs {
 
 /// The server, each frame (module notes): the Hardcore needs of each stand-in rise by the
 /// game's rates, and where each stand-in stands near placed water or furniture is noted.
-pub fn tick(n: &mut Needs, stand_ins: &[(SessionId, FormId)], hardcore: bool, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, now: f32) {
+pub fn tick(n: &mut Needs, stand_ins: &[(SessionId, FormId)], who: &dyn Fn(SessionId) -> String, hardcore: bool, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, now: f32) {
     let dt = f64::from(n.last.replace(now).map_or(0.0, |t| (now - t).clamp(0.0, 1.0)));
     if dt > 0.0 {
         nvf_play::script::with_world(rt, sim, |rt| {
@@ -223,10 +223,10 @@ pub fn tick(n: &mut Needs, stand_ins: &[(SessionId, FormId)], hardcore: bool, rt
                 if (rads > 0.0) != n.in_rads.contains(&id) {
                     if rads > 0.0 {
                         n.in_rads.insert(id);
-                        info!("needs: {} stands in radiation, {rads:.1} rads a second", g.data.name(r));
+                        info!("needs: {} stands in radiation, {rads:.1} rads a second", who(id));
                     } else {
                         n.in_rads.remove(&id);
-                        info!("needs: {} left the radiation", g.data.name(r));
+                        info!("needs: {} left the radiation", who(id));
                     }
                 }
             }
@@ -240,11 +240,11 @@ pub fn tick(n: &mut Needs, stand_ins: &[(SessionId, FormId)], hardcore: bool, rt
     // (§26.183).
     nvf_play::script::with_world(rt, sim, |rt| {
         let g = &mut rt.game;
-        for &(_, r) in stand_ins {
+        for &(id, r) in stand_ins {
             for (code, spell) in g.online_need_stages(r) {
                 match spell {
-                    Some(s) => info!("needs: {}'s {} reaches {}", g.data.name(r), name(code), g.data.name(s)),
-                    None => info!("needs: {}'s {} has no stage now", g.data.name(r), name(code)),
+                    Some(s) => info!("needs: {}'s {} reaches {}", who(id), name(code), g.data.name(s)),
+                    None => info!("needs: {}'s {} has no stage now", who(id), name(code)),
                 }
             }
         }
