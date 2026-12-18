@@ -11700,5 +11700,10 @@ local link).
 - A netbot with no script is logged in but never in the world (`tp`: `is not in the
   world yet`): only a scripted one sends its new character.
 
-**Test build**: see the batch's report (the folder and the zip are made after this
-note).
+**Test build**: NVForever-online-test, build-id 0addab400 (the code's commit; this note
+came after): `nvforever.exe`, `nvf-server.exe`, `nvfo-publish.exe` and `netbot.exe`
+replaced, `nvf-server-cli.exe` added, the README's new section; no settings file touched
+(no new key). The old files in NVForever-online-test-backups\batch-24\; the zip
+NVForever-online-test-0addab400.zip without `home-*`, `ads_sway.ini`,
+`server\discord.toml` and, new, `nvfo-publish.ini` (it holds the rented server's
+update-key; the zips of batches 20 to 23 carry it).
