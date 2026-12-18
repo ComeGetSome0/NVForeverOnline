@@ -112,8 +112,13 @@ pub fn blackjack_server(
     let at = |p: PlayerId| sessions.by_public(p).and_then(|s| online_state.peers.of(s)).and_then(|p| p.samples.back()).map(|(_, s)| (s.place, s.feet));
     let name = |p: PlayerId| sessions.by_public(p).and_then(|s| sessions.name(s)).unwrap_or("?").to_string();
     let bans = !rt.game.tweaks.no_casino_bans;
-    for (from, casino, blob) in heard {
-        let (Some(a), Some(id)) = (BlackjackAction::decode(&blob), sessions.by_public(from)) else { continue };
+    for (slot, casino, blob) in heard {
+        // A server hears a table action from its sender's slot (`Peers`), not its public
+        // id: the seats, and what the players are told of them, go by the public id of the
+        // session live in that slot (batch 22: a player whose slot was not its public id
+        // was never seated, or would have played another player's seat).
+        let Some(id) = u8::try_from(slot).ok().and_then(|s| sessions.session(s)) else { continue };
+        let (Some(a), Some(from)) = (BlackjackAction::decode(&blob), sessions.public(id)) else { continue };
         match a {
             BlackjackAction::Sit { min_bet, max_bet } => {
                 if let Some(x) = bj.tables.iter_mut().find(|x| x.casino == casino && x.shared.seat(from).is_some()) {
