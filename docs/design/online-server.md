@@ -11497,3 +11497,65 @@ clean. Seen in the cloud under a virtual display against a small HTTP server spe
 server's list (Linux, software OpenGL): the window with Russian notes, the "update:
 build ..." word, the fields (the picture: project files, launcher-look/). Not checked:
 Windows (Segoe UI, the Browse… button), a long fetch's bar, the window at its smallest.
+
+### 26.193 Only a build its owner signed is taken (2026-12-19, online/launcher-signed-0)
+
+From the owner's review of 288a9b920 (its P2.6, the second half). On top of
+online/launcher-look-0 (§26.192). The owner: "да ключ у меня пусть будет". The number is
+provisional: a batch renumbers.
+
+The server's file port is plain HTTP (§26.18): its list and its files come unprotected,
+and the hashes in the list say only that a file is the one the list names. Who stands
+between a player and the server (or holds the server) could hand the launcher any
+program. Now the owner signs a build and the launcher takes nothing else
+(`crates/nvf-online-launcher/src/trust.rs`).
+
+- **The key.** Ed25519 (`ed25519-dalek`). The signing key is one line of the owner's
+  `nvfo-publish.ini`, `sign-key = <64 hex>`: on the owner's computer only, never in the
+  repository, never sent (the file is the owner's own: no server lists it, no launcher
+  takes it). `nvfo-publish --make-key` makes one (one there already is kept) and says its
+  public key; `--public-key` says it again. The owner's was made on his computer on
+  2026-12-19 (by openssl there, the same 32 bytes ed25519-dalek reads: checked with a
+  throwaway key); its public key is built into the launcher, `trust::OWNER_KEYS`
+  (`4f3a4d7e…c906`). A list of keys, any one of them, so a key can be changed over two
+  builds. Another server's owner builds a launcher with its own key; with none
+  (`OWNER_KEYS` empty) a launcher checks nothing.
+- **Signing.** `nvfo-publish` writes `build-signature.txt` into the build's folder before
+  it lists it: the build's list as the server would say it (`nvf-build 1`, `id`, a line a
+  file: hash, size, path; the signature's own file left out) and a last line
+  `signature <hex>` over every byte before it. Always before sending; `nvfo-publish
+  --sign` only signs (a server run from the folder itself). The file is one of the
+  build's and goes to the server and to players like the others: no change to the server.
+  With no `sign-key` the build is sent unsigned and the tool says so (a signature left by
+  an older build is removed).
+- **Checking.** The launcher takes the server's list only to find the signature's file,
+  fetches it by its hash, checks the signature with its keys and that the signed build's
+  name is the one the server says, and then goes on with only the files the signed list
+  names with the same hash and size (and the signature's file). A file the server lists
+  that the owner did not sign (changed, or added) is left out and counted in the log. No
+  signature, a wrong one or another build's: nothing is fetched, with the reason. The
+  patch notes are read the same way (§26.192), so they are the owner's too.
+- **This computer.** A server at 127.0.0.1 or localhost is not asked for a signature
+  (nobody stands between; the owner's own tries and the batches' live checks go on).
+- **What it does not close.** The game's own link has its own keys (§20); the server's
+  mods handed out for `Data` (§26.24) come over the same port unsigned; a player's first
+  launcher is as trustworthy as where it came from. Who holds the signing key can sign
+  anything: if it is lost or leaked, a new key means a new launcher handed to every
+  player by hand.
+
+For the owner and the batches: a test build put on the server must be signed on the
+owner's computer (`nvfo-publish` does it as it sends). Players get the new launcher from
+the same signed build, so the order is: publish the build that holds this launcher (old
+launchers take it as before), and from then on every build must be signed.
+
+Checked: `cargo test -p nvf-online-launcher` (new: `a_list_signed_by_the_owner_is_taken_and_no_other`,
+`only_what_the_owner_signed_is_fetched`, `this_computer_is_told_from_the_others`), clippy
+clean. Run in the cloud with a throwaway key built in, against a small HTTP server on
+the machine's own address (Linux): a signed build is taken; a file changed on the server
+after signing is left out, the folder keeping its own; the signature removed: exit 1,
+"not signed"; a signature changed: exit 1, "not the server's owner's"; the same unsigned
+build from 127.0.0.1 is taken. Not checked: Windows, the owner's own key end to end
+(`nvfo-publish --public-key` on his computer must say the key above).
+`cargo deny check` on the root workspace: licenses, bans and sources ok with the new
+crates; advisories fail on yanked `serde` 1.0.229 and `pin-project-lite` 0.2.17, which
+were in the lock before this branch.

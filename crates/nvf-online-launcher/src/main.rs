@@ -10,6 +10,8 @@
 //!   only the launcher becomes the build; module notes of `update`, §26.191), then starts
 //!   `join.cmd <address>` with `FNV` set to the game's folder. **Check** only says what
 //!   differs. **Roll back** puts the build the last update replaced in again.
+//! - Only a build signed by the server's owner is taken (`trust`, §26.193): the launcher
+//!   holds the owner's public key, and fetches nothing the owner's signature does not name.
 //! - The player's own files are never touched: `home-*` folders, ads_sway.ini, server.toml,
 //!   the launcher's settings.
 //! - When the list holds a newer launcher, it replaces itself and starts again.
@@ -19,6 +21,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod look;
+#[allow(dead_code)]
+mod trust;
 mod update;
 
 use eframe::egui::{self, Frame, Margin, RichText, Stroke};

@@ -67,6 +67,7 @@ pub enum Note {
     Failed(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub sha256: String,
     pub size: u64,
@@ -175,24 +176,47 @@ pub fn fetch_manifest(base: &str) -> Result<(String, Vec<Entry>), String> {
     parse_manifest(&text)
 }
 
+/// A small file of the list as text, fetched by its hash and checked (at most `most` bytes).
+fn fetch_small(base: &str, e: &Entry, most: u64) -> Option<Vec<u8>> {
+    if e.size > most {
+        return None;
+    }
+    let resp = agent().get(&format!("{base}/files/{}", e.sha256)).call().ok()?;
+    if resp.status().as_u16() != 200 {
+        return None;
+    }
+    let bytes = resp.into_body().into_with_config().limit(most + 1).read_to_vec().ok()?;
+    let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    (hash == e.sha256).then_some(bytes)
+}
+
+/// The server's list as far as its owner signed it (`trust`, §26.193): the list unchanged
+/// when this launcher holds no key or the server is this computer.
+fn signed(base: &str, address: &str, id: &str, entries: Vec<Entry>, keys: &[&str], tx: &Sender<Note>) -> Result<Vec<Entry>, String> {
+    if keys.is_empty() {
+        return Ok(entries);
+    }
+    if crate::trust::is_local(address) {
+        let _ = tx.send(Note::Line("the server is this computer: its build's signature is not asked for".into()));
+        return Ok(entries);
+    }
+    let unsigned = "the server's build is not signed by the server's owner: nothing of it is taken (the owner signs a build with nvfo-publish)";
+    let e = entries.iter().find(|e| e.path.eq_ignore_ascii_case(crate::trust::SIGNATURE)).ok_or(unsigned)?;
+    let file = fetch_small(base, e, 4 << 20).ok_or("the build's signature could not be fetched from the server")?;
+    let (kept, left) = crate::trust::signed_only(id, entries, &String::from_utf8_lossy(&file), keys)?;
+    let _ = tx.send(Note::Line(if left == 0 { "the build is signed by the server's owner".to_string() } else { format!("the build is signed by the server's owner; {left} files the server lists are not in the signed build and are left out") }));
+    Ok(kept)
+}
+
 /// The server's patch notes: the list's [`NOTES`], from this folder when it is the same
 /// file, else fetched by its hash and checked. None when the build has none (or too long).
 fn fetch_notes(base: &str, dir: &Path, entries: &[Entry]) -> Option<String> {
-    let e = entries.iter().find(|e| e.path.eq_ignore_ascii_case(NOTES)).filter(|e| e.size <= NOTES_MOST)?;
+    let e = entries.iter().find(|e| e.path.eq_ignore_ascii_case(NOTES))?;
     let here = dir.join(NOTES);
     let bytes = if std::fs::metadata(&here).is_ok_and(|m| m.len() == e.size) && hash_file(&here).is_ok_and(|h| h == e.sha256) {
         std::fs::read(&here).ok()?
     } else {
-        let resp = agent().get(&format!("{base}/files/{}", e.sha256)).call().ok()?;
-        if resp.status().as_u16() != 200 {
-            return None;
-        }
-        let bytes = resp.into_body().into_with_config().limit(NOTES_MOST + 1).read_to_vec().ok()?;
-        let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-        if hash != e.sha256 {
-            return None;
-        }
-        bytes
+        fetch_small(base, e, NOTES_MOST)?
     };
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -421,6 +445,7 @@ pub fn run(dir: PathBuf, address: String, apply: bool, tx: Sender<Note>) {
         let base = http_base(&address)?;
         let _ = tx.send(Note::Line(format!("asking {base} for its build…")));
         let (id, entries) = fetch_manifest(&base)?;
+        let entries = signed(&base, &address, &id, entries, crate::trust::OWNER_KEYS, &tx)?;
         let _ = tx.send(Note::Line(format!("the server's build: {id} ({} files); comparing with this folder…", entries.len())));
         if let Some(notes) = fetch_notes(&base, &dir, &entries) {
             let _ = tx.send(Note::Notes(notes));
