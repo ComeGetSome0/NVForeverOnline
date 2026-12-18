@@ -158,6 +158,38 @@ fn target(token: &Option<String>, channel: &str, webhook: &str) -> Result<Target
     }
 }
 
+/// The status URL as ureq takes it: `http://` put in front of an address written without it
+/// (`127.0.0.1:47961/status`), `/status` after one with no path (§26.173); a scheme other
+/// than http(s) is an error.
+fn status_url(raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(Settings::default().status_url);
+    }
+    let lower = raw.to_ascii_lowercase();
+    let url = if lower.starts_with("http://") || lower.starts_with("https://") {
+        raw.to_string()
+    } else if raw.contains("://") {
+        return Err(format!("`status-url` {raw:?}: only http:// or https:// (e.g. http://127.0.0.1:47961/status)"));
+    } else {
+        format!("http://{raw}")
+    };
+    let after = url.find("://").map_or(0, |i| i + 3);
+    let host = &url[after..];
+    if host.is_empty() || host.starts_with('/') {
+        return Err(format!("`status-url` {raw:?} names no address (e.g. http://127.0.0.1:47961/status)"));
+    }
+    Ok(if host.contains('/') { url } else { format!("{url}/status") })
+}
+
+/// A word for an operator whose `status-url` names the game's own port (UDP), not its HTTP one.
+fn port_hint(url: &str) -> Option<String> {
+    let after = url.find("://").map_or(0, |i| i + 3);
+    let host = url[after..].split('/').next().unwrap_or("");
+    let port: u16 = host.rsplit_once(':')?.1.parse().ok()?;
+    (port == 47960).then(|| format!("`status-url` names port {port}, the game's own (UDP); the status is on its HTTP port, the game's + 1 (47961 by default)"))
+}
+
 fn is_id(s: &str) -> bool {
     let s = s.trim();
     !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit())
@@ -338,7 +370,11 @@ fn run() -> Result<(), String> {
     }
     let path = settings_path(config)?;
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let s: Settings = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut s: Settings = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    s.status_url = status_url(&s.status_url).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(hint) = port_hint(&s.status_url) {
+        eprintln!("nvf-discord: {hint}");
+    }
     let lang = Lang::named(&s.lang);
     let look = Look { title: &s.title, address: &s.address, lang };
     let agent = agent();
@@ -448,6 +484,18 @@ mod tests {
         assert!(plan(&s, None, None).is_err());
         let s = Settings { mode: "message".into(), ..Settings::default() };
         assert!(plan(&s, None, None).unwrap_err().contains("webhook"));
+    }
+
+    #[test]
+    fn a_status_url_without_http_is_taken() {
+        assert_eq!(status_url("127.0.0.1:47961/status").unwrap(), "http://127.0.0.1:47961/status");
+        assert_eq!(status_url(" 62.83.55.20:47961 ").unwrap(), "http://62.83.55.20:47961/status");
+        assert_eq!(status_url("http://h:1/x").unwrap(), "http://h:1/x");
+        assert_eq!(status_url("HTTPS://h").unwrap(), "HTTPS://h/status");
+        assert_eq!(status_url("").unwrap(), "http://127.0.0.1:47961/status");
+        assert!(status_url("ftp://h/status").is_err() && status_url("http://").is_err() && status_url("/status").is_err());
+        assert!(port_hint("http://62.83.55.20:47960/status").unwrap().contains("47961"));
+        assert!(port_hint("http://127.0.0.1:47961/status").is_none() && port_hint("http://h/status").is_none());
     }
 
     #[test]
