@@ -11160,7 +11160,7 @@ exactly seven effects ("+1").
 in NVForever-online-test-backups\batch-22\; the zip NVForever-online-test-311e87b4b.zip
 without `home-*`, `ads_sway.ini` and `server\discord.toml`.
 
-### 26.179 The gate's rates in server.toml (2026-12-18, online/gate-rates-0)
+### 26.180 The gate's rates in server.toml (2026-12-18, online/gate-rates-0)
 
 The owner's "flags", the rates: how often a player may send each kind of message was a
 constant of the gate's table (`online/server/gate.rs`), changed only by a build.

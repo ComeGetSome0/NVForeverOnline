@@ -23,7 +23,7 @@
 //!   [`Rule::rate`] a second; more are dropped [design: several times what a game sends in
 //!   play, so only a flood or a forged client meets them].
 //!   The numbers are the table's unless server.toml's `[gate]` names others for a kind
-//!   (§26.179, [`settings_from`]): `chat = [2, 4]` is 2 a second after a burst of 4.
+//!   (§26.180, [`settings_from`]): `chat = [2, 4]` is 2 a second after a burst of 4.
 //! - **Size.** A message whose payload is over [`Rule::max_bytes`] is dropped (the
 //!   decoders already refuse what they cannot read; this is the second line).
 //! - **Direction** (§26.164, `nvf_net::rules`): a reliable item of a kind only the server
@@ -745,7 +745,7 @@ mod tests {
         assert_eq!(keys.len(), LIMITED.len());
     }
 
-    /// `[gate]` names a kind's rate and burst (§26.179); a slip is an error naming the key.
+    /// `[gate]` names a kind's rate and burst (§26.180); a slip is an error naming the key.
     #[test]
     fn the_settings_name_a_kinds_rate() {
         use crate::server_config::Val;

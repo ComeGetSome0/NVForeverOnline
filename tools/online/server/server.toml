@@ -244,7 +244,7 @@ file = 'players/factions.toml'
 # sprint = 0
 
 [gate]
-# How often a player may send each kind of message (online-server.md 26.179): [a second,
+# How often a player may send each kind of message (online-server.md 26.180): [a second,
 # at once]. One player's messages past its rate are dropped and logged ("gate: player N:
 # ... dropped (chat: too often)"); the others are not touched. The numbers below are the
 # server's own, several times what a game sends in play: take the # off a line to change

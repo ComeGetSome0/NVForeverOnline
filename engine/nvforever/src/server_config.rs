@@ -15,7 +15,7 @@
 //! - `[party]` is the parties' settings (§26.84, `online::party::KEYS`), not options.
 //! - `[faction]` is the players' factions' settings (§26.123, `online::factions::KEYS`),
 //!   not options.
-//! - `[gate]` is the rates of the messages a player may send (§26.179,
+//! - `[gate]` is the rates of the messages a player may send (§26.180,
 //!   `online::server::gate::settings_from`), not options.
 //! - Each of those three may instead hold only `file = '<path>'`: its keys are then that
 //!   file's (§26.166, [`own_keys`]).
