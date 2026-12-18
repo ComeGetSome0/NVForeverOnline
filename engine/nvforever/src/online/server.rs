@@ -39,6 +39,7 @@ pub mod world_loot;
 pub(super) mod world;
 pub(super) mod replication;
 pub(super) mod content_http;
+pub mod update;
 pub(super) mod plugins;
 pub(super) mod keys;
 pub(super) mod characters;

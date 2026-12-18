@@ -169,7 +169,7 @@ pub use server::admin::note_load_order;
 use wire::*;
 // The server's own modules (`online/server/`) and the player's (`online/client/`), named
 // here as before.
-pub use server::{admin, building, events, factions, housing, loot, offline_body, respawn, scripting, snapshot, vendors};
+pub use server::{admin, building, events, factions, housing, loot, offline_body, respawn, scripting, snapshot, update, vendors};
 pub(crate) use server::bank;
 pub(crate) use server::lang;
 use server::{areas, authority, checks, far_combat, gate, hits, holdings, needs, ownership, passages, sessions};

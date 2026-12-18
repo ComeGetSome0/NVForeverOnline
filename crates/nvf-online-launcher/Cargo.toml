@@ -9,6 +9,11 @@ license.workspace = true
 name = "nvfo-launcher"
 path = "src/main.rs"
 
+# The server's owner puts this folder's build on the server (§26.169); a console program.
+[[bin]]
+name = "nvfo-publish"
+path = "src/publish_main.rs"
+
 [dependencies]
 # The window, as the launcher and the server window have it: egui through eframe on OpenGL
 # (glow). No new crate: the workspace already has every one below.

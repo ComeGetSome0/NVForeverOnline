@@ -56,6 +56,16 @@ plugin-share-mb = 256
 # 0: over the game's link only (slower). The owner of a server answers for the right to hand
 # out the mods it holds.
 http-port = ''
+# A new build put on this server from its owner's computer over the HTTP port above:
+# nvfo-publish.exe in the new build's folder (address and this key in nvfo-publish.ini) sends
+# the files that differ, the players are warned, the world is kept, and the server window puts the
+# new files in place as it starts the server again (a copy of the old ones and the database
+# in backups\, put back by itself when the new build does not start). At least 12
+# characters; keep it secret. Empty: off. The files under server\ that are here are never
+# replaced.
+update-key = ''
+# How long before an update's restart the players are told, in seconds.
+update-warn-seconds = 300
 
 [world]
 # Where the server's world starts, and the hour.

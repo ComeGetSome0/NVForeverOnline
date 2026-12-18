@@ -118,6 +118,10 @@ fn answer(mut s: TcpStream) -> std::io::Result<()> {
         write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{text}", text.len())?;
         return s.flush();
     }
+    // A new build from the server's owner (§26.169): the server's own requests.
+    if head.lines().next().and_then(|l| l.split_whitespace().nth(1)).is_some_and(|t| t.starts_with("/update/")) {
+        return crate::online::server::update::answer(&head, &mut r, &mut s);
+    }
     if head.lines().next().is_some_and(|l| l.split_whitespace().take(2).eq(["GET", "/build/manifest"])) {
         let text = build().read().map(|b| b.0.clone()).unwrap_or_default();
         if text.is_empty() {

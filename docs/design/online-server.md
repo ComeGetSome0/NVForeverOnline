@@ -10715,3 +10715,48 @@ The owner (2026-12-18): "надо бы какого дискорд ботика 
 - Checked: clippy -D warnings (nvf-discord, nvforever); `cargo test -p nvf-discord` 6 pass;
   `public_status` and `build_keeps_out` tests are for the batch's test run. Not yet seen in
   a real Discord channel (needs the owner's bot or webhook).
+
+### 26.169 A new build put on the server from the owner's computer (2026-12-18, online/server-publish-0)
+
+The owner (2026-12-18): "надо еще придумать как обновлять удаленный сервер" (the rented
+Windows server, reached only by RDP). Of three ways (a push from the owner's computer; a zip
+and a script over RDP; the server fetching a GitHub release), the owner chose the push. The
+server's folder is already the build its players' online launchers fetch (§26.18), so putting
+a build on the server updates the players too.
+
+- **nvfo-publish.exe** (crates/nvf-online-launcher, a console program beside the launcher):
+  run in the owner's test build folder. It reads the server's address and its key from
+  `nvfo-publish.ini` beside it (written empty the first time; `nvfo-publish <address> <key>`
+  takes them from the command line, `--no-wait` for scripts), lists and hashes the folder as
+  the server lists its own build, asks the server for its list (`GET /build/manifest`; none:
+  every file goes) and sends only the files whose hash the server lacks, then the whole list.
+  The ini, with its key, is never sent nor handed out.
+- **The server** (`online::server::update`, on its HTTP port): off unless server.toml sets
+  `update-key` (12 characters at least; never written to the log). `PUT
+  /update/files/<sha256>` takes one file into `update\blobs\`, kept only when its SHA-256
+  is that one; `POST /update/apply` takes the new list and works out the plan: a file with
+  the same path and hash stays, any other must have been sent or be one of the old build's
+  (copied), a file of the old build the new one does not list goes, and **a file under
+  `server\` the server already has is never replaced** (its owner's settings; a new one is
+  added). A wrong key waits 2 s and is refused (403). The plan is `update\ready.txt`.
+- **The countdown**: the players are told (`update.soon-min` / `update.soon-sec` in
+  `server/lang`, each in their language) at `update-warn-seconds` (300) and at 2 min, 1 min,
+  30 s and 10 s; with nobody on it restarts at once. Then it is `restart` (§26.51): the world
+  kept, the players told to wait, exit code 75. Console `update` (what waits), `update now`,
+  `update cancel` (players told `update.cancelled`; the files sent stay for the next one).
+- **The server window** (crates/nvf-server/src/update.rs), before it starts the server:
+  with `update\ready.txt` there, it copies the database (`home-server\server.sqlite3*`) into
+  `backups\<UTC time>-<old build>\`, moves each file the plan replaces or removes into its
+  `files\` and the new ones into place (the window's own exe can be moved while it runs: the
+  new one is used the next time it opens, the window says so). A failed step puts back what
+  was done. The last 5 backups are kept.
+- **Rollback by itself**: when the new build ends by itself before its first status line, or
+  sends none in 300 s, the window stops it, moves the new files into the backup's `failed\`,
+  puts the old files and the database back, and starts the old build.
+- `update\` and `backups\` are never handed out to players nor taken by a publish
+  (`build_keeps_out`, the launcher's `is_players_own`).
+- Done here: clippy (nvforever, nvf-server, nvf-online-launcher); the window's and the
+  launcher's new tests pass, and so do the server's (`online::server::update`, `content_http`, `admin`, `server_config`: 17). For the
+  batch: a live check with a server and nvfo-publish against it (a changed file sent, the
+  countdown seen by a client or netbot, the swap and a forced rollback), and on the rented
+  server `update-key` set in server\server.toml.
