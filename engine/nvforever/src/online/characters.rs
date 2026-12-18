@@ -109,6 +109,12 @@ struct Lookup {
     answer: Mutex<Receiver<nvf_store::Loaded>>,
 }
 
+/// Whether a kept character is as the server made it from its sheet (`creation`) and never
+/// stood in the world: no place, nothing carried, no experience.
+fn never_entered(cell: Option<FormId>, item_rows: usize, xp: f64) -> bool {
+    cell.is_none() && item_rows == 0 && xp == 0.0
+}
+
 /// What a player's request for its character meets on the server ([`Kept::asked`]).
 #[derive(Debug, PartialEq, Eq)]
 enum Asked {
@@ -574,6 +580,11 @@ impl Kept {
         } else {
             Asked::Unknown
         }
+    }
+
+    /// The server: the public id reserved for the character player `id` is making (0: none).
+    pub(super) fn making_id(&self, id: SessionId) -> u32 {
+        self.making.get(&id).copied().unwrap_or(0)
     }
 
     /// The server: whether player `id` is making a character (its sheet is wanted).
@@ -1921,6 +1932,11 @@ pub fn keep_characters(
                     // Back where it was when it was last kept (its first answer this visit).
                     if let (true, Some(cell)) = (l.first, player.actor.cell) {
                         k.returning.push((id, cell, player.actor.pos, player.actor.rot[2]));
+                    } else if l.first && never_entered(player.actor.cell, rows, player.character.xp) {
+                        // Made and kept, and its link went before it entered the world
+                        // (§26.191): it starts as a new one does, with the kit it never got.
+                        info!("characters: {} was made and never entered the world: it starts at the first-join point", l.name);
+                        k.new_here.push(id);
                     }
                     let bytes = serde_json::to_vec(&player).unwrap_or_default();
                     info!("characters: {} (player {}) comes back: {} bytes, {rows} item rows", l.name, id.slot(), bytes.len());
@@ -2150,6 +2166,12 @@ pub fn send_on_leaving(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_character_never_in_the_world_starts_as_new() {
+        assert!(never_entered(None, 0, 0.0));
+        assert!(!never_entered(Some(FormId(0x10)), 0, 0.0) && !never_entered(None, 3, 0.0) && !never_entered(None, 0, 50.0));
+    }
 
     /// A request is read from the database once a session: one that comes again while
     /// the read is on its way waits, one after the server holds the character (or took
