@@ -10044,7 +10044,7 @@ that [design: the reference]:
   the name's first two letters; 10 units on, the name (the record's FULL, so a Russian
   install shows its own words) and 16 units after it the time, in the HUD's colour with a
   dark shadow 1.5 units down and right. Rows 36 apart, from 6 over the health piece
-  upwards, at most 8 and a "+n" row. All amber, as the reference: harm only orders the rows.
+  upwards, at most 8 and a "+n" row (6 since 26.173). All amber, as the reference: harm only orders the rows.
 - The time is `m:ss` under an hour (`0:45`, `1:25`, `12:05`), `h:mm:ss` above; none for an
   addiction.
 - The chat's lines start 8 over the list's top while there is a list
@@ -10877,3 +10877,30 @@ build (47d44a8f7) over batch 20's; it will do so again until that server has the
 **Test build**: NVForever-online-test, build-id 8ec511555; the zip has the template as
 `server\examples\discord.toml` only, so that unpacking it never replaces a filled-in
 `server\discord.toml`; the old files in NVForever-online-test-backups\batch-21\.
+
+### 26.173 The status list and the level-up notice made easier to read (2026-12-18, online/hud-look-0)
+
+The owner, 2026-12-18: "the status effects must look better, the icons are small and read
+badly; the level-up too: the C is off centre, its box should be see-through, just an amber
+frame". Client only, no protocol or schema change. (The number may clash with
+online/discord-url-0's 26.173; a batch renumbers.)
+
+- **Status list** (`nvf_play::hud_effects`, 26.151): the picture's box 30 to 44 units, the
+  rows 52 apart (36 before), the name and time in the menus' larger face (`Faces::entry`)
+  instead of the small one, their capitals' ink in the middle of the row. A picture keeps
+  its own shape in the box (`fit`): it was stretched to a square before, so a wide picture
+  was squeezed, which is part of why it read badly [hypothesis: not seen on the owner's
+  screen from here]. At most 6 rows and "+n" (8 before), so the list stands no higher than
+  it did. The filled amber box with the dark picture stays, as the owner's reference of
+  2026-12-16. The chat's lines follow the list's top as before (`EffectsTop`).
+- **Level-up notice** (`nvf_play::levelup_notice`, 26.152): the key's square is see-through
+  with an amber frame 2 units thick (26 units, 22 before), the `C` in amber. The letter was
+  centred by its advances, and a lone letter's room before and after are not alike, so it
+  stood to one side; it is centred by its ink now (`quick_loot::ink_span`, `ink_centred`),
+  and its baseline by the capitals' height (`quick_loot::cap`). `C` and `LEVEL UP` have the
+  status list's dark shadow, since nothing is filled behind them any more. The notice's
+  height (28) and place are unchanged, so it stays under the XP meter's amount line.
+
+Checked: clippy of nvf-play only (batch testing). For the batch to look at: the larger
+face's size beside the 44 box, the `C` in its frame, a wide picture's shape (a chem and a
+food item), the list with 7 effects ("+1").
