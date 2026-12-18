@@ -10755,8 +10755,62 @@ a build on the server updates the players too.
   puts the old files and the database back, and starts the old build.
 - `update\` and `backups\` are never handed out to players nor taken by a publish
   (`build_keeps_out`, the launcher's `is_players_own`).
-- Done here: clippy (nvforever, nvf-server, nvf-online-launcher); the window's and the
-  launcher's new tests pass, and so do the server's (`online::server::update`, `content_http`, `admin`, `server_config`: 17). For the
-  batch: a live check with a server and nvfo-publish against it (a changed file sent, the
-  countdown seen by a client or netbot, the swap and a forced rollback), and on the rented
-  server `update-key` set in server\server.toml.
+- `discord.toml` (the bot's token, 26.168) and `discord-message.txt` stay home as well:
+  nvfo-publish leaves them out as the server's list does (batch 20).
+- Batch 20's live check changed the window: it looks after the server in `App::logic`, which
+  runs while it is minimized too; a build whose program does not start, that ends later than
+  its first moment, or that hangs is undone (26.170).
+- Checked in batch 20 (26.170). On the rented server: the first build with this has to be put
+  there by hand, with `update-key` in its server\server.toml.
+
+### 26.170 Batch 20: the Discord bot, a build put on the server from afar (2026-12-18, online/batch-20)
+
+online/batch-20 = online/p1-server e406c9315 + online/discord-bot-0 2c9cb134b (26.168) +
+online/server-publish-0 8aefb914e (it had written 26.168 too: **26.169** now, with its code
+comments). Conflicts: the doc, `online/content_http.rs` (`GET /status` and `/update/` both
+stay) and `build_keeps_out` (both lists). **Protocol 205, schema 16**, unchanged.
+
+**Fixed on the way** (all three in 26.169's work, found by the merge and the live check):
+
+- nvfo-publish did not know `discord.toml`: it would have sent the bot's token, and the
+  server, whose list never holds that path, would have refused the whole build.
+- The server window did its work in `App::ui`, which eframe does not call for a minimized
+  window: a server that quit for an update **or a plain `restart`** (26.51, so in every build
+  before this one) stayed down until someone opened the window. It is in `App::logic` now.
+- The rollback only came when the new build ended within the window's first poll (a tuple in
+  an `if let` took the trial whether it had failed or not), and never when Windows could not
+  start its program. Both are undone now, and the trial's time counts from its own start.
+
+**Checks**: clippy -D warnings clean (nvf-server, nvf-online-launcher, nvf-discord,
+nvforever); tests: those three crates 17 pass, nvforever's `online::server::update`,
+`content_http`, `admin`, `server_config` 21 pass; `python tools/smoke verify` fine. `cargo
+deny` fails on `advisories` in both workspaces, for dependencies the batch did not change:
+yanked serde, serde_core, serde_derive 1.0.229 and pin-project-lite 0.2.17, and in engine
+**RUSTSEC-2026-0626** in snow 0.10.0 (nvf-net's handshake; fixed in 0.10.2). Left for a
+change of its own.
+
+**Live check** (a copy of the server's folder, two windowed clients, the window minimized):
+
+- `GET /status`: the players in the game by name; an admin gone after `/hide`, back after a
+  second one. nvf-discord: `--print` shows the message, with no server the red one; with no
+  token, or no settings file, one line saying so and exit code 1. Discord itself not tried.
+- A wrong key: refused after 2 s, nothing written. A build of 247 MB (nvforever.exe,
+  nvf-server.exe, build-id.txt, a new file under `server/`): sent in under 20 s on the same
+  machine; both clients shown the countdown at 30 s and 10 s; the server back with the new
+  build 10 s after it quit, both clients let back in by themselves; the changed
+  `server/lang/en.toml` not taken, the new file taken, a file the new build lacks moved to the
+  backup; the online launcher fetches the new build. `update cancel`: no restart, and the same
+  build goes through the next time.
+- Rollback: a program that ends at once, a file that is no program (back in 10 s), one that
+  ends after 6 s (16 s), one that hangs (311 s): each time the old build and its database were
+  back by themselves. Only five backups are kept.
+- Ten netbots for 3 min: 30 fps, frame 33.6 ms, no panic.
+- Not checked: Discord with a real token; the rented server over the internet; a slow or cut
+  connection during a publish; the window in a disconnected RDP session.
+
+**Seen, not changed**: the key and the files go over plain HTTP; everything of the folder goes
+to the server and so to its players, the `dlss` folder's NVIDIA DLLs too when it is there;
+nvf-discord started by a double click with no settings closes before its line can be read.
+
+**Test build**: NVForever-online-test, build-id 5c08b6ec6 (nvforever.exe built at 0e487a857,
+whose engine is the same); the old files in NVForever-online-test-backups\batch-20\.
