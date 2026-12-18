@@ -10044,7 +10044,7 @@ that [design: the reference]:
   the name's first two letters; 10 units on, the name (the record's FULL, so a Russian
   install shows its own words) and 16 units after it the time, in the HUD's colour with a
   dark shadow 1.5 units down and right. Rows 36 apart, from 6 over the health piece
-  upwards, at most 8 and a "+n" row (6 since 26.173). All amber, as the reference: harm only orders the rows.
+  upwards, at most 8 and a "+n" row (6 since 26.174). All amber, as the reference: harm only orders the rows.
 - The time is `m:ss` under an hour (`0:45`, `1:25`, `12:05`), `h:mm:ss` above; none for an
   addiction.
 - The chat's lines start 8 over the list's top while there is a list
@@ -10894,12 +10894,11 @@ bot's status line stayed "🔴 Server offline" [observed: the owner's log, 2026-
   `nvf-discord --print` with `status-url = "127.0.0.1:<port>/status"` against a stand-in status
   shows "🟢 Online: 2/40".
 
-### 26.173 The status list and the level-up notice made easier to read (2026-12-18, online/hud-look-0)
+### 26.174 The status list and the level-up notice made easier to read (2026-12-18, online/hud-look-0)
 
 The owner, 2026-12-18: "the status effects must look better, the icons are small and read
 badly; the level-up too: the C is off centre, its box should be see-through, just an amber
-frame". Client only, no protocol or schema change. (The number may clash with
-online/discord-url-0's 26.173; a batch renumbers.)
+frame". Client only, no protocol or schema change.
 
 - **Status list** (`nvf_play::hud_effects`, 26.151): the picture's box 30 to 44 units, the
   rows 52 apart (36 before), the name and time in the menus' larger face (`Faces::entry`)
@@ -10921,7 +10920,7 @@ Checked: clippy of nvf-play only (batch testing). For the batch to look at: the 
 face's size beside the 44 box, the `C` in its frame, a wide picture's shape (a chem and a
 food item), the list with 7 effects ("+1").
 
-### 26.173 The gate's table says who is an admin's and which check judges each kind (2026-12-18, online/gate-role-check-0)
+### 26.175 The gate's table says who is an admin's and which check judges each kind (2026-12-18, online/gate-role-check-0)
 
 The owner's "flags", after 26.164 (who sends a kind) and 26.165 (whose word a state's
 field is): two more columns of the gate's table (`online/server/gate.rs`).
@@ -10965,7 +10964,7 @@ gate::`. No build, no live check (batch). For the live check: the start log's ga
 an admin's F7 spawn still works; a forged spawn from a non-admin cannot be made without
 a forged client.
 
-### 26.174 The join's bar that stood still (2026-12-18, online/join-progress-0)
+### 26.176 The join's bar that stood still (2026-12-18, online/join-progress-0)
 
 The owner, 2026-12-18: the first loading on joining, "Finding your place", "does nothing, the
 bar stands at one percent all the time". Read from his client's log of that join (the rented
@@ -11009,11 +11008,10 @@ No protocol change. **Checks**: clippy -D warnings (nvf-play, nvforever) in the 
 container; the tests of both files were changed with the code and not run (the batch's
 build is the first run and the first look).
 
-### 26.174 The server deals blackjack (2026-12-18, online/blackjack-server-0)
+### 26.177 The server deals blackjack (2026-12-18, online/blackjack-server-0)
 
 Branch `online/blackjack-server-0` (from `online/p1-server` e23489cf0). Protocol 206 (the
-blackjack blobs of a table changed); no database or save change. The section's number is
-provisional: a batch may renumber it.
+blackjack blobs of a table changed); no database or save change.
 
 **What was wrong** [observed in the code]: a shared blackjack table belonged to the first
 player who sat at it. Its game held the shoe, the dealer's cards and every seat

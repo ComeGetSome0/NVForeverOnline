@@ -1,5 +1,5 @@
 //! The blackjack tables an online server deals (private fork,
-//! docs/design/online-server.md §26.174). Before, the first player to sit at a casino's
+//! docs/design/online-server.md §26.177). Before, the first player to sit at a casino's
 //! table owned it: its game held the shoe and dealt every seat, so a forged game could
 //! deal itself any hand (within `wagers`' limit of three chips for one staked).
 //!

@@ -122,7 +122,7 @@ pub(super) fn add(app: &mut App) {
                 // The server's own terminals: the bank's pages (`terminals`, §26.59).
                 terminals::terminals_server,
                 trade::trades_server,
-                // The blackjack tables the server deals (`blackjack`, §26.174), before the
+                // The blackjack tables the server deals (`blackjack`, §26.177), before the
                 // stakes and wins they pay.
                 blackjack::blackjack_server.before(wagers::wagers_server),
                 wagers::wagers_server,

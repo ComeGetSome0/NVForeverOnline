@@ -17,7 +17,7 @@
 //! - It is a `PlayState::Menu`: the world and the game clock stand still (in online play they
 //!   go on, `crate::online::minigames::tables`).
 //! - **In online play the table is shared and the server deals it**
-//!   (`fnv_game::blackjack::shared`, online-server.md §26.174): the shoe, the dealer's
+//!   (`fnv_game::blackjack::shared`, online-server.md §26.177): the shoe, the dealer's
 //!   cards and every seat are the server's, so no player's game picks a card. Opening
 //!   the menu asks the server for a seat ([`SharedSeat`]): at the table of the players
 //!   near this one at the same casino, or at a new one. Deal says the player is ready
@@ -880,7 +880,7 @@ fn apply(
 }
 
 /// Chips from the player to the table.
-/// What the server says of the blackjack tables it deals (online-server.md §26.174),
+/// What the server says of the blackjack tables it deals (online-server.md §26.177),
 /// every frame, a menu open or not: the table this player has a seat at is kept for
 /// [`follow_shared`]; the other tables' and the other players' choices (every table
 /// action reaches every game) are dropped.

@@ -8,7 +8,7 @@
 //!   it in the [`Ledger`]; gives a **win** only against a stake, and only so much:
 //!   - *a casino* pays its chip: at the slots, the roulette wheel and blackjack exactly
 //!     what the server's own roll or round paid (`nvf_play::slots`, `nvf_play::roulette`,
-//!     §26.60; `server::blackjack`, §26.174). The player's net winnings there are kept with its character
+//!     §26.60; `server::blackjack`, §26.177). The player's net winnings there are kept with its character
 //!     (`Character::casino_earnings`), and at the casino's own limit it is banned, as the
 //!     game's rules have it; a win far over that limit is not given.
 //!   - *the house* (poker, darts, pool and fillet against opponents the game makes up): at
@@ -99,7 +99,7 @@ pub struct Ledger {
     /// What each account won of the house, and since when.
     house: BTreeMap<String, (f32, i64)>,
     /// The server's rolls not yet paid, at the slots, the roulette wheels (§26.60) and
-    /// the blackjack tables (§26.174):
+    /// the blackjack tables (§26.177):
     /// player, game, bet, what it pays.
     pub(crate) rolls: Vec<(SessionId, u8, i64, i64)>,
 }

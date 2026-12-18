@@ -232,7 +232,7 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// (`repl::Effect::Equip`).
 /// 205 (26.163, the settings page online): the server sends a player its rules of the
 /// settings page (`repl::Effect::SettingsFrom`, `repl::Effect::Setting`).
-/// 206 (26.174, the server deals blackjack): a table's blobs of blackjack changed
+/// 206 (26.177, the server deals blackjack): a table's blobs of blackjack changed
 /// (`BlackjackAction::Sit` carries the bet limits; the server's table is an action).
 pub const VERSION: u16 = 206;
 

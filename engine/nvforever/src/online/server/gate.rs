@@ -30,10 +30,10 @@
 //!   and bucket, named as `nvf_net::rules::item` names it. (The link drops a player's
 //!   other messages of the server's kinds itself, counted in the `guard:` line.)
 //!
-//! - **Role** (§26.173): a kind only an admin sends ([`Rule::admin`]: the game master's
+//! - **Role** (§26.175): a kind only an admin sends ([`Rule::admin`]: the game master's
 //!   requests) is dropped from anyone else's session before its system hears it (the
 //!   systems keep their own check, `roles::is_admin`: the second line).
-//! - **Check** (§26.173, [`check_of`]): for every kind a player sends, which of the
+//! - **Check** (§26.175, [`check_of`]): for every kind a player sends, which of the
 //!   server's own checks judges what it says (reach, holdings, movement, the hit's, the
 //!   price) and what is still taken on the player's word ([`Check::gap`]). The table only
 //!   names them: the check itself is the code of the system that takes the message. A new
@@ -691,7 +691,7 @@ mod tests {
         assert_eq!(refusal(&none, Phase::CharacterLoaded), Some(Refused::NoKind));
     }
 
-    /// A game master's request is taken only from an admin's session (§26.173).
+    /// A game master's request is taken only from an admin's session (§26.175).
     #[test]
     fn a_game_masters_request_is_an_admins_alone() {
         let mut g = Gate::default();
@@ -708,7 +708,7 @@ mod tests {
     }
 
     /// Every kind a player may send names its check, and the kinds with something still
-    /// taken on the player's word are these (§26.173): a new gap is added here knowingly.
+    /// taken on the player's word are these (§26.175): a new gap is added here knowingly.
     #[test]
     fn every_kind_names_its_check_and_the_gaps_are_listed() {
         use net::Progress as P;

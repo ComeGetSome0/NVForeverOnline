@@ -16,7 +16,7 @@
 //! - **Then.** The screen holds until the host's whole presence list (the enabled flags
 //!   all over its world) has come too, and [`HOLD_AWAY`] after the answer, for the NPC
 //!   poses to be drawn.
-//! - **Not before the join is over** (online-server.md §26.174). While the player logs in,
+//! - **Not before the join is over** (online-server.md §26.176). While the player logs in,
 //!   makes its character and is taken to its place ([`join_flow`]), no ask goes and the
 //!   give-up clock stands: the server holds no player where an ask would name, so it
 //!   never answered one, and the ask after the trip then waited out [`ASK_AGAIN`] behind

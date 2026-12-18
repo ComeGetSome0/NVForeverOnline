@@ -16,7 +16,7 @@
 //! - **The progress** ([`SyncingProgress`]): steps reached, not a clock. The bar eases to
 //!   a step, creeps on a little so a long step is not a still picture, and never goes
 //!   back ([`eased`]); bytes fetched of a known total are shown as they are.
-//! - **Alive while it waits** (§26.174; the owner, 2026-12-18: the bar "does nothing"
+//! - **Alive while it waits** (§26.176; the owner, 2026-12-18: the bar "does nothing"
 //!   on a step that takes seconds): a glow runs over the blocks not yet lit, from the
 //!   last lit one to the bar's end and again ([`glow`]), so a step that is waited for
 //!   never looks like a stopped program.

@@ -184,7 +184,7 @@ pub(super) fn one(online_state: &mut OnlineState, chars: &mut crate::online::Ser
         Payer::Casino => {
             let max = limit.unwrap_or(0);
             let allowed = match w.game {
-                // Blackjack (§26.174): what the server's own round brings back for the
+                // Blackjack (§26.177): what the server's own round brings back for the
                 // chips it staked; nothing when the server dealt no such round.
                 game::BLACKJACK => match l.rolls.iter().position(|r| r.0 == id && r.1 == game::BLACKJACK && r.2 == staked) {
                     Some(i) => l.rolls.remove(i).3,

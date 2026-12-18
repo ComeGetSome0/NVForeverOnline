@@ -8,7 +8,7 @@
 //!   the fillet round ([`summary`]). It shows while playing and at a table of one's own,
 //!   but not the players at the same table (their game is on its felt).
 //! - **Sitting together.** In online play a blackjack table is shared
-//!   (`fnv_game::blackjack::shared`) and dealt by the server (online-server.md §26.174):
+//!   (`fnv_game::blackjack::shared`) and dealt by the server (online-server.md §26.177):
 //!   a player who opens blackjack takes a seat at the table of the players near it at
 //!   the same casino, or at a new one (`crate::blackjack`). A darts board takes a second player instead of the opponent;
 //!   a fillet table is played one at a time, watched by the others. A roulette wheel is
@@ -442,7 +442,7 @@ impl BlackjackView {
 }
 
 /// A player's choice at a blackjack table, for the server that deals it (online-server.md
-/// §26.174). `Sit` carries the bet limits its game's script opened the table with: a new
+/// §26.177). `Sit` carries the bet limits its game's script opened the table with: a new
 /// table takes them (the server holds them within the casino's own limit), a table
 /// already there keeps its own. The `chips` of `Bet` and `Act` are the player's game's
 /// word, which the server does not take: it counts the chips on its own character.
@@ -483,7 +483,7 @@ impl BlackjackAction {
     }
 }
 
-/// The server's word of a blackjack table it deals (§26.174), sent as an action of the
+/// The server's word of a blackjack table it deals (§26.177), sent as an action of the
 /// table's casino to the players: the table as it stands, which each seat's game plays
 /// its round from.
 pub fn blackjack_table(view: &BlackjackView) -> Vec<u8> {
