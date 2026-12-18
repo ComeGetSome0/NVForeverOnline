@@ -15,6 +15,8 @@
 //! - `[party]` is the parties' settings (§26.84, `online::party::KEYS`), not options.
 //! - `[faction]` is the players' factions' settings (§26.123, `online::factions::KEYS`),
 //!   not options.
+//! - `[gate]` is the rates of the messages a player may send (§26.180,
+//!   `online::server::gate::settings_from`), not options.
 //! - Each of those three may instead hold only `file = '<path>'`: its keys are then that
 //!   file's (§26.166, [`own_keys`]).
 //! - `[settings]` is the server's rules of the settings page (§26.163): a row's key as
@@ -115,7 +117,7 @@ enum Kind {
 }
 
 /// The tables that are another part's settings, not options (module notes).
-const OWN_SECTIONS: [&str; 4] = ["bank", "party", "faction", "settings"];
+const OWN_SECTIONS: [&str; 5] = ["bank", "party", "faction", "settings", "gate"];
 
 /// The keys taken: (key, option, kind).
 const KEYS: &[(&str, &str, Kind)] = &[
@@ -387,6 +389,13 @@ pub fn with_server_config(mut args: Vec<String>) -> Vec<String> {
         crate::online::factions::set_settings(f);
         Ok(())
     };
+    let gate = |s: &[Section]| -> Result<(), String> {
+        let keys: Vec<(String, Val)> = s.iter().filter(|s| s.name == "gate").flat_map(|s| s.keys.iter().cloned()).collect();
+        let r = crate::online::gate::settings_from(&keys)?;
+        eprintln!("server: the gate: {}", crate::online::gate::shown(&r));
+        crate::online::gate::set_settings(r);
+        Ok(())
+    };
     let settings = |s: &[Section]| -> Result<(), String> {
         let keys: Vec<(String, String)> = s.iter().filter(|s| s.name == "settings").flat_map(|s| s.keys.iter()).map(|(k, v)| Ok((k.clone(), v.one(k)?.to_string()))).collect::<Result<_, String>>()?;
         let rows = nvf_play::online::settings::rows_from(&keys)?;
@@ -394,7 +403,7 @@ pub fn with_server_config(mut args: Vec<String>) -> Vec<String> {
         crate::online::set_server_settings(rows);
         Ok(())
     };
-    match read_toml(&text).and_then(|s| bank(&s).and_then(|()| party(&s)).and_then(|()| faction(&s)).and_then(|()| settings(&s)).and_then(|()| options(&s, &dir, &args))) {
+    match read_toml(&text).and_then(|s| bank(&s).and_then(|()| party(&s)).and_then(|()| faction(&s)).and_then(|()| settings(&s)).and_then(|()| gate(&s)).and_then(|()| options(&s, &dir, &args))) {
         Ok(more) => {
             // The update key is a secret: never in the log (§26.169).
             let shown: Vec<&str> = more.iter().enumerate().map(|(i, a)| if i > 0 && more[i - 1] == "--update-key" { "<hidden>" } else { a.as_str() }).collect();
@@ -505,5 +514,12 @@ mod tests {
         assert_eq!(crate::online::party::settings_from(&keys), Ok(crate::online::party::Settings::default()), "the template's party file is the defaults");
         let keys = own_keys(&sections, "faction", &dir).unwrap();
         assert_eq!((keys.len(), crate::online::factions::settings_from(&keys)), (crate::online::factions::KEYS.len(), Ok(crate::online::factions::Settings::default())), "the template's [faction] names every key at its default");
+        // `[gate]` names every row, each with the table's own numbers (commented or not).
+        let keys: Vec<(String, Val)> = sections.iter().filter(|s| s.name == "gate").flat_map(|s| s.keys.iter().cloned()).collect();
+        let rates = crate::online::gate::settings_from(&keys).unwrap();
+        for r in crate::online::gate::LIMITED {
+            assert!(text.contains(&format!("{} = [{}, {}]", crate::online::gate::key_of(&r), r.rate, r.burst)), "the template names {}", r.kind);
+            assert!(rates.get(r.kind).is_none_or(|v| *v == (r.rate, r.burst)));
+        }
     }
 }

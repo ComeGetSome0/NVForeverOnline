@@ -22,6 +22,8 @@
 //! - **Rate.** Each player has a bucket per kind: [`Rule::burst`] messages at once, then
 //!   [`Rule::rate`] a second; more are dropped [design: several times what a game sends in
 //!   play, so only a flood or a forged client meets them].
+//!   The numbers are the table's unless server.toml's `[gate]` names others for a kind
+//!   (§26.180, [`settings_from`]): `chat = [2, 4]` is 2 a second after a burst of 4.
 //! - **Size.** A message whose payload is over [`Rule::max_bytes`] is dropped (the
 //!   decoders already refuse what they cannot read; this is the second line).
 //! - **Direction** (§26.164, `nvf_net::rules`): a reliable item of a kind only the server
@@ -198,6 +200,63 @@ pub fn rule(e: &Event) -> Option<(u8, Rule, usize)> {
         | Event::Actors { .. }
         | Event::MoveAck(_) => return None,
     })
+}
+
+/// The rows whose rate server.toml's `[gate]` may set (every row with a rate), in the
+/// template's order.
+pub const LIMITED: [Rule; 27] = [STATE, INPUTS, NAME, LOOK, ACCOUNT, CHAT, ITEMS, STASH, TRADE, WAGER, LIFE, CARRY, DIGEST, EFFECTS, GM, TERM, WINDOW, PARTY, HOUSE, FACTION, HIT, UNLOCK, DOOR, CAMPFIRE, TABLE, ANIM, PROGRESS];
+
+/// A row's key in `[gate]`: its kind with `-` for its spaces (`item-dropped-or-taken`).
+pub fn key_of(r: &Rule) -> String {
+    r.kind.replace(' ', "-")
+}
+
+/// The most messages a second, and at once, `[gate]` may allow a kind [design: far over
+/// any row; a number past it is a slip of the hand].
+pub const RATE_MAX: f32 = 10_000.0;
+
+/// The rates `[gate]` names, by kind: (a second, at once).
+pub type Rates = HashMap<&'static str, (f32, f32)>;
+
+static RATES: std::sync::RwLock<Option<Rates>> = std::sync::RwLock::new(None);
+
+/// Set the gate's rates (server.toml's `[gate]`, read at start; the gate takes them with
+/// its first message).
+pub fn set_settings(r: Rates) {
+    *RATES.write().unwrap_or_else(|e| e.into_inner()) = Some(r);
+}
+
+/// `[gate]`'s keys as rates: each a row's key ([`key_of`]; `_` may stand for `-`) and
+/// two numbers, a second and at once (`[4, 8]`, or `'4 8'`): the rate above 0 up to
+/// [`RATE_MAX`], the burst from 1 and not under the rate's one message. An unknown key or
+/// a bad value is an error naming it.
+pub fn settings_from(keys: &[(String, crate::server_config::Val)]) -> Result<Rates, String> {
+    let mut out = Rates::new();
+    for (key, val) in keys {
+        let key = key.replace('_', "-");
+        let Some(row) = LIMITED.iter().find(|r| key_of(r) == key) else {
+            return Err(format!("unknown key [gate] {key:?} (known: {})", LIMITED.iter().map(key_of).collect::<Vec<_>>().join(", ")));
+        };
+        let parts = val.items(|s| Ok(s.split([' ', ',', '/']).filter(|p| !p.is_empty()).map(str::to_string).collect()))?;
+        let nums: Vec<f32> = parts.iter().filter_map(|p| p.trim().parse().ok()).collect();
+        let bad = || format!("[gate] {key} is two numbers, messages a second (above 0, at most {RATE_MAX}) and at once (1 or more, at most {RATE_MAX}): {key} = [{}, {}]", row.rate, row.burst);
+        let [rate, burst] = nums[..] else { return Err(bad()) };
+        if nums.len() != parts.len() || !(rate > 0.0 && rate <= RATE_MAX) || !(1.0..=RATE_MAX).contains(&burst) {
+            return Err(bad());
+        }
+        out.insert(row.kind, (rate, burst));
+    }
+    Ok(out)
+}
+
+/// The rates for the log.
+pub fn shown(r: &Rates) -> String {
+    if r.is_empty() {
+        return "the table's own rates".to_string();
+    }
+    let mut named: Vec<String> = LIMITED.iter().filter_map(|row| r.get(row.kind).map(|(rate, burst)| format!("{} {rate}/s (burst {burst}; the table's {}/s, {})", row.kind, row.rate, row.burst))).collect();
+    named.sort();
+    named.join(", ")
 }
 
 /// Which of the server's checks judges what a kind of message says (module notes).
@@ -413,6 +472,8 @@ pub struct Gate {
     stale: (u32, Option<Instant>),
     /// Whether [`gaps`] went to the log.
     told_gaps: bool,
+    /// `[gate]`'s rates, taken from [`set_settings`] with the first message.
+    rates: Option<Rates>,
 }
 
 struct Dropped {
@@ -473,8 +534,10 @@ impl Gate {
         if r.rate <= 0.0 {
             return true;
         }
-        let b = self.buckets.entry((s, r.kind)).or_insert(Bucket { tokens: r.burst, at: now });
-        b.tokens = (b.tokens + now.duration_since(b.at).as_secs_f32() * r.rate).min(r.burst);
+        let rates = self.rates.get_or_insert_with(|| RATES.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default());
+        let (rate, burst) = rates.get(r.kind).copied().unwrap_or((r.rate, r.burst));
+        let b = self.buckets.entry((s, r.kind)).or_insert(Bucket { tokens: burst, at: now });
+        b.tokens = (b.tokens + now.duration_since(b.at).as_secs_f32() * rate).min(burst);
         b.at = now;
         if b.tokens < 1.0 {
             return false;
@@ -668,9 +731,46 @@ mod tests {
     /// Every kind a player may send has a row with a sane rate (the table is whole).
     #[test]
     fn every_row_is_sane() {
-        for r in [STATE, NAME, LOOK, INPUTS, ACCOUNT, CHAT, ITEMS, STASH, TRADE, WAGER, LIFE, CARRY, DIGEST, EFFECTS, GM, TERM, WINDOW, PARTY, HOUSE, FACTION, HIT, UNLOCK, DOOR, CAMPFIRE, TABLE, ANIM, PROGRESS] {
+        for r in LIMITED {
             assert!(r.rate > 0.0 && r.burst >= r.rate.min(r.burst) && r.burst >= 1.0, "{r:?}");
         }
+        // Every row a message can have is in the list or has no rate, and no two share a key.
+        for e in kinds() {
+            let (_, r, _) = rule(&e).unwrap();
+            assert!(LIMITED.contains(&r), "{r:?}");
+        }
+        let mut keys: Vec<String> = LIMITED.iter().map(key_of).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), LIMITED.len());
+    }
+
+    /// `[gate]` names a kind's rate and burst (§26.180); a slip is an error naming the key.
+    #[test]
+    fn the_settings_name_a_kinds_rate() {
+        use crate::server_config::Val;
+        let one = |k: &str, v: Val| settings_from(&[(k.to_string(), v)]);
+        let many = |a: &str, b: &str| Val::Many(vec![a.to_string(), b.to_string()]);
+        assert_eq!(one("chat", many("2", "4")).unwrap()[CHAT.kind], (2.0, 4.0));
+        assert_eq!(one("item_dropped_or_taken", Val::One("5 10".into())).unwrap()[ITEMS.kind], (5.0, 10.0));
+        assert_eq!(one("movement-steps", Val::One("200/300".into())).unwrap()[INPUTS.kind], (200.0, 300.0));
+        for bad in [one("chats", many("2", "4")), one("chat", many("0", "4")), one("chat", many("2", "0.5")), one("chat", Val::One("2".into())), one("chat", many("2", "x")), one("chat", many("20000", "4")), one("presence", many("2", "4"))] {
+            assert!(bad.unwrap_err().contains("[gate]"));
+        }
+        assert!(settings_from(&[]).unwrap().is_empty() && shown(&Rates::new()).contains("own"));
+        assert!(shown(&one("door", many("1", "2")).unwrap()).starts_with("door 1/s (burst 2; the table's 10/s, 20)"));
+    }
+
+    /// A kind's rate from the settings is the one its bucket fills by.
+    #[test]
+    fn a_named_rate_is_the_buckets() {
+        let mut g = Gate { rates: Some(Rates::from([(DOOR.kind, (1.0, 2.0))])), ..Gate::default() };
+        let t = Instant::now();
+        let (sessions, s) = table(Phase::CharacterLoaded);
+        let door = Event::Door { id: 2, reference: 0x1234, open: true };
+        assert_eq!((0..100).filter(|_| g.admit(&door, s, &sessions, t)).count(), 2);
+        assert_eq!((0..100).filter(|_| g.admit(&door, s, &sessions, t + Duration::from_secs(1))).count(), 1);
+        assert!(g.admit(&chat(), s, &sessions, t), "another kind keeps the table's");
     }
 
     /// Each kind of reliable item has the row `nvf_net::rules` names, and the kinds only

@@ -13,7 +13,7 @@ pub(super) mod checks;
 pub mod events;
 pub mod loot;
 pub(super) mod far_combat;
-pub(super) mod gate;
+pub mod gate;
 pub(super) mod hits;
 pub(super) mod loose;
 pub(super) mod needs;
