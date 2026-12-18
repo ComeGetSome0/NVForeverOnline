@@ -961,7 +961,8 @@ impl Store {
     /// Items that changed owner between a container and characters: the container's rows
     /// now (`owner_kind` and `owner`), and each character's change by form (count above 0:
     /// it took them, below 0: it put them in), in one transaction. A character not kept
-    /// (none saved yet) takes no change.
+    /// (none saved yet) takes no change. One kept with fewer than it put in is an error,
+    /// and nothing of the move is kept.
     pub fn move_items(&mut self, owner_kind: &str, owner: &str, rows: &[ItemRow], moved: &[(String, Vec<(u32, i32)>)]) -> Result<(), Error> {
         let tx = self.db.transaction()?;
         move_items_in(&tx, owner_kind, owner, rows, moved)?;
@@ -1565,6 +1566,12 @@ fn move_items_in(db: &Connection, owner_kind: &str, owner: &str, rows: &[ItemRow
                     db.execute("UPDATE items SET count = ?2 WHERE id = ?1", params![id, count - left])?;
                     left = 0;
                 }
+            }
+            // It put in more than it is kept with: the move is not kept at all (its
+            // caller's transaction or savepoint goes), rather than the container's side
+            // and the other changes without this one (§26.190).
+            if left > 0 {
+                return Err(Error::InvalidParameterName(format!("{character} is kept with {} of form {form:#010X}, {left} short of the {} it put in", -n - left, -n)));
             }
         }
     }
@@ -2369,6 +2376,11 @@ mod tests {
         s.move_items(OWNER_CONTAINER, "0x00104C40", &[caps(22)], &[("Benny".into(), vec![(0x0F, -12)])]).unwrap();
         assert_eq!(held(&s), 23);
         assert_eq!(s.items_of_kind(OWNER_CONTAINER).unwrap()[0].1, vec![caps(22)]);
+        // More put in than Benny is kept with (and caps given for it): none of it is kept.
+        assert!(s.move_items(OWNER_CONTAINER, "0x00104C40", &[caps(99)], &[("Benny".into(), vec![(0x0F, 5), (0x1F, -1)])]).is_err());
+        assert!(s.move_items(OWNER_CONTAINER, "0x00104C40", &[caps(99)], &[("Benny".into(), vec![(0x0F, -24)])]).is_err());
+        assert_eq!(held(&s), 23);
+        assert_eq!(s.items_of_kind(OWNER_CONTAINER).unwrap()[0].1, vec![caps(22)]);
         // A character not kept takes nothing; the container is kept all the same.
         s.move_items(OWNER_CONTAINER, "0x00104C40", &[caps(21)], &[("Nobody".into(), vec![(0x0F, 1)])]).unwrap();
         assert_eq!(s.load_character("Nobody").unwrap(), None);
@@ -2551,6 +2563,23 @@ mod tests {
         assert_eq!(look.items_of(OWNER_CONTAINER, "0x00104C40").unwrap(), vec![item(11), item(12)]);
         drop((look, side));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A move in the queue that takes more from a character than it is kept with keeps
+    /// neither side, and the flush says so.
+    #[test]
+    fn a_queued_move_that_falls_short_keeps_neither_side() {
+        let caps = |n| ItemRow { form: 0x0F, count: n, ..Default::default() };
+        let mut s = Store::in_memory().unwrap();
+        s.save_character("Benny", &row(b"x", vec![caps(10)])).unwrap();
+        s.save_items(OWNER_CONTAINER, "0x00104C40", &[caps(30)]).unwrap();
+        let (done, wait) = channel();
+        let moved = vec![("Benny".to_string(), vec![(0x0F, 5), (0x1F, -1)])];
+        let errors = s.apply(vec![Op::MoveItems { owner_kind: OWNER_CONTAINER.into(), owner: "0x00104C40".into(), rows: vec![caps(25)], moved }, Op::Flush(done)]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(wait.recv().unwrap().is_err());
+        assert_eq!(s.load_character("Benny").unwrap().unwrap().items, vec![caps(10)]);
+        assert_eq!(s.items_of(OWNER_CONTAINER, "0x00104C40").unwrap(), vec![caps(30)]);
     }
 
     /// A flush is answered with a write that failed in a batch before its own, and with

@@ -11453,3 +11453,30 @@ last item refused, `a_failed_save_of_items_keeps_the_rows_before`,
 No build, no live check (batch). For the live check: a server's stop writes the
 "committed" line after the players' saves; nothing else is seen in play. No protocol or
 schema change.
+
+### 26.190 A move that takes more than a character is kept with is not kept (2026-12-18, online/move-items-0)
+
+From the owner's review of 288a9b920 (its P2.1). On top of online/store-atomic-0
+(§26.187), which it needs. The number is provisional: a batch renumbers.
+
+`Store::move_items` (§16.3, the way before operations, §26.44) takes each character's
+change by form: above 0 added as a row, below 0 taken out of its stacks, oldest first.
+When the character was kept with fewer than it put in, the stacks ran out, the rest was
+passed over without an error, and the move's other changes were kept: the review's
+experiment gave 5 caps for an item the character did not have.
+
+Now a shortfall is an error naming the character, the form and how many are short, and
+nothing of the move is kept: the synchronous call drops its transaction, the queue's
+`Op::MoveItems` its savepoint (§26.187), and the flush after it says so.
+
+The one caller today, `stash.rs` keeping a container touched elsewhere (a trade, a
+restock), passes no character changes, and `respawn.rs` keeps a container with
+`save_items`: both replace a container's rows only, whole or not at all since §26.187.
+Trades and crafts go by operations (`Store::commit`), which carry whole rows and never
+came this way. So nothing in play changes; the hole was the old call's, for whoever used
+it next.
+
+Checked: `cargo test -p nvf-store --lib` 36 of 36
+(`a_move_keeps_the_container_and_the_character_together` with two short moves, new
+`a_queued_move_that_falls_short_keeps_neither_side`); clippy nvf-store clean. No build,
+no live check (batch). No protocol or schema change.
