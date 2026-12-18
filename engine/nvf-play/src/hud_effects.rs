@@ -16,7 +16,9 @@
 //!   ICON, else its first base effect's) dark on it, or the name's first letters; then
 //!   its name (the record's FULL, as the load order spells it) and the time left
 //!   ([`time_text`]) in the HUD's colour, shadowed; one that lasts until cured (an
-//!   addiction) has no time.
+//!   addiction) has no time. The owner, 2026-12-18: "the icons are small and read badly":
+//!   the box 30 to 44, the picture kept in its own shape ([`fit`]; stretched to a square
+//!   before, a wide picture was squeezed), the words in the menus' larger face.
 //! - **Order**: the harmful first ([`Shown::harmful`]), then the soonest to end; at most
 //!   [`MOST`] rows, the rest counted as "+n".
 //! - **Place**: from just over the health piece's top upwards, from its compass's left
@@ -40,14 +42,13 @@ use nvf_assets::GameData;
 /// A row: the picture's box (a square of the HUD's colour), the step from one row to
 /// the next, the words' left and their line, in interface units [design: the owner's
 /// reference of 2026-12-16, a list of rows "picture in an amber box, name, time"].
-const BOX: f32 = 30.0;
-const ROW: f32 = 36.0;
-const WORDS_X: f32 = BOX + 10.0;
-const WORDS_BASE: f32 = 21.0;
-/// The picture inside its box [design].
-const PICTURE: f32 = 26.0;
+const BOX: f32 = 44.0;
+const ROW: f32 = 52.0;
+const WORDS_X: f32 = BOX + 12.0;
+/// The picture's room inside its box [design].
+const PICTURE: f32 = 40.0;
 /// The space between the name and the time [design].
-const GAP: f32 = 16.0;
+const GAP: f32 = 18.0;
 /// The picture's colour on the box: the HUD's colour's dark [design: the reference's dark
 /// pictures on amber].
 const DARK: Color = Color::srgba(0.07, 0.05, 0.02, 1.0);
@@ -55,8 +56,8 @@ const DARK: Color = Color::srgba(0.07, 0.05, 0.02, 1.0);
 /// left, `crate::hud` `COMPASS_AT`), and its bottom, just over the health piece [design].
 const LEFT: f32 = MARGIN_X + 20.0;
 pub(crate) const BOTTOM: f32 = MARGIN_Y + HP_PANEL.y + 6.0;
-/// The most rows in the list [design].
-pub const MOST: usize = 8;
+/// The most rows in the list [design: 6 of the larger rows stand as high as 8 did].
+pub const MOST: usize = 6;
 
 /// The list's top now, in interface units from the view's bottom: where the online chat's
 /// lines start over it (`crate::chat`); the bottom alone with no rows.
@@ -146,6 +147,17 @@ pub fn gather(effects: &[ActiveEffect], player: FormId, kind: impl Fn(FormId) ->
 /// An aid item's effect that lasts (permanent): kept though it has no time left.
 fn lasting_aid(effects: &[ActiveEffect], player: FormId, source: FormId) -> bool {
     effects.iter().any(|e| e.target == player && e.source == source && e.permanent && !e.inactive)
+}
+
+/// A picture `size` texels large, as large as fits a square of `room` in its own shape:
+/// its width and height [design].
+pub fn fit(size: Vec2, room: f32) -> Vec2 {
+    let most = size.x.max(size.y);
+    if most > 0.0 {
+        size * (room / most)
+    } else {
+        Vec2::splat(room)
+    }
 }
 
 /// The time beside a name: minutes and seconds under an hour ("0:45", "12:30"), else
@@ -249,14 +261,17 @@ fn draw(
     let rows = now.slots.len() + usize::from(now.more > 0);
     top.set_if_neq(EffectsTop(BOTTOM + list_height(rows)));
     let colour = amber(255.0);
-    let width = |t: &str| faces.small.font.lines(t, None).first().map_or(0.0, |l| l.width);
+    // The words in the menus' larger face, their capitals' ink in the middle of the row.
+    let face = &faces.entry;
+    let base = (BOX + crate::quick_loot::cap(face)) / 2.0;
+    let width = |t: &str| crate::quick_loot::ink_width(face, t);
     // A line of words with a dark shadow under it, so that it reads over a bright sky
     // [design: the reference's words are outlined].
     let words = |p: &mut ChildSpawnerCommands, t: &str, x: f32, y: f32| {
-        text(p, &faces.small, t, x + 1.5, y + WORDS_BASE + 1.5, Color::BLACK.with_alpha(0.8));
-        text(p, &faces.small, t, x, y + WORDS_BASE, colour);
+        text(p, face, t, x + 1.5, y + base + 1.5, Color::BLACK.with_alpha(0.8));
+        text(p, face, t, x, y + base, colour);
     };
-    let root = Node { position_type: PositionType::Absolute, left: u(LEFT), bottom: u(BOTTOM), width: u(480.0), height: u(list_height(rows)), ..default() };
+    let root = Node { position_type: PositionType::Absolute, left: u(LEFT), bottom: u(BOTTOM), width: u(640.0), height: u(list_height(rows)), ..default() };
     commands.spawn((EffectsRoot, root, GlobalZIndex(60), Pickable::IGNORE)).with_children(|p| {
         for (i, (source, time, _)) in now.slots.iter().enumerate() {
             let y = i as f32 * ROW;
@@ -271,15 +286,15 @@ fn draw(
             };
             let name = if name.trim().is_empty() { g.data.name(*source) } else { name };
             p.spawn((at(0.0, y, BOX, BOX), BackgroundColor(colour))).with_children(|b| {
-                let pad = (BOX - PICTURE) / 2.0;
-                let picture = icon.as_deref().and_then(|i| pictures.picture(i, data.as_deref(), &mut images, bc));
+                let picture = icon.as_deref().and_then(|i| pictures.picture_sized(i, None, data.as_deref(), &mut images, bc));
                 match picture {
-                    Some((image, rect)) => {
-                        b.spawn((at(pad, pad, PICTURE, PICTURE), ImageNode { rect, color: DARK, image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) }));
+                    Some((image, rect, size)) => {
+                        let fit = fit(size, PICTURE);
+                        b.spawn((at((BOX - fit.x) / 2.0, (BOX - fit.y) / 2.0, fit.x, fit.y), ImageNode { rect, color: DARK, image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) }));
                     }
                     None => {
                         let letters = initials(&name);
-                        text(b, &faces.small, &letters, ((BOX - width(&letters)) / 2.0).max(0.0), WORDS_BASE, DARK);
+                        text(b, face, &letters, crate::quick_loot::ink_centred(face, &letters, BOX), base, DARK);
                     }
                 }
             });
@@ -373,6 +388,13 @@ mod tests {
         assert_eq!(time_text(Some(85.0)), "1:25");
         assert_eq!(time_text(Some(725.0)), "12:05");
         assert_eq!(time_text(Some(7500.0)), "2:05:00");
+    }
+
+    #[test]
+    fn a_picture_keeps_its_shape_in_its_room() {
+        assert_eq!(fit(Vec2::new(256.0, 128.0), 40.0), Vec2::new(40.0, 20.0));
+        assert_eq!(fit(Vec2::new(64.0, 128.0), 40.0), Vec2::new(20.0, 40.0));
+        assert_eq!(fit(Vec2::ZERO, 40.0), Vec2::splat(40.0));
     }
 
     #[test]

@@ -428,6 +428,21 @@ pub fn ink_width(f: &Face, text: &str) -> f32 {
     })
 }
 
+/// Where a text's ink starts and ends from the x it is drawn at: the first glyph's picture's
+/// left (after its room before) and [`ink_width`]'s right. A text is centred in a box by
+/// its ink, not its advances: a lone letter's room before and after are not alike, so by
+/// its advances the "C" of the level-up notice stood off its box's middle (owner, 2026-12-18).
+pub fn ink_span(f: &Face, text: &str) -> (f32, f32) {
+    let left = f.font.lines(text, None).first().and_then(|l| l.glyphs.first().map(|p| p.x + f.font.glyph_of(p.ch).before)).unwrap_or(0.0);
+    (left, ink_width(f, text).max(left))
+}
+
+/// The x that centres a text's ink ([`ink_span`]) in a box `width` wide.
+pub fn ink_centred(f: &Face, text: &str, width: f32) -> f32 {
+    let (left, right) = ink_span(f, text);
+    (width - (right - left)) / 2.0 - left
+}
+
 /// The baseline that centres a face's capitals in a line from `top`, [`LINE`] high.
 pub fn centred(f: &Face, top: f32) -> f32 {
     top + (LINE + cap(f)) / 2.0

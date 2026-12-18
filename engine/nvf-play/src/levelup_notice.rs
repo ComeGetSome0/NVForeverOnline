@@ -19,19 +19,21 @@
 //!   away first. In any other menu the press does nothing. After the menu, a second level
 //!   earned shows the notice again.
 //! - **Look** (owner 2026-12-16: "on the right above AP, with the least text, in our
-//!   common style"; then, on the dark panel: "an ugly black background", with the status
-//!   row's look as the reference, §26.152): no panel and no frame, as the HUD's own
-//!   pieces: the key `C` dark in a filled amber square (as the status row's icons) and
-//!   `LEVEL UP` (`LEVEL UP x2` for two) in amber beside it; its right edge on the AP
-//!   bracket's upright (`crate::hud::RIGHT_EDGE_IN`), just over the bracket. A faint
-//!   amber light under the pointer.
+//!   common style"; then, on the dark panel: "an ugly black background"; then, on the
+//!   filled square, 2026-12-18: "the C is off centre, the box should be see-through, just
+//!   an amber frame"): no panel, as the HUD's own pieces: the key `C` in amber in a
+//!   see-through square with an amber frame, centred by its ink
+//!   (`crate::quick_loot::ink_centred`), and `LEVEL UP` (`LEVEL UP x2` for two) in amber
+//!   beside it, both with the status list's dark shadow so that they read over a bright
+//!   sky; its right edge on the AP bracket's upright (`crate::hud::RIGHT_EDGE_IN`), just
+//!   over the bracket. A faint amber light under the pointer.
 //! - The words are NVForever's own. Log: `levelup notice: <n> waiting`, `levelup notice:
 //!   asked (<how>)`, `levelup notice: not now (<why>)`.
 //! - Test aid `NVF_PLAY_TEST_LEVELUP_NOTICE=<seconds>[,<seconds>...]` (real seconds, an
 //!   online aid): presses C at those times.
 
 use crate::interface::{amber, bc_supported, u};
-use crate::start_menu::{base_in, text, Faces};
+use crate::start_menu::{text, Faces};
 use crate::ui_pointer::{Button, PointerState};
 use crate::PlaySet;
 use bevy::image::CompressedImageFormatSupport;
@@ -44,7 +46,12 @@ use nvf_assets::GameData;
 /// notice's frame (batch 15, §26.150).
 const HEIGHT: f32 = 28.0;
 const GAP: f32 = 10.0;
-const KEY: f32 = 22.0;
+const KEY: f32 = 26.0;
+/// The key square's frame's thickness, and the shadow's step and colour (the status
+/// list's, `crate::hud_effects`).
+const FRAME: f32 = 2.0;
+const SHADOW: f32 = 1.5;
+const SHADE: Color = Color::srgba(0.0, 0.0, 0.0, 0.8);
 /// Room between the AP bracket's top and the notice.
 const OVER_AP: f32 = 3.0;
 /// The key that takes the level-up, as the notice shows it.
@@ -175,8 +182,10 @@ fn draw(
     let width = KEY + GAP + word;
     let at = |x: f32, y: f32, w: f32, h: f32| Node { position_type: PositionType::Absolute, left: u(x), top: u(y), width: u(w), height: u(h), ..default() };
     let key_y = (HEIGHT - KEY) / 2.0;
-    // The letter in the square: the HUD's dark, as the status row's icons' drawing.
-    let ink = Color::srgb(0.08, 0.05, 0.0);
+    let colour = amber(255.0);
+    // The capitals' baseline that puts their ink in the middle of a line `h` high.
+    let base = |h: f32| (h + crate::quick_loot::cap(face)) / 2.0;
+    let key_x = crate::quick_loot::ink_centred(face, KEY_WORD, KEY);
     commands
         .spawn((
             NoticeRoot,
@@ -194,9 +203,17 @@ fn draw(
             Rest(Color::NONE),
         ))
         .with_children(|p| {
-            p.spawn((at(0.0, key_y, KEY, KEY), BackgroundColor(amber(255.0))))
-                .with_children(|n| text(n, face, KEY_WORD, (KEY - crate::quick_loot::ink_width(face, KEY_WORD)) / 2.0, base_in(face, KEY), ink));
-            p.spawn(at(KEY + GAP, 0.0, word, HEIGHT)).with_children(|n| text(n, face, &line, 0.0, base_in(face, HEIGHT), amber(255.0)));
+            // The frame alone, nothing inside it: the letter is the notice's own child, so
+            // that the frame's thickness does not move it.
+            p.spawn((Node { border: UiRect::all(u(FRAME)), ..at(0.0, key_y, KEY, KEY) }, BorderColor::all(colour)));
+            p.spawn(at(0.0, key_y, KEY, KEY)).with_children(|n| {
+                text(n, face, KEY_WORD, key_x + SHADOW, base(KEY) + SHADOW, SHADE);
+                text(n, face, KEY_WORD, key_x, base(KEY), colour);
+            });
+            p.spawn(at(KEY + GAP, 0.0, word, HEIGHT)).with_children(|n| {
+                text(n, face, &line, SHADOW, base(HEIGHT) + SHADOW, SHADE);
+                text(n, face, &line, 0.0, base(HEIGHT), colour);
+            });
         });
 }
 
