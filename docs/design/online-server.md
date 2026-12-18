@@ -11328,3 +11328,91 @@ server logs `needs: <name> stands in radiation, N rads a second` and later
 `needs: <name>'s radiation reaches <stage>`; RadAway brings `has no stage now`; in
 Hardcore, long play brings `dehydration reaches ...`; the player's Health bar and the
 bar others see agree while sick.
+
+### 26.184 Batch 23: the window's title, the gate's rates, the tables' ids, the weapon's poison, the needs' stages (2026-12-18, online/batch-23)
+
+online/batch-23 = online/p1-server 973544bb0 + online/window-title-0 (26.179) +
+online/gate-rates-0 (26.180) + online/table-ids-0 (26.181) + online/weapon-poison-0
+(26.182) + online/need-stages-0 (26.183), merged in the cloud (the notes renumbered
+there). **Protocol 206, schema 16**, both unchanged: a server and games of batch 22 still
+meet these.
+
+**Fixed on the way**:
+
+- 9e088cc7d (needs): the new lines of 26.183 named a stand-in by its reference
+  (`needs: 0xFF034001 stands in radiation` [observed]); `needs::tick` is handed the
+  players' names now (`needs: Tester1 stands in radiation`).
+
+**Checks**: clippy -D warnings clean (nvforever, nvf-play; fnv-game at the root). Tests:
+nvf-net 117 (the golden packets as they were), nvforever `gate::`, `server_config::` and
+the title's 32, fnv-game `needs::`, `radiation::`, `weapon_poison::` 8; all pass. The full
+engine suite was not run (the owner's choice). No release-quick build: the release build
+served the live check too, as in batch 22.
+
+**Live check** (a copy of the server's settings on port 47988, two windowed clients over
+the agent bridge, netbots; Tester1 in slot 3 and Tester2 in slot 4 with public ids 1 and
+2 in the first run, slots 12 and 13 in the second; no panic):
+
+- 26.179: a client's title goes `NVForever`, `NVForever Online`, `NVForever Online -
+  Server`, `NVForever Online - Server - Tester1` within 4 s (the name once the character
+  is loaded). `(joining)` was never seen, the window asked every 0.03 s: the link has its
+  number as soon as it is there, so the form with no part stands for those 0.3 s. The
+  server ran without its window; its title's code is untouched.
+- 26.180: no `[gate]`: `server: the gate: the table's own rates`. `chat = [1, 2]`:
+  `server: the gate: chat 1/s (burst 2; the table's 4/s, 8)`; five chat lines in a second:
+  the first heard, the second dropped by the chat's own "too soon after the last", three
+  dropped by `gate: player 13: 3 message(s) dropped (... chat: too often)`; a line 3 s
+  later heard. `chats = [1, 2]`: the start ends with `unknown key [gate] "chats" (known:
+  state, movement-steps, ...)`; `chat = [0, 2]`: `[gate] chat is two numbers ...: chat =
+  [4, 8]`.
+- 26.181 (slot 3 and 4, public ids 1 and 2): the slots, each at its machine: `slots
+  online: rolled spin 5 for Tester2 at machine 00164239: ... pays 2 x`, the game's `spin 5
+  rolled by the host after 0.07s`, `wagers: Tester2 is paid 6 Gomorrah Chip for 3`. The
+  roulette wheel, both at one: `roulette online: spin 2 of Tester1's wheel ...: the ball
+  stops in 27; pays Tester1 5 -> 10, Tester2 10 -> 20`, `wagers: Tester1 is paid 10 ...`,
+  `Tester2 is paid 20 ...`, each screen "27 Red, You win". Arm wrestling in the saloon:
+  `arm wrestling: a match starts at 0x00106185 (Tester2 sat down)`, each game `the bout
+  begins against Tester2 (online, side 0)` and `... against Tester1 (online, side 1)`,
+  `round 1 Won(1) ... winner Tester2` when Tester1 got up.
+- 26.182: `holdings: Tester1's WeapNVMachete poisoned with BleakVenom` (the second use;
+  the first is the game's question), Bleak Venom 3 -> 2; five hits on Tester2 each
+  `combat: 0xFF034001's hit carries the poison BleakVenom`, `hit effect: BleakVenom on
+  0xFF034002 by 0xFF034001: DamageHealth -15.0 Health/s for 10 s` (its health 196 -> 2
+  after two hits), `poison: 0xFF034001's WeapNVMachete has used its BleakVenom` at the
+  fifth, the sixth carried none; Tester1's health stayed 205.
+- 26.183 (Camp Searchlight): `needs: ... stands in radiation, 3.1 rads a second` (the
+  game's own line: `taking 3.10/s`), `radiation reaches Radiation200` 0.7 s after the
+  game's `RAD faded (stage 1 of 5, Radiation200)`, `reaches Radiation400`; eight RadAway:
+  `reaches Radiation200`, `has no stage now`, each 2 s after the game's. Tester1 at
+  195 of 205 with "Adv. Rad Poison.": its own bar and the bar over its head in Tester2's
+  game agree (a picture of both in the shots).
+- 11 netbots and both clients (13 players): 30 fps, the frame's work 13 to 14 ms over 80
+  s (batch 22: 12.8). Later 50 to 100 ms for a minute while another program's compiler
+  (`cl.exe`) took the machine's cores; 15 to 17 ms after it.
+
+**Not checked**: a poisoned hit on an NPC (the same code as a player's body); a poison
+with no weapon in hand; the needs' stages in Hardcore (the copy has `hardcore = 'off'`);
+a death by the last stage; the server's window beside a client's title; a rate set for a
+kind other than chat.
+
+**Seen, not changed** (none from this batch's branches):
+
+- The gate drops honest games' table messages: `gate: player 4: 28 message(s) dropped
+  (table game: too often)`, 81 lines in the four minutes at the slots and the wheel (the
+  row is 30 a second, a game at the table sends more). The games played on. `[gate]
+  table-game = [..]` can lift it now; whether a dropped message can be a bet is not known.
+- The game's own words for a poison name the forms by Editor ID on the screen: "Use
+  BleakVenom again to poison your WeapNVMachete" (the inventory says Bleak Venom, Machete).
+- `tp` of a player getting up from a slot machine's stool: "An admin moved you", and the
+  player stays.
+- A stand-in takes the place's rads (and the NPCs' hits) while its player still sees the
+  loading screen: the server was 10 to 30 rads ahead after each arrival (`radiation 28 not
+  taken ... the server's 37`), then the game is told the server's.
+- `npc damage 0.1` on the console: the hits on a stand-in stayed 23 to 44.
+- One of two netbots of the first run stayed "(not logged in)".
+
+**Test build**: NVForever-online-test, build-id 9e088cc7d: `nvforever.exe` and
+`server\examples\server.toml` replaced, the commented `[gate]` block added at the end of
+the owner's `server\server.toml` (no value changed), the old files in
+NVForever-online-test-backups\batch-23\; the zip NVForever-online-test-9e088cc7d.zip
+without `home-*`, `ads_sway.ini` and `server\discord.toml`.
