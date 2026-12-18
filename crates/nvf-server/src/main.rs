@@ -595,10 +595,12 @@ fn open(path: &std::path::Path) {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
+    /// The server is looked after here, not in [`Self::ui`], which is never called while the
+    /// window is minimized: a server that quit for a restart or an update (§26.169) would stay
+    /// down until someone opened the window.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
-        self.test_aid(&ctx);
+        self.test_aid(ctx);
         // Closing the window stops the server first.
         if ctx.input(|i| i.viewport().close_requested()) && self.server.is_some() && !self.closing {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -609,6 +611,9 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         egui::Panel::left("stats").exact_size(300.0).resizable(false).show(ui, |ui| {
             egui::ScrollArea::vertical().id_salt("left").show(ui, |ui| self.stats_panel(ui));
         });
