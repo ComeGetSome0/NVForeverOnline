@@ -48,6 +48,8 @@ pub const MOST_FILE: u64 = 4 << 30;
 const MOST_LIST: u64 = 16 << 20;
 /// How long a request with a wrong key waits before its refusal.
 const WRONG_KEY_WAIT: Duration = Duration::from_secs(2);
+/// The most of a refused request that is read and thrown away before its refusal.
+const REFUSED_READ: u64 = 64 << 20;
 /// The countdown's default (server.toml `update-warn-seconds`).
 pub const DEFAULT_WARN_SECONDS: u32 = 300;
 
@@ -232,34 +234,46 @@ pub fn answer(head: &str, r: &mut BufReader<TcpStream>, s: &mut TcpStream) -> st
         write!(s, "HTTP/1.1 {code}\r\nContent-Length: {}\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n{text}", text.len())?;
         s.flush()
     };
-    let Some(key) = KEY.get() else { return reply(s, "404 Not Found", "updates are off on this server (server.toml update-key)\n") };
+    // A refusal is read by its sender only when what it was still sending has been taken
+    // off the line first (a connection closed on unread bytes is reset, and the answer lost):
+    // up to [`REFUSED_READ`] of it is read and thrown away.
+    let len = header(head, "content-length").and_then(|v| v.parse::<u64>().ok());
+    let mut left = len.unwrap_or(0);
+    let Some(key) = KEY.get() else {
+        drain(r, left);
+        return reply(s, "404 Not Found", "updates are off on this server (server.toml update-key)\n");
+    };
     let peer = s.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
     if !header(head, HEADER).is_some_and(|k| same_key(k, key)) {
         bevy::log::warn!("update: a request from {peer} with a wrong key: refused");
         std::thread::sleep(WRONG_KEY_WAIT);
-        return reply(s, "403 Forbidden", "wrong update key\n");
+        drain(r, left);
+        return reply(s, "403 Forbidden", "wrong update key (server.toml update-key and nvfo-publish.ini key differ)\n");
     }
     let first = head.lines().next().unwrap_or("");
     let mut parts = first.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    let Some(len) = header(head, "content-length").and_then(|v| v.parse::<u64>().ok()) else { return reply(s, "411 Length Required", "Content-Length is needed\n") };
+    let Some(len) = len else { return reply(s, "411 Length Required", "Content-Length is needed\n") };
     let Some(root) = root() else { return reply(s, "500 Internal Server Error", "the server's folder is not known\n") };
     match (method, target) {
         ("PUT", t) if t.strip_prefix("/update/files/").is_some_and(is_hash) => {
             let sha = t["/update/files/".len()..].to_ascii_lowercase();
             if len > MOST_FILE {
+                drain(r, left);
                 return reply(s, "413 Content Too Large", "too big\n");
             }
-            match receive(&root, &sha, len, r) {
+            match receive(&root, &sha, &mut left, r) {
                 Ok(()) => reply(s, "200 OK", "ok\n"),
                 Err(e) => {
                     bevy::log::warn!("update: a file from {peer}: {e}");
+                    drain(r, left);
                     reply(s, "400 Bad Request", &format!("{e}\n"))
                 }
             }
         }
         ("POST", "/update/apply") => {
             if len > MOST_LIST {
+                drain(r, left);
                 return reply(s, "413 Content Too Large", "too big\n");
             }
             let mut body = String::new();
@@ -275,12 +289,23 @@ pub fn answer(head: &str, r: &mut BufReader<TcpStream>, s: &mut TcpStream) -> st
                 }
             }
         }
-        _ => reply(s, "404 Not Found", "no such request\n"),
+        _ => {
+            drain(r, left);
+            reply(s, "404 Not Found", "no such request\n")
+        }
     }
 }
 
-/// Take one file of `len` bytes into `update/blobs/<sha>`.
-fn receive(root: &Path, sha: &str, len: u64, r: &mut BufReader<TcpStream>) -> Result<(), String> {
+/// Read and throw away what a refused request was still sending: `left` bytes, at most
+/// [`REFUSED_READ`] ([`answer`]).
+fn drain(r: &mut BufReader<TcpStream>, left: u64) {
+    let _ = std::io::copy(&mut r.take(left.min(REFUSED_READ)), &mut std::io::sink());
+}
+
+/// Take one file of `left` bytes into `update/blobs/<sha>`; `left` is what was not read of
+/// it when this ends.
+fn receive(root: &Path, sha: &str, left: &mut u64, r: &mut BufReader<TcpStream>) -> Result<(), String> {
+    let len = *left;
     let blobs = root.join(DIR).join("blobs");
     std::fs::create_dir_all(&blobs).map_err(|e| format!("{}: {e}", blobs.display()))?;
     let dest = blobs.join(sha);
@@ -288,16 +313,15 @@ fn receive(root: &Path, sha: &str, len: u64, r: &mut BufReader<TcpStream>) -> Re
     let mut out = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
     let mut h = fnv_util::sha256::Stream::new();
     let mut buf = vec![0u8; 1 << 16];
-    let mut left = len;
-    while left > 0 {
-        let take = left.min(buf.len() as u64) as usize;
+    while *left > 0 {
+        let take = (*left).min(buf.len() as u64) as usize;
         let n = r.read(&mut buf[..take]).map_err(|e| format!("the file stopped coming: {e}"))?;
         if n == 0 {
-            return Err(format!("the file stopped coming ({} of {len} bytes)", len - left));
+            return Err(format!("the file stopped coming ({} of {len} bytes)", len - *left));
         }
         h.update(&buf[..n]);
         out.write_all(&buf[..n]).map_err(|e| format!("{}: {e}", part.display()))?;
-        left -= n as u64;
+        *left -= n as u64;
     }
     drop(out);
     if fnv_util::sha256::to_hex(&h.finish()) != sha {

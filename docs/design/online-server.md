@@ -11159,3 +11159,23 @@ exactly seven effects ("+1").
 `nvf-mcp.exe`, `nvf-discord.exe` and `server\examples\discord.toml` replaced, the old ones
 in NVForever-online-test-backups\batch-22\; the zip NVForever-online-test-311e87b4b.zip
 without `home-*`, `ads_sway.ini` and `server\discord.toml`.
+
+### 26.179 A publish says why it was refused (2026-12-18, online/publish-key-check-0)
+
+The owner's first publish to the rented server (§26.169) ended with "the remote host closed
+the connection" (os error 10054) on its first file, with no reason. The server refuses a
+request with a wrong key (or any other refusal) and closes the connection while the file is
+still coming; a connection closed on unread bytes is reset, and the refusal's text is lost
+[hypothesis for that run: the two keys differed; the server's log line says which it was].
+
+- **nvfo-publish** checks the key before it sends a file, with a request that sends nothing
+  (`POST /update/apply` with an empty list: 403 a wrong key, 404 updates off, 409 from a
+  server that takes the key). A wrong key is said in plain words (the ini's key is not the
+  server's `update-key`; restart the server after changing it). This works against a server
+  of §26.169 as it is. A connection lost while a file goes names the server's `update:` log
+  line.
+- **The server** reads and throws away what a refused request was still sending (64 MB at
+  most) before it answers, so the refusal arrives: a wrong key, updates off, a file too big,
+  a file that could not be written.
+- Checked: clippy (nvforever, nvf-online-launcher), the launcher's tests. For the batch: a
+  publish with a wrong key against a live server says "the server refused the key".
