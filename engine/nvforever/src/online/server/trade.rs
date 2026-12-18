@@ -34,10 +34,18 @@
 //!   with every mod they can carry, less what the items bought cost at the lowest
 //!   condition the merchant holds them at ([`most_paid`]).
 //!
-//! Not yet [design]: an item's condition and mods (the server moves form and count; the
-//! view lists the merchant's goods whole), the player's skill for a recipe's requirement,
-//! a script's discount (`ShowBarterMenu`) and SetBarterPriceMult, which run in the
-//! player's game. Log: `trade: ...`.
+//! - **The units of a barter** (§26.193): the player's game names the rows it sells and
+//!   buys ([`Trade::Units`], each item's condition and mods) just before the barter; the
+//!   server moves those units (`ops::take_rows`: the like ones it holds) and prices them
+//!   as it holds them ([`rows_worth`]), so a worn item sold as a whole one is refused.
+//!   The merchant's goods are told with their condition (`Stash::Units`), and a
+//!   container's take and put name their units the same way.
+//! - **A recipe's skill** (§26.191) is asked of the player's character on the server; a
+//!   recipe made below it is refused. **What a sale fetches by the units held**
+//!   ([`held_most`]): only logged and written to the audit for now, never refused.
+//!
+//! Not yet [design]: a recipe's conditions, a script's discount (`ShowBarterMenu`) and
+//! SetBarterPriceMult, which run in the player's game. Log: `trade: ...`.
 //!
 //! The player's side, `trades_client`, is `online::client::trade` (online-server.md §26.156).
 
@@ -56,6 +64,67 @@ use nvf_play::menu::barter::{round_price, Prices};
 pub(super) fn unit_most(forms: &fnv_sim::forms::FormStore, item: u32) -> f32 {
     let v = forms.item(FormId(item)).and_then(|i| i.worth()).unwrap_or(0).max(0);
     (v + forms.mods_value(FormId(item), 0xFF).max(0)) as f32
+}
+
+/// What `n` units of `item` fetch at most by what `holder` (a player's stand-in) holds:
+/// its `n` dearest units of it, each at its own condition and mods, times `sell_m` and
+/// rounded as the menu rounds a line (§26.191). Units it does not hold fetch nothing.
+pub(super) fn held_most(world: &fnv_sim::World<'_>, prices: &Prices, holder: FormId, sell_m: f32, item: u32, n: i32) -> f64 {
+    let v = world.forms.item(FormId(item)).and_then(|i| i.worth()).unwrap_or(0).max(0);
+    let groups = world.peek(holder).and_then(|s| s.inventory.as_ref()).into_iter().flat_map(|i| i.groups()).filter(|g| g.0 .0 == item);
+    let mut units: Vec<(f32, i32)> = groups.map(|(_, e, k)| (prices.value_at(v, e.condition) + world.forms.mods_value(FormId(item), e.mods).max(0) as f32, k)).collect();
+    units.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let (mut left, mut sum) = (n.max(0), 0.0);
+    for (value, k) in units {
+        let take = k.clamp(0, left);
+        sum += f64::from(round_price(value * sell_m)) * f64::from(take);
+        left -= take;
+        if left == 0 {
+            break;
+        }
+    }
+    sum
+}
+
+/// A barter's rows of units by form (`ops::UnitRow`).
+pub(super) type FormRows = BTreeMap<u32, Vec<super::ops::UnitRow>>;
+/// [`UNITS`]' table.
+type Named = BTreeMap<(nvf_net::sessions::SessionId, u32), [Vec<nvf_net::repl::TradeUnit>; 2]>;
+
+/// The units each player's next barter moves ([`Trade::Units`], §26.193), by session and
+/// the barter's serial: sold, bought. One a session: a new one drops the old.
+pub(super) static UNITS: std::sync::Mutex<Named> = std::sync::Mutex::new(BTreeMap::new());
+
+/// A barter's rows of units by form, as `ops` takes them (mods, condition, count); `None`
+/// when they do not add up to `whole` (the barter's own lines): a count below 1, a form
+/// the barter does not name, or a total that is not the line's.
+pub(super) fn rows_of(units: &[nvf_net::repl::TradeUnit], whole: &BTreeMap<u32, i64>) -> Option<FormRows> {
+    let mut rows: FormRows = BTreeMap::new();
+    for &(f, n, c, mods) in units {
+        if n < 1 || !whole.contains_key(&f) {
+            return None;
+        }
+        rows.entry(f).or_default().push((mods, repl::condition_of_unit(c), n));
+    }
+    let total = |f: &u32| rows.get(f).map_or(0, |r| r.iter().map(|x| i64::from(x.2)).sum::<i64>());
+    whole.iter().all(|(f, &n)| total(f) == n).then_some(rows)
+}
+
+/// What the units `rows` of `holder` are worth at `mult` a unit of value, as the menu
+/// rounds each: the very units `ops` will take (`ops::take_rows` on a copy of the
+/// holder's items), each at its own condition and mods. `None`: no such holder.
+pub(super) fn rows_worth(world: &fnv_sim::World<'_>, prices: &Prices, holder: FormId, mult: f32, rows: &FormRows) -> Option<f64> {
+    let mut probe = world.peek(holder)?.inventory.clone()?;
+    let mut sum = 0.0;
+    for (&f, r) in rows {
+        let v = world.forms.item(FormId(f)).and_then(|i| i.worth()).unwrap_or(0).max(0);
+        let n = r.iter().map(|x| x.2).sum();
+        for (e, k) in super::ops::take_rows(&mut probe, FormId(f), n, r) {
+            let unit = prices.value_at(v, e.condition) + world.forms.mods_value(FormId(f), e.mods).max(0) as f32;
+            sum += f64::from(round_price(unit * mult)) * f64::from(k);
+        }
+    }
+    Some(sum)
 }
 
 /// The least one unit of `item` in `stock` is worth: the lowest condition the merchant
@@ -175,6 +244,13 @@ pub fn trades_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<cr
                 }
                 continue;
             }
+            Trade::Units { serial, sold, bought } => {
+                if let (Some(session), Ok(mut u)) = (sessions.if_live(id), UNITS.lock()) {
+                    u.retain(|(s, _), _| *s != session && sessions.if_live(*s).is_some());
+                    u.insert((session, serial), [sold, bought]);
+                }
+                continue;
+            }
             Trade::Done { .. } | Trade::Refused { .. } | Trade::Prices { .. } | Trade::Restocked { .. } => continue,
         };
         // Made: its `Done` goes once the database has it (`server::ops`). Refused: at once.
@@ -253,13 +329,48 @@ pub(super) fn barter(online_state: &mut OnlineState, chars: &mut crate::online::
             return refuse("Your character is not ready on the server");
         }
     };
-    let most = most_paid(&sim.world, &Prices::from_settings(sim.forms), stock, mults, sell, buy);
+    // The units the player's game named for this barter (§26.193): moved as named and
+    // priced as the server holds them. Without them (an older game, a bot): any units, at
+    // the bounds.
+    let named = key.and_then(|k| UNITS.lock().ok().and_then(|mut u| u.remove(&(k.session, serial))));
+    let rows = match &named {
+        Some([s, b]) => match (rows_of(s, &sold), rows_of(b, &bought)) {
+            (Some(s), Some(b)) => Some([s, b]),
+            _ => {
+                warn!("trade: {who}'s barter names units that are not its lines: refused");
+                return refuse("That trade cannot be made");
+            }
+        },
+        None => None,
+    };
+    let prices = Prices::from_settings(sim.forms);
+    let by_units = rows.as_ref().and_then(|[s, b]| Some((rows_worth(&sim.world, &prices, actor, mults[1], s)?, rows_worth(&sim.world, &prices, stock, mults[0], b)?)));
+    let most = match by_units {
+        // A cap for the sum's rounding and a hundredth for a condition told a frame late.
+        Some((fetch, cost)) => (fetch * 1.01 - cost).round() as i64 + 1,
+        None => most_paid(&sim.world, &prices, stock, mults, sell, buy),
+    };
     if i64::from(paid) > most {
         warn!("trade: {who} asked {paid} caps (the server's prices allow {most}: buying {:.3}, selling {:.3}) for {sell:?}, buying {buy:?}: refused", mults[0], mults[1]);
         if let Some(store) = chars.characters.store() {
             store.audit("refused", who, &format!("barter at {merchant:#010X}: {paid} caps, at most {most} at the server's prices"));
         }
-        return refuse("That is not the merchant's price");
+        // With its units named, the price parts only by their condition: said so.
+        return refuse(if by_units.is_some() { "Not the price of those items as the server holds them" } else { "That is not the merchant's price" });
+    }
+    // What the stand-in's own units fetch (§26.191): the condition and mods the server
+    // holds them at. Only said for now: a player's game keeps its units' condition
+    // itself (a repair is not the server's yet), so the two may part honestly.
+    if by_units.is_none() {
+        let held: f64 = sell.iter().map(|&(f, n)| held_most(&sim.world, &prices, actor, mults[1], f, n)).sum();
+        let bought: f64 = buy.iter().map(|&(f, n)| f64::from(round_price(unit_least(&sim.world, &prices, stock, f) * mults[0])) * f64::from(n)).sum();
+        let by_held = (held - bought).round() as i64 + 1;
+        if i64::from(paid) > by_held {
+            warn!("trade: {who} is paid {paid} caps for {sell:?}, buying {buy:?}; the units its character holds on the server fetch {by_held} (made: the limit is {most})");
+            if let Some(store) = chars.characters.store() {
+                store.audit("noted", who, &format!("barter at {merchant:#010X}: {paid} caps, {by_held} by the condition of the units held"));
+            }
+        }
     }
     // One operation (`server::ops`): what the player sells and the caps it pays out of
     // its character into the merchant's goods, what it buys and the caps it is paid the
@@ -274,7 +385,16 @@ pub(super) fn barter(online_state: &mut OnlineState, chars: &mut crate::online::
         plan.take(player, caps.0, -i64::from(paid)).give(goods, caps.0, -i64::from(paid));
     }
     let detail = format!("{merchant:#010X}: sold {sell:?}, bought {buy:?}, {paid} caps");
-    let cmd = Command::new("barter", who, detail, plan).keyed(key).reply(repl::pack_trade(&Trade::Done { serial }));
+    let mut cmd = Command::new("barter", who, detail, plan).keyed(key).reply(repl::pack_trade(&Trade::Done { serial }));
+    if let Some([s, b]) = &rows {
+        for (holder, side) in [(player, s), (goods, b)] {
+            for (&f, r) in side {
+                for &(mods, condition, n) in r {
+                    cmd = cmd.units(holder, f, mods, condition, n);
+                }
+            }
+        }
+    }
     let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers, sessions) };
     match persist.ops.execute(&mut live, cmd) {
         Outcome::Done(_) => {}
@@ -309,7 +429,8 @@ pub(super) fn craft(online_state: &mut OnlineState, chars: &mut crate::online::S
         return Err("That cannot be made".into());
     }
     let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return Err("The server is not ready".into()) };
-    let Some(r) = rt.game.data.recipes.get(&FormId(recipe)) else {
+    let data = rt.game.data;
+    let Some(r) = data.recipes.get(&FormId(recipe)) else {
         warn!("trade: {who} made {recipe:#010X}, no recipe here");
         return Err("No such recipe here".into());
     };
@@ -318,6 +439,24 @@ pub(super) fn craft(online_state: &mut OnlineState, chars: &mut crate::online::S
     if ours_in != uses || ours_out != makes {
         warn!("trade: {who} made {:?} with {uses:?} into {makes:?}; the server's recipe is {ours_in:?} into {ours_out:?}: refused", r.name);
         return Err("That recipe is not the server's".into());
+    }
+    // The recipe's skill, of the player's character on the server (§26.191).
+    if let Some((code, level)) = r.skill.filter(|&(_, level)| level > 0) {
+        let actor = online_state.peers.stand_in(id);
+        match super::characters::as_character(&chars.characters, id, actor, rt, sim, |g| fnv_game::functions::actor_value_capped(g, FormId::PLAYER_REF, code)) {
+            Ok(has) if has + 0.5 >= f64::from(level) => {}
+            Ok(has) => {
+                warn!("trade: {who} made {:?} with its skill at {has:.0}, the recipe asks {level}: refused", r.name);
+                if let Some(store) = chars.characters.store() {
+                    store.audit("refused", who, &format!("craft {recipe:#010X}: skill {has:.0} of {level}"));
+                }
+                return Err("Your skill is too low for that".into());
+            }
+            Err(why) => {
+                info!("trade: {who}'s skill for {:?}: {why}", r.name);
+                return Err("Your character is not ready on the server".into());
+            }
+        }
     }
     let scale = |l: &[(u32, i32)]| l.iter().map(|&(f, k)| (f, k.saturating_mul(times))).collect::<Vec<_>>();
     let (used, made) = (scale(&ours_in), scale(&ours_out));

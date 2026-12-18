@@ -60,6 +60,7 @@
 
 use bevy::prelude::*;
 use fnv_sim::FormId;
+use nvf_net::repl;
 use nvf_net::sessions::SessionId;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -82,6 +83,14 @@ pub struct Stashes {
     /// server's view in pages (its serial).
     pub(crate) open: Option<u32>,
     pub(crate) known: BTreeMap<u32, i32>,
+    /// The client: the open container's units as last known (item, condition's wire
+    /// value, mods), to tell the server which a move was of (§26.193); and the units the
+    /// server told of for the view coming (its serial).
+    pub(crate) known_units: BTreeMap<(u32, i32, u8), i32>,
+    pub(crate) view_units: (Option<u32>, Vec<repl::TradeUnit>),
+    /// The server: the units each player's next take or put names, by session and the
+    /// move's serial (§26.193).
+    pub(in crate::online) named: BTreeMap<(SessionId, u32), Vec<repl::TradeUnit>>,
     pub(crate) pages: BTreeMap<u16, Vec<(u32, i32)>>,
     pub(crate) page_serial: Option<u32>,
     /// The client: the open menu lists the server's contents already (its own game's roll
@@ -208,6 +217,52 @@ impl Stashes {
 }
 
 /// A container's contents as told: sorted, nothing of none.
+/// The units container `c` holds, by (item, condition's wire value, mods): not the worn
+/// ones.
+pub(crate) fn units(world: &fnv_sim::World<'_>, c: u32) -> BTreeMap<(u32, i32, u8), i32> {
+    let mut out = BTreeMap::new();
+    for (f, e, n) in world.peek(FormId(c)).and_then(|s| s.inventory.as_ref()).into_iter().flat_map(|i| i.groups()) {
+        if !e.equipped && !e.live {
+            *out.entry((f.0, repl::unit_condition(e.condition), e.mods)).or_default() += n;
+        }
+    }
+    out
+}
+
+/// The units of `inv` that are not plain (a condition, mods; not worn), for a view's
+/// [`repl::Stash::Units`] (§26.193).
+pub(crate) fn told_units(inv: Option<&fnv_sim::Inventory>) -> Vec<repl::TradeUnit> {
+    inv.into_iter().flat_map(|i| i.groups()).filter(|(_, e, _)| !e.equipped && !e.live && (e.condition.is_some() || e.mods != 0)).map(|(f, e, n)| (f.0, n, repl::unit_condition(e.condition), e.mods)).collect()
+}
+
+/// `inv` with the units the server told of (§26.193): of each item named, so many of its
+/// plain units (not worn, no condition or mods of this game's own) are these.
+pub(crate) fn with_units(inv: &fnv_sim::Inventory, told: &[repl::TradeUnit]) -> fnv_sim::Inventory {
+    use fnv_sim::inventory::Extra;
+    let named: std::collections::BTreeSet<u32> = told.iter().map(|u| u.0).collect();
+    let mut out = fnv_sim::Inventory::new();
+    let mut free: BTreeMap<u32, i32> = BTreeMap::new();
+    for (f, e, n) in inv.groups() {
+        if named.contains(&f.0) && !e.equipped && !e.live {
+            *free.entry(f.0).or_default() += n;
+        } else {
+            out.add_extra(f, n, e);
+        }
+    }
+    for &(f, n, c, mods) in told {
+        let left = free.entry(f).or_default();
+        let k = n.clamp(0, *left);
+        if k > 0 {
+            out.add_extra(FormId(f), k, Extra { condition: repl::condition_of_unit(c), mods, ..Default::default() });
+            *left -= k;
+        }
+    }
+    for (f, n) in free.into_iter().filter(|(_, n)| *n > 0) {
+        out.add(FormId(f), n);
+    }
+    out
+}
+
 pub(crate) fn told(items: BTreeMap<u32, i32>) -> Vec<(u32, i32)> {
     items.into_iter().filter(|(_, n)| *n > 0).collect()
 }

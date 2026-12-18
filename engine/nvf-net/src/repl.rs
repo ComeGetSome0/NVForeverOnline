@@ -558,6 +558,26 @@ pub enum Trade {
     /// Server to client: the merchant's goods in `stock` were restocked; the view that
     /// follows is the new stock, not another player's barter.
     Restocked { stock: u32 },
+    /// Client to server, just before its [`Trade::Barter`] of the same `serial`: which
+    /// units that barter sells and buys (online-server.md §26.193), each
+    /// [`TradeUnit`]. The server moves and prices those units; a barter without it is
+    /// made of any units, at the bounds.
+    Units { serial: u32, sold: Vec<TradeUnit>, bought: Vec<TradeUnit> },
+}
+
+/// Units of one row of a barter or container menu ([`Trade::Units`], [`Stash::Units`]):
+/// the item, how many, their condition times [`crate::net::CONDITION_SCALE`] (-1: none, a
+/// whole one) and their mod flags.
+pub type TradeUnit = (u32, i32, i32, u8);
+
+/// A unit's condition on the wire ([`TradeUnit`]).
+pub fn unit_condition(c: Option<f32>) -> i32 {
+    c.map_or(-1, |c| (c.clamp(0.0, 1.0) * crate::net::CONDITION_SCALE).round() as i32)
+}
+
+/// A wire condition read back ([`unit_condition`]).
+pub fn condition_of_unit(c: i32) -> Option<f32> {
+    (c >= 0).then(|| (c as f32 / crate::net::CONDITION_SCALE).clamp(0.0, 1.0))
 }
 
 
@@ -620,6 +640,20 @@ pub fn pack_trade(m: &Trade) -> Vec<u8> {
             u(&mut b, 6);
             u(&mut b, *stock);
         }
+        Trade::Units { serial, sold, bought } => {
+            u(&mut b, 7);
+            u(&mut b, *serial);
+            for l in [sold, bought] {
+                let l = &l[..l.len().min(TRADE_STACKS)];
+                u(&mut b, l.len() as u32);
+                for (f, n, c, m) in l {
+                    u(&mut b, *f);
+                    b.extend_from_slice(&n.to_le_bytes());
+                    b.extend_from_slice(&c.to_le_bytes());
+                    b.push(*m);
+                }
+            }
+        }
     }
     b
 }
@@ -664,6 +698,18 @@ pub fn unpack_trade(item: &[u8]) -> Option<Trade> {
             Trade::Prices { merchant, stock, buy, sell }
         }
         6 => Trade::Restocked { stock: r.u32()? },
+        7 => {
+            let serial = r.u32()?;
+            let units = |r: &mut Reader| -> Option<Vec<TradeUnit>> {
+                let n = r.u32()? as usize;
+                if n > TRADE_STACKS {
+                    return None;
+                }
+                (0..n).map(|_| Some((r.u32()?, r.u32()? as i32, r.u32()? as i32, r.u8()?))).collect()
+            };
+            let sold = units(&mut r)?;
+            Trade::Units { serial, sold, bought: units(&mut r)? }
+        }
         _ => return None,
     };
     Some(m)
@@ -1168,6 +1214,12 @@ pub enum Stash {
     /// comes near and again whenever they changed, so its game knows what lies there
     /// (the crosshair's "[Empty]", Quick Loot) without opening it. As [`Stash::View`]'s.
     Glance { container: u32, serial: u32, page: u16, pages: u16, items: Vec<(u32, i32)> },
+    /// Which units, either way (online-server.md §26.193), each a [`TradeUnit`]. Server
+    /// to client, before the pages of the [`Stash::View`] of the same `serial`: the units
+    /// of `container` that are not plain (a condition, mods), so its menu lists them as
+    /// the server holds them; more than one message for many. Client to server, before
+    /// its [`Stash::Take`] or [`Stash::Put`] of the same `serial`: the units it moved.
+    Units { container: u32, serial: u32, units: Vec<TradeUnit> },
 }
 
 /// What came of a [`Stash::Steal`].
@@ -1210,6 +1262,19 @@ pub fn pack_stash(m: &Stash) -> Vec<u8> {
             u(*container);
             u(*item);
             u(*count as u32);
+        }
+        Stash::Units { container, serial, units } => {
+            u(9);
+            u(*container);
+            u(*serial);
+            let l = &units[..units.len().min(TRADE_STACKS)];
+            u(l.len() as u32);
+            for (f, n, c, m) in l {
+                u(*f);
+                u(*n as u32);
+                u(*c as u32);
+                u(u32::from(*m));
+            }
         }
         Stash::View { container, serial, page, pages, items } | Stash::Glance { container, serial, page, pages, items } => {
             u(if matches!(m, Stash::View { .. }) { 4 } else { 8 });
@@ -1277,6 +1342,14 @@ pub fn unpack_stash(item: &[u8]) -> Option<Stash> {
         }
         6 => Stash::Steal { serial: r.u32()?, victim: r.u32()?, item: r.u32()?, count: r.u32()? as i32, put: r.u32()? != 0 },
         7 => Stash::Stolen { serial: r.u32()?, how: u8::try_from(r.u32()?).ok()? },
+        9 => {
+            let (container, serial, n) = (r.u32()?, r.u32()?, r.u32()? as usize);
+            if n > TRADE_STACKS {
+                return None;
+            }
+            let units = (0..n).map(|_| Some((r.u32()?, r.u32()? as i32, r.u32()? as i32, u8::try_from(r.u32()?).ok()?))).collect::<Option<Vec<_>>>()?;
+            Stash::Units { container, serial, units }
+        }
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -2698,6 +2771,7 @@ mod tests {
             Stash::Open { container: 0x0010_4C40 },
             Stash::Close { container: 0x0010_4C40 },
             Stash::Take { serial: 9, container: 0x0010_4C40, item: 0x0F, count: 25 },
+            Stash::Units { container: 0x0010_4C40, serial: 9, units: vec![(0x0002_9F21, 1, 4200, 3), (0x0001_5169, 2, -1, 0)] },
             Stash::Put { serial: u32::MAX, container: 0xFF00_0042, item: 0x0001_5169, count: 1 },
             Stash::View { container: 0x0010_4C40, serial: 7, page: 1, pages: 2, items: vec![(0x0F, 120), (0x0001_5169, -1)] },
             Stash::Glance { container: 0x0010_4C41, serial: 8, page: 0, pages: 1, items: vec![(0x0F, 3)] },
@@ -2714,6 +2788,7 @@ mod tests {
             Trade::Barter { serial: 4, merchant: 0x0010_4C0F, stock: 0x0010_4C40, sell: vec![(0x0001_5169, 2)], buy: vec![(0x0F, 3), (0x0002_9F21, 1)], paid: -120 },
             Trade::Craft { serial: 5, recipe: 0x0015_A0B1, times: 2, uses: vec![(0x0001_5169, 1)], makes: vec![(0x0002_9F21, 1)] },
             Trade::Done { serial: 4 },
+            Trade::Units { serial: 4, sold: vec![(0x0001_5169, 2, -1, 0), (0x0002_9F21, 1, 4200, 3)], bought: vec![] },
             Trade::Refused { serial: 5, why: "out of reach".into() },
             Trade::Open { merchant: 0x0010_4C0F, stock: 0x0010_4C40 },
             Trade::Prices { merchant: 0x0010_4C0F, stock: 0x0010_4C40, buy: 1.3, sell: 0.7 },

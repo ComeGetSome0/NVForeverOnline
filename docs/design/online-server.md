@@ -11988,3 +11988,127 @@ provisional until its batch.
   batch, in a plugin's interior kill a Respawn mob, empty a container, stay inside,
   `time +73`: both back within 2 s; the same with a container's window open (its view
   should show the new contents) and with the mob's body being looted.
+
+### 26.191 A recipe's skill is the server's; a sale's price by the units held is noted (2026-12-18, online/barter-check-0)
+
+**What was asked**: the owner's next pick from the list of what a client still decides:
+barter and repair.
+
+**What was found** [observed in the code]: the prices are the server's already (§26.35:
+the Barter skill of the server's character, the vendors file, the scripts' hook). What
+is left is the item's condition and mods: the server moves form and count, and a
+player's game keeps the condition of its own units (`SyncBody` carries counts; only a
+worn item's fall is told, `intent::WEAR`). So a sale is bounded by the item at full
+condition with every mod (`unit_most`): a forged game sells a broken weapon at the
+price of a whole one. A repair (the Pip-Boy's, a kit's, a vendor's) is made by the
+player's game alone and never reaches the server (`holdings`: "only a fall is taken"),
+so it is lost at the next join. A recipe's skill was not asked.
+
+**What it is now**:
+
+- `craft` asks the recipe's skill of the player's character on the server
+  (`as_character`, the capped actor value); below it the recipe is refused ("Your skill
+  is too low for that") and written to the audit.
+- `barter` reckons what the sale fetches by the units the stand-in holds (`held_most`:
+  its dearest units of each form, at their own condition and mods). A barter paid above
+  that is **made as before** but logged (`trade: ... the units its character holds on
+  the server fetch N`) and written to the audit as `noted`. No refusal: the two sides'
+  conditions part honestly today (a repair, a looted unit's condition).
+
+**Not done, the next step**: the units' condition and mods as the server's own: told to
+the player's game with its inventory, moved with the unit in a barter, a stash and a
+drop, and a repair asked of the server (the parts or the caps taken there). With it the
+note above becomes a refusal. A recipe's conditions.
+
+**Checks**: clippy `-D warnings` for nvforever. No build, test or live check (batch). For
+the batch's live check: a recipe with a skill above the character's is refused with the
+line above (an honest menu does not offer it, so by a character whose skill a chem
+raised and lost, or not at all); selling a worn weapon logs nothing when the server's
+condition is the game's, or the `noted` line when they part.
+
+### 26.192 A repair is made by the server (2026-12-19, online/repair-server-0)
+
+**What was asked**: after §26.191 the owner said yes to the next step: the condition of
+a player's items and their repair on the server (a protocol change allowed).
+
+**What was wrong** [observed in the code]: a repair was made by the player's game alone.
+The server heard only that the part was gone (a spend) or the caps were (a spend too,
+not given to the vendor), and took no rise in condition (`holdings::apply`,
+`intent::WEAR`: only a fall): the item was as worn as before on the server, so at the
+next join, and at the server's price of it.
+
+**What it is now** (protocol 207):
+
+- The player's game notes each repair it makes (`nvf_play::online::repairs`: the
+  Pip-Boy's with a like item or a kit from its list, the repair services' by a vendor)
+  and its items' watch tells it at once: `intent::REPAIR_PART` / `REPAIR_KIT` /
+  `REPAIR_VENDOR` (what with) then `intent::REPAIR` (the item, its unit's condition
+  before). The part, the kit and the caps are excused: they are the server's to take.
+- The server (`characters::server_repair`) makes the repair on the stand-in by its own
+  rules: the unit of the item nearest the condition told; a part must be on the item's
+  repair list (or Jury Rigging's, by the character's perks on the server) and a spare
+  unit of it held, the gain by the game's formula at the character's Repair skill on
+  the server; a kit only for a weapon, by the kit's rule; a vendor within reach, by the
+  vendor's Repair skill and the game's price, the caps moved from the stand-in to the
+  vendor. What the player's game reckoned is not asked.
+- A repair the server refuses (`holdings: ... refused`) leaves the server's unit as it
+  was; the part or caps the game took come back with the next inventory check.
+
+**Not done**: the server's conditions are not told to a running game (it has its own
+reckoning, the same by the same skill; a refused repair shows repaired until the next
+join). The units' condition in the other moves (a barter, a stash, a drop: form and
+count), so §26.191's price by the units held stays a note in the log. A kit used as an
+aid item goes as any use (`Game::consume` on the stand-in), as before. The Barter
+discount tweak of a vendor's price is the player's own and is not the server's price.
+
+**Checks**: clippy `-D warnings` for nvf-net, nvf-play and nvforever; nvf-net's
+`intents_out_of_range_are_dropped` and the golden packets run. The new
+`holdings::tests::a_repair_takes_a_spare_part_and_raises_the_unit_told` is written, not
+run (batch: `cargo test -p nvforever holdings::`). No build or live check (batch). For
+the batch's live check: repair a worn weapon in the Pip-Boy with a second one: the
+server logs `holdings: <name>'s <item> repaired 40% -> 55% with <part> (Repair N)`;
+leave and join again: the condition is the repaired one. The same at a repairing vendor
+(`... by <vendor> for N caps`), the vendor holding the caps after.
+
+### 26.193 An item's condition goes with it (2026-12-19, online/unit-condition-0)
+
+**What was asked**: after §26.192 the owner said yes to the rest: an item keeps its
+condition through a barter, a container and a drop, and a worn item sold at a whole
+one's price is refused.
+
+**What was found** [observed in the code]: the server's moves already carry a unit's
+condition and mods from holder to holder (`ops::apply`'s pool), and a drop names its
+unit (`How::Like`, §26.41). What was missing: *which* units a barter or a container move
+takes (any, `Inventory::take`), and the player's game never learned the server's units:
+a container's view was form and count (the game kept its own roll's condition, a
+merchant's goods showed whole), and so was the inventory sent at a sync.
+
+**What it is now** (protocol 208):
+
+- **A barter**: the game sends the rows it sells and buys (`Trade::Units`: item, count,
+  condition, mods) just before the barter. The server checks they add up to the
+  barter's lines, takes those units (`ops::take_rows`: the like ones it holds, by
+  `take_like`) and prices them as it holds them (`trade::rows_worth`, on a copy of the
+  holder's items by the same taking): caps above that (a hundredth and a cap of slack)
+  are refused, "Not the price of those items as the server holds them". A barter
+  without rows (a bot) is made as before, at the bounds, and §26.191's note stays for it.
+- **A container**: the server tells the units that are not plain before each view
+  (`Stash::Units`, the vault's too), and the game lists them so (`stash::with_units`);
+  a merchant's goods show the condition the server holds them at. A take or a put
+  names the units it moved (`Stash::Units` from the game, by the difference of the
+  container's units), and the server moves those (`stash_move_units`).
+- **The player's items**: a whole sync of the character (`SyncBody::units`) carries the
+  units that are not plain; the game takes them with the counts.
+
+**Not done**: the sync after two parted checksums sends counts alone (the checksum is
+form and count: units that part in condition only are not found; the next join gives
+the server's). A worn unit's condition is told only as it falls (`intent::WEAR`). A
+pocket's view keeps this game's units. A glance (`Stash::Glance`) is counts.
+
+**Checks**: clippy `-D warnings` for nvf-net, nvf-play and nvforever; nvf-net's stash,
+trade and golden packets tests run (golden packets rewritten for 208). No nvforever
+test, build or live check (batch). For the batch's live check: two pistols of unlike
+condition in a crate: take the better one, the server logs the take and a rejoin shows
+the same one; sell a worn weapon: the menu's price is taken (`trade: ... traded`); with
+`NVF_PLAY_TEST_BARTER_OVERASK=50` the barter is refused with the line above; a
+merchant's worn goods show worn and cost less than whole ones.

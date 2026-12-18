@@ -75,9 +75,11 @@ pub fn share_containers_client(
     // server's answer to the trade: known again, never told.
     if let Some(c) = st.open.filter(|_| st.barter.is_some()) {
         st.known = counts(&sim.world, c);
+        st.known_units = crate::online::stash::units(&sim.world, c);
     }
     if let Some(c) = st.open.filter(|_| !st.pocket && st.barter.is_none()) {
         let now = counts(&sim.world, c);
+        let units_now = crate::online::stash::units(&sim.world, c);
         let forms: BTreeSet<u32> = now.keys().chain(st.known.keys()).copied().collect();
         for f in forms {
             let d = now.get(&f).copied().unwrap_or(0) - st.known.get(&f).copied().unwrap_or(0);
@@ -90,6 +92,21 @@ pub fn share_containers_client(
                     chars.characters.excuse(f, d);
                 }
                 info!("stash: this player {} {} of {}: told the server", if d < 0 { "took" } else { "put in" }, d.abs(), sim.name(FormId(f)).unwrap_or("?"));
+                // Which units (§26.193): those that left the container (a take) or came
+                // into it (a put) since its units were last known.
+                let rows: Vec<repl::TradeUnit> = units_now
+                    .iter()
+                    .map(|(k, n)| (*k, *n))
+                    .chain(st.known_units.iter().filter(|(k, _)| !units_now.contains_key(k)).map(|(k, _)| (*k, 0)))
+                    .filter(|(k, _)| k.0 == f)
+                    .filter_map(|(k, n)| {
+                        let moved = (n - st.known_units.get(&k).copied().unwrap_or(0)) * d.signum();
+                        (moved > 0).then_some((k.0, moved, k.1, k.2))
+                    })
+                    .collect();
+                if !rows.is_empty() {
+                    link.send_reliable(None, repl::pack_stash(&Stash::Units { container: c, serial, units: rows }));
+                }
                 link.send_reliable(None, repl::pack_stash(&m));
                 // What the server holds there as this move leaves it, until it says
                 // otherwise (a glance, a view): a container closed before its answer is
@@ -103,6 +120,7 @@ pub fn share_containers_client(
             }
         }
         st.known = now;
+        st.known_units = crate::online::stash::units(&sim.world, c);
     }
     // A barter's goods are its merchant container's (§26.35).
     // Quick Loot's list on a container or a body is watched and told as an open menu is
@@ -124,6 +142,7 @@ pub fn share_containers_client(
         st.viewed = false;
         if let Some(c) = open {
             st.known = counts(&sim.world, c);
+            st.known_units = crate::online::stash::units(&sim.world, c);
             match barter {
                 Some(merchant) => {
                     info!("stash: barter with {}: its goods are the server's", sim.ref_name(None, merchant).unwrap_or("?"));
@@ -139,6 +158,13 @@ pub fn share_containers_client(
     let mut redraw = false;
     for (_, m) in heard {
         match m {
+            Stash::Units { container, serial, units } if Some(container) == st.open => {
+                // The units of the view coming (§26.193).
+                if st.view_units.0 != Some(serial) {
+                    st.view_units = (Some(serial), Vec::new());
+                }
+                st.view_units.1.extend(units);
+            }
             Stash::View { container, serial, page, pages, items } if Some(container) == st.open => {
                 if st.page_serial != Some(serial) {
                     st.pages.clear();
@@ -200,10 +226,18 @@ pub fn share_containers_client(
                     })));
                     st.view_dirty = true;
                 }
+                // Its units as the server holds them (§26.193), told before the pages.
+                if st.view_units.0 == Some(serial) {
+                    let told = std::mem::take(&mut st.view_units).1;
+                    if !st.pocket {
+                        inv = crate::online::stash::with_units(&inv, &told);
+                    }
+                }
                 if let Ok(mine) = sim.world.inventory_mut(FormId(container)) {
                     *mine = inv;
                     st.viewed = true;
                     st.known = counts(&sim.world, container);
+                    st.known_units = crate::online::stash::units(&sim.world, container);
                     redraw = true;
                     info!("stash: {} as the server has it: {} stacks", sim.ref_name(None, container).unwrap_or("?"), whole.len());
                 }

@@ -25,7 +25,12 @@ pub fn trades_client(mut online_state: ResMut<OnlineState>, mut chars: ResMut<cr
             };
             chars.characters.trade_takes.insert(serial, takes);
             let m = match ask {
-                nvf_play::menu::TradeAsk::Barter { merchant, stock, sell, buy, paid } => Trade::Barter { serial, merchant, stock, sell, buy, paid },
+                nvf_play::menu::TradeAsk::Barter { merchant, stock, sell, buy, paid, units } => {
+                    // The units it moves, ahead of the barter itself (§26.193).
+                    let wire = |l: &[nvf_play::menu::TradeUnits]| l.iter().map(|&(f, n, c, m)| (f, n, repl::unit_condition(c), m)).collect::<Vec<_>>();
+                    link.send_reliable(None, repl::pack_trade(&Trade::Units { serial, sold: wire(&units[0]), bought: wire(&units[1]) }));
+                    Trade::Barter { serial, merchant, stock, sell, buy, paid }
+                }
                 nvf_play::menu::TradeAsk::Craft { recipe, times, uses, makes } => Trade::Craft { serial, recipe, times: times.min(i32::MAX as u32) as i32, uses, makes },
             };
             link.send_reliable(None, repl::pack_trade(&m));

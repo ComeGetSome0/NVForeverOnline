@@ -153,6 +153,29 @@ impl Tracker {
         self.out.push((intent::QUICK, form, 1));
     }
 
+    /// The player's game made a repair (§26.192): told at once, what it was made with
+    /// first; the part or kit used up and the caps paid are the server's to take, not a
+    /// spend of the player's.
+    pub fn repair(&mut self, t: nvf_play::online::repairs::Told, now: f32) {
+        use nvf_play::online::repairs::With;
+        let scaled = |c: f32| (c.clamp(0.0, 1.0) * net::CONDITION_SCALE).round() as i32;
+        match t.with {
+            With::Part { item, condition } => {
+                self.excuse(item, 1, now);
+                self.out.push((intent::REPAIR_PART, item, scaled(condition)));
+            }
+            With::Kit { item } => {
+                self.excuse(item, 1, now);
+                self.out.push((intent::REPAIR_KIT, item, 0));
+            }
+            With::Vendor { vendor, cost } => {
+                self.excuse(fnv_game::repair::CAPS.0, cost.min(i32::MAX as u32) as i32, now);
+                self.out.push((intent::REPAIR_VENDOR, vendor, 0));
+            }
+        }
+        self.out.push((intent::REPAIR, t.item, scaled(t.from)));
+    }
+
     /// A move the server makes itself took `n` of `form` from the player (module notes).
     pub fn excuse(&mut self, form: u32, n: i32, now: f32) {
         if n > 0 {
@@ -372,6 +395,62 @@ pub fn apply(inv: &mut Inventory, kind: u8, form: u32, value: i32) -> Result<(),
     }
 }
 
+/// The unit of `item` in `inv` whose condition is nearest `condition` (a whole one counts
+/// as 1.0), a worn one first among equals; `spare`: not a worn one, and not the last unit
+/// like `but` (the unit being repaired).
+pub fn nearest_unit(inv: &Inventory, item: FormId, condition: f32, spare: Option<Option<fnv_sim::inventory::Extra>>) -> Option<fnv_sim::inventory::Extra> {
+    let units = inv.groups().filter(|(f, e, n)| {
+        *f == item
+            && match spare {
+                None => *n > 0,
+                Some(but) => !e.equipped && *n > i32::from(but == Some(*e)),
+            }
+    });
+    units.map(|(_, e, _)| e).min_by(|a, b| {
+        let d = |e: &fnv_sim::inventory::Extra| (e.condition_or_whole() - condition).abs();
+        d(a).total_cmp(&d(b)).then(b.equipped.cmp(&a.equipped))
+    })
+}
+
+/// A repair with a like item's parts on the stand-in's inventory (§26.192): the unit of
+/// `target` nearest the condition `from` the player's game told is raised to what
+/// `merged` makes of it and of the unit of `source` nearest `source_at` (target's
+/// condition, source's), and that source unit is used up. The conditions before and
+/// after, or why not (nothing changed).
+pub fn repair_with_part(inv: &mut Inventory, target: FormId, from: f32, source: FormId, source_at: f32, merged: impl Fn(f32, f32) -> f32) -> Result<(f32, f32), String> {
+    use fnv_sim::inventory::Pick;
+    let t = nearest_unit(inv, target, from, None).ok_or_else(|| format!("{:#010X} repaired, none held", target.0))?;
+    let was = t.condition_or_whole();
+    if was >= 1.0 {
+        return Err(format!("{:#010X} is whole here", target.0));
+    }
+    let s = nearest_unit(inv, source, source_at, Some((source == target).then_some(t))).ok_or_else(|| format!("{:#010X} repaired with {:#010X}, no spare one held", target.0, source.0))?;
+    let to = merged(was, s.condition_or_whole()).clamp(was, 1.0);
+    // The part first: it is no worn unit, so the unit repaired stays as it was found.
+    let taken: i32 = inv.take_at(source, 1, Pick::row(s.condition, s.mods)).iter().map(|g| g.1).sum();
+    if taken != 1 {
+        return Err(format!("{:#010X}'s part {:#010X} is gone", target.0, source.0));
+    }
+    if !inv.set_condition_one(target, t, to) {
+        inv.add(source, 1);
+        return Err(format!("{:#010X}'s unit is gone", target.0));
+    }
+    Ok((was, to))
+}
+
+/// A unit of `target` nearest the condition `from` raised to `to(its condition)` on the
+/// stand-in's inventory (a kit's or a vendor's repair, §26.192): the unit's condition
+/// before and after, or why not. `to` answering `None` refuses it.
+pub fn repair_unit(inv: &mut Inventory, target: FormId, from: f32, to: impl FnOnce(f32) -> Option<f32>) -> Result<(f32, f32), String> {
+    let t = nearest_unit(inv, target, from, None).ok_or_else(|| format!("{:#010X} repaired, none held", target.0))?;
+    let was = t.condition_or_whole();
+    let to = to(was).filter(|to| *to > was).ok_or_else(|| format!("{:#010X} at {:.0}% cannot be repaired so", target.0, was * 100.0))?.min(1.0);
+    if !inv.set_condition_one(target, t, to) {
+        return Err(format!("{:#010X}'s unit is gone", target.0));
+    }
+    Ok((was, to))
+}
+
 /// A weapon's mods as a player's game told them (`intent::MODS`, §26.37), on the
 /// stand-in's inventory `inv`: `slots` the weapon's item mod of each slot (WMI1-WMI3),
 /// `flags` the mods told on the unit in use. A unit already modded so is put in hand; else
@@ -565,6 +644,26 @@ mod tests {
     }
 
     /// The server takes an intent only for what the stand-in holds.
+    #[test]
+    fn a_repair_takes_a_spare_part_and_raises_the_unit_told() {
+        const GUN: FormId = FormId(0x4242);
+        let at = |c: f32| Extra { condition: Some(c), ..Default::default() };
+        let mut i = Inventory::new();
+        i.add_extra(GUN, 1, Extra { equipped: true, ..at(0.4) });
+        i.add_extra(GUN, 1, at(0.2));
+        // The worn unit at 40% with the spare at 20%.
+        let (was, to) = repair_with_part(&mut i, GUN, 0.4, GUN, 0.2, |t, _| t + 0.1).unwrap();
+        assert!((was - 0.4).abs() < 1e-6 && (to - 0.5).abs() < 1e-6);
+        assert_eq!(i.count(GUN), 1);
+        assert_eq!(i.condition_in_use(GUN), Some(0.5), "the worn unit stays worn");
+        // No spare left: nothing changes.
+        assert!(repair_with_part(&mut i, GUN, 0.5, GUN, 0.5, |t, _| t + 0.1).is_err());
+        assert_eq!(i.count(GUN), 1);
+        // A vendor's or a kit's: only upwards.
+        assert!(repair_unit(&mut i, GUN, 0.5, |c| Some(c - 0.1)).is_err());
+        assert_eq!(repair_unit(&mut i, GUN, 0.5, |_| Some(0.9)).map(|r| r.1), Ok(0.9));
+    }
+
     #[test]
     fn the_server_takes_only_what_is_held() {
         let mut i = inv(2, 10, Some(0.5));
