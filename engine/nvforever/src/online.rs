@@ -3218,9 +3218,9 @@ fn stand_ins(
             let (hits, turn) = vet.breaths.step(session, &rules, under, breathes, time.delta_secs());
             let who = chars.characters.name_of(session);
             match turn {
-                Some(drowning::Turn::Went { breath }) => info!("drowning: player {} ({who}) under water ({:.0} below the surface), breath {breath:.1} of {:.1} s{}", id + 1, surface.unwrap_or(feet[2]) - feet[2] - nvf_play::player::EYE_HEIGHT, rules.seconds, if breathes { ", breathes water" } else { "" }),
-                Some(drowning::Turn::Out) => info!("drowning: player {} ({who}) out of breath: {:.0} health a second on the server", id + 1, rules.damage),
-                Some(drowning::Turn::Rose) => info!("drowning: player {} ({who}) above water", id + 1),
+                Some(drowning::Turn::Went { breath }) => info!("drowning: player {} ({who}) under water ({:.0} below the surface), breath {breath:.1} of {:.1} s{}", id, surface.unwrap_or(feet[2]) - feet[2] - nvf_play::player::EYE_HEIGHT, rules.seconds, if breathes { ", breathes water" } else { "" }),
+                Some(drowning::Turn::Out) => info!("drowning: player {} ({who}) out of breath: {:.0} health a second on the server", id, rules.damage),
+                Some(drowning::Turn::Rose) => info!("drowning: player {} ({who}) above water", id),
                 None => {}
             }
             let mut dealt = 0.0;
@@ -3238,7 +3238,7 @@ fn stand_ins(
             }
             if dealt > 0.0 {
                 let (health, full) = nvf_play::script::with_world(rt, sim, |rt| rt.game.health_now_and_full(a));
-                debug!("drowning: player {} ({who}): {dealt:.1} damage on the server, health {health:.0}/{full:.0}", id + 1);
+                debug!("drowning: player {} ({who}): {dealt:.1} damage on the server, health {health:.0}/{full:.0}", id);
             }
         }
     }

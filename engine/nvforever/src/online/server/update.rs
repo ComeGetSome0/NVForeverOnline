@@ -278,6 +278,12 @@ pub fn answer(head: &str, r: &mut BufReader<TcpStream>, s: &mut TcpStream) -> st
             }
             let mut body = String::new();
             r.take(len).read_to_string(&mut body)?;
+            // nvfo-publish's check of its key before it sends a file (§26.185): a list
+            // with nothing in it, refused as any that is no build's, but no warning.
+            if body.trim().is_empty() {
+                bevy::log::info!("update: {peer} checked its key: it is this server's");
+                return reply(s, "409 Conflict", "the key is this server's; no build's list was sent\n");
+            }
             match apply(&root, &body) {
                 Ok(text) => {
                     bevy::log::info!("update: {text} (from {peer})");
