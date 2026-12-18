@@ -11050,6 +11050,11 @@ deal the others at its table what it liked. §26.60 left this as "next".
   of a round loses what it staked there [design: the menu itself lets nobody up before the
   round is over].
 
+- **Whose seat** (batch 22, 26.178). A server hears a table action from its sender's slot;
+  the seats, and what the games are told of them, go by the public id of the session live
+  in that slot. A player whose connection is lost counts as gone for the tables at once,
+  though its body stands on (`offline_body`): its seat goes as a player's who gets up.
+
 **Not yet** [design]: the dealer's hole card is in the table the games are told (a seat's
 log holds it from the deal, the games draw it face down), so a forged game can read it and
 play knowing it; keeping it back needs the seat's log and `Follow` to take the hole card
@@ -11069,3 +11074,88 @@ seated at one table (`blackjack: <name> sits at ...`), a round is dealt when bot
 (`round N dealt to 2 seats`), each win is paid by `wagers: ... is paid N ... (blackjack`
 after `blackjack: <name>'s round N ... is over: S staked, P back`; a client alone at a table;
 leaving between rounds; a bet with fewer chips than the game says is not taken.
+
+### 26.178 Batch 22: the Discord bot's address, the HUD's look, the gate's roles, the join's bar, the server's blackjack (2026-12-18, online/batch-22)
+
+online/batch-22 = online/p1-server e23489cf0 + online/discord-url-0 f32438735 (26.173) +
+online/hud-look-0 4898ae3cd (26.174) + online/gate-role-check-0 20e34be68 (26.175) +
+online/join-progress-0 9d3bb9ba9 (26.176) + online/blackjack-server-0 045a5ee27 (26.177).
+The only conflicts were this file's; the notes were renumbered (three branches had 26.173,
+two 26.174) and the comments citing them follow. **Protocol 206, schema 16**: a server and
+its players' games must be of this build together.
+
+**Fixed on the way**:
+
+- 508fcb481: `golden-packets.txt` had only its first line changed for protocol 206, and
+  every sample carries the number in its header: `packets_are_the_recorded_bytes` failed.
+  Rewritten (`NVF_GOLDEN_WRITE=1`).
+- 38e741950 (blackjack): `blackjack_server` took a table action's sender, a slot on a
+  server, for a public id. The second client of the live check (slot 3, public id 2) was
+  never seated and its game gave up after 4 s ("the server's table is not heard"); had
+  another player's public id been that slot's number, its bets would have gone to that
+  player's seat. On a server long in use nearly no player's slot is its public id (a
+  netbot's here was 143), so no table would have worked there.
+- 311e87b4b (blackjack): a seat went only once its player's stand-in was gone, and a
+  dropped player's body stands for `offline-body-seconds`: the other player sat at
+  "Waiting for other players..." for 180 s [observed], with no way up. A player whose
+  connection is lost is stood up at once now, its stake of the round lost.
+
+**Checks**: clippy -D warnings clean (nvf-discord, nvf-net, nvf-play, nvforever). Tests:
+nvf-discord 11, nvf-net 117, nvf-play `sync_screen`, `tables`, `blackjack`, `hud_effects`,
+`levelup_notice`, `quick_loot` 46, nvforever `gate::`, `syncing::`, `blackjack::`,
+`wagers::` 29; all pass. The full engine suite was not run (the owner's choice).
+
+**Live check** (the release build; a copy of the server's settings on port 47988, two
+windowed clients driven over the agent bridge, netbots; 30 fps, no panic):
+
+- 26.173: `nvf-discord --print` with `status-url = "127.0.0.1:47989/status"` and with
+  `"127.0.0.1:47989"`: "🟢 Онлайн: 3 / 150"; `"127.0.0.1:47960/status"`: the line about
+  the game's own port, then the red text; `ftp://`: the error naming the file; empty: the
+  default address.
+- 26.174: the status list with nine effects (six rows and "+3"), the larger face, the
+  pictures unstretched; `C` centred in its see-through amber frame beside LEVEL UP.
+- 26.175: the seven gap lines at the start. A netbot that is no admin sends `gm 0xF 5`:
+  `gate: player 3: 1 message(s) dropped (game master: not an admin)`, its caps unchanged;
+  after `admin B22G1 on` the same step: `gm: B22G1 spawned 5 x Bottle Cap`. An admin's
+  `/god`, `/tp` and F7 window as before; a player's `/tp` moves nobody. A game whose role
+  is taken closes its window itself, so a real client sends nothing to drop.
+- 26.176: a first join: "Getting your character" 19 to 23 % with the glow, the trip's
+  loading screen, "Syncing with the server" 59 %, "Settling in" 85 %. From the client's
+  log: playing at 03.59, the ask at 04.13, the answer 0.2 s later, "synced: the syncing
+  screen comes down after 1.8 s" (5 s and more before). "Finding your place" was too short
+  to catch on a local server.
+- 26.177 (after the two fixes; Tester2 in slot 4 with public id 2, a netbot in slot 2):
+  `Tester1 sits at Gommorah's table (1 seats)`, `Tester2 sits ... (2 seats)`, `round 1
+  dealt to 2 seats`, `Tester1's round 1 ... is over: 5 staked, 5 back`, `wagers: Tester1 is
+  paid 5 Gomorrah Chip for 5`, `Tester2 loses its stake of 2`; each game shows the other's
+  cards and chips. A win alone at the table: `1 staked, 2 back`, `is paid 2 ... for 1`.
+  Tester2's game closed in the middle of a round: `Tester2 left the table ... in the
+  middle of a round: 10 staked is lost`, Tester1's round over as it stayed, Tester2 back
+  with 40 chips of 50. Leaving between rounds: the seat goes, no line.
+- 11 netbots and both clients (13 players): 29 to 30 fps, the frame's work 12.8 ms on
+  average, 15.7 at most.
+
+**Not checked**: a bet above the player's chips refused by the server: a player's game
+never sends one (Max Bet stops at its chips: 48 of 48), so the refusal is the rule's own
+test only. A banned player's bet. Discord itself (no token on the machine). The list with
+exactly seven effects ("+1").
+
+**Seen, not changed**:
+
+- The pictures of the status list are small in their 44 box (about 40 % of it: the items'
+  icons have wide empty margins), so the owner's "the icons are small" may stand; cutting
+  a picture to its ink would be the next step.
+- The slots and the roulette wheel on a server name a roll's player by the action's
+  sender too (`SlotsPlay::player`, `RoulettePay::player`, then
+  `sessions.by_public` in `server::wagers`): the same slot for public id as blackjack had
+  [observed in the code, not run]. A player whose slot is not its public id would get its
+  bet back from the slots instead of its win, and no roulette win.
+- `NewVegasAdditions.esm` in the copied settings' list is not in the game folder of this
+  machine: left out with a warning, as before.
+- The grid's netbots stand in the air above uneven ground: `authority: ... move refused`
+  for each, as before.
+
+**Test build**: NVForever-online-test, build-id 311e87b4b: `nvforever.exe`, `netbot.exe`,
+`nvf-mcp.exe`, `nvf-discord.exe` and `server\examples\discord.toml` replaced, the old ones
+in NVForever-online-test-backups\batch-22\; the zip NVForever-online-test-311e87b4b.zip
+without `home-*`, `ads_sway.ini` and `server\discord.toml`.
