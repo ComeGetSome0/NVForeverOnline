@@ -109,7 +109,9 @@ pub fn blackjack_server(
     let now = time.elapsed_secs();
     let chars = &mut *chars;
     let bj = &mut *bj;
-    let at = |p: PlayerId| sessions.by_public(p).and_then(|s| online_state.peers.of(s)).and_then(|p| p.samples.back()).map(|(_, s)| (s.place, s.feet));
+    // Where a player stands; none once it is gone, or while its connection is lost (its
+    // body may stand on for minutes, `offline_body`: the table does not wait for it).
+    let at = |p: PlayerId| sessions.by_public(p).and_then(|s| online_state.peers.of(s)).filter(|p| !p.lost).and_then(|p| p.samples.back()).map(|(_, s)| (s.place, s.feet));
     let name = |p: PlayerId| sessions.by_public(p).and_then(|s| sessions.name(s)).unwrap_or("?").to_string();
     let bans = !rt.game.tweaks.no_casino_bans;
     for (slot, casino, blob) in heard {
@@ -174,11 +176,15 @@ pub fn blackjack_server(
             }
         }
     }
-    // The seats of players gone.
-    let gone: Vec<PlayerId> = bj.tables.iter().flat_map(|x| x.shared.seats.iter().map(|s| s.player)).filter(|p| at(*p).is_none()).collect();
+    // The seats of players gone, or whose connection is lost: as a player who gets up
+    // (in the middle of a round its hands are stayed on and its stake is lost), so the
+    // others at the table are not held up (batch 22: a dropped player's seat kept the
+    // round open for as long as its body stood, 180 s by default).
+    let gone: Vec<PlayerId> = bj.tables.iter().flat_map(|x| x.shared.seats.iter().filter(|s| !s.leaving).map(|s| s.player)).filter(|p| at(*p).is_none()).collect();
     for p in gone {
-        for x in &mut bj.tables {
-            x.shared.leave(p);
+        match sessions.by_public(p) {
+            Some(id) => leave(bj, chars, rt, p, id),
+            None => bj.tables.iter_mut().for_each(|x| x.shared.leave(p)),
         }
     }
     let l = &mut chars.ledger;
