@@ -35,6 +35,7 @@ const TEMPLATE: &str = "; nvfo-publish: puts this folder's build on the online s
 ; Keep this file to yourself: it is never sent to the server or to players.
 server =
 key =
+; sign-key: the key builds are signed with; `nvfo-publish --make-key` writes it here.
 ";
 
 /// A path of the folder the server never takes or hands out (its `build_keeps_out` and
@@ -44,7 +45,7 @@ pub fn left_out(rel: &str) -> bool {
     let first = lower.split('/').next().unwrap_or("");
     let top = !lower.contains('/');
     first.starts_with("home-")
-        || matches!(first, "update" | "backups")
+        || matches!(first, "update" | "backups" | crate::update::STAGING)
         || (top && (matches!(lower.as_str(), "ads_sway.ini" | "server.toml" | "discord.toml" | "discord-message.txt" | "nvfo-launcher.ini" | SETTINGS) || lower.starts_with("server.ini")))
         || matches!(lower.as_str(), "server/server.toml" | "server/discord.toml" | "server/discord-message.txt")
         || lower.starts_with("server/server.ini")
@@ -114,23 +115,79 @@ impl<R: Read> Read for Counted<'_, R> {
     }
 }
 
-/// Put this folder's build on the server; each line it says goes to `say`.
-pub fn run(dir: &Path, address: &str, key: &str, say: &mut dyn FnMut(String)) -> Result<String, String> {
-    let base = http_base(address)?;
+/// A file of this folder's build: its hash, size, path in the build and on the disk.
+type Listed = (String, u64, String, PathBuf);
+
+/// This folder's build: its name, its list as the server reads it, and its files. With
+/// `signed`, the signature's own file is left out (it cannot sign itself, `trust`).
+fn build_list(dir: &Path, signed: bool) -> Result<(String, String, Vec<Listed>), String> {
     let id = std::fs::read_to_string(dir.join(crate::update::BUILD_ID)).map_err(|_| format!("{} has no build-id.txt: not a test build's folder", dir.display()))?;
     let id = id.lines().next().unwrap_or("").trim().to_string();
-    say(format!("this folder's build: {id}; listing its files…"));
     let mut files = Vec::new();
     walk(dir, dir, &mut files)?;
+    files.retain(|(rel, _)| !(signed && rel.eq_ignore_ascii_case(crate::trust::SIGNATURE)));
     files.sort();
     let mut list = format!("nvf-build 1\nid {id}\n");
     let mut mine = Vec::new();
-    for (rel, path) in &files {
-        let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
-        let sha = hash_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    for (rel, path) in files {
+        let size = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+        let sha = hash_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         list.push_str(&format!("{sha} {size} {rel}\n"));
-        mine.push((sha, size, rel.clone(), path.clone()));
+        mine.push((sha, size, rel, path));
     }
+    Ok((id, list, mine))
+}
+
+/// The settings file's `name = value`, empty when it has none.
+fn setting(dir: &Path, name: &str) -> String {
+    let text = std::fs::read_to_string(dir.join(SETTINGS)).unwrap_or_default();
+    text.lines().filter(|l| !l.trim_start().starts_with([';', '#'])).filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().trim_matches(['"', '\'']).to_string()).unwrap_or_default()
+}
+
+/// Sign this folder's build with the settings file's `sign-key` (`trust`, §26.193): its
+/// list written with the signature into the build's folder. `false`: the file names no
+/// key and the build stays unsigned (a signature left by an older build is removed, so no
+/// launcher takes it for this build's).
+pub fn sign_build(dir: &Path, say: &mut dyn FnMut(String)) -> Result<bool, String> {
+    let file = dir.join(crate::trust::SIGNATURE);
+    let secret = setting(dir, crate::trust::SIGN_KEY);
+    if secret.is_empty() {
+        let _ = std::fs::remove_file(&file);
+        say(format!("this build is NOT signed: {SETTINGS} has no {} (nvfo-publish --make-key makes one). A launcher built with the owner's key will not take it", crate::trust::SIGN_KEY));
+        return Ok(false);
+    }
+    let (id, list, files) = build_list(dir, true)?;
+    let signed = crate::trust::sign(&list, &secret)?;
+    std::fs::write(&file, signed).map_err(|e| format!("{}: {e}", file.display()))?;
+    say(format!("build {id} signed ({} files; public key {})", files.len(), crate::trust::public_of(&secret)?));
+    Ok(true)
+}
+
+/// Make a signing key and keep it in the settings file (one there already is kept): its
+/// public key, to build into the launcher (`trust::OWNER_KEYS`).
+pub fn make_key(dir: &Path) -> Result<String, String> {
+    let have = setting(dir, crate::trust::SIGN_KEY);
+    if !have.is_empty() {
+        return crate::trust::public_of(&have);
+    }
+    let (secret, public) = crate::trust::make_key()?;
+    let file = dir.join(SETTINGS);
+    let mut text = std::fs::read_to_string(&file).unwrap_or_else(|_| TEMPLATE.to_string());
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&format!("; The key this computer signs builds with (nvfo-publish --make-key). Never give it away:\n; who has it can hand your players any program. Keep a copy somewhere safe.\n{} = {secret}\n", crate::trust::SIGN_KEY));
+    std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(public)
+}
+
+/// Put this folder's build on the server; each line it says goes to `say`.
+pub fn run(dir: &Path, address: &str, key: &str, say: &mut dyn FnMut(String)) -> Result<String, String> {
+    let base = http_base(address)?;
+    sign_build(dir, say)?;
+    let (id, list, mine) = build_list(dir, false)?;
+    say(format!("this folder's build: {id}; {} files", mine.len()));
+    let files = &mine;
     say(format!("{} files; asking {base} for its build…", files.len()));
     let resp = agent().get(&format!("{base}/build/manifest")).call().map_err(|e| format!("the server's file port ({base}) does not answer: {e}. Is the server on, and its TCP port open?"))?;
     let theirs: BTreeSet<String> = match resp.status().as_u16() {

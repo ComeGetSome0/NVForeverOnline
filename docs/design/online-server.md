@@ -11756,3 +11756,146 @@ Checked: `cargo test -p nvf-store --lib` 36 of 36
 (`a_move_keeps_the_container_and_the_character_together` with two short moves, new
 `a_queued_move_that_falls_short_keeps_neither_side`); clippy nvf-store clean. No build,
 no live check (batch). No protocol or schema change.
+
+### 26.191 The launcher takes an update whole or not at all (2026-12-18, online/launcher-staged-0)
+
+From the owner's review of 288a9b920 (its P2.6, the first half). The number is
+provisional: a batch renumbers.
+
+`nvfo-launcher` (§26.18) fetched each differing file into `<file>.part` and put it in
+place at once, one by one. A fetch that stopped, a file that came wrong or a file held
+open left the folder with some files of the new build and some of the old.
+
+- **Staged.** Each differing file goes to `launcher-update/new/<path>.part` (resumed; one
+  whole already is kept, so a second try fetches nothing twice) and is checked by its
+  SHA-256. The build's own files are not touched until every one is there.
+- **Switched in together.** Then each of the build's files moves to
+  `launcher-update/old/<path>.old` and the new one takes its place (renames on one
+  volume; the running launcher too, as before). A switch that fails puts back what was
+  switched, the new files to their `.part` again: "nothing was changed, the build is as
+  it was".
+- **A switch cut short.** The files to switch are written to
+  `launcher-update/applying.tmp` first. A launcher that finds the list at its start (the
+  window's, `--update`, `--check`, `--rollback`) puts the build before back and says so.
+- **Roll back.** `old/` stays until the next update. The window's **Roll back** and
+  `nvfo-launcher --rollback` swap the replaced files in again (the update waits staged);
+  files that update added stay. **Play without updating** then starts the build before;
+  **Update and play** would take the server's again.
+- `launcher-update` is the player's own (`is_players_own`: a server's list naming it is
+  refused), `nvfo-publish` leaves it out, and its files end in `.part`, `.old` and `.tmp`,
+  which a server never lists (`build_keeps_out`), so a server run from such a folder
+  hands none of it out. No change to the server.
+
+Not done (the review's second half): the list and the files still come over plain HTTP
+with no signature, so who can stand between a player and the server can hand out any
+file. Next: `nvfo-publish` signs the list, the launcher checks it with a key built in.
+The disk needs room for the differing files twice (the staged and the kept-back).
+
+Checked: `cargo test -p nvf-online-launcher` (new:
+`an_update_is_switched_in_whole_and_rolled_back`, `a_switch_that_fails_changes_nothing`,
+`a_switch_cut_short_is_undone_at_the_next_start`); clippy clean. Run in the cloud
+against a small HTTP server speaking the server's list (Linux, no window): `--update` of
+an empty folder; a second build with one file sent wrong: exit 1, the folder still the
+first build whole; `--update` again: only that file fetched, switched to the second;
+`--rollback`: the first build back. Not checked: Windows (a file held open by a running
+game, the launcher replacing itself), the window's button. For the live check: update
+the test folder from the server with the game closed and with it open.
+
+### 26.192 The launcher's look, and the patch notes on top (2026-12-18, online/launcher-look-0)
+
+The owner: "можешь его еще красивее сделать, например с патч ноутом сверху". On top of
+online/launcher-staged-0 (§26.191). The number is provisional: a batch renumbers.
+
+- **Patch notes.** A build's folder may hold `patch-notes.txt` (`update::NOTES`): plain
+  text the server's owner writes, UTF-8, any language. The server lists and hands it out
+  like any other file of the build (nothing changed on the server; `nvfo-publish` sends
+  it with the rest). The launcher shows this folder's at its start and, once the server
+  answered its list, the server's: read from this folder when it is the same file, else
+  fetched by its hash and checked (`fetch_notes`, at most 256 KB), before anything else
+  is fetched. So a player reads what the update brings before taking it.
+- **Its marks** (`look::marks`): `# words` a title (a build, a day; amber), `## words` a
+  heading, `- words` or `* words` a bullet, an empty line a gap, anything else words.
+  Nothing more is read into it: no links, no pictures, no HTML.
+- **The window** (760 x 720, `look.rs`): the NVForever Online logo on its own dark ground
+  as the header (the owner's logo, `assets/logo-online.png`), with the folder's build and
+  a framed word beside it: "up to date", "update: build <id>", "asking the server…"; the
+  patch notes in a card filling the middle; the server and the game's folder in a card
+  under it; **Update and play** as the one amber button, the others (Update, Check, Play
+  without updating, Roll back) plain at its right; the fetch's bar in amber; the log
+  folded to its last line under **Details** (opened by a click, and by an error). The
+  colours are the logo's (dark olive, amber, cream); the font the system's interface font
+  (Segoe UI on Windows), as nvf-launcher takes it, since the notes may be in any language.
+- **Asked at its start.** With a server remembered, the window asks it once as it opens
+  (the same as **Check**: its list and its notes, nothing fetched), so the header says
+  whether an update waits.
+
+For the owner: write `patch-notes.txt` in the test build's folder (the newest build on
+top) before `nvfo-publish`; a build without the file shows "No patch notes yet."
+
+Checked: `cargo test -p nvf-online-launcher` (new: `the_notes_marks_are_read`), clippy
+clean. Seen in the cloud under a virtual display against a small HTTP server speaking the
+server's list (Linux, software OpenGL): the window with Russian notes, the "update:
+build ..." word, the fields (the picture: project files, launcher-look/). Not checked:
+Windows (Segoe UI, the Browse… button), a long fetch's bar, the window at its smallest.
+
+### 26.193 Only a build its owner signed is taken (2026-12-19, online/launcher-signed-0)
+
+From the owner's review of 288a9b920 (its P2.6, the second half). On top of
+online/launcher-look-0 (§26.192). The owner: "да ключ у меня пусть будет". The number is
+provisional: a batch renumbers.
+
+The server's file port is plain HTTP (§26.18): its list and its files come unprotected,
+and the hashes in the list say only that a file is the one the list names. Who stands
+between a player and the server (or holds the server) could hand the launcher any
+program. Now the owner signs a build and the launcher takes nothing else
+(`crates/nvf-online-launcher/src/trust.rs`).
+
+- **The key.** Ed25519 (`ed25519-dalek`). The signing key is one line of the owner's
+  `nvfo-publish.ini`, `sign-key = <64 hex>`: on the owner's computer only, never in the
+  repository, never sent (the file is the owner's own: no server lists it, no launcher
+  takes it). `nvfo-publish --make-key` makes one (one there already is kept) and says its
+  public key; `--public-key` says it again. The owner's was made on his computer on
+  2026-12-19 (by openssl there, the same 32 bytes ed25519-dalek reads: checked with a
+  throwaway key); its public key is built into the launcher, `trust::OWNER_KEYS`
+  (`4f3a4d7e…c906`). A list of keys, any one of them, so a key can be changed over two
+  builds. Another server's owner builds a launcher with its own key; with none
+  (`OWNER_KEYS` empty) a launcher checks nothing.
+- **Signing.** `nvfo-publish` writes `build-signature.txt` into the build's folder before
+  it lists it: the build's list as the server would say it (`nvf-build 1`, `id`, a line a
+  file: hash, size, path; the signature's own file left out) and a last line
+  `signature <hex>` over every byte before it. Always before sending; `nvfo-publish
+  --sign` only signs (a server run from the folder itself). The file is one of the
+  build's and goes to the server and to players like the others: no change to the server.
+  With no `sign-key` the build is sent unsigned and the tool says so (a signature left by
+  an older build is removed).
+- **Checking.** The launcher takes the server's list only to find the signature's file,
+  fetches it by its hash, checks the signature with its keys and that the signed build's
+  name is the one the server says, and then goes on with only the files the signed list
+  names with the same hash and size (and the signature's file). A file the server lists
+  that the owner did not sign (changed, or added) is left out and counted in the log. No
+  signature, a wrong one or another build's: nothing is fetched, with the reason. The
+  patch notes are read the same way (§26.192), so they are the owner's too.
+- **This computer.** A server at 127.0.0.1 or localhost is not asked for a signature
+  (nobody stands between; the owner's own tries and the batches' live checks go on).
+- **What it does not close.** The game's own link has its own keys (§20); the server's
+  mods handed out for `Data` (§26.24) come over the same port unsigned; a player's first
+  launcher is as trustworthy as where it came from. Who holds the signing key can sign
+  anything: if it is lost or leaked, a new key means a new launcher handed to every
+  player by hand.
+
+For the owner and the batches: a test build put on the server must be signed on the
+owner's computer (`nvfo-publish` does it as it sends). Players get the new launcher from
+the same signed build, so the order is: publish the build that holds this launcher (old
+launchers take it as before), and from then on every build must be signed.
+
+Checked: `cargo test -p nvf-online-launcher` (new: `a_list_signed_by_the_owner_is_taken_and_no_other`,
+`only_what_the_owner_signed_is_fetched`, `this_computer_is_told_from_the_others`), clippy
+clean. Run in the cloud with a throwaway key built in, against a small HTTP server on
+the machine's own address (Linux): a signed build is taken; a file changed on the server
+after signing is left out, the folder keeping its own; the signature removed: exit 1,
+"not signed"; a signature changed: exit 1, "not the server's owner's"; the same unsigned
+build from 127.0.0.1 is taken. Not checked: Windows, the owner's own key end to end
+(`nvfo-publish --public-key` on his computer must say the key above).
+`cargo deny check` on the root workspace: licenses, bans and sources ok with the new
+crates; advisories fail on yanked `serde` 1.0.229 and `pin-project-lite` 0.2.17, which
+were in the lock before this branch.
