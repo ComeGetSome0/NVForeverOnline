@@ -1468,7 +1468,7 @@ fn tables(online_state: Res<OnlineState>, sessions: Option<Res<crate::online::Se
     if let Some(me) = tables.me.filter(|_| !online_state.name.is_empty()) {
         tables.names.insert(me, online_state.name.clone());
     }
-    // A server's peers go by slot, its tables by public id (§26.179): the names by that id,
+    // A server's peers go by slot, its tables by public id (§26.181): the names by that id,
     // and nothing kept of a player who is gone.
     if let Some(sessions) = sessions.as_deref().filter(|_| tables.host) {
         tables.names = sessions.iter().filter_map(|e| Some((sessions.public(e.id)?, sessions.name(e.id)?.to_string()))).collect();
@@ -2534,7 +2534,7 @@ fn take_events(
                 let Some(t) = tables.as_deref_mut() else { continue };
                 // A server hears a table's message from its sender's slot; the tables name
                 // every player by its public id (§26.57), as the players' games do and as
-                // the server's own answers must (§26.179): the id of the session live there.
+                // the server's own answers must (§26.181): the id of the session live there.
                 let id = if link.is_host() {
                     match u8::try_from(from).ok().and_then(|slot| sessions.session(slot)).and_then(|s| sessions.public(s)) {
                         Some(public) => public,

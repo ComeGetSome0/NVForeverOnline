@@ -11160,7 +11160,7 @@ exactly seven effects ("+1").
 in NVForever-online-test-backups\batch-22\; the zip NVForever-online-test-311e87b4b.zip
 without `home-*`, `ads_sway.ini` and `server\discord.toml`.
 
-### 26.179 A server's tables name their players by public id (2026-12-18, online/table-ids-0)
+### 26.181 A server's tables name their players by public id (2026-12-18, online/table-ids-0)
 
 Branch `online/table-ids-0` (from `online/p1-server` 973544bb0). No protocol, database or
 save change. The number is provisional.

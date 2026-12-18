@@ -116,7 +116,7 @@ pub fn blackjack_server(
     let bans = !rt.game.tweaks.no_casino_bans;
     for (from, casino, blob) in heard {
         // The tables name their players by public id, a server's too (`online::take_events`
-        // turns the sender's slot into it, §26.179).
+        // turns the sender's slot into it, §26.181).
         let (Some(a), Some(id)) = (BlackjackAction::decode(&blob), sessions.by_public(from)) else { continue };
         match a {
             BlackjackAction::Sit { min_bet, max_bet } => {
