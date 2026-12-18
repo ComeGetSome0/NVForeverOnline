@@ -11416,3 +11416,43 @@ kind other than chat.
 the owner's `server\server.toml` (no value changed), the old files in
 NVForever-online-test-backups\batch-23\; the zip NVForever-online-test-9e088cc7d.zip
 without `home-*`, `ads_sway.ini` and `server\discord.toml`.
+
+### 26.188 A character is read from the database once a session (2026-12-18, online/char-ask-once-0)
+
+From the owner's review of 288a9b920 (its P1.4). The number is provisional: a batch
+renumbers.
+
+A game asks for its character every 3 s until the server answers
+(`characters::ASK_EVERY`). The server held back only a request that came while the read
+was on its way; one that came after it read the database again and put what it read on
+the player's stand-in (`Last { to_put: true }`), whatever happened since. The review saw
+it as a late request's race. It was wider: the server took the empty request at any time
+of a session, so a changed game could send it on purpose and have its stand-in's health
+and items put back as last saved [hypothesis: with an item given away or dropped since
+the save, a copy of it; not tried live].
+
+- `Kept::asked` says what a request meets: `Reading` (the read is on its way: nothing),
+  `Held` (the server has the character this session, or took its sheet), `Making` (none
+  kept, the sheet is awaited), `Unknown` (the first request, or a read that failed).
+  Only `Unknown` reads the database.
+- `Held` is answered with the server's own copy as it is now (`server_character`: the
+  stand-in's, with the character's own parts as last kept), sent the way the first answer
+  is, and changes nothing on the server: no `Last`, no place to return to, nothing put on
+  the stand-in. A game already ready drops the answer, as before; one whose first answer
+  was lost takes the current character, not an older one. The log:
+  `characters: <name> (player n) asks again: the server's own copy is sent (.. bytes),
+  nothing is read`.
+- `Making` is told again that none is kept (the empty answer). Before, a request after
+  the sheet was taken read the database, found nothing and set the session to making
+  again.
+- A session's end forgets all of it (`Kept::forget`): the next log-in is read.
+
+Not done (the review's P1.3): a new character is in the database only with its game's
+first copy, 5 s after it is ready or at an orderly leave.
+
+Checked: clippy nvforever clean. A test written, not run (the nvforever test binary does
+not link in the cloud): `a_character_is_read_from_the_database_once_a_session`; the batch
+should run `cargo test -p nvforever characters::`. No build, no live check (batch). For
+the live check: two log-ins of a kept character and a new one as before (the "comes
+back" line once a session); no "asks again" line in an ordinary join on a fast link. No
+protocol or schema change.

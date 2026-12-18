@@ -109,6 +109,20 @@ struct Lookup {
     answer: Mutex<Receiver<nvf_store::Loaded>>,
 }
 
+/// What a player's request for its character meets on the server ([`Kept::asked`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    /// Its read from the database is on its way: nothing more to do.
+    Reading,
+    /// The server holds its character this session (read back, kept since, or its sheet
+    /// was taken and its first copy is on its way): the database is not read again.
+    Held,
+    /// None is kept and it is making one.
+    Making,
+    /// Nothing known of it yet (its first request, or a read that failed): read.
+    Unknown,
+}
+
 /// Both sides' state (module notes).
 #[derive(Default)]
 pub struct Kept {
@@ -543,6 +557,19 @@ impl Kept {
     /// where it was), `online::life`'s next frame.
     pub(super) fn place_pending(&self, id: SessionId) -> bool {
         self.new_here.contains(&id) || self.returning.iter().any(|r| r.0 == id)
+    }
+
+    /// The server: what a request for player `id`'s character meets.
+    fn asked(&self, id: SessionId) -> Asked {
+        if self.lookups.iter().any(|l| l.session == id) {
+            Asked::Reading
+        } else if self.last.contains_key(&id) || self.keeps.contains(&id) {
+            Asked::Held
+        } else if self.making.contains_key(&id) {
+            Asked::Making
+        } else {
+            Asked::Unknown
+        }
     }
 
     /// The server: whether player `id` is making a character (its sheet is wanted).
@@ -1729,8 +1756,31 @@ pub fn keep_characters(
             };
             // A player asks for its kept character.
             if total == 0 {
-                if k.lookups.iter().any(|l| l.session == session) {
-                    continue;
+                match k.asked(id) {
+                    Asked::Reading => continue,
+                    // Asked again by a session whose character the server holds (an answer
+                    // late or lost, or a game that asks on purpose): answered with the
+                    // server's own copy as it is now. Never read from the database again:
+                    // that put the last save back on the stand-in, undoing what the player
+                    // lost, spent or gave away since (§26.188).
+                    Asked::Held => {
+                        let current = match (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
+                            (Some(rt), Some(sim)) => server_character(k, id, online_state.peers.stand_in(id), rt, sim),
+                            _ => k.last.get(&id).map(|l| l.player.clone()),
+                        };
+                        if let Some(bytes) = current.and_then(|p| serde_json::to_vec(&p).ok()) {
+                            info!("characters: {name} (player {}) asks again: the server's own copy is sent ({} bytes), nothing is read", id.slot(), bytes.len());
+                            k.serial = k.serial.wrapping_add(1);
+                            out.extend(parts(id, k.serial, &bytes));
+                        }
+                        continue;
+                    }
+                    // Still making its character: told again that none is kept.
+                    Asked::Making => {
+                        out.push(net::Progress::CharacterPart { to: id.slot(), serial: 0, index: 0, total: 0, bytes: Vec::new() });
+                        continue;
+                    }
+                    Asked::Unknown => {}
                 }
                 let first = k.answered.insert(id);
                 let answer = Mutex::new(store.load_character(&name));
@@ -2082,5 +2132,32 @@ pub fn send_on_leaving(
         for what in out {
             link.send_progress(what);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A request is read from the database once a session: one that comes again while
+    /// the read is on its way waits, one after the server holds the character (or took
+    /// its sheet) is never a read, and a session's end forgets all of it.
+    #[test]
+    fn a_character_is_read_from_the_database_once_a_session() {
+        let id = SessionId::new(2, 1);
+        let mut k = Kept::default();
+        assert_eq!(k.asked(id), Asked::Unknown);
+        let (_tx, rx) = std::sync::mpsc::channel();
+        k.lookups.push(Lookup { session: id, name: "Benny".into(), first: true, answer: Mutex::new(rx) });
+        assert_eq!(k.asked(id), Asked::Reading);
+        assert_eq!(k.asked(SessionId::new(3, 1)), Asked::Unknown, "another player's is its own");
+        k.lookups.clear();
+        // None kept: it makes one, and is told so again; its sheet taken, it is held.
+        k.making.insert(id, 7);
+        assert_eq!(k.asked(id), Asked::Making);
+        assert_eq!(k.made_here(id), 7);
+        assert_eq!(k.asked(id), Asked::Held);
+        k.forget(id);
+        assert_eq!(k.asked(id), Asked::Unknown, "a new session in the slot is read");
     }
 }
