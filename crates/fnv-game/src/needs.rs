@@ -241,6 +241,46 @@ impl Game<'_> {
         d
     }
 
+    /// An online server: a player's stand-in gets the effect of the stage each of its
+    /// needs (and rads) has reached and loses those of the stages left, as the player
+    /// does ([`Game::update_need_stages`]); the needs' stages only in Hardcore
+    /// (online-server.md §26.181). Nothing is kept beside the actor's own spells, so a
+    /// stand-in made from a kept character goes on from the stage it holds. Each need
+    /// whose stage changed, with the effect it has now.
+    pub fn online_need_stages(&mut self, actor: FormId) -> Vec<(u16, Option<FormId>)> {
+        let data = self.data;
+        let mut changed = Vec::new();
+        if data.need_stages.is_empty() || self.is_dead(actor) {
+            return changed;
+        }
+        let hardcore = self.hardcore();
+        for code in [RAD_LEVEL, DEHYDRATION, HUNGER, SLEEP_DEPRIVATION] {
+            let Some(stages) = data.need_stages.get(&code) else { continue };
+            let value = fa::actor_value(self, actor, code).unwrap_or(0.0);
+            let want = if code == RAD_LEVEL || hardcore { stages.iter().rev().find(|s| value >= s.threshold as f64) } else { None };
+            let want = want.and_then(|s| self.stage_spell(s.stage, s.spell));
+            // Every effect a stage of this need may give (the record's and
+            // SetHardcoreStageEffect's).
+            let all: Vec<FormId> = stages.iter().flat_map(|s| [Some(s.spell), self.stage_spell(s.stage, s.spell)]).flatten().collect();
+            let has: Vec<FormId> = self.extra.get(&actor).map(|e| e.spells.iter().copied().filter(|s| all.contains(s)).collect()).unwrap_or_default();
+            if has.len() == usize::from(want.is_some()) && want.is_none_or(|w| has.contains(&w)) {
+                continue;
+            }
+            let gone: Vec<FormId> = has.into_iter().filter(|s| Some(*s) != want).collect();
+            if !gone.is_empty() {
+                if let Some(x) = self.extra.get_mut(&actor) {
+                    x.spells.retain(|s| !gone.contains(s));
+                }
+                self.dispel(actor, None, |e| gone.contains(&e.source));
+            }
+            if let Some(w) = want {
+                self.add_spell(actor, w);
+            }
+            changed.push((code, want));
+        }
+        changed
+    }
+
     /// The player gets the effect of the stage each need (and rads) has reached, and
     /// loses that of a stage left.
     pub(crate) fn update_need_stages(&mut self) {
