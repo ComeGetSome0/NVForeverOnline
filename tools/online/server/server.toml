@@ -243,6 +243,41 @@ file = 'players/factions.toml'
 # tweak-run-ap-cost = 0.5
 # sprint = 0
 
+[gate]
+# How often a player may send each kind of message (online-server.md 26.179): [a second,
+# at once]. One player's messages past its rate are dropped and logged ("gate: player N:
+# ... dropped (chat: too often)"); the others are not touched. The numbers below are the
+# server's own, several times what a game sends in play: take the # off a line to change
+# one. Too low a number cuts an honest player after a lag spike, when its packets come in
+# a bunch.
+# state = [60, 60]
+# movement-steps = [120, 120]
+# name = [2, 5]
+# look = [2, 5]
+# account = [4, 32]
+# chat = [4, 8]
+# item-dropped-or-taken = [30, 60]
+# container = [30, 60]
+# barter-or-crafting = [10, 20]
+# wager = [10, 40]
+# death-or-respawn = [4, 8]
+# object-carried = [60, 60]
+# digest = [30, 120]
+# effects = [10, 20]
+# game-master = [10, 20]
+# terminal = [10, 20]
+# script-window = [10, 20]
+# party = [10, 20]
+# house = [10, 20]
+# faction = [10, 20]
+# hit = [30, 60]
+# unlock = [5, 10]
+# door = [10, 20]
+# campfire = [5, 10]
+# table-game = [30, 60]
+# animation = [10, 20]
+# progress = [200, 400]
+
 [experiments]
 # The server predicts players' movement from their key presses: on or off.
 predict = 'off'

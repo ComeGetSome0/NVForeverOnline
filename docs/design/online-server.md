@@ -11159,3 +11159,35 @@ exactly seven effects ("+1").
 `nvf-mcp.exe`, `nvf-discord.exe` and `server\examples\discord.toml` replaced, the old ones
 in NVForever-online-test-backups\batch-22\; the zip NVForever-online-test-311e87b4b.zip
 without `home-*`, `ads_sway.ini` and `server\discord.toml`.
+
+### 26.179 The gate's rates in server.toml (2026-12-18, online/gate-rates-0)
+
+The owner's "flags", the rates: how often a player may send each kind of message was a
+constant of the gate's table (`online/server/gate.rs`), changed only by a build.
+
+- server.toml's `[gate]`: a key is a row's kind with `-` for its spaces (`chat`,
+  `item-dropped-or-taken`, `movement-steps`; `_` may stand for `-`), its value two
+  numbers, messages a second and at once: `chat = [2, 4]` (also `'2 4'`). The rate is
+  above 0 and at most 10000, the burst from 1 to 10000. A kind not named keeps the
+  table's numbers. An unknown key or a bad value ends the start with the error naming the
+  key and the row's own numbers, as the other sections do.
+- `gate::LIMITED` lists the 27 rows with a rate (a test holds it to every row a player's
+  message can have); `settings_from` reads the keys, `shown` says them at the start
+  (`server: the gate: chat 2/s (burst 4; the table's 4/s, 8)` or `the table's own
+  rates`), and the gate takes them with its first message (`Gate::rates`). Presence, the
+  server's own kinds and items of no kind have no rate and no key.
+- The template (`tools/online/server/server.toml`) names every row under `[gate]` with
+  the table's numbers, commented; a test holds the template to the table.
+
+Sizes (`max_bytes`) and the log-in class stay the table's: they follow the wire's own
+limits. Not done of the flags: kicking for messages an honest game never sends.
+
+Checked: clippy nvforever clean. Tests written, not run (the nvforever test binary does
+not link in the cloud): `the_settings_name_a_kinds_rate`, `a_named_rate_is_the_buckets`,
+`every_row_is_sane` (now also the list against the rows), and
+`the_template_reads_without_error` with `[gate]`; the batch should run `cargo test -p
+nvforever gate:: server_config::`. No build, no live check (batch). For the live check:
+the start line with no `[gate]` key and with one (say `chat = [1, 2]`: a third chat line
+within a second is dropped and logged `chat: too often`), a typo in a key ends the start
+with the list of keys. The owner's server.toml needs nothing: without `[gate]` the rates
+are the table's.
