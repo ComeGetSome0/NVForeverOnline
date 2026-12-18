@@ -11707,3 +11707,25 @@ replaced, `nvf-server-cli.exe` added, the README's new section; no settings file
 NVForever-online-test-0addab400.zip without `home-*`, `ads_sway.ini`,
 `server\discord.toml` and, new, `nvfo-publish.ini` (it holds the rented server's
 update-key; the zips of batches 20 to 23 carry it).
+
+### 26.189 A loop of masters moves no plugin (2026-12-18, online/loadorder-loop-0)
+
+From the owner's review of 288a9b920 (its P2.4). The number is provisional: a batch
+renumbers.
+
+`fnv_esm::loadorder::after_masters` (§26.19: an online server's list, each plugin after
+the masters it names) says a loop moves nothing, and its test said so, but the test
+failed and was not seen (the engine's and the crates' tests are not run between
+batches): of `X.esp` and `Y.esp` naming each other and `Z.esp` after them, the sorter
+placed `Z.esp` first, since neither of the loop was ever ready and the first ready
+plugin was taken before the first left.
+
+Now the plugins that can be ordered in no way (a loop's, and those that name one of
+them) are found first and wait for nothing: they stay where they are among the others,
+and `drop_unloadable` says why they go, as before. The others are ordered after their
+masters as they were.
+
+Checked: `cargo test -p fnv-esm --lib loadorder` 5 of 5 (the failing test passes; it now
+also holds a list with a loop, a plugin that needs the loop and one listed before its
+master); clippy fnv-esm clean. No build, no live check (batch); nothing to see in play
+without a loop among the server's plugins. No protocol or schema change.

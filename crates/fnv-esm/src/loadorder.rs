@@ -186,20 +186,29 @@ fn master_order(names: &[&str], masters: &[Vec<&str>]) -> (Vec<usize>, Vec<Strin
     let lower: Vec<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
     // The first copy of each name is the one ordered; a later copy stays where it is.
     let first = |n: &str| lower.iter().position(|l| l == n);
-    let needs: Vec<Vec<usize>> = masters
+    let mut needs: Vec<Vec<usize>> = masters
         .iter()
         .enumerate()
         .map(|(i, ms)| ms.iter().filter_map(|m| first(&m.to_ascii_lowercase())).filter(|&j| j != i).collect())
         .collect();
+    // The plugins of a loop, and those that need one of them, can go after their masters
+    // in no order: they wait for nothing and so stay where they are among the others
+    // (drop_unloadable says why they go). Without this a plugin listed after a loop was
+    // placed before it, the loop's plugins having waited in vain.
+    let mut can = vec![false; names.len()];
+    while let Some(i) = (0..names.len()).find(|&i| !can[i] && needs[i].iter().all(|&j| can[j])) {
+        can[i] = true;
+    }
+    for (i, need) in needs.iter_mut().enumerate() {
+        if !can[i] {
+            need.clear();
+        }
+    }
     let mut placed = vec![false; names.len()];
     let mut order = Vec::with_capacity(names.len());
-    while order.len() < names.len() {
-        // The first plugin, in the list's order, whose masters are all placed; in a loop,
-        // the first left (it goes where it was, and drop_unloadable says why).
-        let next = (0..names.len())
-            .find(|&i| !placed[i] && needs[i].iter().all(|&j| placed[j]))
-            .or_else(|| (0..names.len()).find(|&i| !placed[i]))
-            .expect("a plugin is left");
+    // The first plugin, in the list's order, whose masters are all placed (there is one
+    // while any is left: no loop remains).
+    while let Some(next) = (0..names.len()).find(|&i| !placed[i] && needs[i].iter().all(|&j| placed[j])) {
         placed[next] = true;
         order.push(next);
     }
@@ -310,6 +319,10 @@ mod tests {
         let (order, moved) = sorted(&[("X.esp", &["Y.esp"]), ("Y.esp", &["X.esp"]), ("Z.esp", &[])]);
         assert_eq!(order, ["X.esp", "Y.esp", "Z.esp"]);
         assert!(moved.is_empty(), "{moved:?}");
+        // A loop's plugins and the one that needs them stay; the others are still ordered.
+        let (order, moved) = sorted(&[("Late.esp", &["M.esm"]), ("X.esp", &["Y.esp"]), ("Y.esp", &["X.esp"]), ("OnLoop.esp", &["X.esp"]), ("M.esm", &[]), ("Z.esp", &[])]);
+        assert_eq!(order, ["X.esp", "Y.esp", "OnLoop.esp", "M.esm", "Late.esp", "Z.esp"]);
+        assert_eq!(moved, ["Late.esp moved after its master M.esm"]);
     }
 
     #[test]
