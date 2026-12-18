@@ -11,6 +11,8 @@
 //!   (`fnv_game::online_fns::PlayerChange`).
 //! - **Status**: `NVF-STATUS <json>` on standard output once a second: the uptime, the
 //!   frame time, players (name, place, traffic), NPCs, the game's clock and memory.
+//!   The public part of it (no places, traffic or roles; no hidden admin) goes to the
+//!   server's HTTP port as `GET /status` ([`public_status`], §26.168), for the Discord bot.
 //! - **Bots** (`bots <n>`): light network bots (`netbot.exe` beside the server, nvf-net's
 //!   load-test client) join this server, each its own process, stopped with `bots stop`
 //!   or when the server ends.
@@ -486,6 +488,7 @@ pub(in crate::online) fn admin(
         admin.last_status = now;
         let status = status(online_state, &sessions, admin, sim.as_deref(), script.as_deref(), now, secs, &active);
         println!("{STATUS} {status}");
+        super::content_http::set_status(public_status(&status).to_string());
         admin.frames = 0;
         admin.frame_secs = 0.0;
         admin.work_secs = 0.0;
@@ -1519,7 +1522,7 @@ fn tenth(x: f64) -> f64 {
 
 /// The status line's JSON (module notes).
 #[allow(clippy::too_many_arguments)]
-fn status(online_state: &OnlineState, sessions: &crate::online::Sessions, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>, script: Option<&nvf_play::script::ScriptState>, now: f32, secs: f32, active: &Active) -> String {
+fn status(online_state: &OnlineState, sessions: &crate::online::Sessions, admin: &mut Admin, sim: Option<&nvf_play::sim::SimState>, script: Option<&nvf_play::script::ScriptState>, now: f32, secs: f32, active: &Active) -> serde_json::Value {
     let traffic: BTreeMap<u8, (u64, u64)> = online_state.link.as_ref().map(|l| l.traffic().into_iter().map(|t| (t.id, (t.sent, t.heard))).collect()).unwrap_or_default();
     // Each player's queues (online-server.md §26.52): items and bytes waiting per lane.
     let queues: BTreeMap<u8, nvf_net::net::Queues> = online_state.link.as_ref().map(|l| l.queues().into_iter().map(|q| (q.id, q)).collect()).unwrap_or_default();
@@ -1584,7 +1587,29 @@ fn status(online_state: &OnlineState, sessions: &crate::online::Sessions, admin:
         "physics_cells": active.phys.map_or(0, |p| p.cells.len()),
         "start_place_active": active.start.is_some_and(|sp| active.of(sp, script.and_then(|s| s.rt.as_ref())).any()),
     })
-    .to_string()
+}
+
+/// What anyone may see of the status line (module notes, §26.168): the players in the
+/// game by name (not one still logging in, not a hidden admin), how many, the cap, the
+/// uptime and the game's clock. Nothing else of `full` goes out.
+fn public_status(full: &serde_json::Value) -> serde_json::Value {
+    let names: Vec<&str> = full["players"]
+        .as_array()
+        .map(|ps| {
+            ps.iter()
+                .filter(|p| !p["hidden"].as_bool().unwrap_or(false) && p["session"].as_str() == Some("playing"))
+                .filter_map(|p| p["name"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    serde_json::json!({
+        "online": names.len(),
+        "max_players": full["max_players"],
+        "players": names,
+        "uptime": full["uptime"],
+        "hour": full["hour"],
+        "days": full["days"],
+    })
 }
 
 #[cfg(test)]
@@ -1592,6 +1617,23 @@ mod tests {
     use super::*;
 
     /// The test aid's commands, in time order; a part with no time is left out.
+    /// The public status keeps only the players in the game, not a hidden admin, and
+    /// none of the admin's fields.
+    #[test]
+    fn the_public_status_shows_only_who_plays() {
+        let full = serde_json::json!({
+            "uptime": 3600.0, "max_players": 40, "hour": 14.5, "days": 12.0, "port": 47960, "memory_mb": 900,
+            "players": [
+                { "name": "Bob", "session": "playing", "hidden": false, "feet": [1.0, 2.0, 3.0], "admin": false },
+                { "name": "Ann", "session": "playing", "hidden": true, "admin": true },
+                { "name": "(not logged in)", "session": "connected", "hidden": false },
+                { "name": "Cid", "session": "synchronizing", "hidden": false },
+            ],
+        });
+        let p = public_status(&full);
+        assert_eq!(p, serde_json::json!({ "online": 1, "max_players": 40, "players": ["Bob"], "uptime": 3600.0, "hour": 14.5, "days": 12.0 }));
+    }
+
     #[test]
     fn scripted_commands_run_in_time_order() {
         let s = scripted("30:stop; 5:bots 3 20 ;oops;12: players ;7:");

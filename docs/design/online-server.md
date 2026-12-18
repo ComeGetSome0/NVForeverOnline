@@ -10684,3 +10684,34 @@ calls `..\fnvtool.exe`); start-server*.cmd point at `server\server.toml` without
 line. nvforever, netbot, nvf-server, fnvtool replaced. Everything old in
 NVForever-online-test-backups\batch-19\ (`*.old-06e03d00a`). build-id 47d44a8f7, zip
 NVForever-online-test-47d44a8f7.zip (85 files, no home-*, ads_sway.ini or dlss).
+
+### 26.168 A Discord bot showing who is online (2026-12-18, online/discord-bot-0)
+
+The owner (2026-12-18): "надо бы какого дискорд ботика сделать который онлайн показывает".
+
+- **The server's public status** (`online::content_http`, `admin::public_status`): the
+  server's HTTP port (the game's port + 1, 47961 by default) answers `GET /status` for
+  anyone with JSON: `online`, `max_players`, `players` (names), `uptime`, `hour`, `days`.
+  Only a player whose session is `playing` is listed, never a hidden admin (`/hide`,
+  §26.152); nothing else of `NVF-STATUS` (places, traffic, roles, memory) goes out
+  [engineering choice]. The admin's status step sets it each second; 503 before the first.
+  `Access-Control-Allow-Origin: *`, so the landing page may show the count too.
+- **nvf-discord.exe** (`crates/nvf-discord`, root workspace; ureq + toml + serde_json, no
+  new crate): reads `server\discord.toml` (template `tools/online/server/discord.toml`),
+  fetches the status every `every` s (60, 15 at least) and keeps **one message** in a
+  channel: green embed with the count of the cap, the names (cut at 1000 characters with
+  "and N more"; Markdown escaped, mentions off), the address players type, the game's clock
+  and the uptime; red "server offline" after two failed fetches in a row. The message's id
+  is kept in `server\discord-message.txt`, so a restart edits the same message; a message
+  deleted by hand is posted again. Words in `ru` (default), `uk` or `en`.
+- **Two ways to Discord**, REST only (no gateway, so no "Playing ..." presence line): a
+  **bot** (`token` or `NVF_DISCORD_TOKEN`, `channel` id; optional `counter-channel`, a voice
+  channel renamed "🟢 Онлайн: 3/40", at most once in 5 min 10 s since Discord allows two
+  renames in ten minutes), or a **webhook** URL (`webhook` or `NVF_DISCORD_WEBHOOK`), no bot
+  at all. A 429 waits Discord's `retry_after`; 401/403/404 are told with what to fix.
+- **Never handed out**: `discord.toml` (it may hold the token), at the top or in `server/`,
+  is kept out of the test build the server lists for the launcher (`build_keeps_out`).
+- `--print` shows the message for the status now and sends nothing; `--once` updates once.
+- Checked: clippy -D warnings (nvf-discord, nvforever); `cargo test -p nvf-discord` 6 pass;
+  `public_status` and `build_keeps_out` tests are for the batch's test run. Not yet seen in
+  a real Discord channel (needs the owner's bot or webhook).

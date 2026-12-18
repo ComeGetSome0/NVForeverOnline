@@ -2510,6 +2510,16 @@ name = "nvf-build"
 version = "0.8.1"
 
 [[package]]
+name = "nvf-discord"
+version = "0.8.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+ "ureq",
+]
+
+[[package]]
 name = "nvf-dlss-files"
 version = "0.8.1"
 dependencies = [

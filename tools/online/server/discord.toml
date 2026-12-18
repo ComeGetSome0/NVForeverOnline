@@ -1,0 +1,33 @@
+# NVForever Online's Discord bot (nvf-discord.exe, docs/design/online-server.md §26.168).
+# It keeps one message in a channel showing who is online, read from the game server's
+# GET /status. Copy this file to server\discord.toml beside nvf-discord.exe. It holds the
+# bot's token: the game server never hands this file out, but keep it off screenshots.
+#
+# Run: nvf-discord.exe            (keeps running; start it with the server or as a task)
+#      nvf-discord.exe --print    (shows the message for the status now, sends nothing)
+
+# The game server's status: its HTTP port (the game's port + 1, server.toml `http-port`).
+# The bot on the same machine as the server: keep 127.0.0.1.
+status-url = "http://127.0.0.1:47961/status"
+# Seconds between updates (15 at least).
+every = 60
+# The message's title and the address players type (empty: not shown).
+title = "NVForever Online"
+address = ""
+# The bot's words: ru, uk or en.
+lang = "ru"
+
+# Either a bot ...
+# Its token (Discord Developer Portal → your app → Bot → Reset Token). Better: leave it
+# empty here and set the environment variable NVF_DISCORD_TOKEN instead.
+token = ""
+# The channel of the status message: its id (Discord settings → Advanced → Developer Mode
+# on, then right click the channel → Copy Channel ID).
+channel = ""
+# A voice channel renamed "🟢 Онлайн: 3/40" (its id; empty: none). The bot needs
+# Manage Channels there; Discord allows a rename every 5 minutes.
+counter-channel = ""
+
+# ... or a webhook (channel settings → Integrations → Webhooks → Copy Webhook URL), with no
+# bot at all; no counter channel then. Or NVF_DISCORD_WEBHOOK.
+webhook = ""
