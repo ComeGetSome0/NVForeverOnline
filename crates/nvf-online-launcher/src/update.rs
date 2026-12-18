@@ -80,14 +80,15 @@ pub fn safe_path(p: &str) -> Option<PathBuf> {
 }
 
 /// The player's own files, never replaced: `home-*` folders, ads_sway.ini, the server's
-/// settings (`server.toml`, and `server.ini` with its backups from before online stage 9)
-/// and the launcher's settings (the server leaves the same ones out of its list).
+/// settings (`server.toml`, and `server.ini` with its backups from before online stage 9),
+/// the launcher's settings, the owner's `nvfo-publish.ini`, and a server's `update/` and
+/// `backups/` folders (§26.168) (the server leaves the same ones out of its list).
 pub fn is_players_own(rel: &Path) -> bool {
     let mut comps = rel.components();
     let Some(Component::Normal(first)) = comps.next() else { return true };
     let first = first.to_string_lossy().to_ascii_lowercase();
     let top_file = comps.next().is_none();
-    first.starts_with("home-") || (top_file && (matches!(first.as_str(), "ads_sway.ini" | "server.toml" | SETTINGS) || first.starts_with("server.ini")))
+    first.starts_with("home-") || (!top_file && matches!(first.as_str(), "update" | "backups")) || (top_file && (matches!(first.as_str(), "ads_sway.ini" | "server.toml" | SETTINGS | "nvfo-publish.ini") || first.starts_with("server.ini")))
 }
 
 pub fn parse_manifest(text: &str) -> Result<(String, Vec<Entry>), String> {
@@ -137,7 +138,7 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(5))).timeout_recv_body(Some(Duration::from_secs(30))).http_status_as_error(false).build().into()
 }
 
-fn fetch_manifest(base: &str) -> Result<(String, Vec<Entry>), String> {
+pub fn fetch_manifest(base: &str) -> Result<(String, Vec<Entry>), String> {
     let resp = agent().get(&format!("{base}/build/manifest")).call().map_err(|e| format!("the server's file port ({base}) does not answer: {e}. Is the server on, and its TCP port open?"))?;
     match resp.status().as_u16() {
         200 => {}
@@ -281,6 +282,7 @@ mod tests {
         assert!(safe_path("ads_sway.ini").is_none());
         assert!(safe_path("nvfo-launcher.ini").is_none());
         assert!(safe_path("server/server.ini").is_some());
+        assert!(safe_path("nvfo-publish.ini").is_none() && safe_path("backups/x/y.exe").is_none() && safe_path("update/blobs/x").is_none());
     }
 
     #[test]

@@ -46,6 +46,7 @@ fn settings_file(config: &Path) -> PathBuf {
 }
 
 mod server;
+mod update;
 
 use eframe::egui::{self, Color32, RichText};
 use server::{Line, Server};
@@ -114,6 +115,8 @@ struct App {
     /// The test aid's steps (module notes), soonest first, and when the window opened.
     aid: VecDeque<(f32, String)>,
     opened: Instant,
+    /// A new build just put in place (§26.168): since when it runs without a status line.
+    trial: Option<(Instant, update::Applied)>,
 }
 
 /// The test aid's steps (module notes).
@@ -157,6 +160,7 @@ impl App {
             closing: false,
             aid: test_steps(),
             opened: Instant::now(),
+            trial: None,
         };
         app.start();
         app
@@ -179,6 +183,18 @@ impl App {
         if !self.settings_file().is_file() {
             self.state = format!("no settings file at {}", self.config.display());
             return;
+        }
+        // A new build the server took (§26.168): put in place before it starts.
+        match update::apply(&self.dir) {
+            Ok(Some(a)) => {
+                self.note(format!("update: build {} put in place over {} ({} files put, {} removed; the old ones and the database in {})", a.id, a.from, a.put, a.removed, a.backup.display()));
+                if a.window {
+                    self.note("update: this window is new too: close it and open it again to use it".into());
+                }
+                self.trial = Some((Instant::now(), a));
+            }
+            Ok(None) => {}
+            Err(e) => self.note(format!("update: {e}")),
         }
         match Server::start(&self.exe(), &self.config) {
             Ok(s) => {
@@ -244,6 +260,9 @@ impl App {
             match l {
                 Line::Reply(r) => self.replies.push_back(r),
                 Line::Status(v) => {
+                    if let Some((_, a)) = self.trial.take() {
+                        self.replies.push_back(format!("-- update: build {} runs", a.id));
+                    }
                     self.status = Some(v);
                     if self.stopping.is_none() {
                         self.state = "running".into();
@@ -259,6 +278,29 @@ impl App {
             self.replies.pop_front();
         }
         let wait = if self.restarting { RESTART_WAIT } else { STOP_WAIT };
+        // A new build that ended by itself before its first status line, or sent none in
+        // update::TRIAL: undone, and the old one started.
+        let failed = match (&self.trial, ended) {
+            (Some(_), Some(code)) if self.stopping.is_none() => Some(format!("it ended (exit code {})", code.map_or("none".into(), |c| c.to_string()))),
+            (Some((at, _)), None) if at.elapsed() > update::TRIAL => Some(format!("it said nothing for {} s", update::TRIAL.as_secs())),
+            _ => None,
+        };
+        if let (Some(why), Some((_, a))) = (failed, self.trial.take()) {
+            if let Some(s) = self.server.as_mut() {
+                s.kill();
+            }
+            self.server = None;
+            self.stopping = None;
+            self.restarting = false;
+            match update::rollback(&self.dir, &a) {
+                Ok(()) => self.note(format!("update: build {} did not start ({why}): build {} and its database are back", a.id, a.from)),
+                Err(e) => self.note(format!("update: build {} did not start ({why}), and putting {} back failed: {e} (the backup: {})", a.id, a.from, a.backup.display())),
+            }
+            if !self.closing {
+                self.start();
+            }
+            return;
+        }
         if let Some(code) = ended {
             self.server = None;
             self.stopping = None;

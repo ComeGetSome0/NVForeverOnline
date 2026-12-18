@@ -114,6 +114,29 @@ pub struct Admin {
     data: Option<super::teleport::Data>,
     /// Players `tp` sent somewhere this frame: their arrival there is right (§26.139).
     trips: Vec<(nvf_net::sessions::SessionId, nvf_net::net::Place, [f32; 3])>,
+    /// A new build ready (§26.168, `server::update`): the countdown to its restart.
+    update: Option<Countdown>,
+}
+
+/// A new build's countdown (`server::update`).
+struct Countdown {
+    /// The build's name.
+    id: String,
+    /// When the server restarts for it (the commands' clock, seconds).
+    at: f32,
+    /// The warnings still to give, seconds before `at`, most first.
+    left: Vec<u32>,
+}
+
+/// Tell every player a text of the server's (`server::lang`), in each one's language.
+fn tell_all(online_state: &OnlineState, sessions: &crate::online::Sessions, key: &str, with: &[(&str, &dyn std::fmt::Display)]) {
+    let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
+    for (id, _) in online_state.peers.slots() {
+        if let Some(s) = sessions.session(id) {
+            let l = online_state.langs.get(&s).map_or(super::lang::ENGLISH, String::as_str);
+            link.send_to(s, nvf_net::repl::pack_notice(&super::lang::text(l, key, with)));
+        }
+    }
 }
 
 impl Drop for Admin {
@@ -241,6 +264,8 @@ const HELP: &str = "commands:
   bots <count> [seconds] [spacing]  light network bots join this server (netbot.exe)
   bots stop                         the bots leave
   save                              keep the world in the database now
+  update                            a new build put on the server (nvfo-launcher --publish): whether one waits
+  update now|cancel                 restart for it now, or drop it (no restart)
   bank <player>                     a character's bank account: its balance and last lines (also a kept character's name, or #<id>)
   bank log <player> [N]             its journal's last N lines (10), from the database
   bank give|take <player> <caps> [reason]  put caps in or take them out of an account (kept, with the reason)
@@ -459,6 +484,34 @@ pub(in crate::online) fn admin(
             Ok(Some(Stop { restart: true })) => reply("the server is restarting already"),
             Ok(None) => {}
             Err(e) => reply(format!("error: {e}")),
+        }
+    }
+    // A new build ready (§26.168): the players warned, then a restart, as `restart`.
+    if let Some(id) = super::update::take_ready() {
+        let warn = super::update::warn_seconds();
+        reply(format!("update: build {id} is ready: the server restarts in {} (update now / update cancel)", super::update::time_text(warn)));
+        admin.update = Some(Countdown { id, at: now + warn as f32, left: super::update::warnings(warn) });
+    }
+    if let Some(c) = admin.update.as_mut() {
+        let remaining = (c.at - now).max(0.0);
+        if remaining > 0.0 && !online_state.peers.is_empty() {
+            if c.left.iter().any(|&t| remaining <= t as f32) {
+                c.left.retain(|&t| (t as f32) < remaining);
+                let secs = remaining.ceil() as u32;
+                let (key, n) = if secs >= 60 { ("update.soon-min", secs.div_ceil(60)) } else { ("update.soon-sec", secs) };
+                tell_all(online_state, &sessions, key, &[("n", &n)]);
+                info!("update: the players are told the server restarts in {}", super::update::time_text(secs));
+            }
+        } else {
+            let id = c.id.clone();
+            admin.update = None;
+            if admin.restart.is_none() {
+                info!("update: build {id}: the server restarts for it now");
+                super::scripting::stopping(true);
+                persist.snapshot.now = true;
+                admin.restart = Some((now, persist.snapshot.taken));
+                reply(format!("update: build {id}: the world is kept, then the server restarts and the window puts the new files in place"));
+            }
         }
     }
     // The players `tp` sent: their arrival is the server's own (§26.139).
@@ -958,6 +1011,27 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             }
             reply(clear_orphans(online_state, chars, persist, sim.as_deref())?);
         }
+        "update" if args.is_empty() => reply(match (&admin.update, super::update::on()) {
+            (Some(c), _) => format!("build {} waits: the server restarts for it (update now / update cancel)", c.id),
+            (None, true) => format!("no new build waits; one may be put here (update-key set, players warned {} s before)", super::update::warn_seconds()),
+            (None, false) => "updates are off (server.toml update-key)".to_string(),
+        }),
+        "update" if args.first().is_some_and(|a| a.eq_ignore_ascii_case("now")) => match admin.update.as_mut() {
+            Some(c) => {
+                c.at = f32::NEG_INFINITY;
+                c.left.clear();
+                reply(format!("build {}: the server restarts for it now", c.id));
+            }
+            None => reply("no new build waits"),
+        },
+        "update" if args.first().is_some_and(|a| a.eq_ignore_ascii_case("cancel")) => match admin.update.take() {
+            Some(c) => {
+                super::update::cancel();
+                tell_all(online_state, sessions, "update.cancelled", &[]);
+                reply(format!("build {} dropped: no restart (the files sent stay for the next publish)", c.id));
+            }
+            None => reply("no new build waits"),
+        },
         "stop" | "quit" | "exit" => return Ok(Some(Stop { restart: false })),
         "restart" => return Ok(Some(Stop { restart: true })),
         w if super::scripting::command(w).is_some() => super::scripting::console(line),
@@ -1600,7 +1674,7 @@ mod tests {
 
     #[test]
     fn the_help_names_every_command_the_parser_takes() {
-        for word in ["help", "status", "players", "say", "tell", "kick", "mute", "unmute", "voice", "give", "tp", "spawn", "run", "time", "cells", "plugins", "bots", "save", "bank", "lang", "orphans", "suspects", "npc", "net", "lua", "restart", "stop"] {
+        for word in ["help", "status", "players", "say", "tell", "kick", "mute", "unmute", "voice", "give", "tp", "spawn", "run", "time", "cells", "plugins", "bots", "save", "bank", "lang", "orphans", "suspects", "npc", "net", "lua", "restart", "update", "stop"] {
             assert!(HELP.lines().any(|l| l.trim_start().starts_with(word)), "{word} is not in the help");
         }
     }

@@ -15,14 +15,16 @@ pub(super) const BUILD_MOST_FILES: usize = 20_000;
 /// A file of the build's folder (its path there, `/` between folders) the server never lists:
 /// the players' own (`home-*` folders, ads_sway.ini, the server's settings `server.toml` and
 /// the `server.ini` it was converted from with its backups, beside the game or in `server/`
-/// (§26.166), the launcher's settings) and
-/// what is not the build (zips, half-fetched files, locks, logs).
+/// (§26.166), the launcher's settings, the owner's `nvfo-publish.ini` with its key) and
+/// what is not the build (zips, half-fetched files, locks, logs, a new build's files in
+/// `update/` and the old builds in `backups/`, §26.168).
 pub fn build_keeps_out(rel: &str) -> bool {
     let lower = rel.to_ascii_lowercase();
     let first = lower.split('/').next().unwrap_or("");
     let top = !lower.contains('/');
     first.starts_with("home-")
-        || (top && (matches!(lower.as_str(), "ads_sway.ini" | "server.toml" | "nvfo-launcher.ini") || lower.starts_with("server.ini")))
+        || (!top && matches!(first, "update" | "backups"))
+        || (top && (matches!(lower.as_str(), "ads_sway.ini" | "server.toml" | "nvfo-launcher.ini" | "nvfo-publish.ini") || lower.starts_with("server.ini")))
         || lower == "server/server.toml"
         || lower.starts_with("server/server.ini")
         || [".zip", ".part", ".lock", ".log", ".old", ".tmp", ".pdb"].iter().any(|e| lower.ends_with(e))
@@ -96,6 +98,7 @@ mod tests {
         assert!(build_keeps_out("server.toml") && build_keeps_out("server.ini.bak") && !build_keeps_out("server/events.toml"));
         assert!(build_keeps_out("server/server.toml") && build_keeps_out("Server/server.ini.bak") && !build_keeps_out("server/world/events.toml") && !build_keeps_out("server/examples/server.toml"));
         assert!(!build_keeps_out("nvforever.exe") && !build_keeps_out("server/server.ini") && !build_keeps_out("schemas/fnv/a.json"));
+        assert!(build_keeps_out("nvfo-publish.ini") && build_keeps_out("update/blobs/ab") && build_keeps_out("backups/2026-12-18_101010-abc/files/x.exe"));
         let dir = std::env::temp_dir().join(format!("nvf-build-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(share_build(&dir), Ok(None));

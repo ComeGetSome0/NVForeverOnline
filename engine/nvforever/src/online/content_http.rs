@@ -92,6 +92,10 @@ fn answer(mut s: TcpStream) -> std::io::Result<()> {
         }
     }
     let fail = |s: &mut TcpStream, code: u16| write!(s, "HTTP/1.1 {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status_line(code));
+    // A new build from the server's owner (§26.168): the server's own requests.
+    if head.lines().next().and_then(|l| l.split_whitespace().nth(1)).is_some_and(|t| t.starts_with("/update/")) {
+        return crate::online::server::update::answer(&head, &mut r, &mut s);
+    }
     if head.lines().next().is_some_and(|l| l.split_whitespace().take(2).eq(["GET", "/build/manifest"])) {
         let text = build().read().map(|b| b.0.clone()).unwrap_or_default();
         if text.is_empty() {

@@ -779,6 +779,13 @@ struct Args {
     /// over HTTP (default: the game's port + 1; 0: over the game's link only).
     #[arg(long, requires = "server")]
     http_port: Option<u16>,
+    /// Online server (online-server.md §26.168): the key its owner's online launcher puts
+    /// a new build on it with (`--publish`; at least 12 characters; none: off).
+    #[arg(long, requires = "server")]
+    update_key: Option<String>,
+    /// Online server (§26.168): how long before an update's restart the players are told.
+    #[arg(long, requires = "server", default_value_t = online::update::DEFAULT_WARN_SECONDS)]
+    update_warn_seconds: u32,
     /// Online server (private fork, docs/design/online-server.md): host on --host's port
     /// (47960 by default) with nobody at this game: no player of its own (§20), no window,
     /// no sound. The world starts at --cell (or --load), its start place, and then runs
@@ -1894,6 +1901,9 @@ fn main() -> AppExit {
         online::voice::set_server_voice(args.voice == "on", args.voice_range);
         eprintln!("server: voice chat {} (heard out to {} units)", args.voice, args.voice_range);
         online::roles::set_admins(&args.admins);
+        if let Some(line) = online::update::set(args.update_key.as_deref(), args.update_warn_seconds) {
+            eprintln!("{line}");
+        }
         online::set_server_rules(args.hardcore, args.xp_multiplier);
         eprintln!("server: Hardcore mode {}, XP x{}", if args.hardcore { "on" } else { "off" }, args.xp_multiplier);
         online::take_server_settings();

@@ -193,3 +193,8 @@ restored = "Shown again: {count} of the house's own things."
 [quick]
 no-ap = "Not used: not enough Action Points ({cost} needed, {had} left)."
 cooldown = "Not used: wait {seconds} s more before the next healing item."
+
+[update]
+soon-min = "Server update: the server restarts in {n} min. Wait for it, you will be let back in."
+soon-sec = "Server update: the server restarts in {n} s. Wait for it, you will be let back in."
+cancelled = "The server update is called off: no restart."

@@ -130,6 +130,8 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("bulk-queue-kb", "--bulk-queue-kb", Kind::Value),
     ("plugin-share-mb", "--plugin-share-mb", Kind::Value),
     ("http-port", "--http-port", Kind::Value),
+    ("update-key", "--update-key", Kind::Value),
+    ("update-warn-seconds", "--update-warn-seconds", Kind::Value),
     ("cell", "--cell", Kind::Value),
     ("hour", "--hour", Kind::Value),
     ("timescale", "--timescale", Kind::Value),
@@ -394,7 +396,9 @@ pub fn with_server_config(mut args: Vec<String>) -> Vec<String> {
     };
     match read_toml(&text).and_then(|s| bank(&s).and_then(|()| party(&s)).and_then(|()| faction(&s)).and_then(|()| settings(&s)).and_then(|()| options(&s, &dir, &args))) {
         Ok(more) => {
-            eprintln!("server: settings from {}: {}", path.display(), if more.is_empty() { "none over the command line".to_string() } else { more.join(" ") });
+            // The update key is a secret: never in the log (§26.168).
+            let shown: Vec<&str> = more.iter().enumerate().map(|(i, a)| if i > 0 && more[i - 1] == "--update-key" { "<hidden>" } else { a.as_str() }).collect();
+            eprintln!("server: settings from {}: {}", path.display(), if shown.is_empty() { "none over the command line".to_string() } else { shown.join(" ") });
             args.extend(more);
             args
         }
