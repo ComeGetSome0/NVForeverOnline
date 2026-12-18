@@ -1451,7 +1451,7 @@ impl Peer {
 /// The minigame tables between this game and the link: who is on, who is near, this
 /// player's table view out and its actions for the others' tables (nvf-play
 /// `online_tables`).
-fn tables(online_state: Res<OnlineState>, player: Option<Res<Player>>, loc: Option<Res<Location>>, tables: Option<ResMut<Tables>>) {
+fn tables(online_state: Res<OnlineState>, sessions: Option<Res<crate::online::Sessions>>, player: Option<Res<Player>>, loc: Option<Res<Location>>, tables: Option<ResMut<Tables>>) {
     let Some(mut tables) = tables else { return };
     let Some(link) = online_state.link.as_ref() else {
         if tables.on {
@@ -1467,6 +1467,13 @@ fn tables(online_state: Res<OnlineState>, player: Option<Res<Player>>, loc: Opti
     // This player's own name too, for lines about a game it plays in (arm wrestling).
     if let Some(me) = tables.me.filter(|_| !online_state.name.is_empty()) {
         tables.names.insert(me, online_state.name.clone());
+    }
+    // A server's peers go by slot, its tables by public id (§26.181): the names by that id,
+    // and nothing kept of a player who is gone.
+    if let Some(sessions) = sessions.as_deref().filter(|_| tables.host) {
+        tables.names = sessions.iter().filter_map(|e| Some((sessions.public(e.id)?, sessions.name(e.id)?.to_string()))).collect();
+        tables.seen.retain(|p, _| sessions.by_public(*p).is_some());
+        tables.actions_in.retain(|a| sessions.by_public(a.0).is_some());
     }
     let here = loc.as_deref().map(place_of);
     tables.near = online_state
@@ -2023,7 +2030,8 @@ fn leave_world(
         }
     }
     // Its table games (a new player in its slot is at none).
-    if let Some(t) = tables {
+    // (A server's tables go by public id, not this slot: `tables` drops a gone player's.)
+    if let Some(t) = tables.filter(|_| !is_host) {
         t.seen.remove(&id);
         t.actions_in.retain(|a| a.0 != id);
     }
@@ -2539,8 +2547,19 @@ fn take_events(
                     }
                 }
             }
-            Event::Table { id, table, game, blob } => {
+            Event::Table { id: from, table, game, blob } => {
                 let Some(t) = tables.as_deref_mut() else { continue };
+                // A server hears a table's message from its sender's slot; the tables name
+                // every player by its public id (§26.57), as the players' games do and as
+                // the server's own answers must (§26.181): the id of the session live there.
+                let id = if link.is_host() {
+                    match u8::try_from(from).ok().and_then(|slot| sessions.session(slot)).and_then(|s| sessions.public(s)) {
+                        Some(public) => public,
+                        None => continue,
+                    }
+                } else {
+                    from
+                };
                 if game & net::TABLE_ACTION != 0 {
                     t.actions_in.push((id, table, game & !net::TABLE_ACTION, blob));
                 } else if game == net::TABLE_LEFT {
@@ -2549,7 +2568,7 @@ fn take_events(
                     let new = t.seen.get(&id).is_none_or(|v| v.1 != game);
                     t.seen.insert(id, (table, game, blob, real.elapsed_secs()));
                     if new {
-                        info!("online: {} is at {} ({table:#010X})", label(id, &online_state.peers.get(&id).map_or(String::new(), |p| p.name.clone())), nvf_play::online::minigames::tables::game::word(game));
+                        info!("online: {} is at {} ({table:#010X})", label(from, &online_state.peers.get(&from).map_or(String::new(), |p| p.name.clone())), nvf_play::online::minigames::tables::game::word(game));
                     }
                 }
             }
