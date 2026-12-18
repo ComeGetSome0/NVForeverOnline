@@ -14,9 +14,11 @@
 //! - **The server** takes a sheet only from a player logged in to an account with no
 //!   character, checks it (`Sheet::check_in`: attributes 1 to 10 adding up to 40, three
 //!   different taggable skills, at most the load order's number of traits, a name, a
-//!   playable adult race of the actor records), and answers. A taken sheet lets the
-//!   player's character be kept (`characters::Kept::made_here`) and brings it to the
-//!   first-join point with the starting kit (`online::life`); a refused one is in the audit.
+//!   playable adult race of the actor records), and answers. A taken sheet's character is
+//!   made on the server and written to the database first; once it is read back the player
+//!   is answered and let in (§26.191), its character kept from then on
+//!   (`characters::Kept::made_here`) and brought to the first-join point with the starting
+//!   kit (`online::life`); a refused one is in the audit.
 //!
 //! Test aid `NVF_ONLINE_TEST_SHEET=<JSON>`: what the sheet says in place of the menus'
 //! (any of `special`, `tags`, `traits`), put on the player before it is sent; a
@@ -38,11 +40,22 @@ pub struct Creation {
     pub(crate) stopped: bool,
     /// The server: sheets in parts, by sender.
     pub(crate) parts: nvf_net::parts::Reassembly<nvf_net::sessions::SessionId>,
+    /// The server: characters made from a taken sheet, on their way to the database.
+    pub(crate) pending: Vec<Pending>,
+}
+
+/// A new character queued for the database: who made it, and where its read comes back
+/// once the write before it is committed (`nvf_store::StoreThread::load_character`).
+pub struct Pending {
+    pub(crate) session: nvf_net::sessions::SessionId,
+    pub(crate) account: String,
+    pub(crate) answer: std::sync::Mutex<std::sync::mpsc::Receiver<nvf_store::Loaded>>,
 }
 
 impl Creation {
     /// A closed session's share (`server::sessions::release`): its sheet's parts.
     pub(in crate::online) fn forget(&mut self, slot: nvf_net::sessions::SessionId) {
         self.parts.retain(|id| id != slot);
+        self.pending.retain(|p| p.session != slot);
     }
 }

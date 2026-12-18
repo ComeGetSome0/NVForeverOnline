@@ -11707,3 +11707,53 @@ replaced, `nvf-server-cli.exe` added, the README's new section; no settings file
 NVForever-online-test-0addab400.zip without `home-*`, `ads_sway.ini`,
 `server\discord.toml` and, new, `nvfo-publish.ini` (it holds the rented server's
 update-key; the zips of batches 20 to 23 carry it).
+
+### 26.191 A new character is in the database before its player is let in (2026-12-19, online/new-char-saved-0)
+
+From the owner's review of 288a9b920 (its P1.3). From p1-server c138854f8. The number is
+provisional: a batch renumbers (the launcher's and the load order's branches of the same
+night wrote the same numbers).
+
+A taken sheet (§17.3) let the player in at once (`Kept::made_here`,
+`Sessions::character_loaded`) with nothing in the database: the first row came with its
+game's first copy, 5 s after it was ready (`characters::SAVE_EVERY`'s first), or at an
+orderly leave. A link lost in between left an account with no character, and the menus
+again at the next log-in.
+
+- **Made on the server.** `creation::new_character`: the game's own player as it starts
+  with the sheet put on it by the menus' own steps (`Sheet::apply`, run as the player with
+  `OnlineCharacter::as_player`), carrying nothing, standing nowhere, no experience.
+- **Kept, then let in.** The row goes to the database with the account and the public id
+  reserved for it (`Kept::making_id`), and the same queue is asked to read it back
+  (`StoreThread::load_character`: answered once the write before it is committed, or with
+  why it was not; a failed write keeps none of itself since §26.187). Only on that answer
+  does the player get its `SheetAnswer`, `made_here` and `character_loaded`
+  (`Creation::pending`). Not kept: an error line and "the server could not keep the
+  character: try again"; the session stays making, so the sheet can be sent again. A
+  second sheet while the first is on its way is not taken. A session that ends meanwhile
+  is dropped from the list; its character, if kept, is there at the next log-in.
+- **Nothing else changes in a session.** The server still takes the game's first copy as
+  the character (`characters`: "first character here is as its game made it"); the row
+  made here is what stands in the database until then. The kit still waits for that copy
+  (`ops::give_player`).
+- **Coming back before it ever entered.** A kept character with no place, no item rows
+  and no experience (`characters::never_entered`) is the row made here: at its first
+  answer of a visit it is sent to the first-join point with the starting kit, as a new
+  one is (`Kept::new_here`), not left without a place. The kit it was owed the first time
+  was never given (it waited for a copy that never came), so it is given once.
+- No database, or the character could not be made from the sheet on the server (logged):
+  as before, let in at once and kept with its game's first copy.
+
+Not done [design]: the server's character made here is not yet the one the player plays
+(the game's first copy still replaces it; the review asks for that too, and for the
+starting items in the same write: the kit is an operation of its own, kept at once when
+given).
+
+Checked: clippy nvforever clean. A test written, not run (the nvforever test binary does
+not link in the cloud): `only_a_character_never_in_the_world_starts_as_new`; the batch
+should run `cargo test -p nvforever characters::`. No build, no live check (batch). For
+the live check: a new account makes a character: the server's log says `creation: ...'s
+new character is in the database: it is let in` before `life: ... is new here`, and it
+plays as before; then a new account whose game is closed (the process ended) right after
+the menus: at the next log-in no menus, `characters: ... was made and never entered the
+world`, the first-join point, the kit once. No protocol or schema change.
