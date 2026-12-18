@@ -16,6 +16,10 @@
 //! - **The progress** ([`SyncingProgress`]): steps reached, not a clock. The bar eases to
 //!   a step, creeps on a little so a long step is not a still picture, and never goes
 //!   back ([`eased`]); bytes fetched of a known total are shown as they are.
+//! - **Alive while it waits** (§26.174; the owner, 2026-12-18: the bar "does nothing"
+//!   on a step that takes seconds): a glow runs over the blocks not yet lit, from the
+//!   last lit one to the bar's end and again ([`glow`]), so a step that is waited for
+//!   never looks like a stopped program.
 //!
 //! **One's own picture** ([`backgrounds`]): `online-loading.png` beside the program, and
 //! every `.png` in the folder `online-loading` beside it (one of them each time the
@@ -59,8 +63,13 @@ const DETAIL: f32 = 0.55;
 /// How far past a step the bar creeps while the next has not come, and how fast it gets
 /// there (a part of what is left, a second); how fast it eases to a step reached.
 const CREEP: f32 = 0.09;
-const CREEP_RATE: f32 = 0.12;
+const CREEP_RATE: f32 = 0.25;
 const EASE_RATE: f32 = 5.0;
+/// The glow over the unlit blocks: blocks a second, and how many blocks its tail is.
+const GLOW_RATE: f32 = 22.0;
+const GLOW_TAIL: usize = 3;
+/// The glow's strongest (its head; the tail fades to [`UNLIT`]).
+const GLOW: f32 = 0.6;
 /// A background picture's longest side, pixels, and its file's largest size, bytes.
 pub const MAX_SIDE: u32 = 8192;
 const MAX_FILE: u64 = 64 << 20;
@@ -71,6 +80,10 @@ pub const ENV: &str = "NVF_ONLINE_LOADING_IMAGE";
 
 #[derive(Component)]
 pub(super) struct SyncingRoot;
+
+/// One of the bar's blocks, counted from the left.
+#[derive(Component)]
+pub(super) struct Block(usize);
 
 /// The bar's fraction a frame of `dt` seconds later (module notes), from the one `shown`.
 pub fn eased(shown: f32, to: SyncingProgress, dt: f32) -> f32 {
@@ -85,6 +98,25 @@ pub fn eased(shown: f32, to: SyncingProgress, dt: f32) -> f32 {
     } else {
         let cap = (goal + CREEP).min(0.99).max(shown);
         shown + (cap - shown) * (1.0 - (-CREEP_RATE * dt).exp())
+    }
+}
+
+/// Block `i`'s strength with `on` blocks lit, `ran` seconds into the screen (module
+/// notes): 1 when lit; otherwise [`UNLIT`], or more where the glow passes. The glow's
+/// head runs from the first unlit block to the last and starts again, its tail behind it.
+pub fn glow(i: usize, on: usize, ran: f32) -> f32 {
+    if i < on {
+        return 1.0;
+    }
+    let span = SEGMENTS.saturating_sub(on);
+    if span == 0 || i >= SEGMENTS {
+        return UNLIT;
+    }
+    // The head leaves the bar by its tail's length before it starts again.
+    let head = (ran.max(0.0) * GLOW_RATE) as usize % (span + GLOW_TAIL);
+    match head.checked_sub(i - on) {
+        Some(behind) if behind < GLOW_TAIL => UNLIT + (GLOW - UNLIT) * (1.0 - behind as f32 / GLOW_TAIL as f32),
+        _ => UNLIT,
     }
 }
 
@@ -176,6 +208,8 @@ pub(super) struct State {
     last: Option<Drawn>,
     /// The fraction shown.
     shown: f32,
+    /// How long the bar has been drawn this rise, seconds (the glow's clock).
+    ran: f32,
     kit: Option<Kit>,
     /// The outlines once made: None before, then the image or nothing to draw.
     icon: Option<Option<Handle<Image>>>,
@@ -193,6 +227,7 @@ pub(super) fn draw(
     time: Res<Time<Real>>,
     (screen, detail, progress): (Res<SyncingScreen>, Res<SyncingDetail>, Res<SyncingProgress>),
     roots: Query<Entity, With<SyncingRoot>>,
+    mut blocks: Query<(&Block, &mut BackgroundColor)>,
     windows: Query<&Window, With<PrimaryWindow>>,
     (data, formats): (Option<Res<GameData>>, Option<Res<CompressedImageFormatSupport>>),
     mut images: ResMut<Assets<Image>>,
@@ -212,6 +247,7 @@ pub(super) fn draw(
             }
             st.last = None;
             st.shown = 0.0;
+            st.ran = 0.0;
             info!("online syncing screen: down");
         }
         return;
@@ -219,6 +255,7 @@ pub(super) fn draw(
     if !was {
         // Coming up: from nothing, with one of the player's pictures.
         st.shown = 0.0;
+        st.ran = 0.0;
         let found = candidates();
         let pick = (!found.is_empty()).then(|| found[st.rises % found.len()].clone());
         st.rises += 1;
@@ -238,12 +275,21 @@ pub(super) fn draw(
     }
     if !form {
         st.shown = eased(st.shown, *progress, time.delta_secs());
+        st.ran += time.delta_secs();
     }
     let width = windows.single().map_or(1280.0, |w| 960.0 * w.width() / w.height().max(1.0));
     let percent = (st.shown * 100.0).floor().clamp(0.0, 100.0) as u8;
     let label = if progress.label.is_empty() { SYNC_TEXT.trim_end_matches('.') } else { progress.label };
     let now: Drawn = (width.round() as i32, detail.0.clone(), label, percent, form);
     if st.last.as_ref() == Some(&now) {
+        // Nothing to draw again: only the glow moves on over the blocks that are there.
+        let (bright, on) = (amber(255.0), lit(percent));
+        for (block, mut color) in &mut blocks {
+            let to = bright.with_alpha(glow(block.0, on, st.ran));
+            if color.0 != to {
+                color.0 = to;
+            }
+        }
         return;
     }
     st.last = Some(now);
@@ -306,8 +352,8 @@ pub(super) fn draw(
         let block = (bar_w - GAP * (SEGMENTS as f32 - 1.0)) / SEGMENTS as f32;
         let on = lit(percent);
         for i in 0..SEGMENTS {
-            let color = if i < on { bright } else { bright.with_alpha(UNLIT) };
-            r.spawn((at(left + i as f32 * (block + GAP), top, block, BAR_HEIGHT), BackgroundColor(color)));
+            let color = bright.with_alpha(glow(i, on, st.ran));
+            r.spawn((Block(i), at(left + i as f32 * (block + GAP), top, block, BAR_HEIGHT), BackgroundColor(color)));
         }
         let words_top = fy - kit.words.font.size - 8.0;
         crate::weapon_wheel::draw::text(r, &kit.words, label, fx, words_top, -1, bright);
@@ -359,6 +405,24 @@ mod tests {
     fn bytes_fetched_are_shown_as_they_are() {
         let got = SyncingProgress { fraction: 0.25, label: "", measured: true };
         assert_eq!(eased(0.9, got, 1.0 / 60.0), 0.25);
+    }
+
+    #[test]
+    fn a_glow_runs_over_the_unlit_blocks_only() {
+        let on = 10;
+        for frame in 0..600 {
+            let ran = frame as f32 / 60.0;
+            let all: Vec<f32> = (0..SEGMENTS).map(|i| glow(i, on, ran)).collect();
+            assert!(all[..on].iter().all(|&a| a == 1.0), "the lit blocks stay lit");
+            assert!(all[on..].iter().all(|&a| (UNLIT..=GLOW).contains(&a)), "{all:?}");
+            assert!(all[on..].iter().filter(|&&a| a > UNLIT).count() <= GLOW_TAIL);
+        }
+        // It starts at the first unlit block and reaches the last.
+        assert_eq!(glow(on, on, 0.0), GLOW);
+        assert!((0..600).any(|f| glow(SEGMENTS - 1, on, f as f32 / 60.0) == GLOW));
+        // A full bar has none; nothing breaks past its end.
+        assert!((0..SEGMENTS).all(|i| glow(i, SEGMENTS, 1.0) == 1.0));
+        assert_eq!(glow(SEGMENTS, 0, 1.0), UNLIT);
     }
 
     #[test]
