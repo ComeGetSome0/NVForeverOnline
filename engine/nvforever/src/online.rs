@@ -1199,9 +1199,9 @@ fn lobby(
         _ => *told_failure = None,
     }
     let mut players = Vec::new();
+    // This player by its character's name, as the others call it (item 19).
+    let me = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.player.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| online_state.name.clone());
     if online_state.link.is_some() {
-        // This player by its character's name, as the others call it (item 19).
-        let me = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.player.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| online_state.name.clone());
         let sharing = |_: Option<PlayerId>| -> &'static str { "" };
         players.push(format!("{me} (you){}", sharing(None)));
         for (&id, p) in &online_state.peers {
@@ -1215,12 +1215,11 @@ fn lobby(
         }
     }
     state.set_if_neq(LobbyState { players, joining: online_state.joining.clone(), guest: online_state.is_guest() });
-    // The window's title says what this game is in online play.
-    let what = match online_state.link.as_ref().map(|l| (l.is_host(), l.id())) {
+    // The window's title says what this game is in online play (§26.175).
+    let what = match online_state.link.as_ref().map(|l| (l.is_host(), l.id().is_some())) {
         None => "NVForever".to_string(),
         Some((true, _)) => format!("NVForever server (port {})", online_state.port),
-        Some((false, Some(id))) => format!("NVForever online (player {})", id + 1),
-        Some((false, None)) => "NVForever online (joining)".into(),
+        Some((false, joined)) => player_title(joined, &online_state.server_name, &me),
     };
     if titled.as_deref() != Some(what.as_str()) {
         set_title(&what, windows);
@@ -1684,6 +1683,23 @@ fn label(id: PlayerId, name: &str) -> String {
 
 fn place_of(loc: &Location) -> Place {
     loc.interior.map_or(Place::Exterior(loc.world), Place::Interior)
+}
+
+/// A player's window's title on a server (§26.175): the server's name and the character's,
+/// each once it is known. The player's number on the wire is the server's own business (it
+/// is a slot, given again to the next player), so the title never shows it.
+fn player_title(joined: bool, server: &str, me: &str) -> String {
+    let mut title = String::from("NVForever Online");
+    if !joined {
+        return title + " (joining)";
+    }
+    for part in [server.trim(), me.trim()] {
+        if !part.is_empty() {
+            title.push_str(" - ");
+            title.push_str(part);
+        }
+    }
+    title
 }
 
 fn set_title(what: &str, mut windows: Query<&mut Window, With<PrimaryWindow>>) {
@@ -4223,6 +4239,16 @@ fn act(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// §26.175: a player's window is named by its server and its character, never by the
+    /// player's number on the wire.
+    #[test]
+    fn a_players_window_is_named_by_its_server_and_character() {
+        assert_eq!(player_title(false, "Mojave", "Pavel"), "NVForever Online (joining)");
+        assert_eq!(player_title(true, "", ""), "NVForever Online");
+        assert_eq!(player_title(true, " Mojave ", ""), "NVForever Online - Mojave");
+        assert_eq!(player_title(true, "Mojave", "Pavel"), "NVForever Online - Mojave - Pavel");
+    }
 
     /// §26.112: the point a puppet's head looks at is ahead of its player's eyes along the
     /// heading, and above or below them by the view's pitch.

@@ -10877,3 +10877,26 @@ build (47d44a8f7) over batch 20's; it will do so again until that server has the
 **Test build**: NVForever-online-test, build-id 8ec511555; the zip has the template as
 `server\examples\discord.toml` only, so that unpacking it never replaces a filled-in
 `server\discord.toml`; the old files in NVForever-online-test-backups\batch-21\.
+
+### 26.175 A player's window is titled by its server and character, not its number (2026-12-18, online/window-title-0)
+
+The owner asked why a client's window said "NVForever online (player 3)". The number was the
+player's number on the wire plus one: the slot the server gave this connection, the same one
+the server's log and `players` print. It came from the peer model's days, when several games
+on one PC were told apart by it. To a player it says nothing: it is not the character, and
+the next player to connect after a leave gets the same one. (This note's number is
+provisional: other branches waiting for a batch took 26.173 and 26.174 twice.)
+
+Now (`online.rs` `player_title`, client only, no protocol change):
+
+- joining: `NVForever Online (joining)`;
+- in the world: `NVForever Online - <server's name> - <character's name>`, each part once it
+  is known (the server's name comes with the server's own state; the character's name is the
+  one the players list shows, the account's name until the character is loaded).
+
+Nothing read the old title (no test aid, smoke scenario or tool matches it), so no test
+launch keeps the number; the log lines still say "player N". The server's window keeps
+`NVForever server (port N)`.
+
+**Checks**: clippy -D warnings (nvforever); one unit test of the title's forms. No build and no
+live check: they wait for a batch.
