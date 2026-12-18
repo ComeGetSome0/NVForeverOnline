@@ -1383,7 +1383,7 @@ fn respawn_lines(game: &fnv_game::Game<'_>, players: &[(nvf_net::net::Place, [f3
             format!("{:.1} h left", p.left)
         } else if let Some(w) = game.respawn_waits(p.reference, p.kind) {
             format!("due, waits: {}", w.word())
-        } else if game.respawn_places(p.reference, p.kind).into_iter().any(|(c, pos)| crate::online::respawn::seen(placed, players, c, pos, distance)) {
+        } else if crate::online::respawn::waits_unseen(p.kind) && game.respawn_places(p.reference, p.kind).into_iter().any(|(c, pos)| crate::online::respawn::seen(placed, players, c, pos, distance)) {
             "due, waits: a player sees it".into()
         } else {
             "due".into()
