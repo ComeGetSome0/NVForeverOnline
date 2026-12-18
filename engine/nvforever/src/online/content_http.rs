@@ -12,6 +12,11 @@
 //!   `id <the build's name>`, then `<sha256> <size> <path>` a line) and hands each out at
 //!   `GET /files/<sha256>`, for the online launcher (crates/nvf-online-launcher). The
 //!   players' own files are never listed ([`build_keeps_out`]).
+//! - **The public status** (§26.168): `GET /status` answers the server's state for anyone
+//!   (the Discord bot `nvf-discord`, a web page): the players online and their names, the
+//!   cap, the uptime and the game's clock, as JSON. Admin's own `NVF-STATUS` fields
+//!   (places, traffic, roles) are never in it, nor a player an admin hid (`/hide`). The
+//!   admin's status step sets it each second ([`set_status`]); 503 until the first one.
 //! - **The client** ([`fetch`]) writes into `<blob>.part`, resumes one already there, and
 //!   keeps the file only when its SHA-256 is the one the list gave.
 
@@ -33,6 +38,16 @@ static OPEN: AtomicUsize = AtomicUsize::new(0);
 /// The test build the server hands out (module notes): its list's text, and SHA-256 → file.
 type Build = (String, HashMap<String, PathBuf>);
 static BUILD: OnceLock<RwLock<Build>> = OnceLock::new();
+
+/// The public status's JSON (module notes), empty until the server's first status.
+static STATUS: OnceLock<RwLock<String>> = OnceLock::new();
+
+/// The public status the server answers at `GET /status` from now on (module notes).
+pub(crate) fn set_status(json: String) {
+    if let Ok(mut s) = STATUS.get_or_init(Default::default).write() {
+        *s = json;
+    }
+}
 
 pub(crate) fn build() -> &'static RwLock<Build> {
     BUILD.get_or_init(Default::default)
@@ -72,6 +87,7 @@ fn status_line(code: u16) -> &'static str {
         404 => "404 Not Found",
         405 => "405 Method Not Allowed",
         416 => "416 Range Not Satisfiable",
+        503 => "503 Service Unavailable",
         _ => "500 Internal Server Error",
     }
 }
@@ -92,6 +108,16 @@ fn answer(mut s: TcpStream) -> std::io::Result<()> {
         }
     }
     let fail = |s: &mut TcpStream, code: u16| write!(s, "HTTP/1.1 {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status_line(code));
+    let target = head.lines().next().and_then(|l| l.strip_prefix("GET ")).and_then(|l| l.split_whitespace().next()).unwrap_or("");
+    if target == "/status" || target.starts_with("/status?") {
+        let text = STATUS.get().and_then(|s| s.read().ok().map(|s| s.clone())).unwrap_or_default();
+        if text.is_empty() {
+            return fail(&mut s, 503);
+        }
+        // Any page may read it (a site showing who is online), and never from a cache.
+        write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{text}", text.len())?;
+        return s.flush();
+    }
     if head.lines().next().is_some_and(|l| l.split_whitespace().take(2).eq(["GET", "/build/manifest"])) {
         let text = build().read().map(|b| b.0.clone()).unwrap_or_default();
         if text.is_empty() {
