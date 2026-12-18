@@ -2061,9 +2061,16 @@ pub fn send_on_leaving(
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
             save_all_by_server(online_state, chars, rt, sim, "the server stops");
         }
-        info!("characters: the server stops ({why}): what is queued is committed");
+        // Said only once the database answered: a write that failed is named, not passed
+        // over as committed (§26.185).
         if let Some(store) = chars.characters.store.as_ref() {
-            store.flush();
+            match store.flush() {
+                Ok(()) => info!("characters: the server stops ({why}): what was queued is committed"),
+                Err(e) => error!("characters: the server stops ({why}): NOT everything queued was kept: {e}"),
+            }
+            for e in store.errors() {
+                error!("characters: {e}");
+            }
         }
         return;
     }

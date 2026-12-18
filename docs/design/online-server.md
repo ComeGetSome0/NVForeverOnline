@@ -11416,3 +11416,40 @@ kind other than chat.
 the owner's `server\server.toml` (no value changed), the old files in
 NVForever-online-test-backups\batch-23\; the zip NVForever-online-test-9e088cc7d.zip
 without `home-*`, `ads_sway.ini` and `server\discord.toml`.
+
+### 26.187 A write that fails keeps none of itself, and a flush says so (2026-12-18, online/store-atomic-0)
+
+From the owner's review of 288a9b920 (its P1.1 and P1.2). The number is provisional: a
+batch renumbers.
+
+- **A write of the queue is whole or absent.** `Store::apply` ran a batch's writes in one
+  transaction and went on after a write that failed, so the steps of it done before the
+  failure were committed with the rest: a character's save refused on its second item
+  left the new level and the first item only (the review's experiment). Only `Op::Commit`
+  had a savepoint of its own. Now every write of the batch has (`alone`): a character's
+  save, a container's rows, a move, the world's snapshot, a fact, loose and placed
+  references, a property's or a faction's change and the rest. A write that fails keeps
+  none of its steps; the batch's other writes stay, as before.
+- **A flush is answered with what failed.** `StoreThread::flush` returned nothing and
+  `Op::Flush` was answered `()` even when the batch was not committed. Now it returns
+  `Result<(), String>`: an error naming every write that was not kept since the flush
+  before it (this batch's or an earlier one's: `Store::unflushed`, the newest 32), a batch
+  that could not begin or was not committed, or the database's thread gone. An operation
+  answered on a reply of its own (`commit` with a receiver: its asker was told) is no
+  flush's news. Told once: the next flush is `Ok` again.
+- **The server's stop.** `send_on_leaving` said "what is queued is committed" before the
+  flush. Now after it, by its answer: `characters: the server stops (...): what was queued
+  is committed`, or an error line `NOT everything queued was kept: ...`, and the thread's
+  remaining errors are logged (the frame that would read them never comes).
+
+Not done: nothing acts on a failed autosave during play but the log's error line (as
+before); the review's P2.1 (`move_items`' decrement of a player's stacks may fall short
+without an error; its one caller passes no player changes).
+
+Checked: `cargo test -p nvf-store --lib` 35 of 35 (new:
+`a_failed_save_of_a_character_keeps_the_one_before_whole` with the first, a middle and the
+last item refused, `a_failed_save_of_items_keeps_the_rows_before`,
+`a_flush_tells_of_a_failure_in_an_earlier_batch`); clippy nvf-store and nvforever clean.
+No build, no live check (batch). For the live check: a server's stop writes the
+"committed" line after the players' saves; nothing else is seen in play. No protocol or
+schema change.
