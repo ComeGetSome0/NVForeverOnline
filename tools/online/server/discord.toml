@@ -1,10 +1,18 @@
-# NVForever Online's Discord bot (nvf-discord.exe, docs/design/online-server.md §26.168).
-# It keeps one message in a channel showing who is online, read from the game server's
-# GET /status. Copy this file to server\discord.toml beside nvf-discord.exe. It holds the
+# NVForever Online's Discord bot (nvf-discord.exe, docs/design/online-server.md §26.168,
+# §26.171). It shows who is online, read from the game server's GET /status: in the bot's
+# own status line ("🟢 Онлайн: 3/40" in the member list), and if asked in a message in a
+# channel. Copy this file to server\discord.toml beside nvf-discord.exe. It holds the
 # bot's token: the game server never hands this file out, but keep it off screenshots.
 #
 # Run: nvf-discord.exe            (keeps running; start it with the server or as a task)
-#      nvf-discord.exe --print    (shows the message for the status now, sends nothing)
+#      nvf-discord.exe --print    (shows what it would show now, sends nothing)
+
+# What it shows: "status" (the bot's status line only), "message" (a message in
+# `channel`), or "both".
+mode = "status"
+# How the status line reads: "custom" (only the text), "playing" ("Играет в ..."),
+# "watching" ("Смотрит ...").
+activity = "custom"
 
 # The game server's status: its HTTP port (the game's port + 1, server.toml `http-port`).
 # The bot on the same machine as the server: keep 127.0.0.1.
@@ -17,17 +25,20 @@ address = ""
 # The bot's words: ru, uk or en.
 lang = "ru"
 
-# Either a bot ...
-# Its token (Discord Developer Portal → your app → Bot → Reset Token). Better: leave it
-# empty here and set the environment variable NVF_DISCORD_TOKEN instead.
+# The bot's token (Discord Developer Portal → your app → Bot → Reset Token). Better: leave
+# it empty here and set the environment variable NVF_DISCORD_TOKEN instead. For the status
+# line alone the bot needs no permissions: invite it with the "bot" scope only.
 token = ""
-# The channel of the status message: its id (Discord settings → Advanced → Developer Mode
-# on, then right click the channel → Copy Channel ID).
+
+# For mode "message" or "both": the channel of the status message, its id (Discord
+# settings → Advanced → Developer Mode on, then right click the channel → Copy Channel
+# ID). The bot needs View Channel, Send Messages and Embed Links there.
 channel = ""
-# A voice channel renamed "🟢 Онлайн: 3/40" (its id; empty: none). The bot needs
-# Manage Channels there; Discord allows a rename every 5 minutes.
+# A voice channel renamed "🟢 Онлайн: 3/40" (its id; empty: none), in any mode. The bot
+# needs Manage Channels there; Discord allows a rename every 5 minutes.
 counter-channel = ""
 
-# ... or a webhook (channel settings → Integrations → Webhooks → Copy Webhook URL), with no
-# bot at all; no counter channel then. Or NVF_DISCORD_WEBHOOK.
+# Mode "message" only: a webhook instead of the bot (channel settings → Integrations →
+# Webhooks → Copy Webhook URL); no status line and no counter channel then. Or
+# NVF_DISCORD_WEBHOOK.
 webhook = ""

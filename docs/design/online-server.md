@@ -10814,3 +10814,31 @@ nvf-discord started by a double click with no settings closes before its line ca
 
 **Test build**: NVForever-online-test, build-id 5c08b6ec6 (nvforever.exe built at 0e487a857,
 whose engine is the same); the old files in NVForever-online-test-backups\batch-20\.
+
+### 26.171 The Discord bot shows the online count in its own status line (2026-12-18, online/discord-presence-0)
+
+The owner (2026-12-18), after 26.168: "я вообще хотел бота который просто себе в статус пишет
+сколько игроков онлайн". So the bot's own status line is now what it shows by default.
+
+- **`mode`** in `discord.toml`: `status` (the default: the bot's status line only), `message`
+  (the message of 26.168), `both`. The counter channel works in any mode with a token.
+- **The status line** (`crates/nvf-discord/src/gateway.rs`): a WebSocket to Discord's gateway
+  (v10, JSON) on a thread of its own: Hello → identify with no intents and the status already
+  in it → heartbeats at Discord's interval (the first one jittered) → op 3 whenever the text
+  changes; op 7, op 9, a missing heartbeat ack or a dropped link connect again (5 s, doubling
+  to 5 min; back to 5 s after a link that lasted two minutes); close 4004 (wrong token) waits
+  5 min [documented: Discord's developer documentation, gateway and its close codes]. No
+  resume: each connection identifies anew, at most once in 5 s.
+- **What it reads**: "🟢 Онлайн: 3/40" with a green dot while the server answers; "🔴 Сервер
+  недоступен" with the red "do not disturb" dot after two failed fetches. `activity`:
+  `custom` (default: only the text), `playing` ("Играет в ..."), `watching`. Words by `lang`.
+- **What the owner sets up**: a bot (Developer Portal → Bot → token) invited with the `bot`
+  scope and no permissions; its token as `NVF_DISCORD_TOKEN` (or `token`). Nothing else.
+- New crate: `tungstenite` 0.28 (MIT/Apache-2.0; `handshake` + `native-tls`, the same system
+  TLS as ureq; 0.28, not 0.30, so its `sha1`/`rand` are the versions the workspace already has).
+- `--once` keeps the status line 30 s before it ends; `--print` shows the text, sends nothing.
+  Test aid `NVF_DISCORD_GATEWAY=ws://127.0.0.1:<port>`: another gateway (the tests' stand-in).
+- Checked: clippy -D warnings (nvf-discord); `cargo test -p nvf-discord` 9 pass, among them a
+  stand-in gateway (identify with the status, heartbeat and ack, op 3 on a change, op 7
+  connects again). Not seen against Discord itself (the cloud may not reach it, and it needs
+  the owner's token): the batch's live check.
