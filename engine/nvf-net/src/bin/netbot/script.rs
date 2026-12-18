@@ -35,7 +35,8 @@
 //!   `$name` (a vault an admin placed, its notice).
 //! - `goto body` (where it last fell), `waitchat <text>` (until a chat line with it is
 //!   heard: a cue between bots, or a notice: a server console's `say`, the bank's)
-//! - `sync` (its items' sum, twice: the server answers one that parts with its own)
+//! - `sync` (its items' sum, twice: the server answers one that parts with its own),
+//!   `ask` (asks for its kept character again, mid-session: §26.189)
 //! - `enter interior|world <cell or worldspace> <x> <y> <z>` (through a door: where the
 //!   door's other side puts it; walk to the door first)
 //! - `talk <npc>`, `choose <n>`, `leave`, `door <reference> open|close`,
@@ -117,6 +118,9 @@ enum Cmd {
     /// heard that holds it, as `$name` (a vault an admin placed, §26.83).
     HearVar(String, String),
     Sync,
+    /// `ask`: asks for its kept character again, as a game whose answer was lost does
+    /// (§26.189: the server answers with its own copy and reads nothing).
+    Ask,
     Talk(Val),
     Choose(u8),
     Leave,
@@ -244,6 +248,7 @@ fn parse_cmd(words: &[&str], rest: &str) -> Result<Cmd, String> {
             }
         }
         "sync" => Cmd::Sync,
+        "ask" => Cmd::Ask,
         "waitchat" => Cmd::WaitChat(rest.to_string()),
         "hearvar" => {
             need(2)?;
@@ -794,6 +799,11 @@ impl Runner {
                 return Ok(Some(0.0));
             }
             Cmd::Sync => self.send_sync(s),
+            Cmd::Ask => {
+                for _ in 0..times {
+                    s.send_progress(Progress::CharacterPart { to: 0, serial: 0, index: 0, total: 0, bytes: Vec::new() });
+                }
+            }
             Cmd::WaitChat(text) => {
                 if let Some(k) = self.chat[self.chat_seen..].iter().position(|l| l.contains(text.as_str())) {
                     self.chat_seen += k + 1;
@@ -968,6 +978,9 @@ impl Runner {
                         None => self.note("the server's items do not read".into(), false),
                     }
                 }
+            }
+            Progress::CharacterPart { to, serial, index: 0, total, bytes } if Some(*to) == me && *total > 0 => {
+                self.note(format!("the server's character (serial {serial}, {total} parts, the first {} bytes)", bytes.len()), false);
             }
             Progress::TalkView { to, total, .. } if Some(*to) == me => {
                 self.note(if *total == 0 { "the talk ended".into() } else { format!("a talk's view ({total} parts)") }, false);
