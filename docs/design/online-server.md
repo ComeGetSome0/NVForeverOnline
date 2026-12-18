@@ -3069,7 +3069,8 @@ comes back on its own clock when nobody sees it. Stage R1 [design]:
   plugins' Respawn flag decides for them as for anyone.
 - **The cell reset stays** for cells nobody is in, and the two never reset one object
   twice: an actor or container whose authored cell is outside every loaded area waits for
-  the cell reset ("its cell is not loaded"), and a cell reset stops the clocks of what it
+  the cell reset ("its cell is not loaded"; no longer since §26.191: it is reset by its own
+  clock there too), and a cell reset stops the clocks of what it
   made anew (`Game::recreate`, `World::reset_containers`). Locks are only reset here (the
   cell reset leaves them). An encounter zone with "Never Resets" resets nothing either way.
 - **Zone level** (`zone-level`, `--zone-level`): `min` (the default) gives an encounter
@@ -11949,3 +11950,41 @@ new character is in the database: it is let in` before `life: ... is new here`, 
 plays as before; then a new account whose game is closed (the process ended) right after
 the menus: at the next log-in no menus, `characters: ... was made and never entered the
 world`, the first-join point, the kit once. No protocol or schema change.
+
+### 26.191 Mobs and loot always come back: interiors, and with players beside them (2026-12-18, online/interior-respawn-0)
+
+Owner's report (2026-12-18): "in the mod's ESP the mobs and the loot do not respawn",
+then: "loot and mobs must always respawn, even with a player beside them". Number
+provisional until its batch.
+
+- **Cause** [read in the code, not yet seen live]: nothing in the respawn looks at which
+  plugin a reference is from; the plugins' places are interiors, and that is what it was.
+  A dead actor with Respawn and a changed container whose cell no player's area held
+  waited for the cell reset (§26.28, "its cell is not loaded"). The cell reset counts
+  `iHoursToRespawnCell` (72 game hours, 2.4 real hours at timescale 30) from when the last
+  player left, so every visit started it again; and while a player is inside an interior,
+  every object in it was "seen" (§26.28). An interior entered more often than once in 2.4
+  hours therefore never got its mobs or its containers back, however long ago they were
+  killed or emptied. Outdoors the same objects came back, their cell loaded and the
+  player far enough [observed in the owner's logs of 2026-12-16/17: only exterior
+  references in the `respawn: ... back alive` lines; those runs were short, so they do
+  not prove it].
+- **Change 1**: `Game::respawn_waits` no longer holds an object for its cell being away
+  (`Wait::CellAway` gone): once its own clock has run out it is reset where it is, as
+  unique actors, locks and loose items already were. The cell reset is as before and
+  still stops the clocks of what it makes anew.
+- **Change 2** (the owner's rule): the clocks of mobs and loot no longer wait until no
+  player sees the object (`respawn::waits_unseen`): a dead actor (Respawn or `unique`)
+  comes back alive at its place, a container goes back to its contents (the world loot's,
+  §26.161, rolled again) and a taken loose item lies again as soon as the clock has run
+  out, whoever stands by. Still waiting for nobody to see them: a lock locking again
+  (`Unlocked`), a body taken away (`Corpse`) and dropped items (`dropped-minutes`);
+  `see-distance` is theirs alone now. A "Never Resets" zone and a kept cell (a player's
+  house) still reset nothing.
+- The `respawn` command no longer answers "its cell is not loaded", nor "a player sees
+  it" for mobs and loot. tools/online/server/server.toml's `[respawn]` comments say the
+  new rule (the owner's own server.toml: comments only, no key changed).
+- **Checked**: clippy (`-D warnings`) of fnv-game and nvforever. Not run live: for the
+  batch, in a plugin's interior kill a Respawn mob, empty a container, stay inside,
+  `time +73`: both back within 2 s; the same with a container's window open (its view
+  should show the new contents) and with the mob's body being looted.

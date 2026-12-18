@@ -40,11 +40,16 @@
 //! What stays the original's:
 //!
 //! - A cell whose encounter zone has "Never Resets" resets nothing ([`Game::cell_never_resets`]).
-//! - An actor or container in a cell outside every player's loaded area is the cell
-//!   reset's: the per-object reset waits until the cell is loaded again, and a cell reset
-//!   stops the clocks of what it made anew (`Game::recreate`, `World::reset_containers`),
-//!   so the two never reset one object twice. Locks are only ever reset here (the cell
-//!   reset leaves them as they are).
+//! - A cell reset stops the clocks of what it made anew (`Game::recreate`,
+//!   `World::reset_containers`), so the two never reset one object twice. Locks are only
+//!   ever reset here (the cell reset leaves them as they are).
+//! - An object whose cell is outside every player's loaded area is reset by its own clock
+//!   all the same (online-server.md §26.191; owner's report 2026-12-18: in his plugins'
+//!   interiors nothing came back). It used to wait for the cell reset there, and the cell
+//!   reset counts its hours from the last visit: an interior players came back to more
+//!   often than `iHoursToRespawnCell` never had one, and inside it every player sees every
+//!   object, so a dead actor with Respawn and a changed container stayed as they were for
+//!   good [design].
 //! - The object's own script runs its OnReset block after its reset [hypothesis: the cell
 //!   reset's OnReset (`Game::cell_reset_blocks`) for the one object reset].
 
@@ -109,15 +114,12 @@ pub struct Pending {
 pub enum Wait {
     /// Its encounter zone never resets.
     NeverResets,
-    /// Its cell is outside every loaded area: the cell reset's.
-    CellAway,
 }
 
 impl Wait {
     pub fn word(self) -> &'static str {
         match self {
             Wait::NeverResets => "its zone never resets",
-            Wait::CellAway => "its cell is not loaded (the cell reset's)",
         }
     }
 }
@@ -324,18 +326,11 @@ impl Game<'_> {
         out
     }
 
-    /// Why `r`'s run-out `kind` clock does not reset it now, if anything stops it apart
-    /// from being seen (module notes).
-    pub fn respawn_waits(&self, r: FormId, kind: ClockKind) -> Option<Wait> {
+    /// Why `r`'s run-out clock does not reset it now, if anything stops it apart from
+    /// being seen (module notes). A cell outside every loaded area stops nothing.
+    pub fn respawn_waits(&self, r: FormId, _kind: ClockKind) -> Option<Wait> {
         let cell = self.world.placed.get(r).and_then(|p| p.cell).or_else(|| self.world.peek(r).and_then(|s| s.cell))?;
-        if self.cell_never_resets(cell) {
-            return Some(Wait::NeverResets);
-        }
-        // Only what the cell reset also does waits for it (actors back, containers).
-        if matches!(kind, ClockKind::Died | ClockKind::Opened) && !self.loaded_cells.contains(&cell) {
-            return Some(Wait::CellAway);
-        }
-        None
+        self.cell_never_resets(cell).then_some(Wait::NeverResets)
     }
 
     /// A player's game on a server (a replication guest): the host's actor `r`, dead here,
