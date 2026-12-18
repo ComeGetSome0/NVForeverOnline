@@ -10877,3 +10877,19 @@ build (47d44a8f7) over batch 20's; it will do so again until that server has the
 **Test build**: NVForever-online-test, build-id 8ec511555; the zip has the template as
 `server\examples\discord.toml` only, so that unpacking it never replaces a filled-in
 `server\discord.toml`; the old files in NVForever-online-test-backups\batch-21\.
+
+### 26.173 The Discord bot takes a status address written without http:// (2026-12-18, online/discord-url-0)
+
+On the rented server the owner's `discord.toml` had `status-url = "127.0.0.1:47961/status"`:
+ureq takes no URL without its scheme, so each fetch failed with `http: invalid format` and the
+bot's status line stayed "🔴 Server offline" [observed: the owner's log, 2026-12-18].
+
+- `status-url` written without `http://` gets it; one with no path gets `/status`
+  (`62.83.55.20:47961` → `http://62.83.55.20:47961/status`); empty is the default; another
+  scheme (`ftp://`) or no address is an error naming the file, at the start.
+- A `status-url` on port 47960 (the game's UDP port) is told at the start: the status is on the
+  HTTP port, the game's + 1 (47961 by default). Only a word: a server with other ports may use it.
+- The template says both are put in.
+- Checked: clippy -D warnings (nvf-discord); `cargo test -p nvf-discord` 11 pass;
+  `nvf-discord --print` with `status-url = "127.0.0.1:<port>/status"` against a stand-in status
+  shows "🟢 Online: 2/40".

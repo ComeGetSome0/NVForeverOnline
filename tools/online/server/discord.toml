@@ -15,7 +15,8 @@ mode = "status"
 activity = "custom"
 
 # The game server's status: its HTTP port (the game's port + 1, server.toml `http-port`).
-# The bot on the same machine as the server: keep 127.0.0.1.
+# The bot on the same machine as the server: keep 127.0.0.1. Written without http:// or
+# without /status, they are put in.
 status-url = "http://127.0.0.1:47961/status"
 # Seconds between updates (15 at least).
 every = 60
