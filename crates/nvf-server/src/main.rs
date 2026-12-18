@@ -74,7 +74,15 @@ fn main() -> eframe::Result {
         viewport = viewport.with_icon(icon);
     }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native("NVForever Server", options, Box::new(|_| Ok(Box::new(App::new()))))
+    let r = eframe::run_native("NVForever Server", options, Box::new(|_| Ok(Box::new(App::new()))));
+    // A window that cannot open (a rented server with no graphics card has no OpenGL 2)
+    // would end without a word: the reason goes to nvf-server.log beside it (§26.180).
+    if let Err(e) = &r {
+        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)) {
+            let _ = std::fs::write(dir.join("nvf-server.log"), format!("The server window could not open: {e}\r\nOn a computer with no graphics card (a rented server over Remote Desktop) start nvf-server-cli.exe instead: the same server in a console, with the same commands and updates.\r\n"));
+        }
+    }
+    r
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -201,7 +209,7 @@ impl App {
         if let Some((since, _)) = self.trial.as_mut() {
             *since = Instant::now();
         }
-        match Server::start(&self.exe(), &self.config) {
+        match Server::start(&self.exe(), &self.config, true) {
             Ok(s) => {
                 self.server = Some(s);
                 self.status = None;

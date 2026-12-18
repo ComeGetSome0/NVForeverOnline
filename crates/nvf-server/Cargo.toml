@@ -9,6 +9,11 @@ license.workspace = true
 name = "nvf-server"
 path = "src/main.rs"
 
+# The same server in a console, for a computer whose window cannot open (§26.180).
+[[bin]]
+name = "nvf-server-cli"
+path = "src/cli.rs"
+
 [dependencies]
 serde_json.workspace = true
 # The window, as the launcher has it (crates/nvf-launcher/Cargo.toml): egui through eframe on
