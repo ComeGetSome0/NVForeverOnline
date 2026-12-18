@@ -414,7 +414,7 @@ impl Game<'_> {
     }
 
     /// An online server: `dt` seconds of the world's radiation for a player's stand-in
-    /// (online-server.md §26.181): the markers and explosion zones where it stands, cut by
+    /// (online-server.md §26.183): the markers and explosion zones where it stands, cut by
     /// its Rad Resistance, as [`Game::tick_actor_radiation`] gives any actor (no water:
     /// the server does not know what its player wades in). The rads a second it took.
     /// Nothing for a dead one, one in godmode, or when the Character Radiation tweak

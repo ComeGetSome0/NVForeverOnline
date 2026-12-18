@@ -11160,7 +11160,7 @@ exactly seven effects ("+1").
 in NVForever-online-test-backups\batch-22\; the zip NVForever-online-test-311e87b4b.zip
 without `home-*`, `ads_sway.ini` and `server\discord.toml`.
 
-### 26.181 The world's radiation and the needs' stages on the stand-in (2026-12-18, online/need-stages-0)
+### 26.183 The world's radiation and the needs' stages on the stand-in (2026-12-18, online/need-stages-0)
 
 **What was asked**: the owner's second pick from the list of what a client still decides:
 the world round the player (radiation, fire, traps, a fall, the needs' stages).

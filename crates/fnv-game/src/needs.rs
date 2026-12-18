@@ -244,7 +244,7 @@ impl Game<'_> {
     /// An online server: a player's stand-in gets the effect of the stage each of its
     /// needs (and rads) has reached and loses those of the stages left, as the player
     /// does ([`Game::update_need_stages`]); the needs' stages only in Hardcore
-    /// (online-server.md §26.181). Nothing is kept beside the actor's own spells, so a
+    /// (online-server.md §26.183). Nothing is kept beside the actor's own spells, so a
     /// stand-in made from a kept character goes on from the stage it holds. Each need
     /// whose stage changed, with the effect it has now.
     pub fn online_need_stages(&mut self, actor: FormId) -> Vec<(u16, Option<FormId>)> {

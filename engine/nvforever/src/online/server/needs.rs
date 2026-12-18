@@ -19,12 +19,12 @@
 //!   server's values (`characters::SyncBody::needs`) when they part by more than
 //!   [`PARTED`], and every [`TELL_EVERY`] seconds in Hardcore.
 //!
-//! - **The world's radiation** (§26.181): each stand-in takes the rads of the radiation
+//! - **The world's radiation** (§26.183): each stand-in takes the rads of the radiation
 //!   markers and explosion zones where it stands ([`tick`],
 //!   `Game::online_stand_in_radiation`), whatever its player's game says; the player's
 //!   word above still counts within [`RAD_RISE`] for the water it wades in, which the
 //!   server does not see.
-//! - **The stages' effects** (§26.181; radiation sickness, the needs' penalties and
+//! - **The stages' effects** (§26.183; radiation sickness, the needs' penalties and
 //!   their deaths) are given to the stand-in by its values each [`LOOK_EVERY`]
 //!   (`Game::online_need_stages`), so what the server judges of the player (its health,
 //!   its hits) counts them; the player's game gives itself the same by the server's values.
@@ -218,7 +218,7 @@ pub fn tick(n: &mut Needs, stand_ins: &[(SessionId, FormId)], hardcore: bool, rt
                     let v = fnv_game::functions::actor_value(g, r, c).unwrap_or(0.0);
                     let _ = fnv_game::functions::set_actor_value_current(g, r, c, (v + dt / rate).max(0.0));
                 }
-                // The world's radiation where the stand-in stands (§26.181).
+                // The world's radiation where the stand-in stands (§26.183).
                 let rads = g.online_stand_in_radiation(r, dt);
                 if (rads > 0.0) != n.in_rads.contains(&id) {
                     if rads > 0.0 {
@@ -237,7 +237,7 @@ pub fn tick(n: &mut Needs, stand_ins: &[(SessionId, FormId)], hardcore: bool, rt
     }
     n.looked = now;
     // The stages' effects (radiation sickness, the needs' penalties) on the stand-ins
-    // (§26.181).
+    // (§26.183).
     nvf_play::script::with_world(rt, sim, |rt| {
         let g = &mut rt.game;
         for &(_, r) in stand_ins {
