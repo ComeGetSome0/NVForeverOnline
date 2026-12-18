@@ -75,6 +75,12 @@ pub(in crate::online) enum Holder {
     Vault(u32, u16),
 }
 
+/// A row of units a take is made of ([`Command::units`], §26.193): mod flags, condition,
+/// how many.
+pub(in crate::online) type UnitRow = (u8, Option<f32>, i32);
+/// Each holder's rows of a form.
+pub(in crate::online) type UnitRows = BTreeMap<(Holder, u32), Vec<UnitRow>>;
+
 /// Which units a take or a give is (module notes, step 4).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::online) enum How {
@@ -132,6 +138,10 @@ pub(in crate::online) struct Command {
     pub detail: String,
     pub plan: Plan<Holder>,
     pub how: BTreeMap<(Holder, u32), How>,
+    /// Takes made row by row (a barter's units, §26.193): of each holder's form, so many
+    /// units like these mods and condition ([`How::Like`]'s rule), in this order; what a
+    /// take asks beyond them is taken as `how` says.
+    pub units: UnitRows,
     /// What its session is answered once the operation is saved (a reliable item).
     pub reply: Option<Vec<u8>>,
     /// The loose references it changes (a drop, a pickup), kept in the same operation.
@@ -152,7 +162,7 @@ pub(in crate::online) struct Command {
 
 impl Command {
     pub fn new(kind: &'static str, who: &str, detail: String, plan: Plan<Holder>) -> Command {
-        Command { key: None, kind, who: who.to_string(), detail, plan, how: BTreeMap::new(), reply: None, loose: Vec::new(), stakes: Vec::new(), stakes_gone: Vec::new(), rows: Vec::new(), ledger: Vec::new(), also: Vec::new() }
+        Command { key: None, kind, who: who.to_string(), detail, plan, how: BTreeMap::new(), units: BTreeMap::new(), reply: None, loose: Vec::new(), stakes: Vec::new(), stakes_gone: Vec::new(), rows: Vec::new(), ledger: Vec::new(), also: Vec::new() }
     }
 
     /// Keeping holder `h`'s rows as they are once made.
@@ -189,6 +199,12 @@ impl Command {
 
     pub fn keyed(mut self, key: Option<Key>) -> Command {
         self.key = key;
+        self
+    }
+
+    /// `h`'s take of `form` is made of these rows of units first ([`Command::units`]).
+    pub fn units(mut self, h: Holder, form: u32, mods: u8, condition: Option<f32>, n: i32) -> Command {
+        self.units.entry((h, form)).or_default().push((mods, condition, n));
         self
     }
 
@@ -489,7 +505,7 @@ impl Ops {
         if let Err(why) = self.check(h, &cmd) {
             return Outcome::Refused(why);
         }
-        let taken = apply(h, &cmd.plan, &cmd.how);
+        let taken = apply(h, &cmd.plan, &cmd.how, &cmd.units);
         // The Lua scripts hear each player's change (`item_op`, §26.63).
         if super::scripting::on() {
             let mut by: BTreeMap<SessionId, Vec<(u32, i64)>> = BTreeMap::new();
@@ -724,19 +740,42 @@ fn fill(h: &mut impl Holdings, op: &mut nvf_store::Operation, holders: &[(Holder
     }
 }
 
+/// At most `n` of `item` off `inv`, row by row: of each `(mods, condition, count)` the
+/// units like it ([`How::Like`]'s rule). The groups taken. A barter's price is reckoned
+/// on a copy of the inventory by this same taking (`trade`).
+pub(in crate::online) fn take_rows(inv: &mut Inventory, item: FormId, n: i32, rows: &[UnitRow]) -> Vec<(Extra, i32)> {
+    let mut out = Vec::new();
+    let mut left = n;
+    for &(mods, condition, k) in rows {
+        let k = k.clamp(0, left);
+        if k == 0 {
+            continue;
+        }
+        let got = crate::online::server::characters::take_like(inv, item, k, mods, condition);
+        left -= got.iter().map(|g| g.1).sum::<i32>();
+        out.extend(got);
+    }
+    out
+}
+
 /// Apply a checked plan (module notes, step 4): every take, then every give. What is
 /// taken goes to the gives of its form first, its units as they were (not worn); the rest
 /// of a give is new units (a reward, a win).
-fn apply(h: &mut impl Holdings, plan: &Plan<Holder>, how: &BTreeMap<(Holder, u32), How>) -> BTreeMap<(Holder, u32), Vec<(Extra, i32)>> {
+fn apply(h: &mut impl Holdings, plan: &Plan<Holder>, how: &BTreeMap<(Holder, u32), How>, units: &UnitRows) -> BTreeMap<(Holder, u32), Vec<(Extra, i32)>> {
     let mut taken = BTreeMap::new();
     let mut pool: BTreeMap<u32, Vec<(Extra, i32)>> = BTreeMap::new();
     for (hd, form, n) in plan.takes() {
         let Some(inv) = h.inventory(*hd) else { continue };
         let n = n.min(i64::from(i32::MAX)) as i32;
-        let groups = match how.get(&(*hd, form)) {
-            Some(How::Like { mods, condition }) => crate::online::server::characters::take_like(inv, FormId(form), n, *mods, *condition),
-            _ => inv.take(FormId(form), n),
-        };
+        // Row by row first (a barter's units), then the rest as `how` says.
+        let mut groups = take_rows(inv, FormId(form), n, units.get(&(*hd, form)).map_or(&[][..], |u| u.as_slice()));
+        let left = n - groups.iter().map(|g| g.1).sum::<i32>();
+        if left > 0 {
+            groups.extend(match how.get(&(*hd, form)) {
+                Some(How::Like { mods, condition }) => crate::online::server::characters::take_like(inv, FormId(form), left, *mods, *condition),
+                _ => inv.take(FormId(form), left),
+            });
+        }
         let groups = fnv_sim::inventory::unequipped(groups);
         pool.entry(form).or_default().extend(groups.iter().copied());
         taken.insert((*hd, form), groups);

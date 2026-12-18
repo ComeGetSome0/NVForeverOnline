@@ -299,6 +299,15 @@ pub fn share_containers_server(
                     st.faction_vaults.remove(&(session, container));
                 }
             }
+            Stash::Units { serial, units, .. } => {
+                if let Some(session) = sessions.if_live(id) {
+                    // A few a player at most: its moves' units come just before them.
+                    if st.named.keys().filter(|(s, _)| *s == session).count() >= 16 {
+                        st.named.retain(|(s, _), _| *s != session);
+                    }
+                    st.named.insert((session, serial), units);
+                }
+            }
             Stash::Take { serial, container, item, count } | Stash::Put { serial, container, item, count } if count > 0 => {
                 let put = matches!(m, Stash::Put { .. });
                 // The command's own number (§26.46): heard again, answered as the first
@@ -394,7 +403,9 @@ pub fn share_containers_server(
                     }
                 }
                 let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers, &sessions) };
-                let (done, reply, why) = stash_move(&mut persist.ops, &mut live, key, &name(id), (id, put), (there, container, item, count), reach);
+                // The units the player's game named for this move (§26.193).
+                let rows: Vec<(u8, Option<f32>, i32)> = key.and_then(|k| st.named.remove(&(k.session, serial))).unwrap_or_default().into_iter().filter(|u| u.0 == item && u.1 > 0).map(|(_, n, c, mods)| (mods, repl::condition_of_unit(c), n)).collect();
+                let (done, reply, why) = stash_move_units(&mut persist.ops, &mut live, key, &name(id), (id, put), (there, container, item, count), reach, &rows);
                 if !why.is_empty() {
                     warn!("stash: {} {} {count} of {} {} {c}: refused ({why})", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" });
                 }
@@ -579,6 +590,14 @@ pub fn share_containers_server(
             Some((a, b)) => chars.characters.banks.vault(a, b).map(|inv| inv.iter().map(|(f, n)| (f.0, n)).collect::<BTreeMap<u32, i32>>().into_iter().collect()).unwrap_or_default(),
             None => shown(sim, script.as_deref().and_then(|s| s.rt.as_ref()), c).into_iter().collect(),
         };
+        // The units that are not plain first (§26.193): the view that follows lists them so.
+        let told = match vault_for(c, s) {
+            Some((a, b)) => crate::online::stash::told_units(chars.characters.banks.vault(a, b)),
+            None => crate::online::stash::told_units(sim.world.peek(FormId(c)).and_then(|x| x.inventory.as_ref())),
+        };
+        for chunk in told.chunks(repl::TRADE_STACKS) {
+            link.send_reliable(Some(s.slot()), repl::pack_stash(&Stash::Units { container: c, serial: st.serial, units: chunk.to_vec() }));
+        }
         for page in repl::stash_pages(c, st.serial, &items) {
             link.send_reliable(Some(s.slot()), repl::pack_stash(&page));
         }
@@ -597,7 +616,15 @@ pub fn share_containers_server(
 /// it: the count moved, the refusal of the rest to send (`gone`: within reach and still
 /// short, another player took it first), and why none moved (empty: some did, or none was
 /// there to take). The answer is kept under `key`, so a copy heard again gets it again.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(in crate::online) fn stash_move(ops: &mut super::server::ops::Ops, h: &mut impl Holdings, key: Option<Key>, who: &str, (id, put): (nvf_net::sessions::SessionId, bool), (there, container, item, count): (Holder, u32, u32, i32), reach: Result<(), String>) -> (i32, Option<Vec<u8>>, String) {
+    stash_move_units(ops, h, key, who, (id, put), (there, container, item, count), reach, &[])
+}
+
+/// [`stash_move`], the units moved named (§26.193): `rows` (mods, condition, count) of the
+/// side they leave, taken first.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::online) fn stash_move_units(ops: &mut super::server::ops::Ops, h: &mut impl Holdings, key: Option<Key>, who: &str, (id, put): (nvf_net::sessions::SessionId, bool), (there, container, item, count): (Holder, u32, u32, i32), reach: Result<(), String>, rows: &[super::ops::UnitRow]) -> (i32, Option<Vec<u8>>, String) {
     let reached = reach.is_ok();
     let player = Holder::Player(id);
     let (from, to) = if put { (player, there) } else { (there, player) };
@@ -609,7 +636,10 @@ pub(in crate::online) fn stash_move(ops: &mut super::server::ops::Ops, h: &mut i
             let mut plan = Plan::new();
             plan.moving(from, to, &BTreeMap::from([(item, i64::from(n))]));
             let detail = format!("{n} of {item:#010X} {} {container:#010X}", if put { "in" } else { "from" });
-            let cmd = Command::new(if put { "put" } else { "take" }, who, detail, plan).keyed(key);
+            let mut cmd = Command::new(if put { "put" } else { "take" }, who, detail, plan).keyed(key);
+            for &(mods, condition, k) in rows {
+                cmd = cmd.units(from, item, mods, condition, k);
+            }
             match ops.execute(h, cmd) {
                 Outcome::Done(_) => (n, String::new()),
                 // A take of what is no longer there: another player was first.

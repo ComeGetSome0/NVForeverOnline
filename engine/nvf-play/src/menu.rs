@@ -1115,7 +1115,7 @@ pub struct OnlineTrade {
 pub enum TradeAsk {
     /// Barter with `merchant`, its goods in `stock`: the player sells `sell`, buys `buy`
     /// and is paid `paid` caps (negative: pays them).
-    Barter { merchant: u32, stock: u32, sell: Vec<(u32, i32)>, buy: Vec<(u32, i32)>, paid: i32 },
+    Barter { merchant: u32, stock: u32, sell: Vec<(u32, i32)>, buy: Vec<(u32, i32)>, paid: i32, units: [Vec<TradeUnits>; 2] },
     /// Make `recipe` `times` times: `uses` and `makes` for one making.
     Craft { recipe: u32, times: u32, uses: Vec<(u32, i32)>, makes: Vec<(u32, i32)> },
 }
@@ -1141,6 +1141,16 @@ impl OnlineTrade {
         self.answers = rest;
         mine.into_iter().filter_map(|(s, why)| self.crafts.remove(&s).map(|(r, t)| (r, t, why))).collect()
     }
+}
+
+/// The units of one row a barter moves ([`TradeAsk::Barter`]'s `units`, sold then
+/// bought): the item, how many, their condition (`None`: a whole one) and mod flags, so
+/// the server moves and prices those very units (online-server.md §26.193).
+pub type TradeUnits = (u32, i32, Option<f32>, u8);
+
+/// A trade's units on one side, a row each.
+fn trade_units(t: &model::Trade, side: Side) -> Vec<TradeUnits> {
+    t.offered[side as usize].iter().filter(|(_, &n)| n > 0).map(|(u, &n)| (u.0 .0, n, u.1.map(f32::from_bits), u.2)).collect()
 }
 
 /// A trade's items on one side, as (form, count).
@@ -1181,7 +1191,7 @@ fn online_barters(mut ot: ResMut<OnlineTrade>, mut active: ResMut<ActiveMenu>, m
                 info!("test aid: the barter asks {over} caps more than the menu's price");
             }
             let paid = t.paid().saturating_add(over);
-            let ask = TradeAsk::Barter { merchant: t.merchant.0, stock: t.stock.0, sell: trade_items(&t, Side::Player), buy: trade_items(&t, Side::Container), paid: paid.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32 };
+            let ask = TradeAsk::Barter { merchant: t.merchant.0, stock: t.stock.0, sell: trade_items(&t, Side::Player), buy: trade_items(&t, Side::Container), paid: paid.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32, units: [trade_units(&t, Side::Player), trade_units(&t, Side::Container)] };
             info!("barter: asked the server to make the trade ({ask:?})");
             ot.asks.push((s, ask));
             ot.barters.insert(s, t);
