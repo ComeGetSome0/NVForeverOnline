@@ -11586,3 +11586,119 @@ should run `cargo test -p nvforever characters::`. No build, no live check (batc
 the live check: two log-ins of a kept character and a new one as before (the "comes
 back" line once a session); no "asks again" line in an ordinary join on a fast link. No
 protocol or schema change.
+
+### 26.190 Batch 24: the publish's key, the server in a console, drowning, the store's writes, the character asked once (2026-12-18, online/batch-24)
+
+online/batch-24 = online/p1-server 288a9b920 + online/publish-key-check-0 (26.185) +
+online/server-cli-0 (26.186) + online/world-hurt-0 (26.187) + online/store-atomic-0
+(26.188) + online/char-ask-once-0 (26.189), merged in the cloud (the notes renumbered
+there). **Protocol 206, schema 16**, both unchanged: a server and games of batch 23 still
+meet these.
+
+**Fixed on the way**:
+
+- ef538c1ea (a test aid): netbot's script has the step `ask`: the bot asks for its
+  character again mid-session and notes the server's answer (26.189's check).
+- a1f0c9977 (nvf-server-cli): every answer to a command stood twice in the console, as
+  the server's answer line and as the log's copy of it (`admin: <text>`) [observed: each
+  line of `help` twice]. The console shows the first of the pair (two pipes, no set
+  order); a command's echo (`admin: > players`) stays.
+- 0addab400 (update): nvfo-publish's check of its key (an empty list) was logged by the
+  server as `update: the list from 127.0.0.1 is refused: not a build's list`, a warning on
+  every publish [observed]. Now `update: 127.0.0.1 checked its key: it is this server's`;
+  the answer is 409 as before.
+- 0addab400 (drowning): its lines named the player one above its slot (`player 2
+  (Tester1)` beside the accounts' `player 1 logged in as Tester1`) [observed]; the slot
+  now. The falls' line (§26.31) counts the same way and was left.
+
+**Checks**: clippy -D warnings clean (root: nvf-online-launcher, nvf-server; engine:
+nvf-store, nvf-net, nvforever). Tests: nvf-store `--lib` 35, nvforever `characters::` 7
+(with `a_character_is_read_from_the_database_once_a_session`, run for the first time),
+`drowning::` 3, nvf-server 3 + nvf-server-cli 5, the launcher 3 + nvfo-publish 5; all
+pass. The full engine suite was not run (the owner's choice). No release-quick build: the
+release build served the live check too, as in batches 22 and 23.
+
+**Live check** (a copy of the test set with a copy of the server's settings on port
+47988, `update-key` set and `update-warn-seconds = 15` there; the server started by
+nvf-server-cli.exe; two windowed clients over the agent bridge, netbots; no panic):
+
+- 26.186: `nvf-server-cli.exe` beside nvforever.exe with no argument: `-- server started
+  with ...\server\server.toml`, the server's log in the console. `help`, `players`
+  (`nobody is on the server`), `say`, `save` (`the world is kept in the database now`),
+  `cells`, `tp`, `give`, `god`, `bots` answered. `restart`: `-- server stopped (exit code
+  75)`, `-- the server starts again`, the port open again. `stop`: `-- server stopped
+  (exit code 0)` and the console program ended too.
+- 26.185 and the update through the console: a publish with a wrong key ends before any
+  file: `failed: the server refused the key: the key of nvfo-publish.ini is not the
+  update-key ...`, the server `update: a request from 127.0.0.1 with a wrong key:
+  refused`, no `update\` folder made. With the right key: `the server takes the key`, 3
+  files sent, `done: build b24-new1 ready over ef538c1ea: 3 files to put ...`; the console
+  `-- update: build b24-new1 put in place over ef538c1ea (3 files put, 0 removed; the old
+  ones and the database in ...\backups\2026-12-18_212336-ef538c1ea)`, `-- update: build
+  b24-new1 runs`. A broken build (its nvforever.exe a program that ends at once): `--
+  server stopped (exit code 1)`, `-- update: build b24-broken did not start (it ended
+  (exit code 1)): build b24-new1 and its database are back`, `-- the server starts
+  again`, and the old exe (252 MB) and build-id were back.
+- 26.187 (Lake Mead, WastelandNV cell (28, 16), surface 2600): a netbot that tells the
+  server nothing of its world, put 588 under: `drowning: player 1 (Diver1) under water
+  (588 below the surface), breath 10.0 of 10.0 s`, 10 s later `... out of breath: 40
+  health a second on the server`, 5 s later `life: Diver1 died ... (the server's word)`.
+  A client that swam down by its own moves: the game's `head under water` at 21:58:28.9
+  and the server's `under water` at :29, both out of breath 10 s later, the game's `head
+  above water` at :42.2 and the server's `above water` at :42; 13 hits of 10.2 in the
+  game, health 72 of 205 on both sides after (no `the server's health taken` followed):
+  the pace is the game's, not double. A swimmer at the surface (feet 2497) for 22 s: no
+  line. On land (Novac, Freeside): none. In godmode 38 s at 600 under: no line, health
+  205. Tester2 beside it saw Tester1 under the water (a picture in the shots).
+- 26.188: Tester1 given 77 caps and 3 Stimpaks, left and came back: 102 and 103 as
+  before it left. The stop: `characters: the server saves Tester1's character (the server
+  stops: ...)`, then `characters: the server stops (the game quits): what was queued is
+  committed`. With the database file read-only: each failed write named (`characters:
+  the database: the world fact qvar of 0x00157B4E could not be kept: attempt to write a
+  readonly database`, `accounts: player 1's register as "Asker1" refused: the account
+  could not be made (...)`), and the stop `characters: the server stops (the game quits):
+  NOT everything queued was kept: the items of container 0x0C000A20 could not be
+  forgotten: attempt to write a readonly database; ...`.
+- 26.189: `characters: Tester1 (player 1) comes back: 4967 bytes, 8 item rows` once a
+  join, again once at the rejoin; no `asks again` line in a client's joins. A scripted
+  bot dropped 10 of its 125 caps, told a hurt, then `ask` (and `ask` three times, and
+  after a Stimpak used): each `characters: Asker1 (player 2) asks again: the server's own
+  copy is sent (727 bytes), nothing is read`; its `sync` after each: caps 115, Stimpaks
+  101 after the use, never the 125 of before (the database then held its first copy with
+  no item rows). Its second log-in: `comes back: 443 bytes, 5 item rows` with 115 and
+  101.
+- 10 netbots and both clients (12 players, nine bots logged in): 30 fps, the frame's work
+  9.4 ms (median of 80 s; 8.8 to 16.2), 9.7 later (batch 23: 13 to 14 with the clients
+  in Novac; here they were at the lake). The stop clean.
+
+**Not checked**: the console program on a computer with no graphics card (the rented
+server), and nvf-server.exe's `nvf-server.log` there (the window opens here); Ctrl+C in
+the console; five ends in ten minutes; `update::TRIAL`'s 300 s for a build that starts
+and says nothing; a publish over the internet; a file refused half sent (too big, a
+wrong hash); drowning with a rebreather, in a river, in an interior's water (not the
+server's yet); a store's write refused in the middle of a character's save in a live run
+(the unit tests have it); a client's own lost first answer (a real game asks once on a
+local link).
+
+**Seen, not changed**:
+
+- Out of the water by an admin's `tp` the server dealt 3 hits (0.75 s) more than the
+  game: the stand-in stays under until the game's first move from the new place; the
+  game took the server's health 6 s later (`holdings: the server's health taken: 72`,
+  its own 103).
+- Godmode switched off under water: the game, out of breath all the while, drowned its
+  player in 5 s (its own hurts, told to the server), while the server's breath began
+  whole. The game's breath does not stop in godmode; the server's does.
+- A respawn after drowning writes `under water` and `above water` once more in the
+  second it comes back: the stand-in is where it died for a frame. No damage (the breath
+  is whole).
+- `save` on the console answers `the world is kept in the database now` when the
+  database refused the write (the errors are in the log beside it).
+- `tp <player> BoulderBeachCampground`: `has no marker or door to arrive at`
+  (coordinates work).
+- One of ten netbots stayed "(not logged in)", as in batch 23.
+- A netbot with no script is logged in but never in the world (`tp`: `is not in the
+  world yet`): only a scripted one sends its new character.
+
+**Test build**: see the batch's report (the folder and the zip are made after this
+note).
