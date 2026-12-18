@@ -43,7 +43,7 @@ pub(super) fn mods_held(k: &Kept, actor: Option<FormId>, world: &fnv_sim::World<
 /// `f` on player `id`'s character as the game's player (`OnlineCharacter::as_player`), which
 /// keeps nothing of what `f` does to it: a reading of its skills and items by the game's
 /// rules (`online::server::checks`).
-pub(super) fn as_character<R>(k: &Kept, id: SessionId, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, f: impl FnOnce(&mut fnv_game::Game) -> R) -> Result<R, String> {
+pub(in crate::online) fn as_character<R>(k: &Kept, id: SessionId, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, f: impl FnOnce(&mut fnv_game::Game) -> R) -> Result<R, String> {
     let base = server_character(k, id, actor, rt, sim).ok_or("no character known")?;
     nvf_play::script::with_world(rt, sim, |rt| base.as_player(&mut rt.game, f)).map(|r| r.0)
 }

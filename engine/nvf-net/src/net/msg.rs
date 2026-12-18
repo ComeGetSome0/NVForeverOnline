@@ -551,6 +551,20 @@ pub mod intent {
     /// slot (a hotkey or the weapon wheel), which costs Action Points on an online server
     /// (online-server.md §26.141). Takes nothing itself; the [`USE`] it goes with does.
     pub const QUICK: u8 = 6;
+    /// What the [`REPAIR`] that follows is made with (online-server.md §26.192): a like
+    /// item's parts (`form` the item used up, `value` its condition times
+    /// [`super::CONDITION_SCALE`]).
+    pub const REPAIR_PART: u8 = 7;
+    /// ... a repair kit (`form` the kit, `value` 0).
+    pub const REPAIR_KIT: u8 = 8;
+    /// ... a vendor's work (`form` the vendor's reference, `value` 0): the caps are the
+    /// server's to reckon and take.
+    pub const REPAIR_VENDOR: u8 = 9;
+    /// The player repaired a unit of the item (`value`: the unit's condition before,
+    /// times [`super::CONDITION_SCALE`]) with what the intent before it named. The server
+    /// makes the repair on the stand-in by its own rules (its character's skill, the
+    /// parts or caps taken there); the player's game made its own already.
+    pub const REPAIR: u8 = 10;
 }
 
 /// A [`intent::WEAR`]'s condition as a whole number: condition 0.0..=1.0 times this.

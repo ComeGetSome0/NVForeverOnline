@@ -234,7 +234,10 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// settings page (`repl::Effect::SettingsFrom`, `repl::Effect::Setting`).
 /// 206 (26.177, the server deals blackjack): a table's blobs of blackjack changed
 /// (`BlackjackAction::Sit` carries the bet limits; the server's table is an action).
-pub const VERSION: u16 = 206;
+/// 207 (26.192, repairs made by the server): a player's repair is told
+/// (`intent::REPAIR` after `intent::REPAIR_PART`, `REPAIR_KIT` or `REPAIR_VENDOR`); a
+/// server of 206 would drop the whole message of intents.
+pub const VERSION: u16 = 207;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);

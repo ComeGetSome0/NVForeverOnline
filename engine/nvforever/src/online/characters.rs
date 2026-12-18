@@ -244,6 +244,9 @@ pub struct Kept {
     used: std::collections::BTreeMap<(SessionId, u32), Instant>,
     /// The server: quick slots' Action Points and the healing items' wait (§26.141).
     quick: super::server::quick_use::QuickUses,
+    /// What each player's next repair is made with (`intent::REPAIR_PART` and the like,
+    /// §26.192): kind, form, value.
+    repair_with: std::collections::BTreeMap<SessionId, (u8, u32, i32)>,
     to_check: Vec<SessionId>,
     pub(super) suspects: Vec<(String, Vec<String>)>,
     /// The client: its attributes as last seen (stage 3).
@@ -968,6 +971,90 @@ fn truth<'a>(k: &'a mut std::collections::BTreeMap<SessionId, Last>, world: &'a 
     }
 }
 
+/// The server's repair of a player's item (online-server.md §26.192): the unit of
+/// `target` nearest the condition the player's game told (`from`, scaled) is repaired on
+/// the stand-in with what the intent before named (`with`), by the server's rules:
+///
+/// - a like item's parts: the item is on the target's repair list (or Jury Rigging's, by
+///   the character's perks), a spare unit of it is held and used up, the condition by
+///   the game's formula at the character's Repair skill on the server;
+/// - a repair kit: a weapon, one kit held and used up, the kit's own rule;
+/// - a vendor: within reach, the vendor's Repair skill and the game's price; the caps go
+///   from the stand-in to the vendor.
+///
+/// What the player's game made of it is not asked: the server's condition is the truth
+/// (kept, priced at a barter, what the next join gives).
+#[allow(clippy::too_many_arguments)]
+fn server_repair(k: &mut Kept, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, id: SessionId, actor: Option<FormId>, who: &str, target: FormId, from: i32, with: Option<(u8, u32, i32)>) -> Result<(), String> {
+    use fnv_game::repair;
+    use nvf_net::net::intent;
+    let actor = actor.ok_or("no body for the player here yet")?;
+    let (kind, form, value) = with.ok_or("a repair with nothing named")?;
+    let unscale = |v: i32| (v as f32 / net::CONDITION_SCALE).clamp(0.0, 1.0);
+    let from = unscale(from);
+    let item = sim.forms.item(target).ok_or("no such item")?;
+    let weapon = matches!(item.kind, fnv_sim::forms::ItemKind::Weapon);
+    if !weapon && !matches!(item.kind, fnv_sim::forms::ItemKind::Armor) {
+        return Err(format!("{:#010X} is neither a weapon nor apparel", target.0));
+    }
+    let worth = item.value.unwrap_or(0);
+    let forms = sim.forms;
+    let (was, to, what) = match kind {
+        intent::REPAIR_PART => {
+            let source = FormId(form);
+            let (skill, allowed) = super::server::characters::as_character(k, id, Some(actor), rt, sim, |g| {
+                let skill = fnv_game::functions::actor_value_capped(g, FormId::PLAYER_REF, fnv_game::actor_values::REPAIR) as f32;
+                (skill, repair::repairs_with(target, source, &g.player_repair_list(target, [source])))
+            })?;
+            if !allowed {
+                return Err(format!("{:#010X} is not repaired with {form:#010X}", target.0));
+            }
+            let settings = repair::MergeSettings::from_settings(|n| forms.setting_f32(n));
+            let inv = truth(&mut k.last, &mut sim.world, id, Some(actor)).ok_or("no character known")?;
+            let (was, to) = super::holdings::repair_with_part(inv, target, from, source, unscale(value), |t, s| repair::merged_condition(&settings, t, s, skill))?;
+            (was, to, format!("with {} (Repair {skill:.0})", sim.name(source).unwrap_or("?")))
+        }
+        intent::REPAIR_KIT => {
+            let kit = FormId(form);
+            let (skill, is_kit) = super::server::characters::as_character(k, id, Some(actor), rt, sim, |g| (fnv_game::functions::actor_value_capped(g, FormId::PLAYER_REF, fnv_game::actor_values::REPAIR) as f32, g.is_weapon_repair_kit(kit)))?;
+            if !is_kit || !weapon {
+                return Err(format!("{:#010X} is not repaired with the kit {form:#010X}", target.0));
+            }
+            let inv = truth(&mut k.last, &mut sim.world, id, Some(actor)).ok_or("no character known")?;
+            if inv.count(kit) < 1 {
+                return Err(format!("kit {form:#010X} used, none held"));
+            }
+            let (was, to) = super::holdings::repair_unit(inv, target, from, |c| Some(repair::kit_condition(c, skill)))?;
+            inv.remove(kit, 1);
+            (was, to, format!("with a kit (Repair {skill:.0})"))
+        }
+        intent::REPAIR_VENDOR => {
+            let vendor = FormId(form);
+            fnv_game::online_fns::in_reach_of(&sim.world, actor, vendor).map_err(|e| format!("vendor {form:#010X} out of reach: {e}"))?;
+            let skill = nvf_play::script::with_world(rt, sim, |rt| fnv_game::functions::actor_value_capped(&mut rt.game, vendor, fnv_game::actor_values::REPAIR) as f32);
+            let settings = repair::RepairSettings::from_settings(|n| forms.setting_f32(n));
+            let caps = sim.world.item_count(actor, repair::CAPS).unwrap_or(0);
+            let mut cost = 0;
+            let inv = truth(&mut k.last, &mut sim.world, id, Some(actor)).ok_or("no character known")?;
+            let (was, to) = super::holdings::repair_unit(inv, target, from, |c| match repair::vendor_quote(&settings, worth, c, skill) {
+                repair::Quote::Repair { to, cost: asked } if i64::from(asked) <= i64::from(caps) => {
+                    cost = asked;
+                    Some(to)
+                }
+                _ => None,
+            })?;
+            if cost > 0 {
+                let _ = sim.world.remove_item(actor, repair::CAPS, cost as i32);
+                let _ = sim.world.add_item(vendor, repair::CAPS, cost as i32);
+            }
+            (was, to, format!("by {} for {cost} caps (its Repair {skill:.0})", sim.ref_name(None, form).unwrap_or("?")))
+        }
+        _ => return Err(format!("a repair with intent kind {kind}")),
+    };
+    info!("holdings: {who}'s {} repaired {:.0}% -> {:.0}% {what}", sim.name(target).unwrap_or("?"), was * 100.0, to * 100.0);
+    Ok(())
+}
+
 /// The server (module notes, `online::holdings`): its own moves on the stand-ins, then each
 /// player's intents (taken when the stand-in has the item, else answered with the
 /// server's counts) and checksums (one that parts twice in a row is answered with the
@@ -1093,6 +1180,14 @@ fn server_holdings(
                                 None => r,
                             }
                         }
+                    } else if matches!(kind, intent::REPAIR_PART | intent::REPAIR_KIT | intent::REPAIR_VENDOR) {
+                        // What the repair that follows is made with (§26.192).
+                        k.repair_with.insert(id, (kind, form, value));
+                        Ok(())
+                    } else if kind == intent::REPAIR {
+                        let with = k.repair_with.remove(&id);
+                        let who = name(k, id);
+                        server_repair(k, rt, sim, id, actor.filter(|_| current), &who, f, value, with)
                     } else if kind == intent::MODS {
                         // The weapon in hand's mods (§26.37): on the stand-in's unit, each
                         // mod put on paid with its item (held, or spent lately).
@@ -1678,6 +1773,10 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
     // Aid items used from a quick slot (§26.141): told ahead of their uses.
     for f in nvf_play::online::quick_use::take_quick() {
         k.tracker.quick(f);
+    }
+    // Repairs the game made (§26.192): the server makes them on its own copy.
+    for t in nvf_play::online::repairs::take() {
+        k.tracker.repair(t, now);
     }
     out.extend(k.tracker.take(now, |f| matches!(forms.sig(FormId(f)).as_ref(), Some(b"ALCH" | b"BOOK" | b"INGR"))));
     out.extend(k.tracker.check(inv, now));
