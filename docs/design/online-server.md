@@ -11159,3 +11159,42 @@ exactly seven effects ("+1").
 `nvf-mcp.exe`, `nvf-discord.exe` and `server\examples\discord.toml` replaced, the old ones
 in NVForever-online-test-backups\batch-22\; the zip NVForever-online-test-311e87b4b.zip
 without `home-*`, `ads_sway.ini` and `server\discord.toml`.
+
+### 26.180 The poison on a player's weapon is the server's (2026-12-18, online/weapon-poison-0)
+
+**What was asked**: the owner's pick from the list of what a client still decides
+(§26.177's list): "what a shot does". Read again, most of it is the server's already
+[observed in the code]: line of sight, range, rate of fire, ammunition, the damage by the
+server's rules, power and sneak attacks (§26.37), the critical roll. What stays the
+client's is where the shot goes (spread, a miss, V.A.T.S.' chance): the server judges the
+hit the client names. Moving that needs the projectile flown on the server (every shot
+would wait for the server) or an aim check that refuses honest shots (the detached
+camera, V.A.T.S.' lock); the owner asked not to guard that hard, so it is left.
+
+**What was wrong**: a weapon poison. Online, the client's use of it reached the server as
+any ALCH use, and the server's `Game::consume` made the player's own stand-in take the
+poison [observed in the code, not run]; the poison on the weapon stayed in the client's
+game and no hit the server took carried it (§26.73 said so).
+
+**What it is now**:
+
+- `server_holdings` (online/characters.rs): a USE of a poison (`Game::is_poison`) goes to
+  `Game::use_poison_online`: it is put on the weapon the stand-in has in hand
+  (`Game::online_weapon_poisons`, by stand-in and weapon, `POISON_HITS` hits) and the
+  item is taken off the stand-in; with no weapon that takes one the use is refused (the
+  item is given back by the usual refusal). The stand-in does not drink it.
+- `remote_hit_effects` (nvf-play combat.rs): a hit of that player with that weapon on an
+  actor's body adds the poison to the hit's magic items, one hit fewer left
+  (`Game::take_online_poison_hit`); it works on NPCs and players alike, by the server.
+- `standing_server` drops the poisons of stand-ins that left. Not kept through a server
+  restart or a rejoin.
+
+**Not done**: the client's own count of poisoned hits is its own and may differ from the
+server's by a hit that the server refused; where the shot goes (above).
+
+**Checks**: clippy `-D warnings` for fnv-game, nvf-play and nvforever. No build, test or
+live check (batch). For the batch's live check: a player with a melee weapon uses a poison
+(Bleak Venom), the server logs `holdings: <name>'s <weapon> poisoned with <poison>` and
+the player's health does not fall; its next hits on an NPC or another player log
+`combat: ... hit carries the poison ...` and the target loses health over time; after 5
+hits `poison: ... has used its ...`.

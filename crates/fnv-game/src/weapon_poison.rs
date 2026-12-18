@@ -17,6 +17,10 @@
 //!   the first use.
 //! - **How long it lasts**: [`POISON_HITS`] hits that land [hypothesis: not in the data;
 //!   observer check 189]. A second poison on the same weapon replaces the first.
+//! - **On an online server** the poison is the server's (online-server.md §26.180): the
+//!   player's use of it puts it on its stand-in's weapon ([`Game::use_poison_online`],
+//!   `Game::online_weapon_poisons`, not kept through a restart or a rejoin), and the
+//!   hits the server takes from that player carry it ([`Game::take_online_poison_hit`]).
 //! - Kept with the save, for each weapon (`PlayerState::weapon_poisons`); the scripts'
 //!   GetEquippedWeaponPoison answers it for the player's weapon in hand.
 
@@ -95,6 +99,33 @@ impl Game<'_> {
         if w.hits == 0 {
             self.player.weapon_poisons.remove(&weapon);
             tracing::info!("poison: the player's {} has used its {}", self.data.name(weapon), self.data.name(poison));
+        }
+        Some(poison)
+    }
+
+    /// An online server: the player whose stand-in is `actor` used the poison `item` (its
+    /// game asked its question already): it goes on the weapon the stand-in has in hand,
+    /// for [`POISON_HITS`] of its hits the server takes
+    /// ([`Game::take_online_poison_hit`]), or there is no weapon for it. The caller takes
+    /// the item off the stand-in when it was [`PoisonUse::Applied`]; the stand-in does
+    /// not drink it (online-server.md §26.180).
+    pub fn use_poison_online(&mut self, actor: FormId, item: FormId) -> PoisonUse {
+        let Some(weapon) = crate::functions::items::equipped_weapon(self, actor).filter(|&w| self.poisonable(w)) else {
+            return PoisonUse::NoWeapon;
+        };
+        self.online_weapon_poisons.insert((actor, weapon), WeaponPoison { poison: item, hits: POISON_HITS });
+        PoisonUse::Applied { weapon }
+    }
+
+    /// An online server: a hit by the stand-in `actor` with `weapon` landed: the poison its
+    /// player put on it, if any, for the hit to give, one hit fewer left.
+    pub fn take_online_poison_hit(&mut self, actor: FormId, weapon: FormId) -> Option<FormId> {
+        let w = self.online_weapon_poisons.get_mut(&(actor, weapon))?;
+        let poison = w.poison;
+        w.hits = w.hits.saturating_sub(1);
+        if w.hits == 0 {
+            self.online_weapon_poisons.remove(&(actor, weapon));
+            tracing::info!("poison: {}'s {} has used its {}", self.data.name(actor), self.data.name(weapon), self.data.name(poison));
         }
         Some(poison)
     }

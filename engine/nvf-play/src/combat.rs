@@ -4966,14 +4966,23 @@ fn remote_hits(
 /// The magic items and critical effect of another game's hit ([`remote_hits`]): a blast's
 /// object effect (EXPL `EITM`, the weapon's explosion: an incendiary grenade's), else the
 /// weapon's object effect or the attacker's unarmed attack effect ([`hit_items`]) and
-/// the weapon's critical effect. The poison on a player's weapon is that player's game's
-/// and is not told (§26.73).
-fn remote_hit_effects(c: &Combat, script: Option<&mut ScriptState>, sim: &mut SimState, stats: &mut CombatStats, by: FormId, hit: &RelayedHit) -> (Vec<FormId>, Option<(FormId, bool)>) {
+/// the weapon's critical effect, and on an online server the poison the player put on
+/// its weapon (`Game::take_online_poison_hit`, §26.180; before, it was that player's
+/// game's alone and reached nobody, §26.73).
+fn remote_hit_effects(c: &Combat, mut script: Option<&mut ScriptState>, sim: &mut SimState, stats: &mut CombatStats, by: FormId, hit: &RelayedHit) -> (Vec<FormId>, Option<(FormId, bool)>) {
     if hit.blast_at.is_some() {
         let item = hit.weapon.and_then(|w| c.forms.chain(w, None)).and_then(|ch| ch.explosion).and_then(|e| c.forms.explosions.get(&e)).and_then(|x| x.enchantment);
         return (item.into_iter().collect(), None);
     }
-    (hit_items(c, script, sim, stats, by, hit.weapon, None), crit_effect(c, hit.weapon))
+    let mut items = hit_items(c, script.as_deref_mut(), sim, stats, by, hit.weapon, None);
+    // A hit on an actor's body (not on an object, nor an effect's own tick).
+    if let (Some(rt), Some(w), true) = (script.and_then(|s| s.rt.as_mut()), hit.weapon, hit.location != OBJECT_LOCATION && hit.location != EFFECT_LOCATION) {
+        if let Some(p) = rt.game.take_online_poison_hit(by, w) {
+            info!("combat: {by}'s hit carries the poison {}", rt.game.data.name(p));
+            items.push(p);
+        }
+    }
+    (items, crit_effect(c, hit.weapon))
 }
 
 /// An online server: a hit's effects on a player's stand-in ([`StandInEffects`]), as the
