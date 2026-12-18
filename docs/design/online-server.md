@@ -11416,3 +11416,47 @@ kind other than chat.
 the owner's `server\server.toml` (no value changed), the old files in
 NVForever-online-test-backups\batch-23\; the zip NVForever-online-test-9e088cc7d.zip
 without `home-*`, `ads_sway.ini` and `server\discord.toml`.
+
+### 26.191 The launcher takes an update whole or not at all (2026-12-18, online/launcher-staged-0)
+
+From the owner's review of 288a9b920 (its P2.6, the first half). The number is
+provisional: a batch renumbers.
+
+`nvfo-launcher` (§26.18) fetched each differing file into `<file>.part` and put it in
+place at once, one by one. A fetch that stopped, a file that came wrong or a file held
+open left the folder with some files of the new build and some of the old.
+
+- **Staged.** Each differing file goes to `launcher-update/new/<path>.part` (resumed; one
+  whole already is kept, so a second try fetches nothing twice) and is checked by its
+  SHA-256. The build's own files are not touched until every one is there.
+- **Switched in together.** Then each of the build's files moves to
+  `launcher-update/old/<path>.old` and the new one takes its place (renames on one
+  volume; the running launcher too, as before). A switch that fails puts back what was
+  switched, the new files to their `.part` again: "nothing was changed, the build is as
+  it was".
+- **A switch cut short.** The files to switch are written to
+  `launcher-update/applying.tmp` first. A launcher that finds the list at its start (the
+  window's, `--update`, `--check`, `--rollback`) puts the build before back and says so.
+- **Roll back.** `old/` stays until the next update. The window's **Roll back** and
+  `nvfo-launcher --rollback` swap the replaced files in again (the update waits staged);
+  files that update added stay. **Play without updating** then starts the build before;
+  **Update and play** would take the server's again.
+- `launcher-update` is the player's own (`is_players_own`: a server's list naming it is
+  refused), `nvfo-publish` leaves it out, and its files end in `.part`, `.old` and `.tmp`,
+  which a server never lists (`build_keeps_out`), so a server run from such a folder
+  hands none of it out. No change to the server.
+
+Not done (the review's second half): the list and the files still come over plain HTTP
+with no signature, so who can stand between a player and the server can hand out any
+file. Next: `nvfo-publish` signs the list, the launcher checks it with a key built in.
+The disk needs room for the differing files twice (the staged and the kept-back).
+
+Checked: `cargo test -p nvf-online-launcher` (new:
+`an_update_is_switched_in_whole_and_rolled_back`, `a_switch_that_fails_changes_nothing`,
+`a_switch_cut_short_is_undone_at_the_next_start`); clippy clean. Run in the cloud
+against a small HTTP server speaking the server's list (Linux, no window): `--update` of
+an empty folder; a second build with one file sent wrong: exit 1, the folder still the
+first build whole; `--update` again: only that file fetched, switched to the second;
+`--rollback`: the first build back. Not checked: Windows (a file held open by a running
+game, the launcher replacing itself), the window's button. For the live check: update
+the test folder from the server with the game closed and with it open.

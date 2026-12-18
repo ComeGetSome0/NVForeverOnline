@@ -40,7 +40,7 @@ pub fn left_out(rel: &str) -> bool {
     let first = lower.split('/').next().unwrap_or("");
     let top = !lower.contains('/');
     first.starts_with("home-")
-        || matches!(first, "update" | "backups")
+        || matches!(first, "update" | "backups" | crate::update::STAGING)
         || (top && (matches!(lower.as_str(), "ads_sway.ini" | "server.toml" | "discord.toml" | "discord-message.txt" | "nvfo-launcher.ini" | SETTINGS) || lower.starts_with("server.ini")))
         || matches!(lower.as_str(), "server/server.toml" | "server/discord.toml" | "server/discord-message.txt")
         || lower.starts_with("server/server.ini")

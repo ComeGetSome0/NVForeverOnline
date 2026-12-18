@@ -10,10 +10,24 @@
 //! ```
 //!
 //! and hands out each file at `GET /files/<sha256>` (engine/nvforever/src/online/content_http.rs).
-//! A file here that already has the size and hash is kept; any other is fetched into
-//! `<file>.part` (resumed when one is there), checked by hash and put in place. Files the
-//! list no longer names are left alone; so are the player's own (`home-*`, ads_sway.ini,
-//! server.toml, the launcher's settings), which the server never lists.
+//! A file here that already has the size and hash is kept. The others are an update, taken
+//! whole or not at all (§26.191):
+//!
+//! 1. Each is fetched into `launcher-update/new/<path>.part` (resumed when one is there)
+//!    and checked by hash. Nothing of the build is touched yet: a fetch that stops, a wrong
+//!    file or a server gone leaves the folder as it was, the build that ran before.
+//! 2. Only when every one is there, they are switched in: each file of the build moves to
+//!    `launcher-update/old/<path>.old` and the new one takes its place (renames in one
+//!    folder's volume). A switch that fails (a file held open) puts back what was switched,
+//!    so the folder is again the build before.
+//! 3. The switch is written down first (`launcher-update/applying.tmp`): a launcher that
+//!    finds it at its start (the computer went off midway) puts the build before back.
+//!
+//! `old/` stays until the next update: `roll_back` (`--rollback`, the window's button)
+//! swaps the build before in again. Files the list no longer names are left alone; so are
+//! the player's own (`home-*`, ads_sway.ini, server.toml, the launcher's settings), which
+//! the server never lists. The names end in `.part`, `.old` and `.tmp` so that a server
+//! run from such a folder, and `nvfo-publish`, never list them.
 
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -27,6 +41,10 @@ pub const GAME_PORT: u16 = 47960;
 pub const BUILD_ID: &str = "build-id.txt";
 /// The launcher's own settings, beside it.
 pub const SETTINGS: &str = "nvfo-launcher.ini";
+
+/// The update's own folder in the build's (module notes).
+pub const STAGING: &str = "launcher-update";
+const JOURNAL: &str = "applying.tmp";
 
 /// What the worker says while it works.
 pub enum Note {
@@ -88,7 +106,7 @@ pub fn is_players_own(rel: &Path) -> bool {
     let Some(Component::Normal(first)) = comps.next() else { return true };
     let first = first.to_string_lossy().to_ascii_lowercase();
     let top_file = comps.next().is_none();
-    first.starts_with("home-") || (!top_file && matches!(first.as_str(), "update" | "backups")) || (top_file && (matches!(first.as_str(), "ads_sway.ini" | "server.toml" | SETTINGS | "nvfo-publish.ini") || first.starts_with("server.ini")))
+    first == STAGING || first.starts_with("home-") || (!top_file && matches!(first.as_str(), "update" | "backups")) || (top_file && (matches!(first.as_str(), "ads_sway.ini" | "server.toml" | SETTINGS | "nvfo-publish.ini") || first.starts_with("server.ini")))
 }
 
 pub fn parse_manifest(text: &str) -> Result<(String, Vec<Entry>), String> {
@@ -164,15 +182,41 @@ fn needed<'a>(dir: &Path, entries: &'a [Entry], tx: &Sender<Note>) -> Result<Vec
     Ok(out)
 }
 
-/// Fetch one file into `<dest>.part` (resumed), check it and put it in place. `done` is the
-/// bytes fetched before it, `total` all to fetch.
-fn fetch_file(base: &str, e: &Entry, dest: &Path, done: u64, total: u64, tx: &Sender<Note>, self_exe: Option<&Path>) -> Result<bool, String> {
-    let part = PathBuf::from(format!("{}.part", dest.display()));
-    if let Some(d) = dest.parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+/// `<name><suffix>` beside nothing: the staged and the kept-back names of a build's file.
+fn with_suffix(root: PathBuf, rel: &Path, suffix: &str) -> PathBuf {
+    let mut name = rel.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    root.join(rel).with_file_name(name)
+}
+
+/// Where a file of the update waits until every one is there.
+fn part_of(dir: &Path, rel: &Path) -> PathBuf {
+    with_suffix(dir.join(STAGING).join("new"), rel, ".part")
+}
+
+/// Where the build's file an update replaced is kept.
+fn old_of(dir: &Path, rel: &Path) -> PathBuf {
+    with_suffix(dir.join(STAGING).join("old"), rel, ".old")
+}
+
+fn make_parent(path: &Path) -> Result<(), String> {
+    match path.parent() {
+        Some(d) => std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display())),
+        None => Ok(()),
     }
-    let mut have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-    if have > e.size {
+}
+
+/// Fetch one file into its `.part` (resumed; kept when it is whole already) and check it.
+/// The build's own file is not touched. `done` is the bytes fetched before it, `total` all
+/// to fetch.
+fn fetch_file(base: &str, e: &Entry, part: &Path, done: u64, total: u64, tx: &Sender<Note>) -> Result<(), String> {
+    make_parent(part)?;
+    let mut have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+    if have == e.size && hash_file(part).is_ok_and(|h| h == e.sha256) {
+        let _ = tx.send(Note::Progress(done + e.size, total));
+        return Ok(());
+    }
+    if have >= e.size {
         have = 0;
     }
     let mut req = agent().get(&format!("{base}/files/{}", e.sha256));
@@ -185,7 +229,7 @@ fn fetch_file(base: &str, e: &Entry, dest: &Path, done: u64, total: u64, tx: &Se
         200 => false,
         s => return Err(format!("the server answered {s} for {}", e.path)),
     };
-    let mut out = std::fs::OpenOptions::new().create(true).write(true).append(resumed).truncate(!resumed).open(&part).map_err(|err| format!("{}: {err}", part.display()))?;
+    let mut out = std::fs::OpenOptions::new().create(true).write(true).append(resumed).truncate(!resumed).open(part).map_err(|err| format!("{}: {err}", part.display()))?;
     let mut n_total = if resumed { have } else { 0 };
     let mut body = resp.into_body().into_with_config().limit(e.size.saturating_sub(n_total).saturating_add(1)).reader();
     let mut buf = vec![0u8; 1 << 16];
@@ -206,19 +250,11 @@ fn fetch_file(base: &str, e: &Entry, dest: &Path, done: u64, total: u64, tx: &Se
     if n_total != e.size {
         return Err(format!("{} of {} bytes of {} came: press Update again to go on", n_total, e.size, e.path));
     }
-    if hash_file(&part).map_err(|err| err.to_string())? != e.sha256 {
-        let _ = std::fs::remove_file(&part);
+    if hash_file(part).map_err(|err| err.to_string())? != e.sha256 {
+        let _ = std::fs::remove_file(part);
         return Err(format!("{} came wrong (its SHA-256 differs): thrown away, press Update again", e.path));
     }
-    // The launcher itself runs: Windows lets a running program be renamed, not replaced.
-    let is_self = self_exe.is_some_and(|s| same_file(s, dest));
-    if is_self {
-        let old = dest.with_extension("exe.old");
-        let _ = std::fs::remove_file(&old);
-        std::fs::rename(dest, &old).map_err(|err| format!("{}: {err}", dest.display()))?;
-    }
-    std::fs::rename(&part, dest).map_err(|err| format!("{} cannot be replaced ({err}): close the game and the server if they run from this folder, then press Update again", dest.display()))?;
-    Ok(is_self)
+    Ok(())
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -228,9 +264,130 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Put one switched file back: the new one to its `.part` again (no second fetch), the
+/// build's own from `old/` to its place.
+fn unswitch(dir: &Path, rel: &Path) -> std::io::Result<()> {
+    let (dest, part, old) = (dir.join(rel), part_of(dir, rel), old_of(dir, rel));
+    if !old.exists() && part.exists() {
+        // Never switched: the build's own file is in its place.
+        return Ok(());
+    }
+    if dest.exists() {
+        if part.exists() {
+            std::fs::remove_file(&dest)?;
+        } else {
+            if let Some(d) = part.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            std::fs::rename(&dest, &part)?;
+        }
+    }
+    if old.exists() {
+        std::fs::rename(&old, &dest)?;
+    }
+    Ok(())
+}
+
+/// Switch every staged file of `rels` in (module notes, step 2), all or none. Whether the
+/// running launcher was among them.
+fn switch_in(dir: &Path, rels: &[PathBuf], self_exe: Option<&Path>) -> Result<bool, String> {
+    let staging = dir.join(STAGING);
+    // The build kept back by the update before this one goes now.
+    let _ = std::fs::remove_dir_all(staging.join("old"));
+    let journal = staging.join(JOURNAL);
+    let list: String = rels.iter().map(|r| format!("{}\n", r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))).collect();
+    std::fs::File::create(&journal).and_then(|mut f| f.write_all(list.as_bytes()).and_then(|()| f.sync_all())).map_err(|e| format!("{}: {e}", journal.display()))?;
+    let mut relaunch = false;
+    for (i, rel) in rels.iter().enumerate() {
+        let (dest, part, old) = (dir.join(rel), part_of(dir, rel), old_of(dir, rel));
+        // The launcher itself runs: Windows lets a running program be renamed, not replaced.
+        let one = (|| -> std::io::Result<()> {
+            if let Some(d) = dest.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            if dest.exists() {
+                if let Some(d) = old.parent() {
+                    std::fs::create_dir_all(d)?;
+                }
+                std::fs::rename(&dest, &old)?;
+            }
+            std::fs::rename(&part, &dest)
+        })();
+        if let Err(e) = one {
+            // Everything switched so far goes back, this one first.
+            let undone: Vec<String> = rels[..=i].iter().rev().filter_map(|r| unswitch(dir, r).err().map(|e| format!("{}: {e}", r.display()))).collect();
+            return Err(if undone.is_empty() {
+                let _ = std::fs::remove_file(&journal);
+                format!("{} cannot be replaced ({e}): nothing was changed, the build is as it was. Close the game and the server if they run from this folder, then press Update again (nothing is fetched twice)", dest.display())
+            } else {
+                format!("{} cannot be replaced ({e}), and the build before could not be put back whole ({}): close the game and the server and start the launcher again, it finishes putting it back", dest.display(), undone.join("; "))
+            });
+        }
+        relaunch |= self_exe.is_some_and(|s| same_file(s, &dest));
+    }
+    let _ = std::fs::remove_file(&journal);
+    let _ = std::fs::remove_dir_all(staging.join("new"));
+    Ok(relaunch)
+}
+
+/// A switch that never ended (its list is still there: the launcher or the computer went
+/// off midway): the build before is put back. How many files were looked at; `None` when
+/// there was nothing to do.
+pub fn recover(dir: &Path) -> Result<Option<usize>, String> {
+    let journal = dir.join(STAGING).join(JOURNAL);
+    let Ok(list) = std::fs::read_to_string(&journal) else { return Ok(None) };
+    let rels: Vec<PathBuf> = list.lines().filter_map(safe_path).collect();
+    let failed: Vec<String> = rels.iter().rev().filter_map(|r| unswitch(dir, r).err().map(|e| format!("{}: {e}", r.display()))).collect();
+    if !failed.is_empty() {
+        return Err(format!("an update stopped midway and the build before could not be put back ({}): close the game and the server if they run from this folder and start the launcher again", failed.join("; ")));
+    }
+    std::fs::remove_file(&journal).map_err(|e| format!("{}: {e}", journal.display()))?;
+    Ok(Some(rels.len()))
+}
+
+fn old_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            old_files(root, &path, out);
+        } else if let (Ok(rel), Some(name)) = (path.strip_prefix(root), path.file_name().and_then(|n| n.to_str())) {
+            if let Some(name) = name.strip_suffix(".old") {
+                out.push(rel.with_file_name(name));
+            }
+        }
+    }
+}
+
+/// Whether a build replaced by the last update is kept ([`roll_back`] has work).
+pub fn can_roll_back(dir: &Path) -> bool {
+    let root = dir.join(STAGING).join("old");
+    let mut out = Vec::new();
+    old_files(&root, &root, &mut out);
+    !out.is_empty()
+}
+
+/// Put the files the last update replaced back in place (the replaced ones wait as
+/// `.part`, so updating again fetches nothing). Files that update added stay. How many.
+pub fn roll_back(dir: &Path) -> Result<usize, String> {
+    recover(dir)?;
+    let root = dir.join(STAGING).join("old");
+    let mut rels = Vec::new();
+    old_files(&root, &root, &mut rels);
+    rels.retain(|r| !is_players_own(r));
+    for (i, rel) in rels.iter().enumerate() {
+        if let Err(e) = unswitch(dir, rel) {
+            return Err(format!("{} could not be put back ({e}); {i} of {} files were: close the game and the server if they run from this folder and roll back again", rel.display(), rels.len()));
+        }
+    }
+    Ok(rels.len())
+}
+
 /// The worker: check (and with `apply`, fetch) the server's build into `dir`.
 pub fn run(dir: PathBuf, address: String, apply: bool, tx: Sender<Note>) {
     let r = (|| -> Result<Note, String> {
+        if let Some(n) = recover(&dir)? {
+            let _ = tx.send(Note::Line(format!("an update had stopped midway: the build before it is back ({n} files looked at)")));
+        }
         let base = http_base(&address)?;
         let _ = tx.send(Note::Line(format!("asking {base} for its build…")));
         let (id, entries) = fetch_manifest(&base)?;
@@ -240,14 +397,21 @@ pub fn run(dir: PathBuf, address: String, apply: bool, tx: Sender<Note>) {
         if !apply {
             return Ok(Note::Checked { id, files: need.len(), bytes: total });
         }
-        let self_exe = std::env::current_exe().ok();
-        let mut done = 0;
-        let mut relaunch = false;
-        for (e, dest) in &need {
-            let _ = tx.send(Note::Line(format!("fetching {} ({})", e.path, megabytes(e.size))));
-            relaunch |= fetch_file(&base, e, dest, done, total, &tx, self_exe.as_deref())?;
-            done += e.size;
+        if need.is_empty() {
+            return Ok(Note::Done { id, fetched: 0, relaunch: false });
         }
+        // Every file first, beside the build; the build changes only once all are here.
+        let mut done = 0;
+        let mut rels = Vec::new();
+        for (e, _) in &need {
+            let rel = safe_path(&e.path).ok_or_else(|| format!("the server lists a path outside the folder or one of yours: {}", e.path))?;
+            let _ = tx.send(Note::Line(format!("fetching {} ({})", e.path, megabytes(e.size))));
+            fetch_file(&base, e, &part_of(&dir, &rel), done, total, &tx)?;
+            done += e.size;
+            rels.push(rel);
+        }
+        let _ = tx.send(Note::Line(format!("all {} files are here and checked: switching to build {id}", rels.len())));
+        let relaunch = switch_in(&dir, &rels, std::env::current_exe().ok().as_deref())?;
         Ok(Note::Done { id, fetched: need.len(), relaunch })
     })();
     let _ = tx.send(r.unwrap_or_else(Note::Failed));
@@ -283,6 +447,89 @@ mod tests {
         assert!(safe_path("nvfo-launcher.ini").is_none());
         assert!(safe_path("server/server.ini").is_some());
         assert!(safe_path("nvfo-publish.ini").is_none() && safe_path("backups/x/y.exe").is_none() && safe_path("update/blobs/x").is_none());
+        assert!(safe_path("launcher-update/new/x.exe.part").is_none() && safe_path("launcher-update").is_none());
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nvfo-launcher-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn put(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn text(path: &Path) -> Option<String> {
+        std::fs::read_to_string(path).ok()
+    }
+
+    /// A build of two files and an update of both plus a new one, staged.
+    fn staged(name: &str) -> (PathBuf, Vec<PathBuf>) {
+        let dir = temp(name);
+        let rels: Vec<PathBuf> = ["game.exe", "lang/en.toml", "new/added.txt"].iter().map(PathBuf::from).collect();
+        put(&dir.join("game.exe"), "exe 1");
+        put(&dir.join("lang/en.toml"), "en 1");
+        for (r, t) in rels.iter().zip(["exe 2", "en 2", "added 2"]) {
+            put(&part_of(&dir, r), t);
+        }
+        (dir, rels)
+    }
+
+    /// The staged files take the build's places together, the build before is kept, and
+    /// rolling back swaps it in again (the update waits staged, nothing to fetch).
+    #[test]
+    fn an_update_is_switched_in_whole_and_rolled_back() {
+        let (dir, rels) = staged("switch");
+        assert!(!can_roll_back(&dir));
+        assert_eq!(switch_in(&dir, &rels, None), Ok(false));
+        assert_eq!((text(&dir.join("game.exe")), text(&dir.join("lang/en.toml")), text(&dir.join("new/added.txt"))), (Some("exe 2".into()), Some("en 2".into()), Some("added 2".into())));
+        assert_eq!(text(&old_of(&dir, &rels[1])), Some("en 1".into()));
+        assert!(!dir.join(STAGING).join(JOURNAL).exists() && !dir.join(STAGING).join("new").exists());
+        assert_eq!(recover(&dir), Ok(None));
+        assert!(can_roll_back(&dir));
+        assert_eq!(roll_back(&dir), Ok(2));
+        assert_eq!((text(&dir.join("game.exe")), text(&dir.join("lang/en.toml"))), (Some("exe 1".into()), Some("en 1".into())));
+        assert_eq!(text(&part_of(&dir, &rels[0])), Some("exe 2".into()), "the update waits staged");
+        assert!(!can_roll_back(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A switch that fails midway leaves the build before whole, and the files staged.
+    #[test]
+    fn a_switch_that_fails_changes_nothing() {
+        let (dir, rels) = staged("fail");
+        // The second file's new copy is gone: its switch fails after its old one moved.
+        std::fs::remove_file(part_of(&dir, &rels[1])).unwrap();
+        let why = switch_in(&dir, &rels, None).unwrap_err();
+        assert!(why.contains("nothing was changed"), "{why}");
+        assert_eq!((text(&dir.join("game.exe")), text(&dir.join("lang/en.toml")), text(&dir.join("new/added.txt"))), (Some("exe 1".into()), Some("en 1".into()), None));
+        assert_eq!(text(&part_of(&dir, &rels[0])), Some("exe 2".into()));
+        assert!(!dir.join(STAGING).join(JOURNAL).exists() && !can_roll_back(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A launcher that finds a switch's list (it stopped after the first file) puts the
+    /// build before back.
+    #[test]
+    fn a_switch_cut_short_is_undone_at_the_next_start() {
+        let (dir, rels) = staged("cut");
+        put(&dir.join(STAGING).join(JOURNAL), "game.exe\nlang/en.toml\nnew/added.txt\n../outside\n");
+        std::fs::create_dir_all(old_of(&dir, &rels[0]).parent().unwrap()).unwrap();
+        std::fs::rename(dir.join("game.exe"), old_of(&dir, &rels[0])).unwrap();
+        std::fs::rename(part_of(&dir, &rels[0]), dir.join("game.exe")).unwrap();
+        // And the second's old copy moved, its new one not yet in place.
+        std::fs::create_dir_all(old_of(&dir, &rels[1]).parent().unwrap()).unwrap();
+        std::fs::rename(dir.join("lang/en.toml"), old_of(&dir, &rels[1])).unwrap();
+        assert_eq!(recover(&dir), Ok(Some(3)));
+        assert_eq!((text(&dir.join("game.exe")), text(&dir.join("lang/en.toml")), text(&dir.join("new/added.txt"))), (Some("exe 1".into()), Some("en 1".into()), None));
+        assert_eq!(text(&part_of(&dir, &rels[0])), Some("exe 2".into()));
+        assert_eq!(recover(&dir), Ok(None));
+        assert_eq!(switch_in(&dir, &rels, None), Ok(false), "and the update goes through after");
+        assert_eq!(text(&dir.join("game.exe")), Some("exe 2".into()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

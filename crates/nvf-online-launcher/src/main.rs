@@ -5,14 +5,16 @@
 //! - It remembers the server's address and the Fallout: New Vegas folder in
 //!   `nvfo-launcher.ini` beside it.
 //! - **Update and play** asks the server's HTTP port (the game's port + 1) for its build's
-//!   list, fetches the files that differ into this folder (the first time: all of them, so a
-//!   folder holding only the launcher becomes the build), then starts `join.cmd <address>`
-//!   with `FNV` set to the game's folder. **Check** only says what differs.
+//!   list, fetches the files that differ beside the build and, once every one is here and
+//!   checked, switches them in together (the first time: all of them, so a folder holding
+//!   only the launcher becomes the build; module notes of `update`, §26.191), then starts
+//!   `join.cmd <address>` with `FNV` set to the game's folder. **Check** only says what
+//!   differs. **Roll back** puts the build the last update replaced in again.
 //! - The player's own files are never touched: `home-*` folders, ads_sway.ini, server.toml,
 //!   the launcher's settings.
 //! - When the list holds a newer launcher, it replaces itself and starts again.
-//! - `--update <address>` / `--check <address>`: the same without a window, into
-//!   `nvfo-launcher.log` (exit code 0 or 1).
+//! - `--update <address>` / `--check <address>` / `--rollback`: the same without a window,
+//!   into `nvfo-launcher.log` (exit code 0 or 1).
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -62,6 +64,15 @@ fn headless(apply: bool, address: String) -> std::process::ExitCode {
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.as_slice() == ["--rollback"] {
+        let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
+        let done = update::roll_back(&dir);
+        let _ = std::fs::write(dir.join("nvfo-launcher.log"), match &done {
+            Ok(n) => format!("rolled back: {n} files of the build before are in place\n"),
+            Err(e) => format!("failed: {e}\n"),
+        });
+        return if done.is_ok() { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE };
+    }
     if let [flag, address] = args.as_slice() {
         if flag == "--update" || flag == "--check" {
             return headless(flag == "--update", address.clone());
@@ -131,11 +142,23 @@ impl App {
             game = DEFAULT_GAME.to_string();
         }
         let installed = std::fs::read_to_string(dir.join(update::BUILD_ID)).ok().map(|s| s.lines().next().unwrap_or("").trim().to_string());
-        let log = vec![match installed {
+        // An update that stopped midway (the computer went off): the build before it, whole.
+        let recovered = update::recover(&dir);
+        let installed = if matches!(recovered, Ok(Some(_))) { std::fs::read_to_string(dir.join(update::BUILD_ID)).ok().map(|s| s.lines().next().unwrap_or("").trim().to_string()) } else { installed };
+        let mut log = vec![match installed {
             Some(id) => format!("build in this folder: {id}"),
             None => "no build in this folder yet: Update and play fetches it from the server".into(),
         }];
-        App { dir, server, game, log, progress: None, work: None, error: false }
+        let mut error = false;
+        match recovered {
+            Ok(Some(_)) => log.push("an update had stopped midway: the build before it is back".into()),
+            Ok(None) => {}
+            Err(e) => {
+                log.push(e);
+                error = true;
+            }
+        }
+        App { dir, server, game, log, progress: None, work: None, error }
     }
 
     fn save_settings(&self) {
@@ -275,6 +298,16 @@ impl eframe::App for App {
                 if ui.add_enabled(!busy && game_ok(&self.game), egui::Button::new("Play without updating")).clicked() {
                     self.save_settings();
                     self.play();
+                }
+                if ui.add_enabled(!busy && update::can_roll_back(&self.dir), egui::Button::new("Roll back")).on_hover_text("Put back the build the last update replaced").clicked() {
+                    self.error = false;
+                    match update::roll_back(&self.dir) {
+                        Ok(n) => {
+                            let id = std::fs::read_to_string(self.dir.join(update::BUILD_ID)).ok().map(|s| s.lines().next().unwrap_or("").trim().to_string()).unwrap_or_default();
+                            self.log.push(format!("rolled back to build {id} ({n} files); Play without updating starts it"));
+                        }
+                        Err(e) => self.fail(e),
+                    }
                 }
             });
             if let Some((a, b)) = self.progress {
