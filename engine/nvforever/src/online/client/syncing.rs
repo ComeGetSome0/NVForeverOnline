@@ -16,6 +16,12 @@
 //! - **Then.** The screen holds until the host's whole presence list (the enabled flags
 //!   all over its world) has come too, and [`HOLD_AWAY`] after the answer, for the NPC
 //!   poses to be drawn.
+//! - **Not before the join is over** (online-server.md §26.174). While the player logs in,
+//!   makes its character and is taken to its place ([`join_flow`]), no ask goes and the
+//!   give-up clock stands: the server holds no player where an ask would name, so it
+//!   never answered one, and the ask after the trip then waited out [`ASK_AGAIN`] behind
+//!   a still bar (up to 5 s; the owner, 2026-12-18). The first ask goes [`ASK_AFTER`]
+//!   after the trip's loading screen.
 //! - **Never stuck.** It comes down after [`GIVE_UP`] whatever has come, and at once if
 //!   the host is lost or the lobby ends (log lines say which).
 //!
@@ -88,6 +94,7 @@ pub(in crate::online) fn syncing(
     loc: Option<Res<Location>>,
     player: Option<Res<nvf_play::player::Player>>,
     main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
+    joining: Res<nvf_play::joining::Joining>,
     mut screen: ResMut<SyncingScreen>,
     mut st: Local<Sync>,
 ) {
@@ -120,6 +127,7 @@ pub(in crate::online) fn syncing(
     if !welcomed || crepl.host_lost || at_main_menu(main_menu.as_deref()) {
         if behind {
             st.asked = None;
+            screen.0 = false;
             return;
         }
         down(&mut st, &mut screen, "the host is gone or the lobby ended");
@@ -130,6 +138,17 @@ pub(in crate::online) fn syncing(
     // (`plugin_sync`): held, and not given up on meanwhile.
     if online_state.plugin_sync.busy() {
         st.since = now;
+        return;
+    }
+    // The join's own steps (module notes): nothing is asked and nothing given up on. An
+    // ask made before them names a place the server never held this player in: the
+    // next goes as soon as the join is over, not [`ASK_AGAIN`] after that one.
+    if joining.phase != nvf_play::joining::Phase::Playing {
+        st.since = now;
+        st.settled = None;
+        if st.answered.is_none() {
+            st.asked = st.asked.map(|(serial, _)| (serial, f32::MIN));
+        }
         return;
     }
     if st.up && now - st.since >= GIVE_UP {
@@ -221,9 +240,7 @@ pub(in crate::online) fn join_flow(
         }
         return;
     }
-    let logged = matches!(sessions.accounts.answered, Some(Ok(_)));
-    let ready = logged && !chars.characters.to_make() && chars.characters.made_or_kept();
-    if !ready {
+    if !character_ready(&sessions, chars) {
         joining.set(nvf_play::joining::Phase::Backdrop);
         st.ready_at = None;
         return;
@@ -235,10 +252,18 @@ pub(in crate::online) fn join_flow(
     let placed = chars.life.placed;
     if (placed && !busy && now - since >= 0.5) || (!placed && now - since >= JOIN_PLACE_WAIT) {
         info!("online: joining: {} after {:.1} s: playing", if placed { "in its place, the place's state here" } else { "no place from the server: where this game started" }, now - since);
+        // The screen is left as it is: `syncing` (the system before this one) has it
+        // from the next frame, up until the server's world is here or down at once.
+        // Taken down here, it came up again a frame later with its bar back at nothing.
         st.finished = true;
-        screen.0 = false;
         joining.set(nvf_play::joining::Phase::Playing);
     }
+}
+
+/// Whether this player is logged in and has its character (made here, or the server's
+/// kept one taken): the server puts it in its place next.
+fn character_ready(sessions: &crate::online::Sessions, chars: &crate::online::ServerCharacters) -> bool {
+    matches!(sessions.accounts.answered, Some(Ok(_))) && !chars.characters.to_make() && chars.characters.made_or_kept()
 }
 
 /// What the join is doing, for the syncing screen's bar (online-server.md §26.91).
@@ -246,6 +271,8 @@ pub(in crate::online) fn join_flow(
 pub(in crate::online) struct Step {
     /// The server's files: checked or started again with (None), or this much fetched.
     pub files: Option<Option<f32>>,
+    /// Logged in, and the character made or the server's kept one taken.
+    pub character: bool,
     /// The server has put this character in its place.
     pub placed: bool,
     /// The loading screen is up, and it waits for the server's state of the place.
@@ -265,8 +292,11 @@ pub(in crate::online) fn progress_of(s: Step) -> nvf_play::online::downed::Synci
         Step { files: Some(Some(f)), .. } => P { fraction: f, label: "Getting the server's files", measured: true },
         Step { files: Some(None), .. } => step(0.05, "Checking the server's files"),
         Step { loading: true, server_busy: true, .. } => step(0.55, "Waiting for the server's world"),
-        Step { loading: true, .. } => step(0.25, "Loading the area"),
-        Step { placed: false, .. } => step(0.12, "Finding your place"),
+        Step { loading: true, placed: true, .. } => step(0.45, "Loading the area"),
+        // The start's own loading screen, before the log-in form.
+        Step { loading: true, .. } => step(0.1, "Loading the area"),
+        Step { character: false, placed: false, .. } => step(0.2, "Getting your character"),
+        Step { placed: false, .. } => step(0.3, "Finding your place"),
         Step { answered: true, presence: true, .. } => step(0.9, "Settling in"),
         Step { answered: true, .. } => step(0.8, "Receiving the world"),
         _ => step(0.68, "Syncing with the server"),
@@ -275,7 +305,7 @@ pub(in crate::online) fn progress_of(s: Step) -> nvf_play::online::downed::Synci
 
 /// The syncing screen's bar told how far the join is ([`progress_of`]).
 pub(in crate::online) fn sync_progress(
-    online_state: Res<OnlineState>, crepl: Res<crate::online::ClientReplication>, chars: Res<crate::online::ServerCharacters>,
+    online_state: Res<OnlineState>, crepl: Res<crate::online::ClientReplication>, chars: Res<crate::online::ServerCharacters>, sessions: Res<crate::online::Sessions>,
     loading: Option<Res<Loading>>,
     screen: Res<SyncingScreen>,
     mut progress: ResMut<nvf_play::online::downed::SyncingProgress>,
@@ -286,6 +316,7 @@ pub(in crate::online) fn sync_progress(
     let sync = &online_state.plugin_sync;
     let now = progress_of(Step {
         files: sync.busy().then(|| sync.fetched()),
+        character: character_ready(&sessions, &chars),
         placed: chars.life.placed,
         loading: loading.as_deref().is_some_and(|l| l.active()),
         server_busy: loading.as_deref().is_some_and(|l| l.server_busy),
@@ -466,12 +497,14 @@ mod tests {
     #[test]
     fn the_bars_steps_rise_through_a_join() {
         let join = [
-            Step::default(),
             Step { loading: true, ..default() },
-            Step { loading: true, server_busy: true, placed: true, ..default() },
-            Step { placed: true, ..default() },
-            Step { placed: true, answered: true, ..default() },
-            Step { placed: true, answered: true, presence: true, ..default() },
+            Step::default(),
+            Step { character: true, ..default() },
+            Step { character: true, loading: true, placed: true, ..default() },
+            Step { character: true, loading: true, server_busy: true, placed: true, ..default() },
+            Step { character: true, placed: true, ..default() },
+            Step { character: true, placed: true, answered: true, ..default() },
+            Step { character: true, placed: true, answered: true, presence: true, ..default() },
         ];
         let at: Vec<f32> = join.iter().map(|s| progress_of(*s).fraction).collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");

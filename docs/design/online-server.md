@@ -10877,3 +10877,47 @@ build (47d44a8f7) over batch 20's; it will do so again until that server has the
 **Test build**: NVForever-online-test, build-id 8ec511555; the zip has the template as
 `server\examples\discord.toml` only, so that unpacking it never replaces a filled-in
 `server\discord.toml`; the old files in NVForever-online-test-backups\batch-21\.
+
+### 26.174 The join's bar that stood still (2026-12-18, online/join-progress-0)
+
+The owner, 2026-12-18: the first loading on joining, "Finding your place", "does nothing, the
+bar stands at one percent all the time". Read from his client's log of that join (the rented
+server, 14:49) [observed]:
+
+| When | What was on the screen |
+| --- | --- |
+| 42.97 to 45.90 | Logged in; the server's kept character not here yet: the bar at "Finding your place", still for 2.9 s |
+| 45.94 to 46.63 | The trip's loading screen (0.7 s) |
+| 46.65 | The syncing screen down for one frame and up again: its bar back at nothing |
+| 46.67 to 51.82 | The world loaded and played behind the screen; the screen waited 5.2 s |
+
+Two causes.
+
+- **The wait after the trip was made by the client itself.** The first join's ask for the
+  server's world here (`syncing`, §26.50) went from the start, also while the log-in form was
+  up: asks 1 to 3 in that log. The server answers an ask only once it holds that player in
+  the place and near the feet the ask names (`SYNC_NEAR`), and before the log-in it holds no
+  player at all, so none was answered. The ask that could be answered was the one after the
+  trip, and it waited out `ASK_AGAIN` (5 s) from the last useless one: 3.9 s here, 2.6 s and
+  1.1 s in the two joins before (the answer itself came in 0.2 to 0.3 s each time).
+  Now `syncing` asks nothing and gives up on nothing while the join's own steps run
+  (`Joining` not `Playing`: the log-in, the character, the trip), and an ask made before
+  them does not delay the next. The first ask goes `ASK_AFTER` after the trip's loading
+  screen. `join_flow` no longer takes the screen down at its end: `syncing` has it from the
+  next frame, so the bar goes on from where it was.
+- **A step waited for looked like a stopped program.** The bar shows steps reached
+  (§26.91); within a step it only crept (9 % at most, 0.12 of what is left a second: 2.7 %
+  in 3 s). Now a glow runs over the blocks not yet lit (`sync_screen::glow`: 22 blocks a
+  second, a tail of 3, only the blocks' colours change, nothing is drawn again), and the
+  creep is twice as fast. The wait for the character has its own words, "Getting your
+  character", before "Finding your place" (the server placing it); the steps' places are in
+  the order a join meets them (the start's own loading 10 %, the character 20 %, the place
+  30 %, the trip 45 %, the server's world 55 %, then as before).
+
+Not changed: the 2.9 s the server takes to hand over a kept character after the log-in (its
+own work; the bar only says so now), `HOLD_AWAY` (1 s after the answer) and `ASK_AFTER`
+(0.5 s). Expected after the trip: about 1.8 s instead of up to 6.5 s.
+
+No protocol change. **Checks**: clippy -D warnings (nvf-play, nvforever) in the cloud
+container; the tests of both files were changed with the code and not run (the batch's
+build is the first run and the first look).
