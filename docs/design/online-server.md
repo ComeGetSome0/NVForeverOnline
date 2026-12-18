@@ -10877,3 +10877,47 @@ build (47d44a8f7) over batch 20's; it will do so again until that server has the
 **Test build**: NVForever-online-test, build-id 8ec511555; the zip has the template as
 `server\examples\discord.toml` only, so that unpacking it never replaces a filled-in
 `server\discord.toml`; the old files in NVForever-online-test-backups\batch-21\.
+
+### 26.173 The gate's table says who is an admin's and which check judges each kind (2026-12-18, online/gate-role-check-0)
+
+The owner's "flags", after 26.164 (who sends a kind) and 26.165 (whose word a state's
+field is): two more columns of the gate's table (`online/server/gate.rs`).
+
+- **Role.** `Rule::admin`: a kind only an admin's session sends. Today that is the game
+  master's row (a player's one game master message is `Gm::Spawn`). The gate drops it
+  from any other session before `gm_server` hears it (`gate: player N: 1 message(s)
+  dropped (game master: not an admin)`); `gm.rs` keeps its own `roles::is_admin` check as
+  the second line. Seen by a player: an admin whose role is taken away while its item
+  window is open gets no "Spawn refused" notice any more, the request is dropped silently.
+  An admin's chat commands stay with `chat.rs` (they are lines of the chat kind).
+- **Check.** `check_of(event)` names, for every kind a player sends, which of the server's
+  checks judges what it says and where (`reach: checks.rs`, `holds: holdings.rs`, `hit:
+  hits.rs, authority.rs`, ...), and `Check::gap`: what of it is still taken on the
+  player's word. The kinds of `Progress` are an exhaustive `match`, so a new kind does not
+  build without its row. The table only names the checks: each is still the code of the
+  system that takes the message [design: a table that *calls* them would have to carry
+  every system's state]. The server logs the gaps once at its start (`gate: 7 kinds of
+  message a player sends have a part taken on its word:` and a line each), and a test pins
+  the list, so a new gap is added knowingly.
+
+The gaps today (by the code, none measured live):
+
+| Kind | Still the player's word |
+|---|---|
+| state, movement steps | sneaking, aiming and the attack and reload counters reach the others as sent |
+| hit | a power attack and a sneak attack, partly |
+| hurt | the cause (a fall, fire, a trap); the amount is bounded |
+| look | its face and body (size-capped) |
+| table game | a table's view and moves; the stakes go by `wager`, which is checked |
+| animation | which clip its puppet plays (size-capped) |
+
+Not done of the flags: the rates in server.toml; kicking for messages an honest game never
+sends (the owner: log first).
+
+Checked: clippy nvf-net + nvforever clean. The two new gate tests
+(`a_game_masters_request_is_an_admins_alone`,
+`every_kind_names_its_check_and_the_gaps_are_listed`) are written, not run: the nvforever
+test binary does not link in the cloud; the batch should run `cargo test -p nvforever
+gate::`. No build, no live check (batch). For the live check: the start log's gap lines;
+an admin's F7 spawn still works; a forged spawn from a non-admin cannot be made without
+a forged client.
