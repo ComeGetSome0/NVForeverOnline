@@ -30,6 +30,15 @@
 //!   and bucket, named as `nvf_net::rules::item` names it. (The link drops a player's
 //!   other messages of the server's kinds itself, counted in the `guard:` line.)
 //!
+//! - **Role** (§26.173): a kind only an admin sends ([`Rule::admin`]: the game master's
+//!   requests) is dropped from anyone else's session before its system hears it (the
+//!   systems keep their own check, `roles::is_admin`: the second line).
+//! - **Check** (§26.173, [`check_of`]): for every kind a player sends, which of the
+//!   server's own checks judges what it says (reach, holdings, movement, the hit's, the
+//!   price) and what is still taken on the player's word ([`Check::gap`]). The table only
+//!   names them: the check itself is the code of the system that takes the message. A new
+//!   kind of `Progress` does not build without its row; a test pins the list of gaps.
+//!
 //! - **Sessions** (§26.43, `online::server::sessions`): a message is its slot's live
 //!   session's, and what it may do is that session's phase ([`Phase`]: logged in for an
 //!   action, its character loaded for its movement), never what was last said of the slot.
@@ -77,10 +86,12 @@ pub struct Rule {
     /// The payload's most bytes, or entries for a list of steps (0: no limit: a
     /// fixed-size message).
     pub max_bytes: usize,
+    /// Only an admin's session sends it (`roles`).
+    pub admin: bool,
 }
 
 const fn row(kind: &'static str, class: Class, rate: f32, burst: f32, max_bytes: usize) -> Rule {
-    Rule { kind, class, rate, burst, max_bytes }
+    Rule { kind, class, rate, burst, max_bytes, admin: false }
 }
 
 /// What the link itself makes of a player's packets (joined, lost, back, left, a new
@@ -107,7 +118,8 @@ const DIGEST: Rule = row("digest", Class::Action, 30.0, 120.0, nvf_net::rel::ITE
 const EFFECTS: Rule = row("effects", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
 /// The kinds below had one shared row ("reliable item") before §26.164: the same numbers,
 /// a bucket each now.
-const GM: Rule = row("game master", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
+/// A player's only game master message is its spawn request (`repl::Gm::Spawn`).
+const GM: Rule = Rule { admin: true, ..row("game master", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX) };
 const TERM: Rule = row("terminal", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
 const WINDOW: Rule = row("script window", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
 const PARTY: Rule = row("party", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
@@ -188,6 +200,148 @@ pub fn rule(e: &Event) -> Option<(u8, Rule, usize)> {
     })
 }
 
+/// Which of the server's checks judges what a kind of message says (module notes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Check {
+    /// The check: its name and where it is ("reach: checks.rs"), or "none" with why none
+    /// is needed.
+    pub by: &'static str,
+    /// What of the message is still taken on the player's word, if anything.
+    pub gap: Option<&'static str>,
+}
+
+const fn by(by: &'static str) -> Check {
+    Check { by, gap: None }
+}
+
+const fn gap(by: &'static str, gap: &'static str) -> Check {
+    Check { by, gap: Some(gap) }
+}
+
+/// The check of a kind of [`net::Progress`]; `None` for the server's own kinds (the link
+/// drops a player's).
+fn progress_check(p: &net::Progress) -> Option<Check> {
+    use net::Progress as P;
+    Some(match p {
+        P::KillCredit { .. } | P::HitCredit { .. } | P::OnlineReward { .. } | P::TalkView { .. } | P::PlayerChange { .. } | P::CharSync { .. } | P::CharDelta { .. } => return None,
+        P::TalkStart { .. } => by("reach: the server runs the talk with an NPC near the stand-in (remote_talk)"),
+        P::TalkChoose { .. } | P::TalkLeave => by("rules: the server holds the conversation and its list (remote_talk)"),
+        P::CharacterPart { .. } => by("rules: a new character's sheet by the game's rules, once (creation.rs)"),
+        P::Intents { .. } => by("holds: each intent against the stand-in's items (holdings.rs)"),
+        P::InvCheck { .. } => by("none: a checksum the server answers with its own items"),
+        P::Gain { .. } => by("reach, rules: the reference near the stand-in and what it gives (characters.rs)"),
+        P::Hurt { .. } => gap("bound: a loss only, within a bound (characters.rs)", "the cause (a fall, fire, a trap) is the player's word"),
+        P::LevelUp { .. } => by("rules: the level-up by the game's rules (characters.rs)"),
+        P::Special { .. } => by("rules: a point a perk opened (characters.rs)"),
+    })
+}
+
+/// The check of the message behind `e`; `None` for one no player sends (the server's own
+/// kinds and the link's presence).
+pub fn check_of(e: &Event) -> Option<Check> {
+    Some(match e {
+        Event::State { .. } | Event::Inputs { .. } => gap("move: speed, jumps and walls, a refused step pulls back (authority.rs); the others' copy by the server's word (§26.165)", "sneaking, aiming and the attack and reload counters reach the others as sent"),
+        Event::Named { .. } => by("none: shown nowhere once logged in (the account's name is)"),
+        Event::Look { .. } => gap("none: its own face and body", "the look is the player's word (size-capped)"),
+        Event::Hit { .. } => gap("hit: weapon held, distance, line of sight, ammunition, pace (hits.rs, authority.rs)", "a power attack and a sneak attack are partly the player's word"),
+        Event::Unlocked { .. } => by("reach, rules: near, and the key or the skill (checks.rs)"),
+        Event::Door { .. } => by("reach: near and not locked (checks.rs)"),
+        Event::Campfire { .. } => by("reach: near the campfire (campfires.rs)"),
+        Event::Table { .. } => gap("none for the view; its stakes go by `wager`", "a table's view and moves are the players' games'"),
+        Event::Anim { .. } => gap("none: a clip shown on its puppet", "which clip plays is the player's word (size-capped)"),
+        Event::Progress { what, .. } => return progress_check(what),
+        Event::Reliable { item, .. } => match item.first().copied() {
+            Some(repl::kind::ACCOUNT) => by("rules: password, a pause after failures, the plugins' hashes (accounts.rs, plugin_sync.rs)"),
+            Some(repl::kind::CHAT) => by("rules: length, pace, an admin's commands by role (chat.rs)"),
+            Some(repl::kind::LOOSE) => by("holds, reach: a drop from the stand-in's items, a pickup near (checks.rs)"),
+            Some(repl::kind::STASH) => by("reach, rules: near, locked, owned (stash.rs)"),
+            Some(repl::kind::TRADE) => by("price, holds: the server's prices and both sides' items (trade.rs)"),
+            Some(repl::kind::LIFE) => by("rules: the server holds who is dead and where it may respawn (life.rs)"),
+            Some(repl::kind::WAGER) => by("holds, bound: stakes against the stand-in's items, the house's limits (wagers.rs)"),
+            Some(repl::kind::CARRY) => by("reach: a loose object near, put down within reach (checks.rs)"),
+            Some(repl::kind::DIGEST) => by("none: it only asks for what the server holds again"),
+            Some(repl::kind::EFFECTS) => by("reach, holds: a grass fire near, of what it holds or spent (checks.rs); a syncing ask changes nothing"),
+            Some(repl::kind::GM) => by("role: an admin's alone (the gate, gm.rs)"),
+            Some(repl::kind::TERM) => by("reach: a terminal or banker near; sums by the server's books (terminals.rs, bank.rs)"),
+            Some(repl::kind::WINDOW) => by("rules: only a window the server's script opened for it (scripting.rs)"),
+            Some(repl::kind::PARTY) => by("rules: the server owns the parties (party.rs)"),
+            Some(repl::kind::HOUSE) => by("rules, reach: ownership, price and place by the server's books (housing.rs, building.rs)"),
+            Some(repl::kind::FACTION) => by("rules: the server owns the factions (factions.rs)"),
+            _ => return None,
+        },
+        Event::Joined { .. }
+        | Event::Lost(_)
+        | Event::Back(_)
+        | Event::Left(_)
+        | Event::RelReset { .. }
+        | Event::Stalled { .. }
+        | Event::Overflow { .. }
+        | Event::QueueHigh { .. }
+        | Event::Welcomed(_)
+        | Event::Refused
+        | Event::HostLost
+        | Event::HostBack
+        | Event::HostGone
+        | Event::HostRestarting
+        | Event::HostKey { .. }
+        | Event::HostKeyChanged { .. }
+        | Event::Npcs(_)
+        | Event::Clock(_)
+        | Event::Lines(_)
+        | Event::Presence { .. }
+        | Event::Wear(_)
+        | Event::Actors { .. }
+        | Event::MoveAck(_) => return None,
+    })
+}
+
+/// One message of every kind a player sends (the reliable kinds a client may send, a
+/// client's kinds of progress, and the rest), for the table's own reading ([`gaps`]).
+fn kinds() -> Vec<Event> {
+    use net::Progress as P;
+    let mut events: Vec<Event> = (1..=repl::kind::FACTION).filter(|k| nvf_net::rules::item(*k).is_some_and(|f| f.from.from_client())).map(|k| Event::Reliable { id: 0, item: vec![k] }).collect();
+    let client = [
+        P::TalkStart { npc: 0 },
+        P::TalkChoose { index: 0 },
+        P::TalkLeave,
+        P::CharacterPart { to: 0, serial: 0, index: 0, total: 0, bytes: Vec::new() },
+        P::Intents { serial: 0, list: Vec::new() },
+        P::InvCheck { serial: 0, sum: 0 },
+        P::Gain { serial: 0, reference: 0, form: 0, count: 0 },
+        P::Hurt { cause: 0, amount: 0.0 },
+        P::LevelUp { serial: 0, bytes: Vec::new() },
+        P::Special { serial: 0, code: 0 },
+    ];
+    events.extend(client.into_iter().map(|what| Event::Progress { id: 0, what }));
+    events.extend([
+        Event::State { id: 0, state: net::PlayerState::at(net::Place::Exterior(0), [0.0; 3], 0.0) },
+        Event::Inputs { id: 0, first: 0, frames: Vec::new() },
+        Event::Named { id: 0, name: String::new() },
+        Event::Look { id: 0, look: Vec::new() },
+        Event::Hit { id: 0, hit: Vec::new() },
+        Event::Unlocked { id: 0, reference: 0, terminal: false },
+        Event::Door { id: 0, reference: 0, open: false },
+        Event::Campfire { id: 0, reference: 0 },
+        Event::Table { id: 0, table: 0, game: 0, blob: Vec::new() },
+        Event::Anim { id: 0, cue: net::AnimCue::default() },
+    ]);
+    events
+}
+
+/// A message's kind by name: a progress by its own kind, the rest by their row.
+fn kind_name(e: &Event) -> &'static str {
+    match e {
+        Event::Progress { what, .. } => nvf_net::rules::progress(what).name,
+        _ => rule(e).map_or("?", |(_, r, _)| r.kind),
+    }
+}
+
+/// What the server still takes on a player's word, by kind ([`Check::gap`]): told in the
+/// log once when the server starts.
+pub fn gaps() -> Vec<(&'static str, &'static str)> {
+    kinds().iter().filter_map(|e| Some((kind_name(e), check_of(e)?.gap?))).collect()
+}
+
 /// The sender of `e` and its class (the log-in part of [`rule`]).
 pub fn class(e: &Event) -> Option<(u8, Class)> {
     rule(e).map(|(id, r, _)| (id, r.class))
@@ -223,6 +377,8 @@ pub enum Refused {
     WrongWay,
     /// No build sends it.
     NoKind,
+    /// Only an admin sends it.
+    NotAdmin,
 }
 
 impl Refused {
@@ -234,6 +390,7 @@ impl Refused {
             Refused::TooOften => "too often",
             Refused::WrongWay => "only the server sends it",
             Refused::NoKind => "no such kind",
+            Refused::NotAdmin => "not an admin",
         }
     }
 }
@@ -254,6 +411,8 @@ pub struct Gate {
     /// Messages from slots with no live session: how many since the last log line, when
     /// it went.
     stale: (u32, Option<Instant>),
+    /// Whether [`gaps`] went to the log.
+    told_gaps: bool,
 }
 
 struct Dropped {
@@ -269,6 +428,8 @@ impl Gate {
         let Some((_, r, bytes)) = rule(e) else { return true };
         let why = if let Some(why) = sessions.phase(s).map_or(Some(Refused::NotLoggedIn), |p| refusal(e, p)) {
             Some(why)
+        } else if r.admin && !sessions.name(s).is_some_and(super::roles::is_admin_name) {
+            Some(Refused::NotAdmin)
         } else if r.max_bytes > 0 && bytes > r.max_bytes {
             Some(Refused::TooBig)
         } else if !self.take(s, &r, now) {
@@ -326,6 +487,13 @@ impl Gate {
     /// logged at most once a second while it goes on (`guard: ...`). Cookies are logged
     /// only by the ten a second or more: each join is answered with one.
     pub fn log_guard(&mut self, now: net::GuardCounts, wall: Instant) {
+        if !std::mem::replace(&mut self.told_gaps, true) {
+            let all = gaps();
+            bevy::log::info!("gate: {} kinds of message a player sends have a part taken on its word:", all.len());
+            for (kind, gap) in all {
+                bevy::log::info!("gate:   {kind}: {gap}");
+            }
+        }
         let (last, at) = &mut self.guard;
         if at.is_some_and(|t| wall.duration_since(t) < LOG_EVERY) {
             return;
@@ -521,5 +689,45 @@ mod tests {
         }
         let none = Event::Reliable { id: 2, item: vec![200] };
         assert_eq!(refusal(&none, Phase::CharacterLoaded), Some(Refused::NoKind));
+    }
+
+    /// A game master's request is taken only from an admin's session (§26.173).
+    #[test]
+    fn a_game_masters_request_is_an_admins_alone() {
+        let mut g = Gate::default();
+        let t = Instant::now();
+        let (sessions, s) = table(Phase::CharacterLoaded);
+        let spawn = Event::Reliable { id: 2, item: repl::pack_gm(&repl::Gm::Spawn { form: 0xF, count: 1 }) };
+        assert!(rule(&spawn).unwrap().1.admin);
+        assert!(!rule(&chat()).unwrap().1.admin);
+        // "Six" (the table's account) is no admin unless another test's list names it.
+        if !crate::online::server::roles::is_admin_name("Six") {
+            assert!(!g.admit(&spawn, s, &sessions, t));
+        }
+        assert!(g.admit(&chat(), s, &sessions, t));
+    }
+
+    /// Every kind a player may send names its check, and the kinds with something still
+    /// taken on the player's word are these (§26.173): a new gap is added here knowingly.
+    #[test]
+    fn every_kind_names_its_check_and_the_gaps_are_listed() {
+        use net::Progress as P;
+        let events = kinds();
+        let mut gaps = Vec::new();
+        for e in &events {
+            let c = check_of(e).unwrap_or_else(|| panic!("no check named for {e:?}"));
+            assert!(!c.by.is_empty());
+            if let Event::Progress { what, .. } = e {
+                assert!(nvf_net::rules::progress(what).from.from_client());
+            }
+            if c.gap.is_some() {
+                gaps.push(kind_name(e));
+            }
+        }
+        assert_eq!(gaps, ["hurt", "state", "movement steps", "look", "hit", "table game", "animation"]);
+        assert_eq!(gaps.len(), self::gaps().len());
+        // The server's own kinds have none: no player's is ever taken.
+        assert!(check_of(&Event::Progress { id: 2, what: P::CharDelta { to: 1, items: Vec::new(), health: None, xp: None } }).is_none());
+        assert!(check_of(&Event::Reliable { id: 2, item: vec![repl::kind::NOTICE] }).is_none() && check_of(&Event::HostGone).is_none());
     }
 }
