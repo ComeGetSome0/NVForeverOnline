@@ -196,6 +196,11 @@ impl App {
             Ok(None) => {}
             Err(e) => self.note(format!("update: {e}")),
         }
+        // Its time to the first status line counts from this start (it may have been stopped
+        // by hand before one).
+        if let Some((since, _)) = self.trial.as_mut() {
+            *since = Instant::now();
+        }
         match Server::start(&self.exe(), &self.config) {
             Ok(s) => {
                 self.server = Some(s);
@@ -204,7 +209,11 @@ impl App {
                 self.state = "starting".into();
                 self.note(format!("server started with {}", self.config.display()));
             }
-            Err(e) => self.state = e,
+            // A new build's program Windows cannot even start: undone as well.
+            Err(e) => match self.trial.take() {
+                Some((_, a)) => self.undo_update(&a, &e),
+                None => self.state = e,
+            },
         }
     }
 
@@ -285,21 +294,11 @@ impl App {
             (Some((at, _)), None) if at.elapsed() > update::TRIAL => Some(format!("it said nothing for {} s", update::TRIAL.as_secs())),
             _ => None,
         };
-        if let (Some(why), Some((_, a))) = (failed, self.trial.take()) {
-            if let Some(s) = self.server.as_mut() {
-                s.kill();
+        if let Some(why) = failed {
+            if let Some((_, a)) = self.trial.take() {
+                self.undo_update(&a, &why);
+                return;
             }
-            self.server = None;
-            self.stopping = None;
-            self.restarting = false;
-            match update::rollback(&self.dir, &a) {
-                Ok(()) => self.note(format!("update: build {} did not start ({why}): build {} and its database are back", a.id, a.from)),
-                Err(e) => self.note(format!("update: build {} did not start ({why}), and putting {} back failed: {e} (the backup: {})", a.id, a.from, a.backup.display())),
-            }
-            if !self.closing {
-                self.start();
-            }
-            return;
         }
         if let Some(code) = ended {
             self.server = None;
@@ -318,6 +317,24 @@ impl App {
             let state = self.state.clone();
             self.note(state);
             self.again(false);
+        }
+    }
+
+    /// A new build that did not start (`why`): the old one and its database put back, and
+    /// started, unless the window is closing.
+    fn undo_update(&mut self, a: &update::Applied, why: &str) {
+        if let Some(s) = self.server.as_mut() {
+            s.kill();
+        }
+        self.server = None;
+        self.stopping = None;
+        self.restarting = false;
+        match update::rollback(&self.dir, a) {
+            Ok(()) => self.note(format!("update: build {} did not start ({why}): build {} and its database are back", a.id, a.from)),
+            Err(e) => self.note(format!("update: build {} did not start ({why}), and putting {} back failed: {e} (the backup: {})", a.id, a.from, a.backup.display())),
+        }
+        if !self.closing {
+            self.start();
         }
     }
 
