@@ -2117,7 +2117,7 @@ pub fn send_on_leaving(
             save_all_by_server(online_state, chars, rt, sim, "the server stops");
         }
         // Said only once the database answered: a write that failed is named, not passed
-        // over as committed (§26.185).
+        // over as committed (§26.188).
         if let Some(store) = chars.characters.store.as_ref() {
             match store.flush() {
                 Ok(()) => info!("characters: the server stops ({why}): what was queued is committed"),
