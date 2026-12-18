@@ -34,10 +34,14 @@
 //!   with every mod they can carry, less what the items bought cost at the lowest
 //!   condition the merchant holds them at ([`most_paid`]).
 //!
+//! - **A recipe's skill** (§26.191) is asked of the player's character on the server; a
+//!   recipe made below it is refused. **What a sale fetches by the units held**
+//!   ([`held_most`]): only logged and written to the audit for now, never refused.
+//!
 //! Not yet [design]: an item's condition and mods (the server moves form and count; the
-//! view lists the merchant's goods whole), the player's skill for a recipe's requirement,
-//! a script's discount (`ShowBarterMenu`) and SetBarterPriceMult, which run in the
-//! player's game. Log: `trade: ...`.
+//! view lists the merchant's goods whole; a player's game keeps its own units' condition,
+//! a repair too), a recipe's conditions, a script's discount (`ShowBarterMenu`) and
+//! SetBarterPriceMult, which run in the player's game. Log: `trade: ...`.
 //!
 //! The player's side, `trades_client`, is `online::client::trade` (online-server.md §26.156).
 
@@ -56,6 +60,26 @@ use nvf_play::menu::barter::{round_price, Prices};
 pub(super) fn unit_most(forms: &fnv_sim::forms::FormStore, item: u32) -> f32 {
     let v = forms.item(FormId(item)).and_then(|i| i.worth()).unwrap_or(0).max(0);
     (v + forms.mods_value(FormId(item), 0xFF).max(0)) as f32
+}
+
+/// What `n` units of `item` fetch at most by what `holder` (a player's stand-in) holds:
+/// its `n` dearest units of it, each at its own condition and mods, times `sell_m` and
+/// rounded as the menu rounds a line (§26.191). Units it does not hold fetch nothing.
+pub(super) fn held_most(world: &fnv_sim::World<'_>, prices: &Prices, holder: FormId, sell_m: f32, item: u32, n: i32) -> f64 {
+    let v = world.forms.item(FormId(item)).and_then(|i| i.worth()).unwrap_or(0).max(0);
+    let groups = world.peek(holder).and_then(|s| s.inventory.as_ref()).into_iter().flat_map(|i| i.groups()).filter(|g| g.0 .0 == item);
+    let mut units: Vec<(f32, i32)> = groups.map(|(_, e, k)| (prices.value_at(v, e.condition) + world.forms.mods_value(FormId(item), e.mods).max(0) as f32, k)).collect();
+    units.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let (mut left, mut sum) = (n.max(0), 0.0);
+    for (value, k) in units {
+        let take = k.clamp(0, left);
+        sum += f64::from(round_price(value * sell_m)) * f64::from(take);
+        left -= take;
+        if left == 0 {
+            break;
+        }
+    }
+    sum
 }
 
 /// The least one unit of `item` in `stock` is worth: the lowest condition the merchant
@@ -261,6 +285,21 @@ pub(super) fn barter(online_state: &mut OnlineState, chars: &mut crate::online::
         }
         return refuse("That is not the merchant's price");
     }
+    // What the stand-in's own units fetch (§26.191): the condition and mods the server
+    // holds them at. Only said for now: a player's game keeps its units' condition
+    // itself (a repair is not the server's yet), so the two may part honestly.
+    {
+        let prices = Prices::from_settings(sim.forms);
+        let held: f64 = sell.iter().map(|&(f, n)| held_most(&sim.world, &prices, actor, mults[1], f, n)).sum();
+        let bought: f64 = buy.iter().map(|&(f, n)| f64::from(round_price(unit_least(&sim.world, &prices, stock, f) * mults[0])) * f64::from(n)).sum();
+        let by_held = (held - bought).round() as i64 + 1;
+        if i64::from(paid) > by_held {
+            warn!("trade: {who} is paid {paid} caps for {sell:?}, buying {buy:?}; the units its character holds on the server fetch {by_held} (made: the limit is {most})");
+            if let Some(store) = chars.characters.store() {
+                store.audit("noted", who, &format!("barter at {merchant:#010X}: {paid} caps, {by_held} by the condition of the units held"));
+            }
+        }
+    }
     // One operation (`server::ops`): what the player sells and the caps it pays out of
     // its character into the merchant's goods, what it buys and the caps it is paid the
     // other way, checked whole against both sides (a holder's whole outflow of each form)
@@ -309,7 +348,8 @@ pub(super) fn craft(online_state: &mut OnlineState, chars: &mut crate::online::S
         return Err("That cannot be made".into());
     }
     let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return Err("The server is not ready".into()) };
-    let Some(r) = rt.game.data.recipes.get(&FormId(recipe)) else {
+    let data = rt.game.data;
+    let Some(r) = data.recipes.get(&FormId(recipe)) else {
         warn!("trade: {who} made {recipe:#010X}, no recipe here");
         return Err("No such recipe here".into());
     };
@@ -318,6 +358,24 @@ pub(super) fn craft(online_state: &mut OnlineState, chars: &mut crate::online::S
     if ours_in != uses || ours_out != makes {
         warn!("trade: {who} made {:?} with {uses:?} into {makes:?}; the server's recipe is {ours_in:?} into {ours_out:?}: refused", r.name);
         return Err("That recipe is not the server's".into());
+    }
+    // The recipe's skill, of the player's character on the server (§26.191).
+    if let Some((code, level)) = r.skill.filter(|&(_, level)| level > 0) {
+        let actor = online_state.peers.stand_in(id);
+        match super::characters::as_character(&chars.characters, id, actor, rt, sim, |g| fnv_game::functions::actor_value_capped(g, FormId::PLAYER_REF, code)) {
+            Ok(has) if has + 0.5 >= f64::from(level) => {}
+            Ok(has) => {
+                warn!("trade: {who} made {:?} with its skill at {has:.0}, the recipe asks {level}: refused", r.name);
+                if let Some(store) = chars.characters.store() {
+                    store.audit("refused", who, &format!("craft {recipe:#010X}: skill {has:.0} of {level}"));
+                }
+                return Err("Your skill is too low for that".into());
+            }
+            Err(why) => {
+                info!("trade: {who}'s skill for {:?}: {why}", r.name);
+                return Err("Your character is not ready on the server".into());
+            }
+        }
     }
     let scale = |l: &[(u32, i32)]| l.iter().map(|&(f, k)| (f, k.saturating_mul(times))).collect::<Vec<_>>();
     let (used, made) = (scale(&ours_in), scale(&ours_out));

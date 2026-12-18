@@ -11707,3 +11707,40 @@ replaced, `nvf-server-cli.exe` added, the README's new section; no settings file
 NVForever-online-test-0addab400.zip without `home-*`, `ads_sway.ini`,
 `server\discord.toml` and, new, `nvfo-publish.ini` (it holds the rented server's
 update-key; the zips of batches 20 to 23 carry it).
+
+### 26.191 A recipe's skill is the server's; a sale's price by the units held is noted (2026-12-18, online/barter-check-0)
+
+**What was asked**: the owner's next pick from the list of what a client still decides:
+barter and repair.
+
+**What was found** [observed in the code]: the prices are the server's already (§26.35:
+the Barter skill of the server's character, the vendors file, the scripts' hook). What
+is left is the item's condition and mods: the server moves form and count, and a
+player's game keeps the condition of its own units (`SyncBody` carries counts; only a
+worn item's fall is told, `intent::WEAR`). So a sale is bounded by the item at full
+condition with every mod (`unit_most`): a forged game sells a broken weapon at the
+price of a whole one. A repair (the Pip-Boy's, a kit's, a vendor's) is made by the
+player's game alone and never reaches the server (`holdings`: "only a fall is taken"),
+so it is lost at the next join. A recipe's skill was not asked.
+
+**What it is now**:
+
+- `craft` asks the recipe's skill of the player's character on the server
+  (`as_character`, the capped actor value); below it the recipe is refused ("Your skill
+  is too low for that") and written to the audit.
+- `barter` reckons what the sale fetches by the units the stand-in holds (`held_most`:
+  its dearest units of each form, at their own condition and mods). A barter paid above
+  that is **made as before** but logged (`trade: ... the units its character holds on
+  the server fetch N`) and written to the audit as `noted`. No refusal: the two sides'
+  conditions part honestly today (a repair, a looted unit's condition).
+
+**Not done, the next step**: the units' condition and mods as the server's own: told to
+the player's game with its inventory, moved with the unit in a barter, a stash and a
+drop, and a repair asked of the server (the parts or the caps taken there). With it the
+note above becomes a refusal. A recipe's conditions.
+
+**Checks**: clippy `-D warnings` for nvforever. No build, test or live check (batch). For
+the batch's live check: a recipe with a skill above the character's is refused with the
+line above (an honest menu does not offer it, so by a character whose skill a chem
+raised and lost, or not at all); selling a worn weapon logs nothing when the server's
+condition is the game's, or the `noted` line when they part.
