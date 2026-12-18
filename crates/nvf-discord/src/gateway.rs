@@ -109,23 +109,29 @@ pub fn start(token: String, activity: Activity, wanted: Arc<Mutex<Presence>>) {
         loop {
             let began = Instant::now();
             let url = std::env::var(GATEWAY_ENV).ok().filter(|u| !u.is_empty()).unwrap_or_else(|| GATEWAY.into());
-            match session(&url, &token, activity, &wanted) {
+            let end = session(&url, &token, activity, &wanted);
+            match &end {
                 End::Again(why) => eprintln!("nvf-discord: gateway: {why}; connecting again"),
-                End::Fatal(why) => {
-                    eprintln!("nvf-discord: gateway: {why}");
-                    gap = MOST_GAP;
-                }
+                End::Fatal(why) => eprintln!("nvf-discord: gateway: {why}"),
             }
-            // A connection that lasted a while starts the waits over.
-            if began.elapsed() > Duration::from_secs(120) && gap < MOST_GAP {
-                gap = LEAST_GAP;
-            }
-            std::thread::sleep(gap);
-            gap = (gap * 2).min(MOST_GAP);
+            let wait = wait_after(&end, began.elapsed(), gap);
+            std::thread::sleep(wait);
+            gap = (wait * 2).min(MOST_GAP);
         }
     });
     if let Err(e) = spawned {
         eprintln!("nvf-discord: gateway: no thread ({e})");
+    }
+}
+
+/// How long to wait after a connection that ended as `end` after `lasted`, `gap` being the
+/// wait its failures had grown to: one that lasted a while starts the waits over, also
+/// from the longest one.
+fn wait_after(end: &End, lasted: Duration, gap: Duration) -> Duration {
+    match end {
+        End::Fatal(_) => MOST_GAP,
+        End::Again(_) if lasted > Duration::from_secs(120) => LEAST_GAP,
+        End::Again(_) => gap,
     }
 }
 
@@ -302,5 +308,14 @@ mod tests {
         assert!(fatal_close(4004).is_some());
         assert!(fatal_close(4000).is_none() && fatal_close(1000).is_none());
         assert!(jitter(Duration::from_secs(40)) < Duration::from_secs(40));
+    }
+
+    /// After an outage the waits grew to the longest; a link that then lasted starts them over.
+    #[test]
+    fn a_link_that_lasted_starts_the_waits_over() {
+        let again = End::Again("op 7".into());
+        assert_eq!(wait_after(&again, Duration::from_secs(3600), MOST_GAP), LEAST_GAP);
+        assert_eq!(wait_after(&again, Duration::from_secs(1), MOST_GAP), MOST_GAP);
+        assert_eq!(wait_after(&End::Fatal("4004".into()), Duration::from_secs(1), LEAST_GAP), MOST_GAP);
     }
 }
