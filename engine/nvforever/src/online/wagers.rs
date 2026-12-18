@@ -6,9 +6,9 @@
 //!   (`nvf_net::repl::Wager`).
 //! - **The server** takes a **stake** off the player's stand-in when it is there, and keeps
 //!   it in the [`Ledger`]; gives a **win** only against a stake, and only so much:
-//!   - *a casino* pays its chip: at the slots and the roulette wheel exactly what the
-//!     server's own roll paid (`nvf_play::slots`, `nvf_play::roulette`, §26.60); at
-//!     blackjack at most what the table's best bet pays. The player's net winnings there are kept with its character
+//!   - *a casino* pays its chip: at the slots, the roulette wheel and blackjack exactly
+//!     what the server's own roll or round paid (`nvf_play::slots`, `nvf_play::roulette`,
+//!     §26.60; `server::blackjack`, §26.174). The player's net winnings there are kept with its character
 //!     (`Character::casino_earnings`), and at the casino's own limit it is banned, as the
 //!     game's rules have it; a win far over that limit is not given.
 //!   - *the house* (poker, darts, pool and fillet against opponents the game makes up): at
@@ -36,9 +36,9 @@
 //!   after a restart, its stakes are returned. A stake against an NPC is returned in what
 //!   was staked, so much of it as is still up.
 //!
-//! Not yet [design]: the blackjack cards are still the client's (the slots' reels and the
-//! roulette wheel are the server's): a forged client may win each hand, within the limits
-//! above.
+//! The slots' reels, the roulette wheel and the blackjack cards are the server's; poker,
+//! darts, pool, fillet and caravan are still played by the players' games, within the
+//! limits above.
 //! Log: `wagers: ...`.
 
 use bevy::prelude::*;
@@ -98,7 +98,8 @@ pub struct Ledger {
     pub(crate) waiting: Vec<(SessionId, repl::Wager, f32)>,
     /// What each account won of the house, and since when.
     house: BTreeMap<String, (f32, i64)>,
-    /// The server's rolls not yet paid, at the slots and the roulette wheels (§26.60):
+    /// The server's rolls not yet paid, at the slots, the roulette wheels (§26.60) and
+    /// the blackjack tables (§26.174):
     /// player, game, bet, what it pays.
     pub(crate) rolls: Vec<(SessionId, u8, i64, i64)>,
 }

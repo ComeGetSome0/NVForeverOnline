@@ -20,15 +20,6 @@ pub(super) const STAKE_KEEP: f32 = 2.0 * 3600.0;
 
 pub(super) const WAIT: f32 = 5.0;
 
-/// The most a casino's table pays for one chip staked, the stake with it: a blackjack
-/// [design: 3, over its 2.5]. The slots and roulette pay what the server's roll does.
-pub(super) fn best(g: u8) -> Option<i64> {
-    match g {
-        game::BLACKJACK => Some(3),
-        _ => None,
-    }
-}
-
 /// The server, each frame (module notes).
 #[allow(clippy::too_many_arguments)]
 pub fn wagers_server(
@@ -192,10 +183,15 @@ pub(super) fn one(online_state: &mut OnlineState, chars: &mut crate::online::Ser
     match payer {
         Payer::Casino => {
             let max = limit.unwrap_or(0);
-            let allowed = match best(w.game) {
-                Some(m) => staked * m,
+            let allowed = match w.game {
+                // Blackjack (§26.174): what the server's own round brings back for the
+                // chips it staked; nothing when the server dealt no such round.
+                game::BLACKJACK => match l.rolls.iter().position(|r| r.0 == id && r.1 == game::BLACKJACK && r.2 == staked) {
+                    Some(i) => l.rolls.remove(i).3,
+                    None => 0,
+                },
                 // The slots: the roll's pay, or the bet back when the server rolled none.
-                None if w.game == game::SLOTS => match l.rolls.iter().position(|r| r.0 == id && r.1 == game::SLOTS && r.2 == staked && r.3 == n) {
+                game::SLOTS => match l.rolls.iter().position(|r| r.0 == id && r.1 == game::SLOTS && r.2 == staked && r.3 == n) {
                     Some(i) => l.rolls.remove(i).3,
                     None if !l.rolls.iter().any(|r| r.0 == id && r.1 == game::SLOTS && r.2 == staked) => staked,
                     None => 0,
@@ -203,7 +199,7 @@ pub(super) fn one(online_state: &mut OnlineState, chars: &mut crate::online::Ser
                 // Roulette (§26.60): what the server's spin brings back for the bets it
                 // was told of (a bet added after them wins nothing), or the bet back when the
                 // server spun none for this player.
-                None => match l.rolls.iter().position(|r| r.0 == id && r.1 == w.game) {
+                _ => match l.rolls.iter().position(|r| r.0 == id && r.1 == w.game) {
                     Some(i) => l.rolls.remove(i).3,
                     None => staked,
                 },
@@ -362,7 +358,7 @@ pub(super) fn worth(sim: &nvf_play::sim::SimState, item: FormId, k: i64) -> i64 
 }
 
 /// Player `id`'s stakes of `g` there are lost: how much. A casino's keeps count.
-pub(super) fn lost(chars: &mut crate::online::ServerCharacters, id: SessionId, g: u8, payer: Payer, place: u32, limit: Option<u32>) -> i64 {
+pub(in crate::online) fn lost(chars: &mut crate::online::ServerCharacters, id: SessionId, g: u8, payer: Payer, place: u32, limit: Option<u32>) -> i64 {
     let gone = lost_book(&mut chars.ledger, id, g, payer, place, limit);
     lost_kept(chars, id, place, limit, gone);
     gone
@@ -373,7 +369,7 @@ pub(super) fn lost_book(l: &mut Ledger, id: SessionId, g: u8, payer: Payer, plac
     let gone = l.own(id, g, payer, place);
     if limit.is_some() && gone > 0 {
         // Its roll (one that paid nothing) is done with.
-        if let Some(i) = l.rolls.iter().position(|r| g == game::SLOTS && r.0 == id && r.1 == g && r.2 == gone) {
+        if let Some(i) = l.rolls.iter().position(|r| matches!(g, game::SLOTS | game::BLACKJACK) && r.0 == id && r.1 == g && r.2 == gone) {
             l.rolls.remove(i);
         }
     }
