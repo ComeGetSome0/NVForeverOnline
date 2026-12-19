@@ -702,11 +702,7 @@ function M.boards(boards, command)
 			by_terminal[string.lower(b.terminal)] = { key = key, name = b["name_" .. (nvf.config.lang or "en")] or b.name }
 		end
 	end
-	nvf.on("activate", function(p, reference)
-		local b = by_terminal[string.lower(reference)]
-		if b == nil then
-			return
-		end
+	local function open(p, b)
 		local ids = {}
 		for _, id in order do
 			if quests[id].board == b.key then
@@ -714,6 +710,21 @@ function M.boards(boards, command)
 			end
 		end
 		M.board(p, ids, b.name)
+	end
+	-- A board can also be a line of an NPC's dialogue: `topic` is that topic's Editor ID.
+	for key, b in boards or {} do
+		if type(b.topic) == "string" and b.topic ~= "" then
+			local board = { key = key, name = b["name_" .. (nvf.config.lang or "en")] or b.name }
+			nvf.dialogue.on(b.topic, function(p, _npc)
+				open(p, board)
+			end)
+		end
+	end
+	nvf.on("activate", function(p, reference)
+		local b = by_terminal[string.lower(reference)]
+		if b ~= nil then
+			open(p, b)
+		end
 	end)
 	if command then
 		nvf.command("jobs", { help = W.jobs_help }, function(p, _args, _line)

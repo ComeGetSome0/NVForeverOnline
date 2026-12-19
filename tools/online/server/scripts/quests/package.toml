@@ -5,7 +5,7 @@
 # writes it; six quests of Sunny Smiles and Easy Pete that can be taken again); the farm's
 # cell, markers and terminal are examples and are in no plugin yet (a farm whose terminal is
 # missing is only warned of: the quests work without it). The ten jobs of the boards
-# (26.208) need no plugin: with the package on they are taken by `/jobs`.
+# (26.208) are taken at the board of the owner's MPJobBoard.esp (reference MPJobBoard).
 enabled = false
 permissions = ["items", "quests", "world.write", "players.write"]
 
@@ -13,21 +13,21 @@ permissions = ["items", "quests", "world.write", "players.write"]
 # "en" or "ru": the words players read (a row's `name_ru`, `about_ru`, `item_name_ru`,
 # `target_name_ru` are used with "ru").
 lang = "en"
-# true: `/jobs` opens every board's jobs anywhere, for a server with no board placed yet.
-# false: jobs are taken and turned in only at a board's terminal (or an NPC's topics).
-jobs_command = true
+# false: jobs are taken and turned in only at a board (its terminal, or an NPC's topic).
+# true: `/jobs` too opens every board's jobs anywhere, for a server with no board placed.
+jobs_command = false
 
-# The job boards: a placed terminal of the server's plugin, by Editor ID ('' for none
-# yet), and the title of its window. A quest's `board` names the board that lists it.
-[config.boards.hunters]
-terminal = ""
-name = "Hunters' jobs"
-name_ru = "Задания охотников"
-
-[config.boards.town]
-terminal = ""
-name = "Town jobs"
-name_ru = "Задания города"
+# The job boards: a placed terminal of the server's plugin, by Editor ID ('' for none),
+# and the title of its window. MPJobBoard is the owner's board in MPJobBoard.esp
+# [observed: the plugin read on 2026-12-19; its base there is a static, BulletinBoard03,
+# and a player's game opens only a terminal: 26.208]. A quest's `board` names the board that lists it.
+# `topic` makes an NPC the board: the Editor ID of a topic of its dialogue, the line that
+# opens the same window ('' for none).
+[config.boards.jobs]
+terminal = "MPJobBoard"
+topic = ""
+name = "Job board"
+name_ru = "Доска заданий"
 
 # A quest: `kind` is fetch (hold `count` of `item`, taken at the end), deliver (the items
 # are given at the start), kill (`count` kills of `target`, an Editor ID or a list, or of
@@ -116,14 +116,13 @@ caps = 70
 xp = 120
 cooldown = 1800
 
-# The jobs of the boards (26.208): taken and turned in at a board's terminal or by `/jobs`,
-# with no plugin. `board`: the board that lists the job; `names`: a cull counts anything
+# The jobs of the boards (26.208): taken and turned in at the board. `board`: the board that lists the job; `names`: a cull counts anything
 # whose shown name is one of them; `item_name`, `target_name`: the board's words for an
 # Editor ID. The Editor IDs and shown names are FalloutNV.esm's [observed: `fnvtool esm
 # inventory FalloutNV.esm`, 2026-12-19].
 [[config.quests]]
 id = "coyote_hides"
-board = "hunters"
+board = "jobs"
 name = "Coyote hides"
 name_ru = "Шкуры койотов"
 kind = "fetch"
@@ -136,7 +135,7 @@ cooldown = 3600
 
 [[config.quests]]
 id = "golden_gecko_hides"
-board = "hunters"
+board = "jobs"
 name = "Golden gecko hides"
 name_ru = "Шкуры золотых гекко"
 kind = "fetch"
@@ -150,7 +149,7 @@ cooldown = 7200
 
 [[config.quests]]
 id = "fire_gecko_hides"
-board = "hunters"
+board = "jobs"
 name = "Fire gecko hides"
 name_ru = "Шкуры огненных гекко"
 kind = "fetch"
@@ -164,7 +163,7 @@ cooldown = 7200
 
 [[config.quests]]
 id = "scorpion_glands"
-board = "hunters"
+board = "jobs"
 name = "Radscorpion poison"
 name_ru = "Яд радскорпионов"
 kind = "fetch"
@@ -179,7 +178,7 @@ cooldown = 7200
 
 [[config.quests]]
 id = "cazador_glands"
-board = "hunters"
+board = "jobs"
 name = "Cazador poison"
 name_ru = "Яд касадоров"
 kind = "fetch"
@@ -195,7 +194,7 @@ cooldown = 10800
 # Culls: kills counted by the creature's shown name, so every base of it counts.
 [[config.quests]]
 id = "ant_cull"
-board = "hunters"
+board = "jobs"
 name = "Ant cull"
 name_ru = "Отстрел муравьёв"
 kind = "kill"
@@ -210,7 +209,7 @@ cooldown = 7200
 
 [[config.quests]]
 id = "night_stalker_cull"
-board = "hunters"
+board = "jobs"
 name = "Night stalker cull"
 name_ru = "Отстрел ночных охотников"
 kind = "kill"
@@ -226,7 +225,7 @@ cooldown = 7200
 # Supplies for the town.
 [[config.quests]]
 id = "broc_flowers"
-board = "town"
+board = "jobs"
 name = "Flowers for the doctor"
 name_ru = "Цветы для доктора"
 kind = "fetch"
@@ -240,7 +239,7 @@ cooldown = 3600
 
 [[config.quests]]
 id = "xander_roots"
-board = "town"
+board = "jobs"
 name = "Roots for the doctor"
 name_ru = "Корни для доктора"
 kind = "fetch"
@@ -254,7 +253,7 @@ cooldown = 3600
 
 [[config.quests]]
 id = "bighorner_meat"
-board = "town"
+board = "jobs"
 name = "Bighorner meat"
 name_ru = "Мясо толсторога"
 kind = "fetch"
