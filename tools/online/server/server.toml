@@ -214,9 +214,9 @@ scripts = ''
 lua-budget-ms = 2
 # The longest one script's call may run (ms): past it the call is cut, and a package cut
 # three times in a minute is turned off until `lua reload <package>`.
-lua-call-ms = 5
+lua-call-ms = 50
 # The longest one hook may run (ms): the chat filter, damage, XP... wait for its answer.
-lua-hook-ms = 0.5
+lua-hook-ms = 5
 # Each package's memory, in MB.
 lua-memory-mb = 64
 

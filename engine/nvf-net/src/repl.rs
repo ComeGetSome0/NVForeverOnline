@@ -494,6 +494,42 @@ pub fn pack_window(m: &Window) -> Vec<u8> {
     b
 }
 
+/// What a part of a window says first: the kind, 3, and 1 for the last part (0: more come).
+const WINDOW_PART: usize = 3;
+/// The longest window put together from parts, bytes: its longest texts, lines and buttons.
+const WINDOW_WHOLE_MAX: usize = 32 * 1024;
+
+/// A window as the items that carry it: one, or parts of it in order where it is longer than
+/// one item holds (`crate::rel::ITEM_MAX`, which the queue cuts an item to: a cut window is
+/// no window, and a board of ten jobs in Russian was never shown, §26.214). A player's game
+/// puts them together ([`WindowParts`]); they go in one lane, so in their order.
+pub fn pack_window_items(m: &Window) -> Vec<Vec<u8>> {
+    let whole = pack_window(m);
+    if whole.len() <= crate::rel::ITEM_MAX {
+        return vec![whole];
+    }
+    let parts = whole.chunks(crate::rel::ITEM_MAX - WINDOW_PART);
+    let last = parts.len() - 1;
+    parts.enumerate().map(|(i, p)| [&[kind::WINDOW, 3, u8::from(i == last)], p].concat()).collect()
+}
+
+/// The parts of a window heard so far ([`pack_window_items`]).
+#[derive(Default)]
+pub struct WindowParts(Vec<u8>);
+
+impl WindowParts {
+    /// Take `item`, when it is a part of a window: the window, once its last part is here.
+    /// `None`: no part of one.
+    pub fn take(&mut self, item: &[u8]) -> Option<Option<Window>> {
+        let [kind::WINDOW, 3, last, part @ ..] = item else { return None };
+        self.0.extend_from_slice(part);
+        if *last == 0 && self.0.len() <= WINDOW_WHOLE_MAX {
+            return Some(None);
+        }
+        Some(unpack_window(&std::mem::take(&mut self.0)))
+    }
+}
+
 pub fn unpack_window(item: &[u8]) -> Option<Window> {
     let (&k, rest) = item.split_first()?;
     if k != kind::WINDOW {
@@ -2655,6 +2691,29 @@ mod tests {
             assert_eq!(unpack_window(&b), Some(m));
             assert_eq!(unpack_window(&b[..b.len() - 1]), None);
         }
+    }
+
+    /// A window longer than an item goes in parts, each within an item, and is whole again at
+    /// the other end: a job board's ten lines in Russian, and the longest window there is.
+    #[test]
+    fn a_long_window_goes_in_parts() {
+        let board = WindowView { id: "jobs".into(), title: "Доска заданий".into(), text: "Выбери задание.".into(), list: vec!["Шкуры золотых гекко: принести 5 x Golden Gecko Hide. Награда: 250 крышек".into(); 10], buttons: vec![("take".into(), "Взять".into())], input: None };
+        let longest = WindowView { id: "w".repeat(WINDOW_SHORT_MAX), title: "t".repeat(WINDOW_SHORT_MAX), text: "x".repeat(WINDOW_TEXT_MAX), list: vec!["l".repeat(WINDOW_SHORT_MAX); WINDOW_LINES_MAX], buttons: vec![("b".repeat(WINDOW_SHORT_MAX), "c".repeat(WINDOW_SHORT_MAX)); WINDOW_BUTTONS_MAX], input: Some("i".repeat(WINDOW_SHORT_MAX)) };
+        for v in [board, longest] {
+            let m = Window::Show(v);
+            let items = pack_window_items(&m);
+            assert!(items.len() > 1);
+            let mut parts = WindowParts::default();
+            let (last, first) = items.split_last().unwrap();
+            for i in first {
+                assert!(i.len() <= crate::rel::ITEM_MAX && unpack_window(i).is_none());
+                assert_eq!(parts.take(i), Some(None));
+            }
+            assert_eq!(parts.take(last), Some(Some(m)));
+        }
+        let short = Window::Close { id: "jobs".into() };
+        assert_eq!(pack_window_items(&short), vec![pack_window(&short)]);
+        assert_eq!(WindowParts::default().take(&pack_window(&short)), None);
     }
 
     /// A server terminal's messages read back as they went; a cut one does not parse; a page

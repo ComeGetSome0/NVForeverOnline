@@ -191,6 +191,8 @@ pub(super) struct Repl {
     /// An online server's script windows' messages heard, by sender (`server::scripting`,
     /// `online::script_windows`, §26.63).
     pub window_in: Vec<(SessionId, repl::Window)>,
+    /// A player's game: the parts heard of a window longer than one item (§26.214).
+    pub window_parts: repl::WindowParts,
     /// An online server's parties' messages heard, by sender (`online::party`, §26.84).
     pub party_in: Vec<(SessionId, repl::Party)>,
     /// An online server's houses' messages heard, by sender (`server::housing`; a
@@ -1412,6 +1414,8 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                     r.term_in.push((SessionId::SERVER, m));
                 } else if let Some(m) = repl::unpack_window(&item) {
                     r.window_in.push((SessionId::SERVER, m));
+                } else if let Some(whole) = r.window_parts.take(&item) {
+                    r.window_in.extend(whole.map(|m| (SessionId::SERVER, m)));
                 } else if let Some(m) = repl::unpack_party(&item) {
                     r.party_in.push((SessionId::SERVER, m));
                 } else if let Some(repl::House::Doors { doors }) = repl::unpack_house(&item) {

@@ -16,7 +16,8 @@
 //!   answers ([`Host::done`]). So no script bypasses the server's checks or its journal.
 //! - **Limits** ([`Limits`]): all packages' events and timers share a budget each frame
 //!   (2 ms by default; what is left waits for the next frame, in a bounded queue); one call
-//!   is cut by Luau's interrupt after 5 ms, one hook after 0.5 ms; a package holds at most
+//!   is cut by Luau's interrupt after 50 ms, one hook after 5 ms (the clock's time, not the
+//!   processor's: the machine's own stalls count, §26.214); a package holds at most
 //!   64 MB. A call that fails or is cut is logged and changes nothing; three in a minute
 //!   turn its package off until `lua reload`, and the admins are told. A hook that fails
 //!   leaves the value as it was. The server never stops for a script.
@@ -81,7 +82,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { budget: Duration::from_millis(2), call: Duration::from_millis(5), hook: Duration::from_micros(500), load: Duration::from_millis(250), memory: 64 << 20, queue: 4096, strikes: 3 }
+        Limits { budget: Duration::from_millis(2), call: Duration::from_millis(50), hook: Duration::from_millis(5), load: Duration::from_millis(250), memory: 64 << 20, queue: 4096, strikes: 3 }
     }
 }
 

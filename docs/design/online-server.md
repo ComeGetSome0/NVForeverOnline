@@ -5915,8 +5915,8 @@ watcher later); the bank's Lua API comes later.
 (server.toml `scripts`), its `main.luau` and `package.toml` (`enabled`, `permissions`,
 `[config]`), its own Lua state, globals and memory limit. The sandbox: `io`, `os`, `debug`,
 `loadstring`, `getfenv`, `setfenv` are not there; `require` loads only the package's own
-files; `print` goes to the log. Limits (server.toml `lua-budget-ms` 2, `lua-call-ms` 5,
-`lua-hook-ms` 0.5, `lua-memory-mb` 64): a call past its time is cut by Luau's interrupt;
+files; `print` goes to the log. Limits (server.toml `lua-budget-ms` 2, `lua-call-ms` 50,
+`lua-hook-ms` 5, `lua-memory-mb` 64): a call past its time is cut by Luau's interrupt;
 events wait for the next frame once the frame's budget is spent; three failures (errors or
 cuts) in a minute turn a package off and tell the admins (console and chat). A reload
 reads the package again and keeps the old one when the new one fails. The API (types in

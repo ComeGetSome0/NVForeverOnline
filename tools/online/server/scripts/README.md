@@ -13,8 +13,8 @@ In `server.toml`:
 ```toml
 scripts = 'scripts'      # this folder, beside server.toml
 lua-budget-ms = 2        # all packages' time a frame
-lua-call-ms = 5          # one call, before it is cut
-lua-hook-ms = 0.5        # one hook (chat filter, damage...)
+lua-call-ms = 50          # one call, before it is cut
+lua-hook-ms = 5        # one hook (chat filter, damage...)
 lua-memory-mb = 64       # each package's memory
 ```
 
@@ -147,7 +147,7 @@ own, a package; a year at most.
 Editor ID in the server's plugin) is in a player's list of choices only while the function
 answers true, on top of the topic's own GECK conditions (permission `quests`). The server
 asks when a talk starts and four times a second while it lasts, so the function only
-reads (it runs as a hook: no actions, 0.5 ms). `nvf.dialogue.on(topic, function(p, npc)
+reads (it runs as a hook: no actions, 5 ms). `nvf.dialogue.on(topic, function(p, npc)
 ... end)` hears the topic chosen; check there again before paying out. `npc` is the actor
 spoken with: `reference`, `base`, `edid`, `name`. The first line an actor says (its
 greeting) is not a choice and cannot be gated.
