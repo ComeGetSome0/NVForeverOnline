@@ -10,6 +10,10 @@ local cfg = nvf.config
 
 for _, row in cfg.quests or {} do
 	local def = table.clone(row)
+	-- The words of the server's language, where the row has them (`name_ru`, `about_ru`...).
+	for _, k in { "name", "about", "item_name", "target_name" } do
+		def[k] = row[k .. "_" .. (cfg.lang or "en")] or row[k]
+	end
 	-- A row's conditions: `level` (the least level) and `after` (a quest done before).
 	def.need = {}
 	if row.level then
@@ -41,4 +45,5 @@ end
 -- })
 
 quest.commands()
+quest.boards(cfg.boards, cfg.jobs_command ~= false)
 farm.start()
