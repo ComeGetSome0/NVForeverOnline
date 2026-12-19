@@ -13,7 +13,9 @@
 //! ground under it is not loaded, or it was dead when drawn), and for skeletons without a
 //! ragdoll, the earlier presentation holds: the death pose (played once, or straight at
 //! its end for an actor that is dead when it is drawn); without a death pose the pose
-//! freezes and the body is laid on its back about its feet [design]. A corpse whose
+//! freezes and the body is laid on its back about its feet [design]. One killed in sight
+//! further off than the loaded ground waits for the square under it and falls there
+//! (`ragdoll::hold_ground`). A corpse whose
 //! ragdoll then fails to build is shown the same way (`ragdoll::unbuilt`, #2347).
 //!
 //! A corpse laid out by a new game (`Game::starts_dead`) whose reference stores the pose
@@ -104,7 +106,12 @@ fn show_hits_and_deaths(
             // falls as a ragdoll thrown with it, though no hit killed it (#2749).
             let shove = script.as_deref_mut().and_then(|s| s.rt.as_mut()).and_then(|rt| rt.game.take_shove(fnv_sim::FormId(r.0)));
             // Killed in sight on loaded ground: the ragdoll takes the pose as it is.
-            let falls = (died_now || shove.is_some()) && corpse.is_some() && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
+            let ready = phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
+            let falls = (died_now || shove.is_some()) && corpse.is_some() && ready;
+            // Killed in sight further off than the ground kept loaded round the player: it
+            // stands as it died while the square under it loads, then falls there
+            // (`ragdoll::hold_ground`) [design, owner 2026-12-19].
+            let waits = died_now && !ready && corpse.is_some() && phys.as_deref().is_some_and(crate::ragdoll::holds_ground);
             let mut corpse = corpse;
             if let Some(v) = shove {
                 if let Some(c) = corpse.as_mut().filter(|_| falls) {
@@ -113,8 +120,8 @@ fn show_hits_and_deaths(
                 info!("knockout: {:08X} thrown at ({:.0}, {:.0}, {:.0}) units/s as it dies{}", r.0, v[0], v[1], v[2], if falls { "" } else { " (no ragdoll here: the shove is lost)" });
             }
             // The death pose varies by reference [design].
-            let clip = death_clip(lo.filter(|_| !falls), r.0);
-            if clip.is_none() && !falls {
+            let clip = death_clip(lo.filter(|_| !falls && !waits), r.0);
+            if clip.is_none() && !falls && !waits {
                 lay_on_back(&mut t);
             }
             // Laid out by a new game, with the pose its designer left it in: at rest in it.
@@ -128,7 +135,11 @@ fn show_hits_and_deaths(
             if let Some(mut c) = corpse {
                 // Not falling, it is shown dead without its ragdoll already: a build that
                 // fails later leaves it so (`ragdoll::unbuilt`).
-                c.laid_out = !falls;
+                c.laid_out = !falls && !waits;
+                c.far = waits.then_some(0.0);
+                if waits {
+                    info!("ragdoll: actor {:08X} killed where no ground is loaded: the square under it is asked for, it falls once it is in", r.0);
+                }
                 ec.insert(c);
             }
         } else if let Some(lo) = lo {

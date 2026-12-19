@@ -127,6 +127,20 @@ pub fn plan_round_others(space: Space, loaded: &[PhysCell], extra: &[(i32, i32)]
     plan_with(Space::Exterior, loaded, at, rest, interiors, worlds)
 }
 
+/// Keep the exterior squares `held` loaded on their own (no ring round them) in `plan`:
+/// none of them is unloaded, and those not in `loaded` are loaded after the plan's own.
+/// For a body killed further off than the squares kept round the player, whose ragdoll
+/// needs the ground under it until it lies (nvforever `ragdoll::hold_ground`) [design].
+pub fn hold(plan: &mut Plan, loaded: &[PhysCell], held: &[(i32, i32)]) {
+    plan.unload.retain(|c| !matches!(*c, PhysCell::Exterior(x, y) if held.contains(&(x, y))));
+    for &(x, y) in held {
+        let c = PhysCell::Exterior(x, y);
+        if !loaded.contains(&c) && !plan.load.contains(&c) {
+            plan.load.push(c);
+        }
+    }
+}
+
 fn plan_one(space: Space, loaded: &[PhysCell], feet: [f32; 3], extra: &[(i32, i32)]) -> Plan {
     match space {
         Space::Interior(id) => Plan {
@@ -158,6 +172,17 @@ fn plan_one(space: Space, loaded: &[PhysCell], feet: [f32; 3], extra: &[(i32, i3
 mod tests {
     use super::*;
     use fnv_world::CELL_SIZE;
+
+    #[test]
+    fn a_held_square_is_loaded_and_kept_alone() {
+        let loaded = [PhysCell::Exterior(0, 0), PhysCell::Exterior(3, 0), PhysCell::Exterior(5, 5)];
+        let mut p = plan(Space::Exterior, &loaded, at(0, 0));
+        hold(&mut p, &loaded, &[(3, 0), (-4, 2)]);
+        assert_eq!(p.unload, vec![PhysCell::Exterior(5, 5)], "the held one stays, the other far one goes");
+        assert_eq!(p.load.len(), 8 + 1, "the player's 3x3 but the one in, and the held square alone");
+        assert_eq!(p.load.last(), Some(&PhysCell::Exterior(-4, 2)), "after the player's own");
+        assert!(!p.load.contains(&PhysCell::Exterior(-3, 2)), "no ring round it");
+    }
 
     #[test]
     fn more_centres_keep_their_squares_loaded_too() {
