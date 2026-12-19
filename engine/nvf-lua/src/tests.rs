@@ -529,8 +529,8 @@ fn the_quest_module_s_quests() {
     assert!(acts(&mut h).contains(&Action::Notify { session: 7, text: "Quest taken: Gecko hunt".into() }), "{:?}", h.take_log());
     // Taken: not offered again; four kills of its targets and one of something else.
     assert!(!h.gate("MPSunnyGeckoOffer", &ann, &npc));
-    let gecko = Victim { reference: 0xFF00_0010, base: 0x0010_0001, edid: "CrGecko".into(), name: "Gecko".into() };
-    for edid in ["CrGecko", "crgeckoyoung", "CrCoyote", "CrGecko", "CrGecko"] {
+    let gecko = Victim { reference: 0xFF00_0010, base: 0x0010_0001, edid: "NVCrGoldenGecko".into(), name: "Gecko".into() };
+    for edid in ["NVCrGoldenGecko", "nvcrgecko", "CrCoyote", "NVCrGoldenGecko", "NVCrGoldenGecko"] {
         h.emit(Event::Kill { killer: Some(ann.clone()), victim: Victim { edid: edid.into(), ..gecko.clone() } });
     }
     h.tick(clock(2.0), 8.0);
@@ -556,13 +556,13 @@ fn the_quest_module_s_quests() {
     h.tick(clock(5.0), 8.0);
     acts(&mut h);
     assert!(!h.gate("MPBusterSmokesDone", &ann, &npc));
-    v.players[0].items.push(("Cigarettes".into(), 3));
+    v.players[0].items.push(("CigarettePack".into(), 3));
     h.set_view(v);
     assert!(h.gate("MPBusterSmokesDone", &ann, &npc));
     h.emit(Event::Dialogue { who: ann.clone(), topic: "MPBusterSmokesDone".into(), speaker: npc.clone() });
     h.tick(clock(6.0), 8.0);
     let a = acts(&mut h);
-    assert!(a.contains(&Action::Take { session: 7, item: "Cigarettes".into(), count: 3, why: "quest buster_smokes".into() }), "{a:?}");
+    assert!(a.contains(&Action::Take { session: 7, item: "CigarettePack".into(), count: 3, why: "quest buster_smokes".into() }), "{a:?}");
     assert!(a.contains(&Action::Reward { session: 7, xp: 50, caps: 30 }), "{a:?}");
     assert!(!h.gate("MPBusterSmokesOffer", &ann, &npc), "its cooldown runs");
     h.tick(clock(3700.0), 8.0);
@@ -602,7 +602,7 @@ fn the_farm_module_s_farm() {
     let spawned: Vec<&Action> = a.iter().filter(|x| matches!(x, Action::Spawn { .. })).collect();
     assert!((9..=12).contains(&spawned.len()), "{a:?} {:?}", h.take_log());
     let Action::Spawn { tag: Some(tag), form, count: 1, at: Target::Reference(at) } = spawned[0] else { panic!("{:?}", spawned[0]) };
-    assert!(tag.starts_with("farm:goodsprings:") && ["CrGecko", "CrCoyote", "CrNightstalker"].contains(&form.as_str()) && at == "MPFarm01Spawn1", "{:?}", spawned[0]);
+    assert!(tag.starts_with("farm:goodsprings:") && ["NVCrGoldenGecko", "CrCoyote", "NVCrNightStalker"].contains(&form.as_str()) && at == "MPFarm01Spawn1", "{:?}", spawned[0]);
     assert!(a.contains(&Action::Teleport { session: 7, to: Target::Reference("MPFarm01Enter".into()) }), "{a:?}");
     // The server made them: the host keeps them under the tag, and counts those alive.
     let refs: Vec<u32> = (0..spawned.len() as u32).map(|i| 0xFF00_0100 + i).collect();
@@ -621,7 +621,7 @@ fn the_farm_module_s_farm() {
     assert_eq!(a, vec![Action::Teleport { session: 8, to: Target::Reference("MPFarm01Exit".into()) }, Action::Notify { session: 8, text: "This place is closed: someone else is clearing it".into() }]);
     // One of its animals killed carries the tag in the kill.
     assert_eq!(h.run("quests", "local t = nil nvf.on('kill', function(k, v) nvf.log('tag ' .. tostring(v.tag)) end) return 1").as_deref(), Ok("1"));
-    h.emit(Event::Kill { killer: Some(ann.clone()), victim: Victim { reference: refs[0], base: 1, edid: "CrGecko".into(), name: "Gecko".into() } });
+    h.emit(Event::Kill { killer: Some(ann.clone()), victim: Victim { reference: refs[0], base: 1, edid: "NVCrGoldenGecko".into(), name: "Gecko".into() } });
     h.tick(clock(7.0), 8.0);
     assert!(h.take_log().iter().any(|l| l.text.ends_with(&format!("tag {tag}"))));
     // None alive: cleared, Ann is owed the tier's reward.
@@ -651,7 +651,7 @@ fn the_farm_module_s_farm() {
     let a = press(&mut h, &ann, "take", 400.0);
     assert!(matches!(a.as_slice(), [Action::Notify { session: 7, text }] if text.starts_with("You can take a farm again in ")), "{a:?}");
     let a = press(&mut h, &bob, "take", 402.0);
-    assert!(a.iter().any(|x| matches!(x, Action::Spawn { form, .. } if ["CrGeckoYoung", "CrCoyote", "CrMantis"].contains(&form.as_str()))), "{a:?}");
+    assert!(a.iter().any(|x| matches!(x, Action::Spawn { form, .. } if ["NVCrGecko", "CrCoyote", "NVCrGiantMantis"].contains(&form.as_str()))), "{a:?}");
     // The time limit with animals alive: lost, nothing owed, Bob (inside) is put out.
     let Some(Action::Spawn { tag: Some(tag2), .. }) = a.iter().find(|x| matches!(x, Action::Spawn { .. })) else { panic!() };
     h.spawned("quests", tag2, &[0xFF00_0200]);

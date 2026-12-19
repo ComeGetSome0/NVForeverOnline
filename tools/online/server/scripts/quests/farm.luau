@@ -16,8 +16,8 @@
 --     offer = "MPFarm01Offer", done = "MPFarm01Done",  -- the giver's topics (optional)
 --     animals = { min = 9, max = 12 },
 --     tiers = {                      -- by the highest level among the takers
---       { level = 1, forms = { "CrGeckoYoung", "CrCoyote" }, caps = 100, xp = 150 },
---       { level = 8, forms = { "CrGecko", "CrNightstalker" }, caps = 250, xp = 400 },
+--       { level = 1, forms = { "NVCrGecko", "CrCoyote" }, caps = 100, xp = 150 },
+--       { level = 8, forms = { "NVCrGoldenGecko", "NVCrNightStalker" }, caps = 250, xp = 400 },
 --     },
 --     limit = 1800, rest = 300, cooldown = 3600, party = 4, offline = 300,
 --   })

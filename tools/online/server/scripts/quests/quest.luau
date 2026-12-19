@@ -7,7 +7,7 @@
 --   local quest = require("quest")
 --   quest.define({
 --     id = "buster_smokes", name = "Smokes for Buster", kind = "fetch",
---     item = "Cigarettes", count = 3,
+--     item = "CigarettePack", count = 3,
 --     offer = "MPBusterSmokesOffer",  -- a topic (DIAL Editor ID): listed while it can be taken
 --     done = "MPBusterSmokesDone",    -- a topic: listed while the goal is met; choosing it pays
 --     need = { quest.level(2) },

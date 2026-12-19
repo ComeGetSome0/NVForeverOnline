@@ -20,7 +20,7 @@ lang = "en"
 id = "buster_smokes"
 name = "Smokes for Buster"
 kind = "fetch"
-item = "Cigarettes"
+item = "CigarettePack"
 count = 3
 offer = "MPBusterSmokesOffer"
 done = "MPBusterSmokesDone"
@@ -32,7 +32,7 @@ cooldown = 3600
 id = "gecko_hunt"
 name = "Gecko hunt"
 kind = "kill"
-target = ["CrGeckoYoung", "CrGecko"]
+target = ["NVCrGecko", "NVCrGoldenGecko"]
 count = 5
 party = true
 level = 2
@@ -65,7 +65,7 @@ cooldown = 3600
 offline = 300
 party = 4
 tiers = [
-  { level = 1, forms = ["CrGeckoYoung", "CrCoyote", "CrMantis"], caps = 100, xp = 150 },
-  { level = 8, forms = ["CrGecko", "CrCoyote", "CrNightstalker"], caps = 250, xp = 400 },
-  { level = 16, forms = ["CrGeckoFire", "CrNightstalker", "CrCazador"], caps = 500, xp = 800 },
+  { level = 1, forms = ["NVCrGecko", "CrCoyote", "NVCrGiantMantis"], caps = 100, xp = 150 },
+  { level = 8, forms = ["NVCrGoldenGecko", "CrCoyote", "NVCrNightStalker"], caps = 250, xp = 400 },
+  { level = 16, forms = ["NVCrFireGecko", "NVCrNightStalker", "NVCrCazador"], caps = 500, xp = 800 },
 ]

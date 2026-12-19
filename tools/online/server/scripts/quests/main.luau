@@ -33,7 +33,7 @@ end
 --
 -- quest.define({
 --   id = "night_watch", name = "Night watch", kind = "kill",
---   target = { "CrCoyote", "CrCoyoteDenMother" }, count = 5, party = true,
+--   target = { "CrCoyote", "VCrTier1CoyoteDenMother" }, count = 5, party = true,
 --   offer = "MPSheriffWatchOffer", done = "MPSheriffWatchDone",
 --   need = { quest.level(4), quest.night(), quest.done("buster_smokes") },
 --   reward = function(p) return { caps = 40 + p.level * 10, xp = 100 } end,

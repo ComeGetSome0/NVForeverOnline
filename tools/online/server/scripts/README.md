@@ -119,7 +119,7 @@ longer opens its own screen but is heard as `activate`, within the player's reac
 `open(name)`, `close(name)`; `nvf.chat.broadcast(text, from?)`,
 `notify_all(text)`, `admins(text)`.
 
-**Tagged spawns** `nvf.world.spawn("CrGecko", 3, "MPFarm01Spawn1", "wave1")` remembers what
+**Tagged spawns** `nvf.world.spawn("NVCrGoldenGecko", 3, "MPFarm01Spawn1", "wave1")` remembers what
 it made under the package's tag `wave1` (kept in the database: a restart still knows them;
 256 a tag). `nvf.world.alive("wave1")` is how many of them live, counted by the server about
 once a second (`nil` for a tag that holds nothing, or whose spawn the server has not counted
@@ -153,10 +153,10 @@ spoken with: `reference`, `base`, `edid`, `name`. The first line an actor says (
 greeting) is not a choice and cannot be gated.
 
 ```lua
-nvf.dialogue.gate("MPBusterSmokesDone", function(p, npc) return p:count("Cigarettes") >= 3 end)
+nvf.dialogue.gate("MPBusterSmokesDone", function(p, npc) return p:count("CigarettePack") >= 3 end)
 nvf.dialogue.on("MPBusterSmokesDone", function(p, npc)
-  if p:count("Cigarettes") < 3 then return end
-  p:take("Cigarettes", 3, "Buster's smokes")
+  if p:count("CigarettePack") < 3 then return end
+  p:take("CigarettePack", 3, "Buster's smokes")
   p:give("Caps001", 30, "Buster's smokes")
 end)
 ```
@@ -194,7 +194,7 @@ it are those of the server's own plugin.
 ```lua
 quest.define({
   id = "gecko_hunt", name = "Gecko hunt", kind = "kill",
-  target = { "CrGeckoYoung", "CrGecko" }, count = 5, party = true,
+  target = { "NVCrGecko", "NVCrGoldenGecko" }, count = 5, party = true,
   offer = "MPSunnyGeckoOffer", done = "MPSunnyGeckoDone",
   need = { quest.level(2), quest.done("buster_smokes") },
   reward = { caps = 60, xp = 120, items = { { "Stimpak", 2 } } },
@@ -233,8 +233,8 @@ exit = "MPFarm01Exit"        # a marker beside the giver
 spawns = ["MPFarm01Spawn1", "MPFarm01Spawn2"]
 board = "MPFarmBoardGoodsprings"   # a terminal; and/or the giver's topics offer, done
 animals = { min = 9, max = 12 }
-tiers = [ { level = 1, forms = ["CrGeckoYoung"], caps = 100, xp = 150 },
-          { level = 8, forms = ["CrGecko"], caps = 250, xp = 400 } ]
+tiers = [ { level = 1, forms = ["NVCrGecko"], caps = 100, xp = 150 },
+          { level = 8, forms = ["NVCrGoldenGecko"], caps = 250, xp = 400 } ]
 limit = 1800    # seconds to clear and loot it
 rest = 300      # before it is free again
 cooldown = 3600 # before the same player takes any farm again
