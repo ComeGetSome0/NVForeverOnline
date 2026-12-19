@@ -1899,8 +1899,15 @@ pub fn keep_characters(
                             info!("characters: {name} (player {}) asks again: the server's own copy is sent ({} bytes), nothing is read", id.slot(), bytes.len());
                             k.serial = k.serial.wrapping_add(1);
                             out.extend(parts(id, k.serial, &bytes));
+                            continue;
                         }
-                        continue;
+                        if k.last.contains_key(&id) {
+                            continue;
+                        }
+                        // Held by its sheet alone (§26.196): its game's first copy never came
+                        // (the game ended and another took its session, §26.201). The server
+                        // has no copy to undo, so the row made with the sheet is read.
+                        info!("characters: {name} (player {}) asks again before its game's first copy came: the character made here is read", id.slot());
                     }
                     // Still making its character: told again that none is kept.
                     Asked::Making => {
