@@ -496,7 +496,7 @@ fn quests_package(test: &str) -> PathBuf {
         std::fs::copy(from.join(f), p.join(f)).unwrap();
     }
     let manifest = std::fs::read_to_string(from.join("package.toml")).unwrap();
-    assert!(manifest.contains("enabled = false"), "the shipped package is off until its Editor IDs are the plugin's");
+    assert!(manifest.contains("enabled = false"), "the shipped package is off until its plugin is on the server");
     std::fs::write(p.join("package.toml"), manifest.replace("enabled = false", "enabled = true")).unwrap();
     dir
 }
@@ -506,67 +506,73 @@ fn acts(h: &mut Host) -> Vec<Action> {
 }
 
 /// The quests of quest.luau, by the shipped rows: a kill quest is offered by its topic only
-/// to a character of its level, counts the kills of its targets, and pays at its `done`
-/// topic once; a fetch quest takes its items and can be taken again after its cooldown.
+/// to a character of its level, counts the kills of whatever its `match` is part of the
+/// Editor ID of, pays at its `done` topic and waits its cooldown; a fetch quest takes its
+/// items and can be taken again after its cooldown.
 #[test]
 fn the_quest_module_s_quests() {
     let dir = quests_package("quests");
     let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
     assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
     let ann = who(7, "Ann");
-    let npc = Victim { reference: 0x0A00_0001, base: 0x0A00_0002, edid: "MPSunny".into(), name: "Sunny".into() };
+    let npc = Victim { reference: 0x0A00_0001, base: 0x0A00_0002, edid: "GSSunnySmiles".into(), name: "Sunny".into() };
     let mut v = one_player();
     v.players[0].level = 1;
     h.set_view(v.clone());
-    // Level 1: the hunt (level 2) is not offered; its `done` neither.
-    assert!(!h.gate("MPSunnyGeckoOffer", &ann, &npc), "{:?}", h.take_log());
+    // Level 1: the coyote hunt (level 2) is not offered; its `done` neither.
+    assert!(!h.gate("MPQCoyoteHuntOffer", &ann, &npc), "{:?}", h.take_log());
     v.players[0].level = 3;
     h.set_view(v.clone());
-    assert!(h.gate("MPSunnyGeckoOffer", &ann, &npc), "{:?}", h.take_log());
-    assert!(!h.gate("MPSunnyGeckoDone", &ann, &npc));
-    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPSunnyGeckoOffer".into(), speaker: npc.clone() });
+    assert!(h.gate("MPQCoyoteHuntOffer", &ann, &npc), "{:?}", h.take_log());
+    assert!(!h.gate("MPQCoyoteHuntDone", &ann, &npc));
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPQCoyoteHuntOffer".into(), speaker: npc.clone() });
     h.tick(clock(1.0), 8.0);
-    assert!(acts(&mut h).contains(&Action::Notify { session: 7, text: "Quest taken: Gecko hunt".into() }), "{:?}", h.take_log());
-    // Taken: not offered again; four kills of its targets and one of something else.
-    assert!(!h.gate("MPSunnyGeckoOffer", &ann, &npc));
-    let gecko = Victim { reference: 0xFF00_0010, base: 0x0010_0001, edid: "NVCrGoldenGecko".into(), name: "Gecko".into() };
-    for edid in ["NVCrGoldenGecko", "nvcrgecko", "CrCoyote", "NVCrGoldenGecko", "NVCrGoldenGecko"] {
-        h.emit(Event::Kill { killer: Some(ann.clone()), victim: Victim { edid: edid.into(), ..gecko.clone() } });
+    assert!(acts(&mut h).contains(&Action::Notify { session: 7, text: "Quest taken: Coyote hunt".into() }), "{:?}", h.take_log());
+    // Taken: not offered again; five kills of coyotes of any form and one of something else.
+    assert!(!h.gate("MPQCoyoteHuntOffer", &ann, &npc));
+    let coyote = Victim { reference: 0xFF00_0010, base: 0x0010_0001, edid: "VCrTier1CoyoteMed".into(), name: "Coyote".into() };
+    for edid in ["VCrTier1CoyoteMed", "vspawntier1coyotesmall", "NVCrGecko", "VCrTier1CoyoteDenMother", "LvlCoyote", "VCrTier1CoyoteSmallNR"] {
+        h.emit(Event::Kill { killer: Some(ann.clone()), victim: Victim { edid: edid.into(), ..coyote.clone() } });
     }
     h.tick(clock(2.0), 8.0);
     let a = acts(&mut h);
-    assert_eq!(a.last(), Some(&Action::Notify { session: 7, text: "Gecko hunt: 4 of 5".into() }), "{a:?}");
-    assert!(!h.gate("MPSunnyGeckoDone", &ann, &npc));
-    h.emit(Event::Kill { killer: Some(ann.clone()), victim: gecko.clone() });
-    h.emit(Event::Kill { killer: Some(ann.clone()), victim: gecko });
+    assert_eq!(a.last(), Some(&Action::Notify { session: 7, text: "Coyote hunt: 5 of 6".into() }), "{a:?}");
+    assert!(!h.gate("MPQCoyoteHuntDone", &ann, &npc));
+    h.emit(Event::Kill { killer: Some(ann.clone()), victim: coyote.clone() });
+    h.emit(Event::Kill { killer: Some(ann.clone()), victim: coyote });
     h.tick(clock(3.0), 8.0);
-    assert_eq!(acts(&mut h), vec![Action::Notify { session: 7, text: "Gecko hunt: done, go back for your reward".into() }]);
-    assert!(h.gate("MPSunnyGeckoDone", &ann, &npc));
-    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPSunnyGeckoDone".into(), speaker: npc.clone() });
+    assert_eq!(acts(&mut h), vec![Action::Notify { session: 7, text: "Coyote hunt: done, go back for your reward".into() }]);
+    assert!(h.gate("MPQCoyoteHuntDone", &ann, &npc));
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPQCoyoteHuntDone".into(), speaker: npc.clone() });
     h.tick(clock(4.0), 8.0);
     let a = acts(&mut h);
-    assert!(a.contains(&Action::Reward { session: 7, xp: 120, caps: 60 }), "{a:?}");
-    assert!(a.contains(&Action::Give { session: 7, item: "Stimpak".into(), count: 2, why: "quest gecko_hunt".into() }), "{a:?}");
-    // Done once: neither topic is listed again.
-    assert!(!h.gate("MPSunnyGeckoOffer", &ann, &npc) && !h.gate("MPSunnyGeckoDone", &ann, &npc));
+    assert!(a.contains(&Action::Reward { session: 7, xp: 120, caps: 70 }), "{a:?}");
+    // Its cooldown (half an hour) runs: neither topic is listed.
+    assert!(!h.gate("MPQCoyoteHuntOffer", &ann, &npc) && !h.gate("MPQCoyoteHuntDone", &ann, &npc));
 
-    // The fetch quest: its `done` is listed with the three packs held; it takes them, pays,
+    // The fetch quest: its `done` is listed with the ten hides held; it takes them, pays,
     // and waits its hour.
-    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPBusterSmokesOffer".into(), speaker: npc.clone() });
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPQGeckoHidesOffer".into(), speaker: npc.clone() });
     h.tick(clock(5.0), 8.0);
     acts(&mut h);
-    assert!(!h.gate("MPBusterSmokesDone", &ann, &npc));
-    v.players[0].items.push(("CigarettePack".into(), 3));
+    assert!(!h.gate("MPQGeckoHidesDone", &ann, &npc));
+    v.players[0].items.push(("GeckoHide".into(), 9));
+    h.set_view(v.clone());
+    assert!(!h.gate("MPQGeckoHidesDone", &ann, &npc), "nine of ten");
+    v.players[0].items.last_mut().unwrap().1 = 10;
     h.set_view(v);
-    assert!(h.gate("MPBusterSmokesDone", &ann, &npc));
-    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPBusterSmokesDone".into(), speaker: npc.clone() });
+    assert!(h.gate("MPQGeckoHidesDone", &ann, &npc));
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPQGeckoHidesDone".into(), speaker: npc.clone() });
     h.tick(clock(6.0), 8.0);
     let a = acts(&mut h);
-    assert!(a.contains(&Action::Take { session: 7, item: "CigarettePack".into(), count: 3, why: "quest buster_smokes".into() }), "{a:?}");
-    assert!(a.contains(&Action::Reward { session: 7, xp: 50, caps: 30 }), "{a:?}");
-    assert!(!h.gate("MPBusterSmokesOffer", &ann, &npc), "its cooldown runs");
+    assert!(a.contains(&Action::Take { session: 7, item: "GeckoHide".into(), count: 10, why: "quest gecko_hides".into() }), "{a:?}");
+    assert!(a.contains(&Action::Reward { session: 7, xp: 120, caps: 150 }), "{a:?}");
+    assert!(!h.gate("MPQGeckoHidesOffer", &ann, &npc), "its cooldown runs");
+    h.tick(clock(1700.0), 8.0);
+    assert!(!h.gate("MPQCoyoteHuntOffer", &ann, &npc), "the hunt's half hour is not over");
     h.tick(clock(3700.0), 8.0);
-    assert!(h.gate("MPBusterSmokesOffer", &ann, &npc), "an hour later it is offered again: {:?}", h.take_log());
+    assert!(h.gate("MPQGeckoHidesOffer", &ann, &npc), "an hour later it is offered again: {:?}", h.take_log());
+    assert!(h.gate("MPQCoyoteHuntOffer", &ann, &npc), "and the hunt");
     let log = h.take_log();
     assert!(!log.iter().any(|l| l.warn), "{log:?}");
 }

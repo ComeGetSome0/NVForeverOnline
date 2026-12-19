@@ -6,10 +6,10 @@
 --
 --   local quest = require("quest")
 --   quest.define({
---     id = "buster_smokes", name = "Smokes for Buster", kind = "fetch",
---     item = "CigarettePack", count = 3,
---     offer = "MPBusterSmokesOffer",  -- a topic (DIAL Editor ID): listed while it can be taken
---     done = "MPBusterSmokesDone",    -- a topic: listed while the goal is met; choosing it pays
+--     id = "gecko_hides", name = "Ten gecko hides", kind = "fetch",
+--     item = "GeckoHide", count = 10,
+--     offer = "MPQGeckoHidesOffer",   -- a topic (DIAL Editor ID): listed while it can be taken
+--     done = "MPQGeckoHidesDone",     -- a topic: listed while the goal is met; choosing it pays
 --     need = { quest.level(2) },
 --     reward = { caps = 30, xp = 50, items = { { "Stimpak", 1 } } },
 --     cooldown = 3600,                -- seconds before it can be taken again (nil: once)
@@ -17,7 +17,8 @@
 --
 -- Kinds: `fetch` (hold `count` of `item`; taken at the end), `deliver` (the same, and the
 -- items are given at the start: `done` is then a topic of whoever receives them), `kill`
--- (`count` kills of `target`, an Editor ID or a list of them, or of spawns tagged `tag`;
+-- (`count` kills of `target`, an Editor ID or a list of them, of any creature whose
+-- Editor ID has `match` in it (a part or a list of parts), or of spawns tagged `tag`;
 -- `party = true` counts a kill for the party's members in the same cell too), `talk`
 -- (choose the topic `to`; without `done` that ends the quest at once).
 --
@@ -428,6 +429,13 @@ local function matches(def, victim)
 			return true
 		end
 	end
+	-- `match`: a part of the Editor ID, for a kind of creature whose placed and levelled
+	-- forms are many ("gecko": VCrTier1GeckoSmall, NVCrFireGecko...).
+	for _, part in def.matches do
+		if string.find(e, part, 1, true) ~= nil then
+			return true
+		end
+	end
 	return false
 end
 
@@ -477,11 +485,17 @@ function M.define(def)
 	if def.kind == "fetch" or def.kind == "deliver" then
 		assert(type(def.item) == "string", "quest.define: " .. def.id .. " names its item")
 	elseif def.kind == "kill" then
-		assert(def.target ~= nil or def.tag ~= nil, "quest.define: " .. def.id .. " names its target or tag")
+		assert(def.target ~= nil or def.tag ~= nil or def.match ~= nil, "quest.define: " .. def.id .. " names its target, match or tag")
 		local t = if type(def.target) == "table" then def.target else { def.target }
 		def.targets = {}
 		for _, e in t do
 			table.insert(def.targets, string.lower(e))
+		end
+		local m = if type(def.match) == "table" then def.match else { def.match }
+		def.matches = {}
+		for _, part in m do
+			assert(type(part) == "string" and #part >= 3, "quest.define: " .. def.id .. ": a match of 3 letters at least")
+			table.insert(def.matches, string.lower(part))
 		end
 	elseif def.kind == "talk" then
 		assert(type(def.to) == "string", "quest.define: " .. def.id .. " names the topic `to`")
