@@ -965,8 +965,10 @@ fn act(
                     super::admin::run_as(rt, sim, actor, &format!("player.PlaceAtMe {base} {count}"))?;
                 }
                 Target::Reference(r) => {
-                    let r = reference(rt, r)?;
-                    run(rt, sim, &format!("{r}.PlaceAtMe {base} {count}"))?;
+                    // A console line names a reference by its eight digits, without `0x`
+                    // [observed 2026-12-19: `0x13000B67.PlaceAtMe` is an unresolved name].
+                    let r = reference(rt, r)?.0;
+                    run(rt, sim, &format!("{r:08X}.PlaceAtMe {base} {count}"))?;
                 }
                 Target::Spot { .. } => return Err("a spawn goes beside a player or a reference, not at a spot".into()),
             }
@@ -988,11 +990,11 @@ fn act(
         }
         Action::Lock { reference, level } => {
             let r = self::reference(rt, reference)?;
-            run(rt, sim, &format!("{r}.Lock {level}"))?;
+            run(rt, sim, &format!("{:08X}.Lock {level}", r.0))?;
         }
         Action::Unlock { reference } => {
             let r = self::reference(rt, reference)?;
-            run(rt, sim, &format!("{r}.Unlock"))?;
+            run(rt, sim, &format!("{:08X}.Unlock", r.0))?;
         }
         Action::Respawn { reference } => {
             let r = form(&rt.game, reference).ok_or_else(|| format!("no reference {reference:?}"))?;
