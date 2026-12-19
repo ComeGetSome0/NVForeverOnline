@@ -12252,3 +12252,32 @@ a small screen.
 
 **Test build**: code 1a1e4f756 (de865195f is a test's expectation, then this note),
 Desktop\NVForever-online-test and NVForever-online-test-1a1e4f756.zip beside it.
+
+### 26.202 Scripts' variables by character, by character and NPC, by party (2026-12-19, online/quest-vars-0)
+
+The owner's ask of 2026-12-18, after a look at how FOnline keeps a quest's state (a number
+per player, per player and NPC, or for the world; rotators/fo2238's `_vars.fos`) [observed:
+that repository's files]: the same three scopes for the server's Lua, the first step (Q1)
+of the quests' plan (dialogue asking Lua, kept timers, a `quest` module and the "farm"
+follow). No protocol change, no schema change.
+
+- **In a script** (`nvf_lua::api::Vars`): `p:vars()` is the character's variables,
+  `p:vars("MPTraderBuster")` its with the NPC named (any name, lower-cased), and
+  `p:party_vars()` its party's (in no party: the character's own, apart from `p:vars()`).
+  `v.name` reads, `v.name = value` writes, nil deletes, `v()` lists the names, `#v` counts
+  them; 64 names a scope, a name of 64 bytes, a value as the store's (64 KB of JSON).
+- **Kept** as rows of the package's own store (`script_kv`), under keys that start with
+  `nvf_lua::VARS_MARK` (U+0001): `p/<character>/<name>`, `n/<character>/<with>/<name>`,
+  `g/<party>/<name>`. `nvf.store.get`, `set` and `keys` neither read, write nor list such
+  a key, so a script reaches a variable only through its scope. By character, not by
+  session: a handle of a player who left still reads them, and they are there after a
+  restart. A party's are dropped at the server's start (`Host::load_store` deletes the
+  rows): a party is not kept across a restart (§23), so its number means another party.
+- **Not done**: a deleted character's variables stay in the table; a disbanded party's
+  stay until the restart; every package's variables of every character are in memory
+  while the server runs (as the store is), which is small for hundreds of characters and
+  wants a table of its own for many thousands.
+- **Checked**: `cargo test -p nvf-lua` (14, the new `scoped_variables`: the three scopes
+  apart, a forged store key refused, the rows written, a party's row of the database
+  deleted) and clippy of `nvf-lua`. Not checked live: the batch's check is a package that
+  counts a command's uses in `p:vars()`, a leave and a join, a restart of the server.

@@ -125,6 +125,21 @@ the rule (its starts' times kept across restarts); `start(edid)`, `stage(edid, n
 **Store** `nvf.store.get(key)`, `set(key, value)` (`nil` deletes; numbers, text, tables;
 64 KB a value), `keys(prefix?)`: kept in the server's database, by package.
 
+**Variables** `p:vars()` is the character's own variables, `p:vars("MPTraderBuster")` its
+variables with that NPC (any name: an Editor ID is the custom), `p:party_vars()` its
+party's, shared by the members (in no party: its own; they last until the server's
+restart). Read `v.hides`, write `v.hides = 3` (`nil` deletes), `v()` lists the names, `#v`
+counts them; 64 names a scope, values as the store's. They belong to the package, are kept
+by character (so they are there after the player left and came back, and after a restart)
+and never show in `nvf.store`:
+
+```lua
+local met = p:vars("MPTraderBuster")
+if not met.known then met.known = true p:tell("Buster nods at a new face.") end
+local v = p:vars()
+v.hides = (v.hides or 0) + 1
+```
+
 **Other** `nvf.config`, `nvf.package`, `nvf.log(...)`, `nvf.warn(...)`, `print(...)`,
 `nvf.time.real()`, `uptime()`, `game_hour()`, `game_days()`.
 

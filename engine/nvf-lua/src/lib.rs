@@ -24,7 +24,9 @@
 //!   new one loaded and its `load` listeners; its store is kept. A package that does not
 //!   load keeps its old state running.
 //! - **Store** (`nvf.store`): a key-value store per package, JSON values; the server keeps
-//!   it in its database ([`Host::take_store_writes`], [`Host::load_store`]).
+//!   it in its database ([`Host::take_store_writes`], [`Host::load_store`]). A character's
+//!   variables, its with an NPC and a party's (`p:vars()`, `p:party_vars()`) are rows of the
+//!   same store under keys of their own ([`VARS_MARK`]).
 //!
 //! No game types here: the server fills the view and makes the actions
 //! (`nvforever::online::server::scripting`).
@@ -40,6 +42,14 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+/// The first character of a store key that holds a scoped variable (`p:vars()`,
+/// online-server.md §26.202): `nvf.store` neither reads, writes nor lists such a key. After
+/// it `p/<character>/<name>` (a character's), `n/<character>/<with>/<name>` (a character's
+/// with an NPC) or `g/<party>/<name>` (a party's).
+pub const VARS_MARK: char = '\u{1}';
+/// What a party's variables' keys start with.
+pub const PARTY_VARS: &str = "\u{1}g/";
 
 /// The scripts' limits (module notes; server.toml's `lua-*` keys).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -226,7 +236,13 @@ impl Host {
     /// value.
     pub fn load_store(&mut self, rows: impl IntoIterator<Item = (String, String, String)>) {
         for (p, k, v) in rows {
-            self.store_of(&p).0.borrow_mut().insert(k, v);
+            let (store, dirty) = self.store_of(&p);
+            // A party's variables do not outlast the run that made the party: the row goes.
+            if k.starts_with(PARTY_VARS) {
+                dirty.borrow_mut().insert(k);
+            } else {
+                store.borrow_mut().insert(k, v);
+            }
         }
     }
 

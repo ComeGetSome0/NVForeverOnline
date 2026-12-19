@@ -338,3 +338,58 @@ fn a_respawn_rule_names_its_places() {
     let spot = Target::Spot { cell: "Arena".into(), pos: [1.0, 2.0, 3.0], yaw: 90f32.to_radians() };
     assert_eq!(acts, vec![Action::RespawnRule { session: 7, rule: Some(RespawnRule { at: vec![Target::Reference("MarkerA".into()), spot], wait: 2.0, keep: true }) }, Action::RespawnRule { session: 7, rule: None }]);
 }
+
+/// A character's variables, its with an NPC and its party's are apart from one another and
+/// from the package's store, kept by character (not by session), and written to the
+/// database as the store's rows; a party's do not come back from the database.
+#[test]
+fn scoped_variables() {
+    let dir = folder(
+        "vars",
+        &[(
+            "q",
+            r#"
+            nvf.command("go", { help = "go" }, function(p)
+              local v = p:vars()
+              v.hides = (v.hides or 0) + 1
+              local m = p:vars("MPTraderBuster")
+              m.met = true
+              m.gone = 1
+              m.gone = nil
+              local g = p:party_vars()
+              g.kills = { n = 2 }
+              nvf.store.set("plain", 1)
+              nvf.log("hides " .. v.hides .. " met " .. tostring(p:vars("mptraderbuster").met) .. " other " .. tostring(p:vars("Other").met)
+                .. " kills " .. g.kills.n .. " names " .. table.concat(m(), ",") .. " count " .. #v
+                .. " keys " .. table.concat(nvf.store.keys(), ","))
+              local ok = pcall(function() nvf.store.set("\1p/ann-1/hides", 9) end)
+              nvf.log("forged " .. tostring(ok) .. " " .. tostring(nvf.store.get("\1p/ann-1/hides")))
+            end)
+            "#,
+            "",
+        )],
+    );
+    let mut h = Host::new(&dir, Limits::default());
+    h.load_store([("q".to_string(), "\u{1}p/ann-1/hides".to_string(), "4".to_string()), ("q".to_string(), "\u{1}g/3/old".to_string(), "1".to_string())]);
+    h.load_all();
+    h.set_view(one_player());
+    h.emit(Event::Command { who: Some(who(7, "Ann")), package: "q".into(), name: "go".into(), args: vec![], line: String::new() });
+    h.tick(clock(1.0), 8.0);
+    let log: Vec<String> = h.take_log().into_iter().map(|l| l.text).collect();
+    assert!(log.iter().any(|l| l.contains("hides 5 met true other nil kills 2 names met count 1 keys plain")), "{log:?}");
+    assert!(log.iter().any(|l| l.contains("forged false nil")), "{log:?}");
+    let mut writes = h.take_store_writes();
+    writes.sort();
+    let q = |k: &str, v: Option<&str>| ("q".to_string(), k.to_string(), v.map(str::to_string));
+    assert_eq!(
+        writes,
+        vec![
+            q("\u{1}g/3/old", None),
+            q("\u{1}g/c:ann-1/kills", Some(r#"{"n":2}"#)),
+            q("\u{1}n/ann-1/mptraderbuster/gone", None),
+            q("\u{1}n/ann-1/mptraderbuster/met", Some("true")),
+            q("\u{1}p/ann-1/hides", Some("5")),
+            q("plain", Some("1")),
+        ]
+    );
+}

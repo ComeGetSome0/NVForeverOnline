@@ -4,6 +4,10 @@
 
 export type Pos = { x: number, y: number, z: number }
 
+-- A scope's variables (`p:vars()`, `p:vars(npc)`, `p:party_vars()`): numbers, text, booleans
+-- and tables, 64 names a scope, kept in the server's database with the package's store.
+export type Vars = { [string]: any }
+
 export type Player = {
 	name: string,
 	character_id: string,
@@ -25,6 +29,11 @@ export type Player = {
 	party: number?,
 	party_leader: boolean,
 	party_members: (self: Player) -> { Player },
+	-- Variables kept by character: its own, or its with an NPC (or any thing) named.
+	-- `v.name` reads, `v.name = value` writes (nil deletes), `v()` lists the names.
+	vars: (self: Player, with: string?) -> Vars,
+	-- Its party's variables (in no party: its own, apart from `vars()`); gone at a restart.
+	party_vars: (self: Player) -> Vars?,
 	inventory: (self: Player) -> { [string]: number }?,
 	count: (self: Player, item: string) -> number?,
 	tell: (self: Player, text: string) -> number?,

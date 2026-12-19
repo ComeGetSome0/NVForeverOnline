@@ -7,6 +7,9 @@ use mlua::{AnyUserData, LuaSerdeExt, MultiValue, Table, UserData, UserDataFields
 /// The longest value `nvf.store.set` keeps (JSON bytes), and key.
 const STORE_VALUE_MAX: usize = 64 * 1024;
 const STORE_KEY_MAX: usize = 200;
+/// A scoped variable's name, at most (bytes), and the variables one scope holds.
+const VAR_NAME_MAX: usize = 64;
+const VARS_MAX: usize = 64;
 /// The shortest `nvf.every` (seconds).
 const EVERY_MIN: f64 = 0.05;
 /// The longest text a script sends a player or the chat (bytes).
@@ -53,6 +56,80 @@ fn text(s: String) -> String {
         end -= 1;
     }
     s[..end].to_string()
+}
+
+/// The store's value under `key` as a Lua value (nil: none).
+fn store_get(lua: &Lua, key: &str) -> mlua::Result<Value> {
+    let json = ctx(lua)?.store.borrow().get(key).cloned();
+    let Some(json) = json else { return Ok(Value::Nil) };
+    let v: serde_json::Value = serde_json::from_str(&json).map_err(mlua::Error::external)?;
+    lua.to_value_with(&v, mlua::serde::SerializeOptions::new().serialize_none_to_null(false).serialize_unit_to_null(false))
+}
+
+/// Keep `v` under `key` in the store (nil deletes); `what` names the caller in an error.
+fn store_set(lua: &Lua, what: &str, key: String, v: Value) -> mlua::Result<()> {
+    let c = ctx(lua)?;
+    if v.is_nil() {
+        c.store.borrow_mut().remove(&key);
+    } else {
+        let json: serde_json::Value = lua.from_value(v)?;
+        let text = serde_json::to_string(&json).map_err(mlua::Error::external)?;
+        if text.len() > STORE_VALUE_MAX {
+            return Err(mlua::Error::runtime(format!("{what}: a value of at most {STORE_VALUE_MAX} bytes as JSON")));
+        }
+        c.store.borrow_mut().insert(key.clone(), text);
+    }
+    c.dirty.borrow_mut().insert(key);
+    Ok(())
+}
+
+/// A scope's variables as a script holds them (`p:vars()`, `p:vars(npc)`,
+/// `p:party_vars()`; online-server.md §26.202): `v.name` reads, `v.name = value` writes
+/// (nil deletes). They are rows of the package's own store under a key no script can name
+/// ([`crate::VARS_MARK`]), so the database keeps them as it keeps the store.
+pub(crate) struct Vars {
+    prefix: String,
+}
+
+impl Vars {
+    fn key(&self, name: &str) -> mlua::Result<String> {
+        if name.is_empty() || name.len() > VAR_NAME_MAX {
+            return Err(mlua::Error::runtime(format!("a variable's name of 1 to {VAR_NAME_MAX} bytes")));
+        }
+        Ok(format!("{}{name}", self.prefix))
+    }
+
+    /// The names it holds, in order.
+    fn names(&self, lua: &Lua) -> mlua::Result<Vec<String>> {
+        let c = ctx(lua)?;
+        let s = c.store.borrow();
+        Ok(s.range(self.prefix.clone()..).take_while(|(k, _)| k.starts_with(&self.prefix)).map(|(k, _)| k[self.prefix.len()..].to_string()).collect())
+    }
+}
+
+impl UserData for Vars {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_meta_method("__index", |lua, v, name: String| store_get(lua, &v.key(&name)?));
+        methods.add_meta_method("__newindex", |lua, v, (name, value): (String, Value)| {
+            let key = v.key(&name)?;
+            if !value.is_nil() && !ctx(lua)?.store.borrow().contains_key(&key) && v.names(lua)?.len() >= VARS_MAX {
+                return Err(mlua::Error::runtime(format!("{VARS_MAX} variables at most in one scope")));
+            }
+            store_set(lua, "a variable", key, value)
+        });
+        // Its names (`for _, name in v() do`: a table of them, in order).
+        methods.add_meta_method("__call", |lua, v, ()| lua.create_sequence_from(v.names(lua)?));
+        methods.add_meta_method("__len", |lua, v, ()| Ok(v.names(lua)?.len()));
+    }
+}
+
+/// A name as a part of a variable's key: lower case, and none of the key's own marks.
+fn key_part(what: &str, s: &str) -> mlua::Result<String> {
+    let s = s.trim();
+    if s.is_empty() || s.len() > 64 || s.contains(['/', crate::VARS_MARK]) {
+        return Err(mlua::Error::runtime(format!("{what}: a name of 1 to 64 bytes without '/'")));
+    }
+    Ok(s.to_ascii_lowercase())
 }
 
 /// A player as a script holds it: by its session (module notes of [`crate::types::Who`]).
@@ -172,6 +249,33 @@ impl UserData for PlayerRef {
                 t.set(k, n)?;
             }
             Ok(Value::Table(t))
+        });
+        // Its character's variables: its own (`p:vars()`), or its with an NPC or any other
+        // thing named (`p:vars("MPTraderBuster")`). Kept by character, so they outlast its
+        // leaving and the server's restart, and a handle of a player who left still reads them.
+        methods.add_method("vars", |lua, p, with: Option<String>| {
+            if p.character.is_empty() {
+                return Err(mlua::Error::runtime("p:vars: this player has no character yet"));
+            }
+            let who = key_part("p:vars", &p.character)?;
+            let prefix = match with {
+                None => format!("{}p/{who}/", crate::VARS_MARK),
+                Some(n) => format!("{}n/{who}/{}/", crate::VARS_MARK, key_part("p:vars", &n)?),
+            };
+            lua.create_userdata(Vars { prefix })
+        });
+        // Its party's variables, shared by the members (in no party: its own, apart from
+        // `p:vars()`). They last while the server runs: a party is not kept across a restart.
+        methods.add_method("party_vars", |lua, p, ()| {
+            let Some(party) = p.get(lua, |v| v.party) else {
+                ctx(lua)?.log(true, format!("party_vars on {} who has left: nil", p.name));
+                return Ok(Value::Nil);
+            };
+            let prefix = match party {
+                0 => format!("{}c:{}/", crate::PARTY_VARS, key_part("p:party_vars", &p.character)?),
+                n => format!("{}{n}/", crate::PARTY_VARS),
+            };
+            Ok(Value::UserData(lua.create_userdata(Vars { prefix })?))
         });
         // The players of its party, itself among them (empty in none).
         methods.add_method("party_members", |lua, p, ()| {
@@ -734,38 +838,21 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     let store = lua.create_table()?;
     store.set(
         "get",
-        lua.create_function(|lua, key: String| {
-            let json = ctx(lua)?.store.borrow().get(&key).cloned();
-            let Some(json) = json else { return Ok(Value::Nil) };
-            let v: serde_json::Value = serde_json::from_str(&json).map_err(mlua::Error::external)?;
-            lua.to_value_with(&v, mlua::serde::SerializeOptions::new().serialize_none_to_null(false).serialize_unit_to_null(false))
-        })?,
+        lua.create_function(|lua, key: String| if key.starts_with(crate::VARS_MARK) { Ok(Value::Nil) } else { store_get(lua, &key) })?,
     )?;
     store.set(
         "set",
         lua.create_function(|lua, (key, v): (String, Value)| {
-            if key.is_empty() || key.len() > STORE_KEY_MAX {
+            if key.is_empty() || key.len() > STORE_KEY_MAX || key.starts_with(crate::VARS_MARK) {
                 return Err(mlua::Error::runtime(format!("nvf.store.set: a key of 1 to {STORE_KEY_MAX} bytes")));
             }
-            let c = ctx(lua)?;
-            if v.is_nil() {
-                c.store.borrow_mut().remove(&key);
-            } else {
-                let json: serde_json::Value = lua.from_value(v)?;
-                let text = serde_json::to_string(&json).map_err(mlua::Error::external)?;
-                if text.len() > STORE_VALUE_MAX {
-                    return Err(mlua::Error::runtime(format!("nvf.store.set: a value of at most {STORE_VALUE_MAX} bytes as JSON")));
-                }
-                c.store.borrow_mut().insert(key.clone(), text);
-            }
-            c.dirty.borrow_mut().insert(key);
-            Ok(())
+            store_set(lua, "nvf.store.set", key, v)
         })?,
     )?;
     store.set(
         "keys",
         lua.create_function(|lua, prefix: Option<String>| {
-            let keys: Vec<String> = ctx(lua)?.store.borrow().keys().filter(|k| prefix.as_ref().is_none_or(|p| k.starts_with(p.as_str()))).cloned().collect();
+            let keys: Vec<String> = ctx(lua)?.store.borrow().keys().filter(|k| !k.starts_with(crate::VARS_MARK) && prefix.as_ref().is_none_or(|p| k.starts_with(p.as_str()))).cloned().collect();
             lua.create_sequence_from(keys)
         })?,
     )?;
