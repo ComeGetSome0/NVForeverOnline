@@ -644,7 +644,8 @@ mod tests {
         assert!(list(&t.take(2.0, |_| true)).is_empty());
         t.observe(Some(&inv(9, 10, Some(1.0))), 2.0, |_, _| None);
         t.rebase(Some(&inv(1, 10, Some(1.0))));
-        assert_eq!(list(&t.take(4.0, |_| true)), vec![(intent::EQUIP, GUN, 0)]);
+        // With the unit put on (§26.201): a whole one.
+        assert_eq!(list(&t.take(4.0, |_| true)), vec![(intent::EQUIP, GUN, unit_told(Some(1.0)))]);
         t.observe(Some(&inv(1, 10, Some(1.0))), 4.0, |_, _| None);
         assert!(list(&t.take(6.0, |_| true)).is_empty(), "the sync's fall from 9 to 1 is the server's");
     }
