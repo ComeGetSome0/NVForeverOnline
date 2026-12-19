@@ -12585,3 +12585,51 @@ of the owner's `npc-damage = 2`.
 were listed; the same code as the three that were run); a hunt's kills shared in a party;
 a screenshot of the Russian list (the kit's window gave a 1 x 1 picture); the plugin on
 the owner's own server and load order.
+
+### 26.208 A job board and ten more repeatable jobs (2026-12-19, online/quest-cycle-0)
+
+The owner's ask (2026-12-19): several repeatable quests "like bring 10 gecko hides",
+while he builds the farm's cell. Two threads took it at once: 26.207 made six quests given
+by two NPCs of a generated plugin; this one, merged on top of it, adds what needs no
+plugin, and leaves out its own three jobs that 26.207 already has (gecko hides, scrap
+metal, mantises). Scripts only: no engine change, no protocol change, no schema change.
+
+- **A board** (`quest.board`, `quest.boards`): a window listing its quests, each with what
+  it asks, what it pays and its state for the reader (free, taken with its count, done,
+  waiting its cooldown, closed by a condition and why), with Take, Turn in and Drop. It
+  opens at a placed terminal (`[config.boards.<key>] terminal`), by a topic of an NPC's
+  dialogue (`topic`: the NPC is the board) or, with `jobs_command = true`, by `/jobs`
+  anywhere. A quest is on a board by its row's `board`; 26.207's six have none and stay
+  their NPCs'.
+- **Ten jobs** in package.toml, all with a cooldown (1 to 3 h): fetch 8 Coyote Hide, 5
+  Golden Gecko Hide (level 6), 5 Fire Gecko Hide (level 12), 6 Radscorpion Poison Gland
+  (level 4), 5 Cazador Poison Gland (level 14), 10 Broc Flower, 10 Xander Root, 6
+  Bighorner Meat (level 3); kill 10 ants (level 5), 6 night stalkers (level 12), a
+  party's kills shared. The rewards are caps, XP and stimpaks [design: the owner has not
+  seen the numbers].
+- **A kill by the shown name** (`names`): beside `target` (Editor IDs) and 26.207's
+  `match` (a part of the Editor ID), for where a part says too much: "ant" is in
+  "mantis" and "giant". A cull lists shown names and every base shown so counts.
+- **The Editor IDs and names** are FalloutNV.esm's [observed: `fnvtool esm inventory
+  FalloutNV.esm` on the owner's install, 2026-12-19: GeckoGoldenHide, GeckoFireHide,
+  NVCoyoteHide, RadscorpionPoisonGland, CazadorPoisonGland, BrocFlower, XanderRoot,
+  BigHornerMeat, and the creatures' shown names].
+- **The package ships off**, as 26.207 left it (its six quests need the plugin). Switched
+  on without the plugin, the board's jobs work and the six quests' topics are never
+  asked.
+- **The owner's board** (2026-12-19, his words: the board is in MPJobBoard.esp, the
+  command is not needed): the ten jobs are on one board, `terminal = "MPJobBoard"`, and
+  `jobs_command = false` as shipped. [observed: the plugin read on his PC, 2026-12-19:
+  one new reference MPJobBoard, base BulletinBoard03 of FalloutNV.esm, a static, in the
+  exterior cell -17, 0 of WastelandNV; no terminal record.] A static cannot be used:
+  the server names to the players' games only references whose base is a terminal
+  (`scripting`'s "is no terminal" warning), and a game offers no prompt on a static. So
+  the board works once its base is a terminal (the same model) or the engine learns to
+  offer a named reference of any base: asked of the owner.
+- **Not done**: words of the items in Russian.
+- **Checked**: `cargo test -p nvf-lua` (19: the new `the_board_s_repeatable_jobs` on the
+  shipped rows: 10 lines, a job above the level refused, taken, not turned in short,
+  turned in (items taken, reward once), waiting, a cull counting two bases by name and not
+  a queen, dropped, offered again after the hour; 26.207's tests unchanged) and clippy of
+  `nvf-lua`. Not checked live: the batch's check is the board used, the coyote hides' job taken,
+  coyotes killed and skinned, turned in; a cull's count with a real kill.

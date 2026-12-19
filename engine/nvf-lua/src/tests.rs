@@ -586,7 +586,7 @@ fn the_farm_module_s_farm() {
     let dir = quests_package("farm");
     let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
     assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
-    assert_eq!(h.terminals(), vec![("MPFarmBoardGoodsprings".to_string(), "quests".to_string())]);
+    assert_eq!(h.terminals(), vec![("MPFarmBoardGoodsprings".to_string(), "quests".to_string()), ("MPJobBoard".to_string(), "quests".to_string())]);
     let (ann, bob) = (who(7, "Ann"), who(8, "Bob"));
     let mut v = one_player();
     v.players[0].level = 9;
@@ -669,6 +669,76 @@ fn the_farm_module_s_farm() {
     h.tick(clock(402.0 + 1801.0), 8.0);
     let a = acts(&mut h);
     assert_eq!(a, vec![Action::Notify { session: 8, text: "The farm by Goodsprings: time is up, the farm is lost".into() }, Action::Teleport { session: 8, to: Target::Reference("MPFarm01Exit".into()) }, Action::Despawn { tag: tag2.clone() }, Action::ResetCell { cell: "MPFarm01".into() }], "{:?}", h.take_log());
+    let log = h.take_log();
+    assert!(!log.iter().any(|l| l.warn), "{log:?}");
+}
+
+/// The shipped jobs of the board: `/jobs` lists them with what each asks and pays; one is
+/// taken there, turned in with its items held (they are taken, the reward given once), and
+/// then waits its cooldown; a cull counts kills by the creature's shown name, whatever its
+/// base (a queen is not one of its names); a job above the character's level cannot be taken.
+#[test]
+fn the_board_s_repeatable_jobs() {
+    let dir = quests_package("jobs");
+    let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+    assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+    let ann = who(7, "Ann");
+    let mut v = one_player();
+    v.players[0].level = 5;
+    h.set_view(v.clone());
+    let t = Cell::new(0.0);
+    let board = |h: &mut Host, button: &str, line: Option<u32>| -> (Vec<String>, Vec<Action>) {
+        t.set(t.get() + 1.0);
+        h.emit(Event::Activate { who: who(7, "Ann"), package: "quests".into(), reference: "MPJobBoard".into() });
+        h.tick(clock(t.get()), 8.0);
+        let shown = acts(h);
+        let [Action::Window { window, .. }] = shown.as_slice() else { panic!("{shown:?} {:?}", h.take_log()) };
+        let list = window.list.clone();
+        if button.is_empty() {
+            return (list, Vec::new());
+        }
+        h.emit(Event::Ui { who: who(7, "Ann"), package: "quests".into(), window: "jobs".into(), button: button.into(), selected: line, input: None });
+        h.tick(clock(t.get() + 0.5), 8.0);
+        (list, acts(h))
+    };
+    let (list, _) = board(&mut h, "", None);
+    assert_eq!(list.len(), 10, "{list:?}");
+    assert_eq!(list[0], "Coyote hides: bring 8 x Coyote Hide. Pay: 120 caps, 80 XP");
+    assert_eq!(list[5], "Ant cull: kill 10 x Giant Ant. Pay: 200 caps, 220 XP");
+    // Level 5: the fire geckos' job (level 12) is listed as closed, and is not given.
+    assert_eq!(list[2], "[not for you yet] Fire gecko hides: You need level 12");
+    assert_eq!(board(&mut h, "take", Some(2)).1, vec![Action::Notify { session: 7, text: "You need level 12".into() }]);
+    assert_eq!(board(&mut h, "take", None).1, vec![Action::Notify { session: 7, text: "Pick a line first".into() }]);
+    // The hides: taken, not turned in without them, turned in with them, then waiting.
+    assert_eq!(board(&mut h, "take", Some(0)).1, vec![Action::Notify { session: 7, text: "Quest taken: Coyote hides".into() }]);
+    v.players[0].items.push(("NVCoyoteHide".into(), 4));
+    h.set_view(v.clone());
+    let (list, a) = board(&mut h, "finish", Some(0));
+    assert_eq!(list[0], "[taken, 4 of 8] Coyote hides: bring 8 x Coyote Hide");
+    assert_eq!(a, vec![Action::Notify { session: 7, text: "The quest's goal is not met yet".into() }]);
+    v.players[0].items.last_mut().unwrap().1 = 12;
+    h.set_view(v.clone());
+    let (list, a) = board(&mut h, "finish", Some(0));
+    assert_eq!(list[0], "[done: turn it in] Coyote hides. Pay: 120 caps, 80 XP");
+    assert_eq!(a[..2], [Action::Take { session: 7, item: "NVCoyoteHide".into(), count: 8, why: "quest coyote_hides".into() }, Action::Reward { session: 7, xp: 80, caps: 120 }], "{a:?}");
+    let (list, a) = board(&mut h, "take", Some(0));
+    assert!(list[0].starts_with("[again in ") && list[0].ends_with("] Coyote hides"), "{list:?}");
+    assert!(matches!(a.as_slice(), [Action::Notify { text, .. }] if text.starts_with("You can take this quest again in ")), "{a:?}");
+    // The cull: any base whose shown name is one of its names counts; a queen does not.
+    assert_eq!(board(&mut h, "take", Some(5)).1, vec![Action::Notify { session: 7, text: "Quest taken: Ant cull".into() }]);
+    for (edid, name) in [("VCrTier1AntWorkerMedNR", "Giant Worker Ant"), ("MS04CrAnt2Soldier", "Fire Ant Soldier"), ("CrAnt3Queen", "Giant Ant Queen")] {
+        h.emit(Event::Kill { killer: Some(ann.clone()), victim: Victim { reference: 0xFF00_0001, base: 2, edid: edid.into(), name: name.into() } });
+    }
+    h.tick(clock(60.0), 8.0);
+    assert_eq!(acts(&mut h).last(), Some(&Action::Notify { session: 7, text: "Ant cull: 2 of 10".into() }));
+    let (list, a) = board(&mut h, "drop", Some(5));
+    assert_eq!(list[5], "[taken, 2 of 10] Ant cull: kill 10 x Giant Ant");
+    assert_eq!(a, vec![Action::Notify { session: 7, text: "Quest dropped: Ant cull".into() }]);
+    // An hour later the hides are asked for again.
+    h.tick(clock(3700.0), 8.0);
+    t.set(3700.0);
+    let (list, _) = board(&mut h, "", None);
+    assert_eq!(list[0], "Coyote hides: bring 8 x Coyote Hide. Pay: 120 caps, 80 XP");
     let log = h.take_log();
     assert!(!log.iter().any(|l| l.warn), "{log:?}");
 }
