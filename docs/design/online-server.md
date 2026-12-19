@@ -12513,3 +12513,42 @@ after their fix.
 
 **The test build** is the `--release` build of f191533c4's code; the scripts folder of the
 players' set gets the `quests` package as shipped (off).
+
+### 26.207 A player's kill dismembers (2026-12-19, online/dismember-online-0)
+
+The owner, 2026-12-19: dismemberment is to be fixed. Online nothing a player killed lost a
+part (26.122's check: fourteen kills with a Riot Shotgun and Bloody Mess, no "dismember:"
+line on the server or a client). Server only in effect: no protocol change, no schema
+change.
+
+- **The cause** [observed: the code]. A hit that may take a part off is queued where the
+  hit is applied (`nvf_play::combat::fly`, the blows: `dismember_check` on a hit that
+  killed or landed on a corpse) and rolled by `dismember::resolve`. A player's hit on an
+  NPC is not applied in the player's game (`hit_actor` hands it to the server and returns
+  nothing, so nothing is queued there), and the server applied it in `remote_hits`, which
+  queued nothing. Only an NPC's own kill of an NPC, made in the server's world, rolled.
+  What comes after was there since co-op and is unchanged: the server's `Dismembered` goes
+  out as `Effect::Dismember` (`server::replication::dismember_out`), each client records
+  the part and draws it (`client::replication::dismember_in`, nvforever `dismember`).
+- **The fix**: `remote_hits` queues the check for another game's hit that killed its
+  target here or landed on its corpse (`remote_dismember_check`), with the weapon's On Hit,
+  the overkill and the crippled part of the server's own reckoning of the hit, and the
+  attacker's Bloody Mess as `resolve` reads it. A critical kill goes through `crit_gib`
+  as a shot of the server's own does.
+- **What the hit does not bring** [design]: a relayed hit names its location
+  (`GetHitLocation`'s number), not the part's index, the point or the way. The part is the
+  target's first part at that location that can go (else the first there); the point is
+  the middle of that part's posed segments on the server (`ActorParts`); the way is from
+  the attacker's stand-in to it. A blast's hit (location -1, with the place it went off)
+  takes the posed part nearest to the blast, the way from the blast; the server's own
+  blasts take the part a ray from the blast meets, which this does not look for. A blast
+  with no source weapon rolls none, as on the server. A target with no posed parts on the
+  server (not drawn there) rolls none.
+- **Players** are not dismembered, as before: a hit on a stand-in kills nobody here (its
+  death is `online::life`'s), so no check is made.
+
+**Checked**: clippy of `nvf-play`. **Not checked** (the batch's live check): a kill with a
+shotgun and Bloody Mess by a real client (the server's "dismember:" line, "the guests see
+it too", the part gone on both clients' screens); a shot on a corpse; a launcher's blast;
+whether the gore is thrown the right way from the reckoned point; Bloody Mess read off a
+stand-in (`has_bloody_mess` reads the actor value on the server's actor).
