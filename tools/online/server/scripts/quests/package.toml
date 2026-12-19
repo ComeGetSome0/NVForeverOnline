@@ -272,13 +272,18 @@ cooldown = 3600
 # loot it, `rest` before it is free again, `cooldown` before the same player takes any farm
 # again, `offline` with no taker inside before it is lost. `party`: the most takers.
 [[config.farms]]
-id = "goodsprings"
-name = "The farm by Goodsprings"
-cell = "MPFarm01"
-enter = "MPFarm01Enter"
-exit = "MPFarm01Exit"
-spawns = ["MPFarm01Spawn1", "MPFarm01Spawn2", "MPFarm01Spawn3", "MPFarm01Spawn4"]
-board = "MPFarmBoardGoodsprings"
+id = "ranch"
+name = "Danger Ranch"
+name_ru = "Опасное ранчо"
+# The owner's MPFarm.esp [observed: the plugin read on 2026-12-19 and its markers placed
+# in the editor that day]: the worldspace MPFarm02 "Danger Ranch", all of it closed; the
+# marker on its road, six markers for the animals. `exit` is a marker by the board, which
+# no plugin has yet: the farm is only warned of until it stands.
+world = "MPFarm02"
+enter = "MPFarm02Enter"
+exit = "MPFarm02Exit"
+spawns = ["MPFarm02Spawn01", "MPFarm02Spawn02", "MPFarm02Spawn03", "MPFarm02Spawn04", "MPFarm02Spawn05", "MPFarm02Spawn06"]
+board = "MPJobBoard"
 offer = ""
 done = ""
 animals = { min = 9, max = 12 }

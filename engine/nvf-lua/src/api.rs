@@ -908,7 +908,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         "reset_cell",
         lua.create_function(|lua, cell: String| {
             if cell.trim().is_empty() || cell.len() > 64 {
-                return Err(mlua::Error::runtime("nvf.world.reset_cell: a cell's Editor ID"));
+                return Err(mlua::Error::runtime("nvf.world.reset_cell: a cell's or a worldspace's Editor ID"));
             }
             act(lua, Action::ResetCell { cell: cell.trim().to_string() })
         })?,

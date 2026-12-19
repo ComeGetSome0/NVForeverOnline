@@ -647,7 +647,16 @@ end
 -- A job board: the quests `ids` (all those with a `board`, left out) as a window's lines,
 -- each with its state for this player, taken and turned in there. For quests no NPC's
 -- topic gives: a terminal (`quest.boards`), or `/jobs`.
-function M.board(p, ids, title)
+-- More buttons of a board's window, by its terminal: `open(p)` is called on a press (the
+-- farms listed at the same board, main.luau).
+local more = {}
+function M.board_button(terminal, id, label, open)
+	local k = string.lower(terminal)
+	more[k] = more[k] or {}
+	table.insert(more[k], { id = id, label = label, open = open })
+end
+
+function M.board(p, ids, title, extra)
 	if ids == nil then
 		ids = {}
 		for _, id in order do
@@ -660,15 +669,26 @@ function M.board(p, ids, title)
 	for _, id in ids do
 		table.insert(list, job_line(p, quests[id]))
 	end
+	local buttons = { { id = "take", label = W.take }, { id = "finish", label = W.turn_in }, { id = "drop", label = W.drop } }
+	for _, e in extra or {} do
+		table.insert(buttons, { id = e.id, label = e.label })
+	end
+	table.insert(buttons, { id = "close", label = W.close })
 	p:window({
 		id = "jobs",
 		title = title or W.board,
 		text = if #list == 0 then W.board_empty else W.board_text,
 		list = list,
-		buttons = { { id = "take", label = W.take }, { id = "finish", label = W.turn_in }, { id = "drop", label = W.drop }, { id = "close", label = W.close } },
+		buttons = buttons,
 		on = function(q, button, selected, _input)
 			if button == "close" then
 				return
+			end
+			for _, e in extra or {} do
+				if e.id == button then
+					e.open(q)
+					return
+				end
 			end
 			local id = selected and ids[selected]
 			if id == nil then
@@ -699,7 +719,7 @@ function M.boards(boards, command)
 	for key, b in boards or {} do
 		if type(b.terminal) == "string" and b.terminal ~= "" then
 			nvf.world.terminal(b.terminal)
-			by_terminal[string.lower(b.terminal)] = { key = key, name = b["name_" .. (nvf.config.lang or "en")] or b.name }
+			by_terminal[string.lower(b.terminal)] = { key = key, name = b["name_" .. (nvf.config.lang or "en")] or b.name, terminal = string.lower(b.terminal) }
 		end
 	end
 	local function open(p, b)
@@ -709,12 +729,12 @@ function M.boards(boards, command)
 				table.insert(ids, id)
 			end
 		end
-		M.board(p, ids, b.name)
+		M.board(p, ids, b.name, b.terminal and more[b.terminal])
 	end
 	-- A board can also be a line of an NPC's dialogue: `topic` is that topic's Editor ID.
 	for key, b in boards or {} do
 		if type(b.topic) == "string" and b.topic ~= "" then
-			local board = { key = key, name = b["name_" .. (nvf.config.lang or "en")] or b.name }
+			local board = { key = key, name = b["name_" .. (nvf.config.lang or "en")] or b.name, terminal = if type(b.terminal) == "string" and b.terminal ~= "" then string.lower(b.terminal) else nil }
 			nvf.dialogue.on(b.topic, function(p, _npc)
 				open(p, board)
 			end)

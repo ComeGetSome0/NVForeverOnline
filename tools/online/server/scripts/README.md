@@ -126,7 +126,7 @@ once a second (`nil` for a tag that holds nothing, or whose spawn the server has
 yet); a `kill`'s victim carries its `tag`; `nvf.world.despawn("wave1")` takes them all from
 the world, alive or dead. `nvf.world.reset_cell("MPFarm01")` brings back, now, everything of
 that cell with a respawn clock running: emptied containers, taken items, the dead placed
-there.
+there. A worldspace's Editor ID resets every cell of its grid.
 
 **Quests** `nvf.quests.rule(edid, {cooldown = seconds, per = "player"|"server",
 min_players = n, message = "... {time}"})`: the server's game holds a start of that quest to
@@ -259,6 +259,7 @@ enter = "MPFarm01Enter"      # a marker inside
 exit = "MPFarm01Exit"        # a marker beside the giver
 spawns = ["MPFarm01Spawn1", "MPFarm01Spawn2"]
 board = "MPFarmBoardGoodsprings"   # a terminal; and/or the giver's topics offer, done
+# A farm under the sky names `world = "<worldspace>"` in place of `cell`: all of it is closed.
 animals = { min = 9, max = 12 }
 tiers = [ { level = 1, forms = ["NVCrGecko"], caps = 100, xp = 150 },
           { level = 8, forms = ["NVCrGoldenGecko"], caps = 250, xp = 400 } ]
@@ -282,6 +283,11 @@ shows the farms; admins have `/farm take <id>` and `/farm reset <id>`.
 In the plugin a farm needs: an interior cell with no way in but the script's (a door out is
 fine), the three kinds of markers with Editor IDs, containers and loose items for the loot
 (the reset brings them back), and a terminal for the board or the giver's two topics.
+A farm under the sky is a worldspace of its own (`world`): a marker to come in at, the
+animals' markers, a navmesh (animals do not walk without one), and no door in from the
+world. A farm whose `board` is a job board's terminal is behind the Farms button of that
+board's window. Empty containers named alike are filled by a loot preset
+(`economy/loot.toml`'s `[farm]`, `containers = ['MPFarm02Loot']`).
 
 ## The examples
 

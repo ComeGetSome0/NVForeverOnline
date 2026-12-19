@@ -12633,3 +12633,42 @@ metal, mantises). Scripts only: no engine change, no protocol change, no schema 
   a queen, dropped, offered again after the hour; 26.207's tests unchanged) and clippy of
   `nvf-lua`. Not checked live: the batch's check is the board used, the coyote hides' job taken,
   coyotes killed and skinned, turned in; a cull's count with a real kill.
+
+### 26.209 A farm under the sky: the owner's Danger Ranch (2026-12-19, online/farm-world-0)
+
+The owner made the farm's place himself (MPFarm.esp) and it is not the one closed interior
+cell 26.205 took: it is a worldspace, MPFarm02 "Danger Ranch", 12 x 12 exterior cells with
+no Editor IDs [observed: the plugin read on his PC, 2026-12-19]. He asked for its missing
+pieces to be put in through his editor; that was done the same day [observed, in the
+editor's search after the save]: `MPFarm02Enter` (a heading marker on the road),
+`MPFarm02Spawn01` to `06`, three empty footlockers `MPFarm02Loot01` to `03`, and a navmesh
+for all 144 cells.
+
+- **A farm's `world`** (farm.luau): in place of `cell`, a worldspace's Editor ID. A player
+  is in the farm in any of its cells: the server says such a place as the cell's own
+  Editor ID or "<worldspace> x,y" (`scripting::place_of`), so the farm takes the
+  worldspace's name alone or followed by a space; `cells` lists cells of it that have a
+  name of their own.
+- **`nvf.world.reset_cell` takes a worldspace** (`scripting`, `respawn::reset_cell`): every
+  cell of its grid. [hypothesis: a worldspace's persistent references are placed in its
+  persistent cell, which is not in the grid, so one with a respawn clock would not be
+  reset; the farm's containers are not persistent.]
+- **One window at a board**: the farm's `board` is the job board's terminal (the owner
+  has one board), and two packages' windows on one use would cover each other. main.luau
+  gives the job board a "Farms" button (`quest.board_button`) that opens the farms listed
+  there, and tells the farms not to open their own (`farm.share`).
+- **The shipped row** is the owner's ranch (`world = "MPFarm02"`, its markers, `board =
+  "MPJobBoard"`); `name_ru` is used with `lang = "ru"`. `exit = "MPFarm02Exit"` is in no
+  plugin yet: a marker beside the board, asked of the owner (a teleport to the board's own
+  reference would put the player inside it).
+- **Loot**: `[farm]` in economy/loot.toml fills containers whose Editor ID begins with
+  `MPFarm02Loot` (26.161): scrap, glue, tape, batteries, medicine, caps. No armour yet (no
+  Editor ID read from the data).
+- **Not done**: the tiers' creature forms are still 26.205's examples, not read from the
+  data; the door in the ranch's tunnel leads nowhere (the script moves players); a way back
+  in for a taker who died.
+- **Checked**: `cargo test -p nvf-lua` (19; the farm's test runs the shipped row: the
+  board's Farms button, places "MPFarm02 1,4", the worldspace's reset) and clippy of
+  `nvf-lua` and `nvforever`. Nothing run live: the batch's check is the farm taken at the
+  board, the move in, animals at the markers walking and attacking, a stranger put out, the
+  footlockers filled and filled again after the run.

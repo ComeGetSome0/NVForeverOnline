@@ -104,6 +104,7 @@ declare nvf: {
 		spawn: (form: string, count: number?, at: Place, tag: string?) -> number,
 		despawn: (tag: string) -> number,
 		alive: (tag: string) -> number?,
+		-- A cell's Editor ID, or a worldspace's (every cell of it).
 		reset_cell: (cell: string) -> number,
 		lock: (reference: string, level: number?) -> number,
 		unlock: (reference: string) -> number,
