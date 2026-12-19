@@ -186,8 +186,9 @@ v.hides = (v.hides or 0) + 1
 
 `quests/quest.luau` and `quests/farm.luau` are modules written on the API above
 (`require("quest")`, `require("farm")` from the package's `main.luau`); the simple cases are
-rows of its `package.toml`. The package is off (`enabled = false`) until the Editor IDs in
-it are those of the server's own plugin.
+rows of its `package.toml`. It ships on, with a set of repeatable jobs that need nothing of
+a plugin (below); its examples of topics and of a farm are comments until the plugin has
+them.
 
 **A quest** is a variable of the character and a template that moves it:
 
@@ -220,6 +221,18 @@ starts and pays. Without topics, `quest.start(p, id)`, `quest.finish(p, id)`,
 or a function of the player; `on_start(p)` and `on_done(p)` run anything else; `cooldown`
 (seconds) makes it repeatable. `/quests` lists a player's quests; admins have
 `/quest start|finish|drop|reset <id> <player>`.
+
+**A job board** gives quests no NPC's topic gives. A quest's `board` names one of
+`[config.boards.<key>]` (`terminal`: a placed terminal's Editor ID, `name`: the window's
+title); the terminal's use opens a window with that board's jobs, each with what it asks,
+what it pays and its state for the reader, and the buttons Take, Turn in and Drop. With
+`jobs_command = true`, `/jobs` opens every board's jobs anywhere, for a server with no
+board placed yet. The shipped jobs are repeatable (a cooldown of 1 to 3 hours): hides of
+geckos, golden and fire geckos and coyotes, poison glands of radscorpions and cazadores,
+culls of mantises, ants and night stalkers, broc flowers, xander roots, scrap metal and
+bighorner meat. A cull names its creatures by their shown names (`names = ["Giant Mantis",
+...]`), so every base of the creature counts; `item_name` and `target_name` are the words
+the board shows for an Editor ID; `name_ru` and the like are used with `lang = "ru"`.
 
 **A farm** is a closed cell one player or one party clears of animals, busy for everyone
 else meanwhile (the server has no instances: it is one cell, taken in turn):
@@ -260,7 +273,7 @@ fine), the three kinds of markers with Editor IDs, containers and loose items fo
 
 - `daily-reward`: caps and an item once every 20 h of real time, by character; `/daily`.
 - `online`: `/online` shows who is on, their levels and places, in a window.
-- `quests`: the quests and farms above (off until its Editor IDs are the plugin's).
+- `quests`: the quests, job boards and farms above.
 - `arena`: the PvP arena of MPPvPArena.esp (its cell `MPArena`; `pvp = 'on'` in
   server.toml). Its terminal (`terminal`, a placed terminal's Editor ID) or `/arena` inside
   it opens the queues: 1x1, 2x2, 3x3. A full queue starts a match: each fighter picks a kit

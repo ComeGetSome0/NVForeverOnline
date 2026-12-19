@@ -12513,3 +12513,43 @@ after their fix.
 
 **The test build** is the `--release` build of f191533c4's code; the scripts folder of the
 players' set gets the `quests` package as shipped (off).
+
+### 26.207 Repeatable jobs and a job board (2026-12-19, online/quest-cycle-0)
+
+The owner's ask (2026-12-19): several repeatable quests "like bring 10 gecko hides",
+while he builds the farm's cell. Scripts only (26.205's `quests` package): no engine
+change, no protocol change, no schema change.
+
+- **A board** (`quest.board`, `quest.boards`): the quests of 26.205 were given only by
+  dialogue topics, which need a plugin. A board is a window listing its quests, each with
+  what it asks, what it pays and its state for the reader (free, taken with its count,
+  done, waiting its cooldown, closed by a condition and why), with Take, Turn in and
+  Drop. It opens at a placed terminal (`[config.boards.<key>] terminal`) or, with
+  `jobs_command = true`, by `/jobs` anywhere, so the jobs can be played before any board
+  stands in the world.
+- **Thirteen jobs** in package.toml, all with a cooldown (1 to 3 h): fetch 10 Gecko Hide,
+  8 Coyote Hide, 5 Golden Gecko Hide (level 6), 5 Fire Gecko Hide (level 12), 6
+  Radscorpion Poison Gland (level 4), 5 Cazador Poison Gland (level 14), 10 Broc Flower,
+  10 Xander Root, 10 Scrap Metal, 6 Bighorner Meat (level 3); kill 8 mantises, 10 ants
+  (level 5), 6 night stalkers (level 12), a party's kills shared. The rewards are caps,
+  XP and stimpaks [design: the owner has not seen the numbers].
+- **A kill by the shown name** (`names`): a creature has dozens of bases in the master
+  (24 CREA are shown as "Giant Mantis"), so a cull lists shown names and every base
+  counts. `target`'s Editor IDs still work.
+- **The Editor IDs and names** are FalloutNV.esm's [observed: `fnvtool esm inventory
+  FalloutNV.esm` on the owner's install, 2026-12-19: GeckoHide, GeckoGoldenHide,
+  GeckoFireHide, NVCoyoteHide, RadscorpionPoisonGland, CazadorPoisonGland, BrocFlower,
+  XanderRoot, SpareParts (shown "Scrap Metal"), BigHornerMeat, and the creatures' shown
+  names].
+- **The package ships on** now: its jobs need nothing of a plugin. The topic quest and
+  the farm of 26.205 are comments in package.toml until the plugin has their topics, cell
+  and markers (the tests add them back in their copy).
+- **Not done**: NPCs that give these jobs by dialogue (a topic per job in the owner's
+  plugin, then `offer` and `done` on the row); words of the items in Russian.
+- **Checked**: `cargo test -p nvf-lua` (19: the new `the_board_s_repeatable_jobs` on the
+  shipped rows: 13 lines, a job above the level refused, taken, not turned in short,
+  turned in (items taken, reward once), waiting, a cull counting two bases by name and
+  not a gecko, dropped, offered again after the hour) and clippy of `nvf-lua`. Not checked
+  live: the batch's check is `/jobs`, the hides' job taken, geckos killed and skinned (that
+  a killed gecko carries a hide on the server is unseen), turned in; a cull's count with a
+  real kill; that the animals named live in reach of the start.

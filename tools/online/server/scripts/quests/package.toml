@@ -1,71 +1,265 @@
-# Quests and "farms" kept by the server (online-server.md 26.205): quest.luau (a quest is a
-# character's variable moved by dialogue topics, kills and items), farm.luau (a closed cell
-# one player or party clears of animals for a reward). Off until the Editor IDs below are
-# those of the server's own plugin: the topics, cells, markers and terminals named here are
-# examples and are in no plugin yet.
-enabled = false
+# Quests and "farms" kept by the server (online-server.md 26.205, 26.207): quest.luau (a
+# quest is a character's variable moved by a job board, dialogue topics, kills and items),
+# farm.luau (a closed cell one player or party clears of animals for a reward).
+enabled = true
 permissions = ["items", "quests", "world.write", "players.write"]
 
 [config]
-# "en" or "ru": the words players read.
+# "en" or "ru": the words players read (a row's `name_ru`, `about_ru`, `item_name_ru`,
+# `target_name_ru` are used with "ru").
 lang = "en"
+# true: `/jobs` opens every board's jobs anywhere, for a server with no board placed yet.
+# false: jobs are taken and turned in only at a board's terminal (or an NPC's topics).
+jobs_command = true
+
+# The job boards: a placed terminal of the server's plugin, by Editor ID ('' for none
+# yet), and the title of its window. A quest's `board` names the board that lists it.
+[config.boards.hunters]
+terminal = ""
+name = "Hunters' jobs"
+name_ru = "Задания охотников"
+
+[config.boards.town]
+terminal = ""
+name = "Town jobs"
+name_ru = "Задания города"
 
 # A quest: `kind` is fetch (hold `count` of `item`, taken at the end), deliver (the items
-# are given at the start), kill (`count` kills of `target`, an Editor ID or a list) or talk
-# (choose the topic `to`). `offer` and `done` are dialogue topics (DIAL Editor IDs) of the
-# plugin: `offer` is listed while the quest can be taken, `done` while its goal is met.
-# `level`: the least level; `after`: a quest done before; `cooldown`: seconds before it can
-# be taken again (left out: once). The reward: `caps`, `xp`, `items`.
+# are given at the start), kill (`count` kills of `target`, an Editor ID or a list, or of
+# anything whose shown name is one of `names`) or talk (choose the topic `to`). How it is
+# given: `board` (one of the boards above), or `offer` and `done`, dialogue topics (DIAL
+# Editor IDs) of the plugin: `offer` is listed while the quest can be taken, `done` while
+# its goal is met. `level`: the least level; `after`: a quest done before; `cooldown`:
+# seconds before it can be taken again (left out: once). The reward: `caps`, `xp`, `items`.
+# The Editor IDs and shown names below are FalloutNV.esm's [observed: `fnvtool esm
+# inventory FalloutNV.esm`, 2026-12-19].
+
+# Hides, glands and meat: what the animals of the Mojave carry.
 [[config.quests]]
-id = "buster_smokes"
-name = "Smokes for Buster"
+id = "gecko_hides"
+board = "hunters"
+name = "Gecko hides"
+name_ru = "Шкуры гекко"
 kind = "fetch"
-item = "CigarettePack"
-count = 3
-offer = "MPBusterSmokesOffer"
-done = "MPBusterSmokesDone"
-caps = 30
-xp = 50
+item = "GeckoHide"
+item_name = "Gecko Hide"
+count = 10
+caps = 150
+xp = 100
 cooldown = 3600
 
 [[config.quests]]
-id = "gecko_hunt"
-name = "Gecko hunt"
-kind = "kill"
-target = ["NVCrGecko", "NVCrGoldenGecko"]
+id = "coyote_hides"
+board = "hunters"
+name = "Coyote hides"
+name_ru = "Шкуры койотов"
+kind = "fetch"
+item = "NVCoyoteHide"
+item_name = "Coyote Hide"
+count = 8
+caps = 120
+xp = 80
+cooldown = 3600
+
+[[config.quests]]
+id = "golden_gecko_hides"
+board = "hunters"
+name = "Golden gecko hides"
+name_ru = "Шкуры золотых гекко"
+kind = "fetch"
+item = "GeckoGoldenHide"
+item_name = "Golden Gecko Hide"
 count = 5
-party = true
-level = 2
-offer = "MPSunnyGeckoOffer"
-done = "MPSunnyGeckoDone"
-caps = 60
-xp = 120
+level = 6
+caps = 250
+xp = 200
+cooldown = 7200
+
+[[config.quests]]
+id = "fire_gecko_hides"
+board = "hunters"
+name = "Fire gecko hides"
+name_ru = "Шкуры огненных гекко"
+kind = "fetch"
+item = "GeckoFireHide"
+item_name = "Fire Gecko Hide"
+count = 5
+level = 12
+caps = 400
+xp = 350
+cooldown = 7200
+
+[[config.quests]]
+id = "scorpion_glands"
+board = "hunters"
+name = "Radscorpion poison"
+name_ru = "Яд радскорпионов"
+kind = "fetch"
+item = "RadscorpionPoisonGland"
+item_name = "Radscorpion Poison Gland"
+count = 6
+level = 4
+caps = 180
+xp = 150
+items = [["Stimpak", 1]]
+cooldown = 7200
+
+[[config.quests]]
+id = "cazador_glands"
+board = "hunters"
+name = "Cazador poison"
+name_ru = "Яд касадоров"
+kind = "fetch"
+item = "CazadorPoisonGland"
+item_name = "Cazador Poison Gland"
+count = 5
+level = 14
+caps = 450
+xp = 400
 items = [["Stimpak", 2]]
+cooldown = 10800
+
+# Culls: kills counted by the creature's shown name, so every base of it counts.
+[[config.quests]]
+id = "mantis_cull"
+board = "hunters"
+name = "Mantis cull"
+name_ru = "Отстрел богомолов"
+kind = "kill"
+names = ["Giant Mantis", "Giant Mantis Nymph", "Giant Mantis Female"]
+target_name = "Giant Mantis"
+count = 8
+party = true
+caps = 100
+xp = 120
+cooldown = 3600
+
+[[config.quests]]
+id = "ant_cull"
+board = "hunters"
+name = "Ant cull"
+name_ru = "Отстрел муравьёв"
+kind = "kill"
+names = ["Giant Worker Ant", "Giant Soldier Ant", "Fire Ant Worker", "Fire Ant Soldier", "Fire Ant Warrior"]
+target_name = "Giant Ant"
+count = 10
+party = true
+level = 5
+caps = 200
+xp = 220
+cooldown = 7200
+
+[[config.quests]]
+id = "night_stalker_cull"
+board = "hunters"
+name = "Night stalker cull"
+name_ru = "Отстрел ночных охотников"
+kind = "kill"
+names = ["Night Stalker", "NightStalker", "Nightstalker", "Young Night Stalker"]
+target_name = "Night Stalker"
+count = 6
+party = true
+level = 12
+caps = 350
+xp = 380
+cooldown = 7200
+
+# Supplies for the town.
+[[config.quests]]
+id = "broc_flowers"
+board = "town"
+name = "Flowers for the doctor"
+name_ru = "Цветы для доктора"
+kind = "fetch"
+item = "BrocFlower"
+item_name = "Broc Flower"
+count = 10
+caps = 60
+xp = 60
+items = [["Stimpak", 2]]
+cooldown = 3600
+
+[[config.quests]]
+id = "xander_roots"
+board = "town"
+name = "Roots for the doctor"
+name_ru = "Корни для доктора"
+kind = "fetch"
+item = "XanderRoot"
+item_name = "Xander Root"
+count = 10
+caps = 60
+xp = 60
+items = [["Stimpak", 2]]
+cooldown = 3600
+
+[[config.quests]]
+id = "scrap_metal"
+board = "town"
+name = "Scrap for the workshop"
+name_ru = "Металлолом для мастерской"
+kind = "fetch"
+item = "SpareParts"
+item_name = "Scrap Metal"
+count = 10
+caps = 100
+xp = 60
+cooldown = 3600
+
+[[config.quests]]
+id = "bighorner_meat"
+board = "town"
+name = "Meat for the saloon"
+name_ru = "Мясо для салуна"
+kind = "fetch"
+item = "BigHornerMeat"
+item_name = "Bighorner Meat"
+count = 6
+level = 3
+caps = 140
+xp = 100
+cooldown = 3600
+
+# A quest given by an NPC's topics instead of a board (an example: these topics are in no
+# plugin yet).
+#
+# [[config.quests]]
+# id = "buster_smokes"
+# name = "Smokes for Buster"
+# kind = "fetch"
+# item = "CigarettePack"
+# count = 3
+# offer = "MPBusterSmokesOffer"
+# done = "MPBusterSmokesDone"
+# caps = 30
+# xp = 50
+# cooldown = 3600
 
 # A farm: its closed cell, the marker the takers are put at, the marker they come out at
 # (beside the giver), the markers the animals appear at, and how it is taken: a terminal
 # (`board`), the giver's topics (`offer`, `done`), or both. The tier is the last whose
 # `level` is not above the highest level among the takers. Seconds: `limit` to clear and
 # loot it, `rest` before it is free again, `cooldown` before the same player takes any farm
-# again, `offline` with no taker inside before it is lost. `party`: the most takers.
-[[config.farms]]
-id = "goodsprings"
-name = "The farm by Goodsprings"
-cell = "MPFarm01"
-enter = "MPFarm01Enter"
-exit = "MPFarm01Exit"
-spawns = ["MPFarm01Spawn1", "MPFarm01Spawn2", "MPFarm01Spawn3", "MPFarm01Spawn4"]
-board = "MPFarmBoardGoodsprings"
-offer = ""
-done = ""
-animals = { min = 9, max = 12 }
-limit = 1800
-rest = 300
-cooldown = 3600
-offline = 300
-party = 4
-tiers = [
-  { level = 1, forms = ["NVCrGecko", "CrCoyote", "NVCrGiantMantis"], caps = 100, xp = 150 },
-  { level = 8, forms = ["NVCrGoldenGecko", "CrCoyote", "NVCrNightStalker"], caps = 250, xp = 400 },
-  { level = 16, forms = ["NVCrFireGecko", "NVCrNightStalker", "NVCrCazador"], caps = 500, xp = 800 },
-]
+# again, `offline` with no taker inside before it is lost. `party`: the most takers. An
+# example: take the `# ` off once the cell, the markers and the terminal are in the plugin.
+# [[config.farms]]
+# id = "goodsprings"
+# name = "The farm by Goodsprings"
+# cell = "MPFarm01"
+# enter = "MPFarm01Enter"
+# exit = "MPFarm01Exit"
+# spawns = ["MPFarm01Spawn1", "MPFarm01Spawn2", "MPFarm01Spawn3", "MPFarm01Spawn4"]
+# board = "MPFarmBoardGoodsprings"
+# offer = ""
+# done = ""
+# animals = { min = 9, max = 12 }
+# limit = 1800
+# rest = 300
+# cooldown = 3600
+# offline = 300
+# party = 4
+# tiers = [
+#   { level = 1, forms = ["NVCrGecko", "CrCoyote", "NVCrGiantMantis"], caps = 100, xp = 150 },
+#   { level = 8, forms = ["NVCrGoldenGecko", "CrCoyote", "NVCrNightStalker"], caps = 250, xp = 400 },
+#   { level = 16, forms = ["NVCrFireGecko", "NVCrNightStalker", "NVCrCazador"], caps = 500, xp = 800 },
+# ]

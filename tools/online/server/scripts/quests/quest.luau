@@ -17,7 +17,8 @@
 --
 -- Kinds: `fetch` (hold `count` of `item`; taken at the end), `deliver` (the same, and the
 -- items are given at the start: `done` is then a topic of whoever receives them), `kill`
--- (`count` kills of `target`, an Editor ID or a list of them, or of spawns tagged `tag`;
+-- (`count` kills of `target`, an Editor ID or a list of them, of anything whose shown name
+-- is one of `names`, or of spawns tagged `tag`;
 -- `party = true` counts a kill for the party's members in the same cell too), `talk`
 -- (choose the topic `to`; without `done` that ends the quest at once).
 --
@@ -59,6 +60,23 @@ local WORDS = {
 		xp = "%d XP",
 		help = "your quests",
 		admin_help = "quest start|finish|drop|reset <id> <player>",
+		board = "Jobs",
+		board_text = "Pick a job. Take it, do it, come back here and turn it in.",
+		board_empty = "No jobs here",
+		job_free = "%s: %s. Pay: %s",
+		job_taken = "[taken, %d of %d] %s: %s",
+		job_ready = "[done: turn it in] %s. Pay: %s",
+		job_wait = "[again in %s] %s",
+		job_done = "[done] %s",
+		job_closed = "[not for you yet] %s: %s",
+		goal_fetch = "bring %d x %s",
+		goal_kill = "kill %d x %s",
+		goal_talk = "talk to %s",
+		take = "Take",
+		turn_in = "Turn in",
+		drop = "Drop",
+		pick = "Pick a line first",
+		jobs_help = "the jobs you can take",
 	},
 	ru = {
 		unknown = "Такого квеста нет",
@@ -87,6 +105,23 @@ local WORDS = {
 		xp = "%d XP",
 		help = "твои квесты",
 		admin_help = "quest start|finish|drop|reset <id> <игрок>",
+		board = "Задания",
+		board_text = "Выбери задание. Возьми его, выполни, вернись сюда и сдай.",
+		board_empty = "Здесь заданий нет",
+		job_free = "%s: %s. Награда: %s",
+		job_taken = "[взято, %d из %d] %s: %s",
+		job_ready = "[выполнено: сдай] %s. Награда: %s",
+		job_wait = "[снова через %s] %s",
+		job_done = "[сделано] %s",
+		job_closed = "[пока недоступно] %s: %s",
+		goal_fetch = "принести %d x %s",
+		goal_kill = "убить %d x %s",
+		goal_talk = "поговорить: %s",
+		take = "Взять",
+		turn_in = "Сдать",
+		drop = "Бросить",
+		pick = "Сначала выбери строку",
+		jobs_help = "задания, которые можно взять",
 	},
 }
 local W = WORDS[nvf.config.lang or "en"] or WORDS.en
@@ -428,6 +463,13 @@ local function matches(def, victim)
 			return true
 		end
 	end
+	-- By the name shown: one word for the dozens of bases a creature has in the data.
+	local n = string.lower(victim.name or "")
+	for _, t in def.names_lower do
+		if t == n then
+			return true
+		end
+	end
 	return false
 end
 
@@ -477,11 +519,15 @@ function M.define(def)
 	if def.kind == "fetch" or def.kind == "deliver" then
 		assert(type(def.item) == "string", "quest.define: " .. def.id .. " names its item")
 	elseif def.kind == "kill" then
-		assert(def.target ~= nil or def.tag ~= nil, "quest.define: " .. def.id .. " names its target or tag")
+		assert(def.target ~= nil or def.tag ~= nil or def.names ~= nil, "quest.define: " .. def.id .. " names its target, names or tag")
 		local t = if type(def.target) == "table" then def.target else { def.target }
 		def.targets = {}
 		for _, e in t do
 			table.insert(def.targets, string.lower(e))
+		end
+		def.names_lower = {}
+		for _, n in def.names or {} do
+			table.insert(def.names_lower, string.lower(n))
 		end
 	elseif def.kind == "talk" then
 		assert(type(def.to) == "string", "quest.define: " .. def.id .. " names the topic `to`")
@@ -548,6 +594,120 @@ function M.lines(p)
 		end
 	end
 	return out
+end
+
+-- What a quest asks for, in words: `about` if the quest has one, else made of its goal
+-- (`item_name` and `target_name` are the words for the item and the target; the Editor ID
+-- stands in for a name the quest does not give).
+local function goal_words(def)
+	if def.about then
+		return def.about
+	elseif def.kind == "fetch" or def.kind == "deliver" then
+		return say("goal_fetch", def.count, def.item_name or def.item)
+	elseif def.kind == "kill" then
+		return say("goal_kill", def.count, def.target_name or def.tag or table.concat(if #def.targets > 0 then def.targets else def.names or {}, ", "))
+	end
+	return say("goal_talk", def.target_name or def.to)
+end
+
+-- A quest as a board's line, for this player.
+local function job_line(p, def)
+	local state, a, b = M.state(p, def.id)
+	local pay = reward_words(reward_of(def, p))
+	if state == "taken" then
+		return say("job_taken", a, b, def.name, goal_words(def))
+	elseif state == "ready" then
+		return say("job_ready", def.name, pay)
+	elseif state == "wait" then
+		return say("job_wait", M.time_words(a), def.name)
+	elseif state == "done" then
+		return say("job_done", def.name)
+	end
+	local ok, why = M.can_take(p, def.id)
+	if not ok then
+		return say("job_closed", def.name, why)
+	end
+	return say("job_free", def.name, goal_words(def), pay)
+end
+
+-- A job board: the quests `ids` (all those with a `board`, left out) as a window's lines,
+-- each with its state for this player, taken and turned in there. For quests no NPC's
+-- topic gives: a terminal (`quest.boards`), or `/jobs`.
+function M.board(p, ids, title)
+	if ids == nil then
+		ids = {}
+		for _, id in order do
+			if quests[id].board then
+				table.insert(ids, id)
+			end
+		end
+	end
+	local list = {}
+	for _, id in ids do
+		table.insert(list, job_line(p, quests[id]))
+	end
+	p:window({
+		id = "jobs",
+		title = title or W.board,
+		text = if #list == 0 then W.board_empty else W.board_text,
+		list = list,
+		buttons = { { id = "take", label = W.take }, { id = "finish", label = W.turn_in }, { id = "drop", label = W.drop }, { id = "close", label = W.close } },
+		on = function(q, button, selected, _input)
+			if button == "close" then
+				return
+			end
+			local id = selected and ids[selected]
+			if id == nil then
+				q:notify(W.pick)
+				return
+			end
+			local ok, why
+			if button == "take" then
+				ok, why = M.start(q, id)
+			elseif button == "finish" then
+				ok, why = M.finish(q, id)
+			elseif button == "drop" then
+				ok, why = M.drop(q, id)
+			end
+			if ok == false then
+				q:notify(why)
+			end
+		end,
+	})
+end
+
+-- The boards of the world: `{ goodsprings = { terminal = "EditorID", name = "..." } }`. A
+-- quest whose `board` is a board's key is listed at that board's terminal (its use is
+-- heard in place of its own screen). `/jobs`, when `command` is true, opens every board's
+-- quests anywhere: for a server with no board placed yet.
+function M.boards(boards, command)
+	local by_terminal = {}
+	for key, b in boards or {} do
+		if type(b.terminal) == "string" and b.terminal ~= "" then
+			nvf.world.terminal(b.terminal)
+			by_terminal[string.lower(b.terminal)] = { key = key, name = b["name_" .. (nvf.config.lang or "en")] or b.name }
+		end
+	end
+	nvf.on("activate", function(p, reference)
+		local b = by_terminal[string.lower(reference)]
+		if b == nil then
+			return
+		end
+		local ids = {}
+		for _, id in order do
+			if quests[id].board == b.key then
+				table.insert(ids, id)
+			end
+		end
+		M.board(p, ids, b.name)
+	end)
+	if command then
+		nvf.command("jobs", { help = W.jobs_help }, function(p, _args, _line)
+			if p ~= nil then
+				M.board(p)
+			end
+		end)
+	end
 end
 
 function M.journal(p)
