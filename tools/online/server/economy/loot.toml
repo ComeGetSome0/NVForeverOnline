@@ -38,7 +38,7 @@ items = [
 # The farm's footlockers (the owner's MPFarm.esp, references MPFarm02Loot01..., 2026-12-19;
 # his ask: craft resources, medicine, armour): filled at the start and again when a farm's
 # run ends (the script's cell reset). The Editor IDs are FalloutNV.esm's [observed: `fnvtool
-# esm inventory FalloutNV.esm`, 2026-12-19]; armour is not in it yet (no Editor ID read).
+# esm inventory FalloutNV.esm`, 2026-12-19; the armour's from its ARMO records the same day].
 [farm]
 containers = ['MPFarm02Loot']
 picks = '3-5'
@@ -54,6 +54,11 @@ items = [
   'RadAway 1 20%',
   'RadX 1-2 20%',
   'NVSuperStimpak 1 6%',
+  'ArmorLeather 1 12%',
+  'ArmorRaider01 1 8%',
+  'ArmorRaider03 1 8%',
+  'ArmorLeatherReinforced 1 3%',
+  'ArmorMetal 1 3%',
 ]
 
 # The Enclave bunker's loot (events.toml's bunker): high end, the owner's wish (2026-12-06).

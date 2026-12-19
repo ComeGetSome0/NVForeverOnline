@@ -5,7 +5,7 @@
 # writes it; six quests of Sunny Smiles and Easy Pete that can be taken again); the farm's
 # cell, markers and terminal are examples and are in no plugin yet (a farm whose terminal is
 # missing is only warned of: the quests work without it). The ten jobs of the boards
-# (26.208) are taken at the board of the owner's MPJobBoard.esp (reference MPJobBoard).
+# (26.208) are taken at the board of the owner's MPJobBoard.esp (reference MPJobBoardGS).
 enabled = false
 permissions = ["items", "quests", "world.write", "players.write"]
 
@@ -18,13 +18,14 @@ lang = "en"
 jobs_command = false
 
 # The job boards: a placed terminal of the server's plugin, by Editor ID ('' for none),
-# and the title of its window. MPJobBoard is the owner's board in MPJobBoard.esp
-# [observed: the plugin read on 2026-12-19; its base there is a static, BulletinBoard03,
-# and a player's game opens only a terminal: 26.208]. A quest's `board` names the board that lists it.
+# and the title of its window. MPJobBoardGS is the owner's board in MPJobBoard.esp
+# [observed: the plugin read on 2026-12-19 19:03: the reference MPJobBoardGS, its base the
+# terminal MPJobBoardTerminal with the bulletin board's model].
+# A quest's `board` names the board that lists it.
 # `topic` makes an NPC the board: the Editor ID of a topic of its dialogue, the line that
 # opens the same window ('' for none).
 [config.boards.jobs]
-terminal = "MPJobBoard"
+terminal = "MPJobBoardGS"
 topic = ""
 name = "Job board"
 name_ru = "Доска заданий"
@@ -278,12 +279,13 @@ name_ru = "Опасное ранчо"
 # The owner's MPFarm.esp [observed: the plugin read on 2026-12-19 and its markers placed
 # in the editor that day]: the worldspace MPFarm02 "Danger Ranch", all of it closed; the
 # marker on its road, six markers for the animals. `exit` is a marker by the board, which
-# no plugin has yet: the farm is only warned of until it stands.
+# the owner said he placed (2026-12-19 19:29; not read from the plugin yet). The tiers'
+# forms are FalloutNV.esm's creatures [observed: read from the data, 2026-12-19].
 world = "MPFarm02"
 enter = "MPFarm02Enter"
 exit = "MPFarm02Exit"
 spawns = ["MPFarm02Spawn01", "MPFarm02Spawn02", "MPFarm02Spawn03", "MPFarm02Spawn04", "MPFarm02Spawn05", "MPFarm02Spawn06"]
-board = "MPJobBoard"
+board = "MPJobBoardGS"
 offer = ""
 done = ""
 animals = { min = 9, max = 12 }

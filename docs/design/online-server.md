@@ -12658,14 +12658,19 @@ for all 144 cells.
   gives the job board a "Farms" button (`quest.board_button`) that opens the farms listed
   there, and tells the farms not to open their own (`farm.share`).
 - **The shipped row** is the owner's ranch (`world = "MPFarm02"`, its markers, `board =
-  "MPJobBoard"`); `name_ru` is used with `lang = "ru"`. `exit = "MPFarm02Exit"` is in no
+  "MPJobBoardGS"`); `name_ru` is used with `lang = "ru"`. `exit = "MPFarm02Exit"` is in no
   plugin yet: a marker beside the board, asked of the owner (a teleport to the board's own
   reference would put the player inside it).
 - **Loot**: `[farm]` in economy/loot.toml fills containers whose Editor ID begins with
-  `MPFarm02Loot` (26.161): scrap, glue, tape, batteries, medicine, caps. No armour yet (no
-  Editor ID read from the data).
-- **Not done**: the tiers' creature forms are still 26.205's examples, not read from the
-  data; the door in the ranch's tunnel leads nowhere (the script moves players); a way back
+  `MPFarm02Loot` (26.161): scrap, glue, tape, batteries, medicine, caps, now and then
+  leather, raider or metal armour.
+- **Read back from the plugins** (19:03 and 19:14 that day): the board's reference is now
+  `MPJobBoardGS` on a terminal base (`MPJobBoardTerminal`, the bulletin board's model), so
+  the board and the farm name that; the ranch has 144 navmeshes (11880 triangles) and the
+  ten named references; the tiers' seven creature forms are CREA records of FalloutNV.esm
+  (levels 4 to 18, none scaled to the player). Four of the markers were placed under the
+  ground (the editor's drop took a lower surface): to be lifted in the editor.
+- **Not done**: the door in the ranch's tunnel leads nowhere (the script moves players); a way back
   in for a taker who died.
 - **Checked**: `cargo test -p nvf-lua` (19; the farm's test runs the shipped row: the
   board's Farms button, places "MPFarm02 1,4", the worldspace's reset) and clippy of

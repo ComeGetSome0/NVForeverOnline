@@ -587,7 +587,7 @@ fn the_farm_module_s_farm() {
     let dir = quests_package("farm");
     let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
     assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
-    assert_eq!(h.terminals(), vec![("MPJobBoard".to_string(), "quests".to_string())]);
+    assert_eq!(h.terminals(), vec![("MPJobBoardGS".to_string(), "quests".to_string())]);
     let (ann, bob) = (who(7, "Ann"), who(8, "Bob"));
     let mut v = one_player();
     v.players[0].level = 9;
@@ -598,7 +598,7 @@ fn the_farm_module_s_farm() {
     let press = |h: &mut Host, w: &Who, button: &str, t: f64| {
         // The farm is listed at the job board: its use opens the jobs, whose "farms"
         // button opens the farms (one window, not two).
-        h.emit(Event::Activate { who: w.clone(), package: "quests".into(), reference: "MPJobBoard".into() });
+        h.emit(Event::Activate { who: w.clone(), package: "quests".into(), reference: "MPJobBoardGS".into() });
         h.tick(clock(t - 0.2), 8.0);
         let shown = acts(h);
         assert!(matches!(shown.as_slice(), [Action::Window { window, .. }] if window.id == "jobs" && window.buttons.iter().any(|b| b.0 == "farms")), "{shown:?} {:?}", h.take_log());
@@ -696,7 +696,7 @@ fn the_board_s_repeatable_jobs() {
     let t = Cell::new(0.0);
     let board = |h: &mut Host, button: &str, line: Option<u32>| -> (Vec<String>, Vec<Action>) {
         t.set(t.get() + 1.0);
-        h.emit(Event::Activate { who: who(7, "Ann"), package: "quests".into(), reference: "MPJobBoard".into() });
+        h.emit(Event::Activate { who: who(7, "Ann"), package: "quests".into(), reference: "MPJobBoardGS".into() });
         h.tick(clock(t.get()), 8.0);
         let shown = acts(h);
         let [Action::Window { window, .. }] = shown.as_slice() else { panic!("{shown:?} {:?}", h.take_log()) };

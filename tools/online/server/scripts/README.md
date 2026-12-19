@@ -241,7 +241,7 @@ from the server. A quest of your own is one more row and two topics of your plug
 title; `topic`: a topic of an NPC's dialogue that opens the same window, so an NPC can be
 the board); the terminal's use opens a window with that board's jobs, each with what it asks,
 what it pays and its state for the reader, and the buttons Take, Turn in and Drop. The shipped board is
-the reference MPJobBoard of the owner's MPJobBoard.esp. With `jobs_command = true` (off as
+the reference MPJobBoardGS of the owner's MPJobBoard.esp. With `jobs_command = true` (off as
 shipped), `/jobs` opens every board's jobs anywhere, for a server with no board placed. The shipped jobs are repeatable (a cooldown of 1 to
 3 hours): hides of coyotes, golden and fire geckos, poison glands of radscorpions and
 cazadores, culls of ants and night stalkers, broc flowers, xander roots and bighorner meat. A cull names its creatures by their shown names (`names = ["Giant Mantis",
