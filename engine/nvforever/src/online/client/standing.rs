@@ -44,12 +44,13 @@ pub fn standing_client(
         nvf_play::online::quick_use::set_rules(quick);
     }
     // The settings page's rules (§26.163): on the server its word, the rules once all have
-    // come (the original's until then); off it none. An admin: one the server told its modes,
-    // until the server says it is one no longer (`gm`'s role: the modes' word stays as last
-    // heard, and a player made an admin for a while kept an admin's map and rows, §26.213).
+    // come (the original's until then); off it none. An admin: one the server says is a game
+    // master now (`gm`'s role; the modes' word alone stays as last heard and comes late, so a
+    // player made an admin for a while kept an admin's map and rows, and one just made an
+    // admin had a player's, §26.213); with no GM window, one the server told its modes.
     let word = online_state.server_heard().then(|| nvf_play::online::settings::Word {
         rows: pres.settings.as_ref().filter(|(n, rows)| usize::from(*n) == rows.len()).map(|(_, rows)| rows.clone()).unwrap_or_default(),
-        admin: pres.admin.is_some() && gm.as_ref().is_none_or(|w| w.admin),
+        admin: gm.as_ref().map_or(pres.admin.is_some(), |w| w.admin),
     });
     if nvf_play::online::settings::word() != word {
         nvf_play::online::settings::set_word(word);
