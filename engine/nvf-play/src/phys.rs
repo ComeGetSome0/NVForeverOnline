@@ -103,6 +103,11 @@ pub struct PhysState {
     /// More exterior grid squares whose 3x3 stays loaded, as the player's does, in the
     /// worldspace being played: an online server's players' (nvforever `online::areas`, P8).
     pub extra_centres: Vec<(i32, i32)>,
+    /// Exterior grid squares kept loaded on their own, without the squares round them
+    /// ([`cells::hold`]), while the player is outdoors: those of bodies killed further off
+    /// than the player's 3x3, until their ragdolls lie (nvforever `ragdoll::hold_ground`).
+    /// Not read with [`PhysState::round_others`].
+    pub held_squares: Vec<(i32, i32)>,
     /// More interiors kept loaded, each in a space of its own (its tag, 1 and up;
     /// `fnv_phys::PhysWorld::set_ref_space`): an online server's players' (P8).
     pub extra_interiors: BTreeMap<u32, u8>,
@@ -306,6 +311,7 @@ impl Default for PhysState {
             worldspace: 0,
             space: Space::Exterior,
             extra_centres: Vec::new(),
+            held_squares: Vec::new(),
             extra_interiors: BTreeMap::new(),
             extra_worlds: BTreeMap::new(),
             other_persistent: Default::default(),
@@ -2366,7 +2372,10 @@ impl PhysState {
         // No player of its own, once the start is in: only its players' cells
         // (`crate::no_own_player`, [`PhysState::round_others`]).
         let nobody = self.round_others;
-        let plan = if nobody { cells::plan_round_others(self.space, &known, &self.extra_centres, &interiors, &worlds) } else { cells::plan_with(self.space, &known, feet, &self.extra_centres, &interiors, &worlds) };
+        let mut plan = if nobody { cells::plan_round_others(self.space, &known, &self.extra_centres, &interiors, &worlds) } else { cells::plan_with(self.space, &known, feet, &self.extra_centres, &interiors, &worlds) };
+        if !nobody && self.space == Space::Exterior {
+            cells::hold(&mut plan, &known, &self.held_squares);
+        }
         for c in plan.unload {
             self.unload(c);
         }

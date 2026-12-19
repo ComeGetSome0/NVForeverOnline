@@ -206,6 +206,15 @@ the one the physics world kept, so a frame that ran several steps draws it exact
 Bones without a body (fingers, clavicles, twist bones, the weapon node) keep the pose they
 died in under their parent. The actor's own transform stays where it died.
 
+**Killed far off.** The physics cells kept round the player are 3x3 exterior squares
+(`nvf_play::phys::cells`), the actors are drawn further. An actor killed in sight where
+no ground is loaded keeps the pose it died in while the one square under it is loaded on
+its own (`ragdoll::hold_ground`, `cells::hold`), then falls there as any other; the
+square is let go once it lies (20 s at most, 4 squares at once), and it is shown dead
+without its ragdoll, as before, when the square is not in within 4 s. Not on an online
+server (no player of its own) [design, the online fork's owner 2026-12-19: a far NPC
+killed "hangs in the air, as if there were no physics"].
+
 **Rest.** A ragdoll is at rest when the physics engine puts its bodies to sleep, or when
 its bones all stay under 12 units per second and 0.6 radians per second for 1.5 seconds
 (joints resting on their limits can keep a corpse creeping below what the eye sees). The

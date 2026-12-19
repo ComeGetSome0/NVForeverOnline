@@ -12717,3 +12717,34 @@ shotgun and Bloody Mess by a real client (the server's "dismember:" line, "the g
 it too", the part gone on both clients' screens); a shot on a corpse; a launcher's blast;
 whether the gore is thrown the right way from the reckoned point; Bloody Mess read off a
 stand-in (`has_bloody_mess` reads the actor value on the server's actor).
+
+### 26.211 A far NPC killed falls: the ground under it is loaded for its ragdoll (2026-12-19, claude/project-thread-7nvr6y)
+
+**The owner's report**: "если нпс достаточно далеко и ты его убил, физики будто нет, он
+зависает в воздухе".
+
+**The cause** (read in the code, not reproduced live): a client keeps the collision of
+the 3x3 exterior squares round its player (`nvf_play::phys::cells::RADIUS` 1) and draws
+the actors of 5x5. `deaths.rs` drops a killed actor as a ragdoll only where the ground is
+loaded (`PhysState::ready_at`); further off (from 4096 units, a square's side, to 8192,
+by where the player stands in its square) it was shown dead without one: its death pose,
+or its last pose frozen and turned on its back about its feet, until the player came
+within the 3x3. The server has no part in it: the fall is each client's own.
+
+**The fix** (client and single player; `ragdoll.rs`, `deaths.rs`, `nvf-play` `phys.rs`
+and `phys/cells.rs`): a body killed in sight where no ground is loaded keeps its pose
+(`Corpse::far`) while `ragdoll::hold_ground` asks for the one square under it
+(`PhysState::held_squares`, `cells::hold`: that square alone, no ring), and
+`ragdoll::start` drops it there once the square is in. The square is let go when the body
+lies (`FAR_HOLD` 20 s at most, `FAR_SQUARES` 4 at once); a square not in within
+`FAR_WAIT` 4 s leaves the body shown as before. The server (`PhysState::round_others`)
+holds nothing: nobody sees its bodies, and its outer squares' fights would load cells
+for nothing. No protocol change.
+
+**Checked**: clippy for nvf-play and nvforever; the unit test
+`a_held_square_is_loaded_and_kept_alone` is written, not run. **For the batch's live
+check**: kill an NPC 100 m and more away (a scoped rifle from a hill at Goodsprings):
+the client's log says `killed where no ground is loaded` and the body falls within a
+second; the same on a slope; walk up to it: it lies where it fell. Not looked at: how
+long the standing pose shows before the fall on a slow disk, and two clients seeing the
+same far body (each has its own fall, as for any body the server has no ragdoll of).
