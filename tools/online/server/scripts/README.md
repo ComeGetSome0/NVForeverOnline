@@ -122,6 +122,16 @@ min_players = n, message = "... {time}"})`: the server's game holds a start of t
 the rule (its starts' times kept across restarts); `start(edid)`, `stage(edid, n)`,
 `participant(edid, p)`. Quests themselves stay in the GECK; a rule names them by Editor ID.
 
+**Kept timers** `p:timer(name, seconds, data?)` sets a timer of the player's character,
+`nvf.timer(name, seconds, data?)` one of the server's own; `seconds` nil takes it away,
+`p:timer_left(name)` / `nvf.timer_left(name)` is the seconds left (nil: none). They run
+by the real clock and are kept in the database, so they outlast a leave and a restart
+(`nvf.after` and `nvf.every` do not). When one is due the package hears
+`nvf.on("timer", function(p, name, data) ... end)`, `p` nil for the server's own; a
+player's timer that came due while its character was away runs when it plays again. A
+timer set again under the same name starts over. 32 a character and 32 of the server's
+own, a package; a year at most.
+
 **Store** `nvf.store.get(key)`, `set(key, value)` (`nil` deletes; numbers, text, tables;
 64 KB a value), `keys(prefix?)`: kept in the server's database, by package.
 

@@ -32,6 +32,10 @@ export type Player = {
 	-- Variables kept by character: its own, or its with an NPC (or any thing) named.
 	-- `v.name` reads, `v.name = value` writes (nil deletes), `v()` lists the names.
 	vars: (self: Player, with: string?) -> Vars,
+	-- A timer kept across a leave and a restart: the package hears `timer(p, name, data)`
+	-- once it is due and the character plays. `seconds` nil takes it away.
+	timer: (self: Player, name: string, seconds: number?, data: any?) -> (),
+	timer_left: (self: Player, name: string) -> number?,
 	-- Its party's variables (in no party: its own, apart from `vars()`); gone at a restart.
 	party_vars: (self: Player) -> Vars?,
 	inventory: (self: Player) -> { [string]: number }?,

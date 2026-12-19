@@ -393,3 +393,60 @@ fn scoped_variables() {
         ]
     );
 }
+
+/// A kept timer comes due by the real clock, a player's only while its character plays;
+/// it is a row of the store until then and gone after; one taken away never runs.
+#[test]
+fn kept_timers() {
+    let dir = folder(
+        "kept-timers",
+        &[(
+            "t",
+            r#"
+            nvf.command("set", { help = "set" }, function(p)
+              p:timer("daily", 10, { npc = "MPBuster" })
+              p:timer("never", 10)
+              p:timer("never", nil)
+              nvf.timer("week", 20)
+              nvf.log("left " .. math.floor(p:timer_left("daily")) .. " " .. tostring(p:timer_left("never")) .. " " .. math.floor(nvf.timer_left("week")))
+            end)
+            nvf.on("timer", function(p, name, data)
+              nvf.log("due " .. name .. " for " .. (p and p.name or "the server") .. " with " .. tostring(data and data.npc))
+            end)
+            "#,
+            "",
+        )],
+    );
+    let mut h = Host::new(&dir, Limits::default());
+    h.load_all();
+    h.set_view(one_player());
+    h.emit(Event::Command { who: Some(who(7, "Ann")), package: "t".into(), name: "set".into(), args: vec![], line: String::new() });
+    h.tick(clock(1.0), 8.0);
+    let texts = |h: &mut Host| h.take_log().into_iter().map(|l| l.text).collect::<Vec<_>>();
+    let log = texts(&mut h);
+    assert!(log.iter().any(|l| l.contains("left 10 nil 20")), "{log:?}");
+    let keys: Vec<String> = h.take_store_writes().into_iter().filter(|(_, _, v)| v.is_some()).map(|(_, k, _)| k).collect();
+    assert_eq!(keys, vec!["\u{1}t/-/week".to_string(), "\u{1}t/ann-1/daily".to_string()]);
+    // Not due yet.
+    h.tick(clock(9.0), 8.0);
+    h.tick(clock(10.0), 8.0);
+    assert!(!texts(&mut h).iter().any(|l| l.contains("due ")));
+    // The player's is due while it is away: it waits; the server's own runs without anyone.
+    h.set_view(View::default());
+    h.tick(clock(25.0), 8.0);
+    h.tick(clock(25.1), 8.0);
+    let log = texts(&mut h);
+    assert!(log.iter().any(|l| l.contains("due week for the server with nil")), "{log:?}");
+    assert!(!log.iter().any(|l| l.contains("due daily")), "{log:?}");
+    // Back: it runs, once, and its row goes.
+    h.set_view(one_player());
+    h.tick(clock(27.0), 8.0);
+    h.tick(clock(27.1), 8.0);
+    let log = texts(&mut h);
+    assert!(log.iter().any(|l| l.contains("due daily for Ann with MPBuster")), "{log:?}");
+    h.tick(clock(29.0), 8.0);
+    h.tick(clock(29.1), 8.0);
+    assert!(!texts(&mut h).iter().any(|l| l.contains("due ")));
+    let gone: Vec<String> = h.take_store_writes().into_iter().filter(|(_, _, v)| v.is_none()).map(|(_, k, _)| k).collect();
+    assert_eq!(gone, vec!["\u{1}t/-/week".to_string(), "\u{1}t/ann-1/daily".to_string()]);
+}

@@ -123,6 +123,45 @@ impl UserData for Vars {
     }
 }
 
+/// The kept timers one owner (a character, or the server) has in a package, at most, and the
+/// longest one (seconds: a year).
+const KEPT_TIMERS_MAX: usize = 32;
+const KEPT_TIMER_LONGEST: f64 = 366.0 * 86400.0;
+
+/// Set (`seconds`), or take away (none), the kept timer `name` of `owner` (a character's
+/// key part, or `-` for the server's own); §26.204. It comes due by the real clock and is
+/// kept in the package's store, so it outlasts a restart.
+fn kept_timer(lua: &Lua, what: &str, owner: &str, name: &str, seconds: Option<f64>, data: Value) -> mlua::Result<()> {
+    let prefix = format!("{}{owner}/", crate::TIMERS);
+    let key = format!("{prefix}{}", key_part(what, name)?);
+    let Some(seconds) = seconds else { return store_set(lua, what, key, Value::Nil) };
+    if !(seconds.is_finite() && (0.0..=KEPT_TIMER_LONGEST).contains(&seconds)) {
+        return Err(mlua::Error::runtime(format!("{what}: seconds from 0 to a year")));
+    }
+    let (has, count, real) = {
+        let c = ctx(lua)?;
+        let s = c.store.borrow();
+        (s.contains_key(&key), s.range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)).count(), c.clock.real)
+    };
+    if !has && count >= KEPT_TIMERS_MAX {
+        return Err(mlua::Error::runtime(format!("{what}: {KEPT_TIMERS_MAX} kept timers at most")));
+    }
+    let t = lua.create_table()?;
+    t.set("due", real + seconds)?;
+    t.set("data", data)?;
+    store_set(lua, what, key, Value::Table(t))
+}
+
+/// The seconds left of the kept timer `name` of `owner` (0 when due and not yet run; nil:
+/// no such timer).
+fn kept_timer_left(lua: &Lua, what: &str, owner: &str, name: &str) -> mlua::Result<Option<f64>> {
+    let key = format!("{}{owner}/{}", crate::TIMERS, key_part(what, name)?);
+    let c = ctx(lua)?;
+    let s = c.store.borrow();
+    let Some(v) = s.get(&key).and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok()) else { return Ok(None) };
+    Ok(v.get("due").and_then(|d| d.as_f64()).map(|d| (d - c.clock.real).max(0.0)))
+}
+
 /// A name as a part of a variable's key: lower case, and none of the key's own marks.
 fn key_part(what: &str, s: &str) -> mlua::Result<String> {
     let s = s.trim();
@@ -264,6 +303,16 @@ impl UserData for PlayerRef {
             };
             lua.create_userdata(Vars { prefix })
         });
+        // A kept timer of its character (`p:timer("name", seconds, data)`; `seconds` nil takes
+        // it away): the package hears `timer(p, name, data)` once it is due and the
+        // character plays; it outlasts a leave and a restart.
+        methods.add_method("timer", |lua, p, (name, seconds, data): (String, Option<f64>, Value)| {
+            if p.character.is_empty() {
+                return Err(mlua::Error::runtime("p:timer: this player has no character yet"));
+            }
+            kept_timer(lua, "p:timer", &key_part("p:timer", &p.character)?, &name, seconds, data)
+        });
+        methods.add_method("timer_left", |lua, p, name: String| kept_timer_left(lua, "p:timer_left", &key_part("p:timer_left", &p.character)?, &name));
         // Its party's variables, shared by the members (in no party: its own, apart from
         // `p:vars()`). They last while the server runs: a party is not kept across a restart.
         methods.add_method("party_vars", |lua, p, ()| {
@@ -494,6 +543,10 @@ pub(crate) fn event_args(lua: &Lua, e: &Event) -> mlua::Result<Vec<Value>> {
         Event::QuestRefused { who, quest, why } => vec![opt(who)?, s(quest)?, s(why)?],
         Event::ActionDone { id, ok, why, .. } => vec![Value::Integer(*id as i64), Value::Boolean(*ok), s(why)?],
         Event::Activate { who, reference, .. } => vec![p(who)?, s(reference)?],
+        Event::Timer { who, name, data, .. } => {
+            let v: serde_json::Value = serde_json::from_str(data).map_err(mlua::Error::external)?;
+            vec![opt(who)?, s(name)?, lua.to_value_with(&v, mlua::serde::SerializeOptions::new().serialize_none_to_null(false).serialize_unit_to_null(false))?]
+        }
     })
 }
 
@@ -857,6 +910,11 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     nvf.set("store", store)?;
+
+    // The server's own kept timers (`nvf.timer("name", seconds, data)`; a player's:
+    // `p:timer`): the package hears `timer(nil, name, data)`.
+    nvf.set("timer", lua.create_function(|lua, (name, seconds, data): (String, Option<f64>, Value)| kept_timer(lua, "nvf.timer", "-", &name, seconds, data))?)?;
+    nvf.set("timer_left", lua.create_function(|lua, name: String| kept_timer_left(lua, "nvf.timer_left", "-", &name))?)?;
 
     // nvf.time
     let time = lua.create_table()?;

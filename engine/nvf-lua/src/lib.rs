@@ -48,6 +48,10 @@ use std::time::{Duration, Instant};
 /// it `p/<character>/<name>` (a character's), `n/<character>/<with>/<name>` (a character's
 /// with an NPC) or `g/<party>/<name>` (a party's).
 pub const VARS_MARK: char = '\u{1}';
+/// What a kept timer's key starts with (`p:timer`, `nvf.timer`; §26.204): after it
+/// `<character>/<name>`, or `-/<name>` for the server's own. Its value is
+/// `{"due": <real seconds>, "data": ...}`.
+pub const TIMERS: &str = "\u{1}t/";
 /// What a party's variables' keys start with.
 pub const PARTY_VARS: &str = "\u{1}g/";
 
@@ -188,6 +192,8 @@ pub struct Host {
     clock: Clock,
     /// The game hour of the last frame (for `nvf.at`).
     last_hour: Option<f32>,
+    /// When (uptime) the kept timers were last looked at.
+    kept_timers_at: f64,
     ids: Rc<Cell<u64>>,
     stores: BTreeMap<String, Shared>,
     log: Rc<RefCell<Vec<LogLine>>>,
@@ -213,6 +219,7 @@ impl Host {
             view: Rc::new(View::default()),
             clock: Clock::default(),
             last_hour: None,
+            kept_timers_at: 0.0,
             ids: Rc::new(Cell::new(0)),
             stores: BTreeMap::new(),
             log: Rc::new(RefCell::new(Vec::new())),
@@ -493,6 +500,11 @@ impl Host {
             let Some(e) = self.queue.pop_front() else { break };
             self.dispatch(&e);
         }
+        // The kept timers that came due, looked at once a second.
+        if clock.uptime - self.kept_timers_at >= 1.0 || clock.uptime < self.kept_timers_at {
+            self.kept_timers_at = clock.uptime;
+            self.kept_timers_due();
+        }
         // Timers: each package's due ones, in the order they are due.
         let last_hour = self.last_hour.replace(game_hour);
         for i in 0..self.packages.len() {
@@ -731,6 +743,45 @@ impl Host {
             p.off = Some(format!("{} failures in a minute", limits.strikes));
             self.note(true, format!("lua[{name}]: turned off until `lua reload {name}`"));
             self.actions.push((name.clone(), 0, Action::AdminNotice { text: format!("Script package {name} is off: {} failures in a minute (lua reload {name} turns it on)", limits.strikes) }));
+        }
+    }
+
+    /// The kept timers that are due (module notes of [`TIMERS`]): the server's own, and
+    /// those of the characters playing now (in the view and ready); a player's timer that
+    /// came due while it was away runs when it is back. Each goes out of the store and to
+    /// its package as a `timer` event.
+    fn kept_timers_due(&mut self) {
+        let playing: BTreeMap<String, Who> = self.view.players.iter().filter(|p| p.ready && !p.character.is_empty()).map(|p| (p.character.to_ascii_lowercase(), Who { session: p.session, character: p.character.clone(), name: p.name.clone() })).collect();
+        let mut due: Vec<Event> = Vec::new();
+        for p in self.packages.iter().filter(|p| p.off.is_none()) {
+            let Some((store, dirty)) = self.stores.get(&p.name) else { continue };
+            let mut gone = Vec::new();
+            for (k, v) in store.borrow().range(TIMERS.to_string()..).take_while(|(k, _)| k.starts_with(TIMERS)) {
+                let Some((owner, name)) = k[TIMERS.len()..].split_once('/') else { continue };
+                let who = match owner {
+                    "-" => None,
+                    c => match playing.get(c) {
+                        Some(w) => Some(w.clone()),
+                        None => continue,
+                    },
+                };
+                let Ok(t) = serde_json::from_str::<serde_json::Value>(v) else {
+                    gone.push(k.clone());
+                    continue;
+                };
+                if t.get("due").and_then(|d| d.as_f64()).is_some_and(|d| d > self.clock.real) {
+                    continue;
+                }
+                gone.push(k.clone());
+                due.push(Event::Timer { package: p.name.clone(), who, name: name.to_string(), data: t.get("data").map_or_else(|| "null".to_string(), |d| d.to_string()) });
+            }
+            for k in gone {
+                store.borrow_mut().remove(&k);
+                dirty.borrow_mut().insert(k);
+            }
+        }
+        for e in due {
+            self.emit(e);
         }
     }
 

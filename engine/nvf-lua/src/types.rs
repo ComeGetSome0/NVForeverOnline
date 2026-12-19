@@ -132,6 +132,9 @@ pub enum Event {
     /// A player used a terminal the package named (`nvf.world.terminal`), within reach:
     /// the reference as the script named it.
     Activate { who: Who, package: String, reference: String },
+    /// A kept timer of `package` came due (`p:timer`, `nvf.timer`): its player (none: the
+    /// server's own), its name and its data (JSON, `null` for none).
+    Timer { package: String, who: Option<Who>, name: String, data: String },
 }
 
 /// What died in a [`Event::Kill`].
@@ -173,13 +176,14 @@ impl Event {
             Event::Ui { .. } => "ui",
             Event::ActionDone { .. } => "action_done",
             Event::Activate { .. } => "activate",
+            Event::Timer { .. } => "timer",
         }
     }
 
     /// The one package an event is for, when it is not for every listener.
     pub fn package(&self) -> Option<&str> {
         match self {
-            Event::Command { package, .. } | Event::Ui { package, .. } | Event::ActionDone { package, .. } | Event::Activate { package, .. } => Some(package),
+            Event::Command { package, .. } | Event::Ui { package, .. } | Event::ActionDone { package, .. } | Event::Activate { package, .. } | Event::Timer { package, .. } => Some(package),
             _ => None,
         }
     }
@@ -188,7 +192,7 @@ impl Event {
 /// The names `nvf.on` takes (an unknown one is an error at its call, so a typo shows at
 /// load).
 pub const EVENTS: &[&str] = &[
-    "load", "unload", "server_start", "server_stop", "server_restart", "player_join", "player_ready", "player_leave", "chat", "kill", "death", "respawn", "cell_enter", "level_up", "xp", "item_op", "event_open", "event_close", "object_respawn", "quest_start", "quest_refused", "party_join", "party_leave", "action_done", "activate",
+    "load", "unload", "server_start", "server_stop", "server_restart", "player_join", "player_ready", "player_leave", "chat", "kill", "death", "respawn", "cell_enter", "level_up", "xp", "item_op", "event_open", "event_close", "object_respawn", "quest_start", "quest_refused", "party_join", "party_leave", "action_done", "activate", "timer",
 ];
 
 /// A question the server asks the scripts in the middle of its own work, for one value

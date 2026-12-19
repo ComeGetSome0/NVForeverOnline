@@ -12281,3 +12281,30 @@ follow). No protocol change, no schema change.
   apart, a forged store key refused, the rows written, a party's row of the database
   deleted) and clippy of `nvf-lua`. Not checked live: the batch's check is a package that
   counts a command's uses in `p:vars()`, a leave and a join, a restart of the server.
+
+### 26.204 Scripts' timers kept across a restart (2026-12-19, online/quest-timers-0)
+
+The third step (Q3) of the quests' plan (26.202), on top of 26.202's branch: what
+FOnline's `CreateTimeEvent` with its save flag does [observed: rotators/fo2238's
+`utils.fos`, `SetQuestGarbager`]. `nvf.after` and `nvf.every` live in the package's Lua
+state and are gone at a reload or a restart; a quest's "again in a day" must not be. No
+protocol change, no schema change.
+
+- **In a script**: `p:timer(name, seconds, data?)` (the player's character's) and
+  `nvf.timer(name, seconds, data?)` (the server's own); `seconds` nil takes the timer
+  away; `p:timer_left(name)`, `nvf.timer_left(name)`. The package hears
+  `timer(p, name, data)`, `p` nil for the server's own.
+- **Kept** as rows of the package's store (26.202's way), under `nvf_lua::TIMERS`
+  (`U+0001 t/<character>/<name>`, `-` for the server's own), the value
+  `{"due": <real seconds>, "data": ...}`. 32 timers an owner, a year at most.
+- **Due** (`Host::kept_timers_due`, once a second): by the real clock, so the time the
+  server was down counts. The server's own run with nobody on; a character's only while
+  it plays (in the view and ready), so one that came due while it was away runs when it
+  is back. A due timer's row goes before its event is queued: it runs once.
+- **Not done**: a timer by the game's clock; a repeating kept timer (the listener sets it
+  again).
+- **Checked**: `cargo test -p nvf-lua` (15: the new `kept_timers`: not due, the server's
+  own without anyone, a player's waiting while away and running once back, the rows
+  written and deleted) and clippy of `nvf-lua`; `cargo check -p nvforever`. Not checked
+  live: the batch's check is a timer of 30 s set by a command, the server restarted
+  within them, the event after the restart.
