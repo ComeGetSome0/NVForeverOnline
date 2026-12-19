@@ -1,8 +1,10 @@
 # Quests and "farms" kept by the server (online-server.md 26.205): quest.luau (a quest is a
 # character's variable moved by dialogue topics, kills and items), farm.luau (a closed cell
-# one player or party clears of animals for a reward). Off until the Editor IDs below are
-# those of the server's own plugin: the topics, cells, markers and terminals named here are
-# examples and are in no plugin yet.
+# one player or party clears of animals for a reward). Off until its plugin is on the
+# server: the quests' topics are OnlineQuestsSample.esp's (tools/online/make_quests_sample.py
+# writes it; six quests of Sunny Smiles and Easy Pete that can be taken again); the farm's
+# cell, markers and terminal are examples and are in no plugin yet (a farm whose terminal is
+# missing is only warned of: the quests work without it).
 enabled = false
 permissions = ["items", "quests", "world.write", "players.write"]
 
@@ -11,36 +13,91 @@ permissions = ["items", "quests", "world.write", "players.write"]
 lang = "en"
 
 # A quest: `kind` is fetch (hold `count` of `item`, taken at the end), deliver (the items
-# are given at the start), kill (`count` kills of `target`, an Editor ID or a list) or talk
+# are given at the start), kill (`count` kills of `target`, an Editor ID or a list, or of
+# any creature whose Editor ID has `match` in it: "gecko" is every kind of gecko) or talk
 # (choose the topic `to`). `offer` and `done` are dialogue topics (DIAL Editor IDs) of the
 # plugin: `offer` is listed while the quest can be taken, `done` while its goal is met.
 # `level`: the least level; `after`: a quest done before; `cooldown`: seconds before it can
-# be taken again (left out: once). The reward: `caps`, `xp`, `items`.
+# be taken again (left out: once). The reward: `caps`, `xp`, `items` ([["Stimpak", 2]]).
+#
+# The quests of OnlineQuestsSample.esp (tools/online/make_quests_sample.py writes the plugin
+# and these rows).
+
 [[config.quests]]
-id = "buster_smokes"
-name = "Smokes for Buster"
+id = "gecko_hides"
+name = "Ten gecko hides"
 kind = "fetch"
-item = "CigarettePack"
-count = 3
-offer = "MPBusterSmokesOffer"
-done = "MPBusterSmokesDone"
-caps = 30
-xp = 50
+item = "GeckoHide"
+count = 10
+offer = "MPQGeckoHidesOffer"
+done = "MPQGeckoHidesDone"
+caps = 150
+xp = 120
 cooldown = 3600
 
 [[config.quests]]
 id = "gecko_hunt"
 name = "Gecko hunt"
 kind = "kill"
-target = ["NVCrGecko", "NVCrGoldenGecko"]
-count = 5
+match = ["gecko"]
+count = 8
+party = true
+offer = "MPQGeckoHuntOffer"
+done = "MPQGeckoHuntDone"
+caps = 80
+xp = 150
+cooldown = 1800
+
+[[config.quests]]
+id = "coyote_hunt"
+name = "Coyote hunt"
+kind = "kill"
+match = ["coyote"]
+count = 6
 party = true
 level = 2
-offer = "MPSunnyGeckoOffer"
-done = "MPSunnyGeckoDone"
-caps = 60
+offer = "MPQCoyoteHuntOffer"
+done = "MPQCoyoteHuntDone"
+caps = 70
 xp = 120
-items = [["Stimpak", 2]]
+cooldown = 1800
+
+[[config.quests]]
+id = "scrap_metal"
+name = "Scrap for Pete"
+kind = "fetch"
+item = "SpareParts"
+count = 5
+offer = "MPQScrapMetalOffer"
+done = "MPQScrapMetalDone"
+caps = 60
+xp = 60
+cooldown = 3600
+
+[[config.quests]]
+id = "gecko_meat"
+name = "Meat for the saloon"
+kind = "fetch"
+item = "NVGeckoMeat"
+count = 6
+offer = "MPQGeckoMeatOffer"
+done = "MPQGeckoMeatDone"
+caps = 50
+xp = 50
+cooldown = 3600
+
+[[config.quests]]
+id = "mantis_hunt"
+name = "Mantis hunt"
+kind = "kill"
+match = ["mantis"]
+count = 6
+party = true
+offer = "MPQMantisHuntOffer"
+done = "MPQMantisHuntDone"
+caps = 70
+xp = 120
+cooldown = 1800
 
 # A farm: its closed cell, the marker the takers are put at, the marker they come out at
 # (beside the giver), the markers the animals appear at, and how it is taken: a terminal
