@@ -4,6 +4,9 @@
 
 export type Pos = { x: number, y: number, z: number }
 
+-- An actor of the world: the reference's and its base's ids, the base's Editor ID and name.
+export type Actor = { reference: number, base: number, edid: string, name: string }
+
 export type Player = {
 	name: string,
 	character_id: string,
@@ -102,6 +105,13 @@ declare nvf: {
 		open: (name: string) -> number,
 		close: (name: string) -> number,
 		list: () -> { [string]: boolean },
+	},
+	-- A topic of the server's plugin, by Editor ID. `gate`: the topic is offered to a player
+	-- only while the function answers true (asked while the player talks; permission
+	-- `quests`). `on`: the function hears the topic chosen.
+	dialogue: {
+		gate: (topic: string, f: (p: Player, npc: Actor) -> boolean) -> (),
+		on: (topic: string, f: (p: Player, npc: Actor) -> ()) -> (),
 	},
 	store: {
 		get: (key: string) -> any,

@@ -338,3 +338,37 @@ fn a_respawn_rule_names_its_places() {
     let spot = Target::Spot { cell: "Arena".into(), pos: [1.0, 2.0, 3.0], yaw: 90f32.to_radians() };
     assert_eq!(acts, vec![Action::RespawnRule { session: 7, rule: Some(RespawnRule { at: vec![Target::Reference("MarkerA".into()), spot], wait: 2.0, keep: true }) }, Action::RespawnRule { session: 7, rule: None }]);
 }
+
+/// A topic's gate answers for a player and the actor spoken with (a failing gate says no,
+/// a topic nobody gates is open), and a chosen topic reaches its listeners.
+#[test]
+fn a_topic_s_gate_and_its_listener() {
+    let dir = folder(
+        "topics",
+        &[(
+            "talk",
+            r#"
+            nvf.dialogue.gate("MPSmokesDone", function(p, npc) return p:count("Caps001") >= 40 and npc.edid == "MPBuster" end)
+            nvf.dialogue.gate("MPBroken", function(p, npc) error("no") end)
+            nvf.dialogue.on("mpsmokesdone", function(p, npc) p:tell("thanks from " .. npc.name) end)
+            "#,
+            "permissions = [\"quests\"]",
+        )],
+    );
+    // A hook's 0.5 ms is cut now and then on a busy machine: this test is not about the cut.
+    let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), ..Limits::default() });
+    h.load_all();
+    h.set_view(one_player());
+    assert_eq!(h.dialogue_topics(), (vec!["mpbroken".to_string(), "mpsmokesdone".to_string()], vec!["mpsmokesdone".to_string()]));
+    let buster = Victim { reference: 0x0A00_0001, base: 0x0A00_0002, edid: "MPBuster".into(), name: "Buster".into() };
+    let other = Victim { edid: "MPOther".into(), ..buster.clone() };
+    let open = h.gate("MPSmokesDone", &who(7, "Ann"), &buster);
+    assert!(open, "{:?}", h.take_log());
+    assert!(!h.gate("mpsmokesdone", &who(7, "Ann"), &other));
+    assert!(!h.gate("MPBroken", &who(7, "Ann"), &buster));
+    assert!(h.gate("MPNobody", &who(7, "Ann"), &buster));
+    h.emit(Event::Dialogue { who: who(7, "Ann"), topic: "MPSmokesDone".into(), speaker: buster });
+    h.tick(clock(1.0), 8.0);
+    let acts: Vec<Action> = h.take_actions().into_iter().map(|(_, _, a)| a).collect();
+    assert_eq!(acts, vec![Action::Tell { session: 7, text: "thanks from Buster".into() }]);
+}

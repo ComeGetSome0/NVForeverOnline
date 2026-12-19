@@ -76,6 +76,8 @@ pub(in crate::online) fn stopping(restart: bool) {
 pub const QUEST_STORE: &str = "_quests";
 /// How often the view is made while only hooks need it (seconds).
 const VIEW_EVERY: f32 = 0.25;
+/// How often a talking player's gated topics are asked again (seconds).
+const GATES_EVERY: f32 = 0.25;
 
 /// Set the scripts' folder and limits (main, at the server's start). `None`: no scripts.
 pub fn set_settings(dir: Option<std::path::PathBuf>, budget_ms: f64, call_ms: f64, hook_ms: f64, memory_mb: u32) -> Result<(), String> {
@@ -217,6 +219,12 @@ pub struct Scripts {
     last_status: f32,
     /// The quest rules last set on the game, and the starts' times kept.
     rules_set: Vec<nvf_lua::QuestRule>,
+    /// The topics last set on the game (`nvf.dialogue.gate`, `on`): the names as the host
+    /// gave them, the gated ones found in the load order, and when each talking player's
+    /// gates were last asked, and about whom.
+    topics_set: (Vec<String>, Vec<String>),
+    gated: Vec<(FormId, String)>,
+    gates_asked: BTreeMap<FormId, (FormId, f32)>,
     /// The players with a window open: package, window id.
     windows: BTreeMap<(SessionId, String), String>,
     /// The terminals the packages named, as last resolved.
@@ -393,9 +401,12 @@ pub(in crate::online) fn scripts_server(
     // Quest rules on the game, and what came of them.
     quests(host, &mut scripts.rules_set, online_state, &sessions, rt, real);
 
+    // The topics the scripts gate and hear, on the game, and what came of them.
+    let gating = topics(host, TopicsKept { set: &mut scripts.topics_set, gated: &mut scripts.gated, asked: &mut scripts.gates_asked }, online_state, &sessions, rt, now);
+
     // The view, when a script will run (or a hook may) (module notes).
     let game_hour = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_HOUR).and_then(|(id, _)| sim.world.global(id).ok()).unwrap_or(0.0);
-    let hooked = nvf_lua::HOOKS.iter().any(|h| host.hooks(h));
+    let hooked = gating || nvf_lua::HOOKS.iter().any(|h| host.hooks(h));
     if host.wants(&clock, game_hour) || (hooked && now - scripts.last_view >= VIEW_EVERY) || now - scripts.last_view >= 1.0 {
         scripts.last_view = now;
         let view = view(online_state, &sessions, chars, sim, rt, game_hour);
@@ -542,6 +553,88 @@ fn quests(host: &mut nvf_lua::Host, set: &mut Vec<nvf_lua::QuestRule>, online_st
             }
         }
     }
+}
+
+/// What [`topics`] keeps between frames ([`Scripts`]'s fields of the same names).
+struct TopicsKept<'a> {
+    set: &'a mut (Vec<String>, Vec<String>),
+    gated: &'a mut Vec<(FormId, String)>,
+    asked: &'a mut BTreeMap<FormId, (FormId, f32)>,
+}
+
+/// The topics the scripts gate and hear (`nvf.dialogue.gate`, `nvf.dialogue.on`;
+/// online-server.md §26.203), on the server's game (`fnv_game::line_rules`):
+///
+/// - the topics, by Editor ID, set on the game when the packages' lists change;
+/// - a heard topic a player chose, told to the scripts (`dialogue`);
+/// - each talking player's gated topics asked when its talk starts or turns to another
+///   actor, and every [`GATES_EVERY`] while it lasts: those the gates open are the game's
+///   `open` for that player. A player who does not talk has none open.
+///
+/// Returns whether a player's gates are being asked (the view is kept fresh for them).
+fn topics(host: &mut nvf_lua::Host, kept: TopicsKept<'_>, online_state: &OnlineState, sessions: &Sessions, rt: &mut nvf_play::script::Runtime, now: f32) -> bool {
+    let names = host.dialogue_topics();
+    let game = &mut rt.game;
+    if names.0.is_empty() && names.1.is_empty() && game.line_rules.is_none() {
+        return false;
+    }
+    if names != *kept.set || game.line_rules.is_none() {
+        let mut r = game.line_rules.take().unwrap_or_default();
+        let topic = |game: &fnv_game::Game<'_>, n: &str, what: &str| match form(game, n).filter(|f| game.data.topics.contains_key(f)) {
+            Some(f) => Some(f),
+            None => {
+                warn!("lua: {what} of topic {n:?}: no topic of that Editor ID in the load order");
+                None
+            }
+        };
+        *kept.gated = names.0.iter().filter_map(|n| topic(game, n, "a gate").map(|f| (f, n.clone()))).collect();
+        r.gated = kept.gated.iter().map(|(f, _)| *f).collect();
+        r.heard = names.1.iter().filter_map(|n| topic(game, n, "a listener")).collect();
+        r.open.retain(|(_, t)| r.gated.contains(t));
+        kept.asked.clear();
+        info!("lua: {} gated and {} heard topics set on the server's game", r.gated.len(), r.heard.len());
+        game.line_rules = Some(r);
+        *kept.set = names;
+    }
+    let actors: BTreeMap<FormId, SessionId> = online_state.peers.stand_ins(sessions).into_iter().filter_map(|(s, (a, _))| a.map(|a| (a, s))).collect();
+    let speaker = |game: &fnv_game::Game<'_>, actor: FormId| {
+        let base = game.world.placed.get(actor).map_or(FormId(0), |p| p.base);
+        nvf_lua::Victim { reference: actor.0, base: base.0, edid: edid(game, base), name: game.data.name(base).to_string() }
+    };
+    // The heard topics chosen.
+    let chosen = game.line_rules.as_mut().map(|r| std::mem::take(&mut r.chosen)).unwrap_or_default();
+    for c in chosen {
+        let Some(s) = c.player.and_then(|p| actors.get(&p).copied()) else { continue };
+        let (topic, w) = (edid(game, c.topic), who(online_state, sessions, s));
+        info!("lua: {} chose topic {topic} with {}", w.name, edid(game, game.world.placed.get(c.actor).map_or(FormId(0), |p| p.base)));
+        host.emit(Event::Dialogue { who: w, topic, speaker: speaker(game, c.actor) });
+    }
+    // The talking players' gates.
+    if kept.gated.is_empty() {
+        return false;
+    }
+    let talking: BTreeMap<FormId, FormId> = game.personal_talkers().into_iter().filter_map(|p| game.conversation_of(p).map(|c| (p, c.actor))).collect();
+    let gone: Vec<FormId> = kept.asked.keys().copied().filter(|p| !talking.contains_key(p)).collect();
+    for p in gone {
+        kept.asked.remove(&p);
+        if let Some(r) = game.line_rules.as_mut() {
+            r.open.retain(|(q, _)| *q != p);
+        }
+    }
+    for (&p, &actor) in &talking {
+        if kept.asked.get(&p).is_some_and(|(a, at)| *a == actor && now - *at < GATES_EVERY) {
+            continue;
+        }
+        let Some(&s) = actors.get(&p) else { continue };
+        kept.asked.insert(p, (actor, now));
+        let (w, sp) = (who(online_state, sessions, s), speaker(game, actor));
+        let open: Vec<FormId> = kept.gated.iter().filter(|(_, n)| host.gate(n, &w, &sp)).map(|(f, _)| *f).collect();
+        if let Some(r) = game.line_rules.as_mut() {
+            r.open.retain(|(q, _)| *q != p);
+            r.open.extend(open.into_iter().map(|t| (p, t)));
+        }
+    }
+    !talking.is_empty()
 }
 
 /// The frame's view of the world (module notes).

@@ -1291,6 +1291,11 @@ impl<'a> Game<'a> {
             if out.iter().any(|c| c.topic == topic) {
                 continue;
             }
+            // An online server's script holds the topic shut for this player
+            // (`crate::line_rules`).
+            if self.topic_shut(topic) {
+                continue;
+            }
             // A topic linked by Link From answers with a player line (type Topic).
             let player_line = |d: &InfoDef| link.takes_for_player(d);
             let found = match link.from {
@@ -1413,6 +1418,7 @@ impl<'a> Game<'a> {
         let (actor, lines) = (c.actor, c.lines);
         let choice = c.choices.get(index).cloned().ok_or_else(|| format!("no choice {index} ({} offered)", c.choices.len()))?;
         self.emit(EventKind::ChoiceMade { actor, index, topic: choice.topic, info: choice.info });
+        self.note_chosen(actor, choice.topic);
         // A Fallout 3 style speech challenge (the flag and a DNAM difficulty 1..=5) rolls
         // against the player's Speech, Charisma, Karma, weapon state and actor disposition
         // (`Game::speech_challenge_chance`) [documented: GECK wiki Speech Formula (Fallout 3)].

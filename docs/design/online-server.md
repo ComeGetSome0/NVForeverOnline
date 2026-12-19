@@ -12252,3 +12252,42 @@ a small screen.
 
 **Test build**: code 1a1e4f756 (de865195f is a test's expectation, then this note),
 Desktop\NVForever-online-test and NVForever-online-test-1a1e4f756.zip beside it.
+
+### 26.203 A dialogue topic asks a script, and tells it (2026-12-19, online/dialogue-lua-0)
+
+The second step (Q2) of the quests' plan (26.202): what FOnline's dialogues do with a
+demand and a result on an answer [observed: rotators/fo2238's `.fodlg` files and
+`dialog.fos`], for a GECK topic of the server's plugin. No protocol change, no schema
+change; the client knows nothing of it, since a server's player's talk runs on the
+server (`fnv_game::personal`).
+
+- **In a script**: `nvf.dialogue.gate(topic, function(p, npc) ... end)` (permission
+  `quests`) and `nvf.dialogue.on(topic, function(p, npc) ... end)`, the topic by its
+  Editor ID (a line, an INFO, has none in the data files, a topic has), `npc` the actor
+  spoken with (`reference`, `base`, `edid`, `name`). 128 topics a package each.
+- **Gated** (`fnv_game::line_rules`, `Game::topic_shut` in `Game::offer`): a gated topic
+  is left out of a player's list of choices unless the server holds it open for that
+  player (`LineRules::open`). The topic's own conditions hold as before, the gate only
+  takes away. With no player as the subject a gated topic is not offered. The actor's
+  first line (the greeting) is not a choice and is not gated.
+- **Asked** (`scripting::topics`): the server asks a talking player's gates when its talk
+  starts or turns to another actor, and every 0.25 s while it lasts (`Host::gate`: every
+  package gating the topic must say yes, each within the hook's time; a gate that fails
+  or is cut says no and counts a strike). A list of choices is built when the actor's
+  line ends, so the first asking comes before the first list. The view is kept fresh
+  while anyone talks and a topic is gated. A player not talking has no topic open.
+- **Heard**: a choice of a heard topic (`Game::choose`, `LineRules::chosen`) is told to
+  the packages hearing it (the event `dialogue`), with the actor. The answer between the
+  asking and the choice can be up to 0.25 s old: a listener that pays out checks again.
+- **Not done**: a gate on the greeting; a script changing the line's text; a gate for
+  conversations between actors.
+- **Checked**: `cargo test -p nvf-lua` (14: the new `a_topic_s_gate_and_its_listener`),
+  `cargo test -p fnv-game --test integration an_online_servers` (the new
+  `an_online_servers_script_gates_a_topic_and_hears_it_chosen`: shut for a player nobody
+  opened it for, for another's opening and with no player; open: offered and its choice
+  noted), clippy of `fnv-game`, `nvf-lua` and `nvforever`. Seen: a hook's 0.5 ms is cut
+  now and then on a busy machine (1 run of 12 in the cloud; `hooks_answer_in_turn` fails
+  the same way, on `online/p1-server` too by its code), which hides a gated topic for a
+  quarter second and counts a strike. Not checked live: the batch's check is a plugin
+  topic gated on an item, a player without the item (not listed), with it (listed, the
+  listener's payout), and two players talking to the same actor at once.

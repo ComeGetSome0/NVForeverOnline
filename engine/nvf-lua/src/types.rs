@@ -132,6 +132,9 @@ pub enum Event {
     /// A player used a terminal the package named (`nvf.world.terminal`), within reach:
     /// the reference as the script named it.
     Activate { who: Who, package: String, reference: String },
+    /// A player chose a topic some package hears (`nvf.dialogue.on`): the topic's Editor ID
+    /// and the actor spoken with.
+    Dialogue { who: Who, topic: String, speaker: Victim },
 }
 
 /// What died in a [`Event::Kill`].
@@ -173,6 +176,7 @@ impl Event {
             Event::Ui { .. } => "ui",
             Event::ActionDone { .. } => "action_done",
             Event::Activate { .. } => "activate",
+            Event::Dialogue { .. } => "dialogue",
         }
     }
 
