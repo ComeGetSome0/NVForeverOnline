@@ -12106,3 +12106,149 @@ condition in a crate: take the better one, the server logs the take and a rejoin
 the same one; sell a worn weapon: the menu's price is taken (`trade: ... traded`); with
 `NVF_PLAY_TEST_BARTER_OVERASK=50` the barter is refused with the line above; a
 merchant's worn goods show worn and cost less than whole ones.
+
+### 26.201 Batch 25: the load order's loop, the launcher's update and signature, the new character, interiors' respawn, repairs and conditions on the server (2026-12-19, online/batch-25)
+
+online/batch-25 = online/p1-server c138854f8 + online/loadorder-loop-0 (26.191) +
+online/move-items-0 (26.192) + online/launcher-signed-0 (26.193 staged, 26.194 look,
+26.195 signed) + online/new-char-saved-0 (26.196) + online/interior-respawn-0 (26.197) +
+online/unit-condition-0 (26.198 barter check, 26.199 repair, 26.200 conditions), merged
+in the cloud (the notes renumbered there). **Protocol 208** (207 and 208 are this
+batch's: a server and games of batch 24 do not meet these), **schema 16**, unchanged.
+
+**Fixed on the way** (each found by the live check):
+
+- de08ba6eb (26.196): a new account's game killed in the seconds after its character was
+  made, and logged in again within the session's wait (the old session was still held):
+  the server neither sent the character nor read it (`Asked::Held` with no copy of the
+  game's yet), so the game stood with no answer, no start kit, and nothing was kept until
+  that session ended (`ended before its character came: 1 gift(s) not given`)
+  [observed]. Such an ask now reads the row made with the sheet (`characters: <name>
+  asks again before its game's first copy came: the character made here is read`).
+- 32a62d63b (26.197): a loot preset's container that came back with a player beside it
+  stayed empty: the respawn made it anew (`back to its contents`, its plugin's contents:
+  none), and the loot round fills only a container with no contents of its own yet
+  [observed: MPtrailscontainer, 0 stacks after `time +73`]. The respawn names such a
+  container to the loot round (`world_loot::made_anew`), which fills it at once.
+- bb2c82364 (26.199): the stand-in put on *any* unit of an item, a whole one first, when
+  the player's game put on a worn one of two: a fall went to the wrong unit, and a swap
+  to a worse unit of the same item went as a fall of the worn one. An equip intent's
+  value is the unit's condition now (times `CONDITION_SCALE`, and one; 0: not told, as a
+  bot sends), the server wears the unit nearest it (`holdings::wear_unit`), and a swap of
+  the worn unit for another of the same item is told as that.
+- ed69e4e08 (26.199): a Weapon Repair Kit used from the Aid list (the game's own way;
+  kits stand in the repair list only with a tweak) repaired nothing on the server: its
+  script repairs the player's weapon and the server has no player, so the kit was taken
+  and the repair lost at the next join [observed: 80% -> 90% in the game, 80% after a
+  rejoin]. Such a use is the server's repair by a kit on the stand-in's weapon in hand.
+- 1a1e4f756 (26.200): a body's view told neither what the body wears nor whole units,
+  and a player's game rolls the condition of a body's weapon and apparel itself: Sunny
+  Smiles's rifle was 30% in the game that looted it and 40% on the server [observed]; a
+  sale of such a unit at the game's price is refused when the game's roll is the better
+  one (the risk 26.200 named). A body's view tells its worn units and every weapon and
+  piece of apparel now (`stash::told_view_units`), and the game takes them, the worn
+  ones still worn (`with_units_worn`).
+- de865195f: a unit test's expectation (an equip intent's value), test only.
+
+**Checks**: clippy -D warnings clean (root: fnv-esm, fnv-game, nvf-online-launcher,
+nvf-server, nvf-discord, fnvtool; engine: nvf-net, nvf-store, nvf-play, nvforever, all
+targets; nvforever and nvf-net again after the fixes). Tests: fnv-esm `loadorder` 5,
+nvf-online-launcher 10 + 11, nvf-store `--lib` 36 (with 26.192's), nvf-net 117 (the
+golden packets at 208), nvforever `characters::` 8 (with
+`only_a_character_never_in_the_world_starts_as_new`), `holdings::` 9 (two new),
+`online::stash::` 1 (new); all pass. The full engine suite was not run (the owner's
+choice). No release-quick build: the release build served the live check, as before.
+
+**Live check** (a copy of the test set and of the server's settings on port 47988, one
+or two windowed clients over the agent bridge at a time, netbots; no panic):
+
+- 26.191 **PASS**: a second server with four more plugins, two of them each the other's
+  master: `plugin LoopX.esp left out: requires master LoopY.esp, which loads after it`,
+  LoopY.esp and NeedsLoop.esp (their dependant) left out the same way, no `moved` line,
+  LoopZ.esp loaded in its place (load order 21), the server up.
+- 26.192: its unit tests (nvf-store) pass; **no live check**.
+- 26.193 **PASS** (never run on Windows before; nvfo-launcher.exe `--update` in copies,
+  a local server and a proxy in front of its HTTP port): an empty folder takes 96 files,
+  staged in `launcher-update\new` and switched whole. The link cut inside one file: exit
+  1, the folder still the old build whole, the `.part` files kept; the next try asks only
+  the rest (`Range: bytes=211712-`) and switches. A file that came wrong (`its SHA-256
+  differs`) and a file held open by another program (`cannot be replaced ... nothing was
+  changed`): the folder as before. A journal left by a half-made switch: `an update had
+  stopped midway: the build before it is back`. `--rollback`: the build before is back
+  (5 files); the button the same (`rolled back to build b25-A`). The launcher replaces
+  itself (`the launcher replaced`).
+- 26.194 **PASS**: the window on Windows with the logo, patch-notes.txt (Russian) on top
+  before the update, the `update: build b25-B` mark, the Update button, then `up to date`
+  (pictures in the shots).
+- 26.195 **PASS** (a throwaway key from `nvfo-publish --make-key`, a launcher built with
+  its public key, the server asked through the LAN address 10.244.10.17): a signed build
+  is taken; an unsigned one refused (`not signed by the server's owner`); a changed
+  signature refused (`not the server's owner's`); the owner's launcher refuses the build
+  signed with the test key; a file changed after the signing is left out (`1 files ...
+  left out`) and the rest taken. Over 127.0.0.1 no signature is asked.
+- 26.196 **PASS** after the fix: `creation: b25a's new character is in the database: it
+  is let in` before `life: b25a is new here`, the row made that second. A game killed in
+  that second and logged in within a minute: no menus, the lines above, the kit once (5
+  stacks); the same after the session had closed (`was made and never entered the world:
+  it starts at the first-join point`).
+- 26.197 **PASS** after the fix: with the player inside, `time +73`: the owner's bunker
+  (abbunker.esp) `respawn: CrTurret02Enclave ... back alive at its place, 73.8 h after it
+  died (no Respawn)`; the trails interior (goodspringstrail) a rat back alive, and its
+  loot box `respawn: MPtrailscontainer 0x0D000D08 ... back to its contents`, `world
+  loot: ... from [trails]: 1 x StealthBoy, 1 x RadAway, 30 x Ammo9mm`, the open window
+  showing them; vanilla (Goodsprings Schoolhouse) a mantis back alive, and Sunny Smiles
+  in the saloon (`GSSunnySmiles ... back alive`).
+- 26.198 the price check **PASS**: with `NVF_PLAY_TEST_BARTER_OVERASK=50` a 30% Leather
+  Armor: `trade: Tester1 asked 67 caps (the server's prices allow 18 ...): refused`, the
+  menu `Not the price of those items as the server holds them`. Honest sales are **not**
+  refused: a pistol at 80% and an armour at 30% `traded ...: 62 caps (at most 63)`;
+  three rifles looted from a body (15%, 30%, 40%) `23 caps (at most 24)`. The recipe's
+  skill: not checked.
+- 26.199 **PASS** after the fixes: the Pip-Boy `holdings: Tester1's 9mm Pistol repaired
+  70% -> 80% with 9mm Pistol (Repair 15)`, 80% after a rejoin; a kit `repaired 50% ->
+  60% with a kit (Repair 15)`, 60% after a rejoin, the kit gone; a vendor `Varmint Rifle
+  repaired 5% -> 15% by Chet for 15 caps (its Repair 15)`, the caps 659 -> 644.
+- 26.200 **PASS** after the fix: the conditions (pistol 50%, rifle 15%, armour 30%) the
+  same after a rejoin and after a server restart; through a toolbox (the worn pistol and
+  the whole one as two rows, the worn one taken back at 50%), a drop and a pick-up
+  (`dropped ... keeps its condition Some(0.5) and mods 0`), a body (the server's 77% in
+  the game that looted it), a barter (the merchant's goods show the units sold to it at
+  their price: a pistol at 97, armours at 36 and 27). Mods: not checked live.
+- 10 netbots and both clients (12 players, nine bots logged in): 30 fps, the frame's work
+  12.5 ms (median of 80 s; 11.8 to 26.9; batch 24: 9.4 with the clients at the lake,
+  batch 23: 13 to 14; here both stood in Goodsprings). The stop clean (`what was queued
+  is committed`). No ERROR line, no panic; the new kinds of WARN against batch 24's logs
+  are the refusals asked for (the over-asked trade, a test's refused sheet) and cells
+  not visited then (`clutter pose`, `furniture`).
+
+**Not checked**: 26.192 live; a recipe above the character's skill (an honest menu does
+not offer it); a weapon's mods through a barter, a container, a drop and a body (the
+same path as the condition; the unit tests); a vanilla container with the Respawns flag
+with a player beside it (the Schoolhouse's have none); the launcher's update while a
+program of the folder runs; a publish to a rented server and the owner's own key (never
+opened: the owner signs with `nvfo-publish` when he publishes); the launcher's window on
+a small screen.
+
+**Seen, not changed**:
+
+- After Roll back the launcher's window keeps the newer build's notes and shows no
+  `update` mark until the next check; Details did not open the log on a posted click.
+- A file left out of a signed build (changed after the signing) leaves a folder named by
+  the new build with one old file (by design, 26.195).
+- The barter menu's purse of the merchant right after a sale shows the caps taken twice
+  (630 -> 506 for 62 caps; 568 at the next opening, the server's).
+- A container emptied in the trails interior by the unfixed build stays empty in that
+  database (no contents, no clock): only a database a build between 2dbfe0861 and
+  32a62d63b ran on.
+- Chet's dialogue lists only the daily ask for a player over the bridge (barter and the
+  repair menu were opened by test aids).
+- `replication desync: player N holds Door 0x0C000B31 unlike the host (its own change):
+  sent again`, repeating while a player stands in the bunker.
+- `The server moved you back: there is no way there.` once at a first join; the bots'
+  `move refused: ... in the air` as before.
+- One of ten netbots stayed "(not logged in)", as in batches 23 and 24.
+- Two games and the server beside a release build of nvforever run this PC out of
+  memory (a rustc at 7 GB): the build failed once, a game once.
+
+**Test build**: code 1a1e4f756 (de865195f is a test's expectation, then this note),
+Desktop\NVForever-online-test and NVForever-online-test-1a1e4f756.zip beside it.
