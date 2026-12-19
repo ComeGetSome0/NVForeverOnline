@@ -4873,7 +4873,42 @@ fn remote_hits_land(state: Res<State<crate::PlayState>>, keep: Option<Res<crate:
 
 /// What [`remote_hits`] works on besides the world: the combat, the physics and the damage
 /// numbers (`crate::combat_text`).
-type RemoteHitParts<'w> = (Option<ResMut<'w, Combat>>, Option<ResMut<'w, PhysState>>, Option<ResMut<'w, crate::combat_text::CombatText>>);
+type RemoteHitParts<'w> = (Option<ResMut<'w, Combat>>, Option<ResMut<'w, PhysState>>, Option<ResMut<'w, crate::combat_text::CombatText>>, Option<Res<'w, ActorParts>>, Option<ResMut<'w, crate::dismember::Dismemberment>>);
+
+/// The dismemberment check of another game's hit ([`remote_hits`]) that killed `hit`'s
+/// target here or landed on its corpse, as this game's own shots and blasts make theirs
+/// (`fly`; online-server.md §26.207). The other game sends the hit's location, not where
+/// it landed, so [design]: the part is the target's first part at that location that can
+/// go (else the first there), a blast's (location -1, with the place it went off) the
+/// posed part nearest to it; the point is that part's posed middle and the way is from
+/// the blast, else from the attacker, to it. None for a hit of no part, a blast with no
+/// source weapon or a target with no posed parts here.
+fn remote_dismember_check(c: &Combat, parts: &ActorParts, sim: &SimState, by: FormId, hit: &RelayedHit, r: &HitResult) -> Option<crate::dismember::Check> {
+    let w = c.forms.weapons.get(&hit.weapon?)?;
+    let posed = parts.by_ref.get(&hit.target.0)?;
+    let data = c.forms.body_parts.get(&posed.data)?;
+    let middle = |part: usize| {
+        let segs: Vec<&crate::hitvol::PartSegment> = posed.segments.iter().filter(|s| usize::from(s.part) == part).collect();
+        (!segs.is_empty()).then(|| vec::scale(segs.iter().fold([0.0; 3], |sum, s| vec::add(sum, vec::add(s.a, s.b))), 0.5 / segs.len() as f32))
+    };
+    let (part, point, from) = match (hit.location, hit.blast_at) {
+        (-1, Some(at)) => {
+            let near = |s: &&crate::hitvol::PartSegment| vec::len(vec::sub(vec::scale(vec::add(s.a, s.b), 0.5), at));
+            let part = posed.segments.iter().filter(|s| usize::from(s.part) < data.parts.len()).min_by(|a, b| near(a).total_cmp(&near(b)))?.part;
+            (usize::from(part), middle(usize::from(part))?, at)
+        }
+        (location, _) if location >= 0 => {
+            let at = |p: &BodyPart| p.location() == location;
+            let part = data.parts.iter().position(|p| at(p) && (p.severable() || p.explodable())).or_else(|| data.parts.iter().position(at))?;
+            let point = middle(part).or_else(|| sim.world.peek(hit.target).map(|s| [s.pos[0], s.pos[1], s.pos[2] + 40.0]))?;
+            (part, point, sim.world.peek(by).map_or(point, |s| [s.pos[0], s.pos[1], s.pos[2] + 40.0]))
+        }
+        _ => return None,
+    };
+    let way = vec::sub(point, from);
+    let dir = if vec::len(way) > 1.0 { vec::normalize(way) } else { [0.0, 0.0, 1.0] };
+    dismember_check(hit.target, Some(u8::try_from(part).ok()?), w, r, Some(by), point, dir)
+}
 
 /// Hits from another game ([`RemoteHit`]: an online guest's on this host's actors), applied
 /// as this game's own are.
@@ -4884,7 +4919,7 @@ fn remote_hits(
     mut script: Option<ResMut<ScriptState>>,
     mut feedback: ResMut<HitFeedback>,
     mut messages: MessageWriter<ActorHit>,
-    (mut combat, mut phys, mut combat_text): RemoteHitParts,
+    (mut combat, mut phys, mut combat_text, parts, mut dm): RemoteHitParts,
 ) {
     for RemoteHit { by, hit, by_rules } in remote.read().copied() {
         // A shot on a placed object (not an actor): its hit blocks run, as `by`'s, and it
@@ -4956,7 +4991,20 @@ fn remote_hits(
             let names: Vec<String> = script.as_deref().and_then(|s| s.rt.as_ref()).map_or_else(Vec::new, |rt| items.iter().map(|i| rt.game.data.name(*i).to_string()).collect());
             info!("combat: {by}'s hit (another game's) on {} carries {}", hit.target, names.join(", "));
         }
-        apply_hit(script.as_deref_mut(), &mut sim, hit.target, dealt, info, &mut stats, &mut feedback, None, &mut messages, &items, false, crit);
+        let r = apply_hit(script.as_deref_mut(), &mut sim, hit.target, dealt, info, &mut stats, &mut feedback, None, &mut messages, &items, false, crit);
+        // A kill, or a hit on a corpse, may dismember the part it landed on, as this game's
+        // own hits do: before, another player's hit rolled nothing anywhere, so online no
+        // part ever went (§26.207).
+        if let (Some(r), Some(c), Some(parts), Some(dm)) = (r.as_ref().filter(|r| r.died || r.corpse), combat.as_deref(), parts.as_deref(), dm.as_deref_mut()) {
+            match remote_dismember_check(c, parts, &sim, by, &hit, r) {
+                Some(mut check) => {
+                    crit_gib(c, parts, script.as_deref(), hit.critical, &mut check);
+                    debug!("combat: {by}'s hit (another game's) on {}: part {} checked for dismemberment", hit.target, check.part);
+                    dm.checks.push(check);
+                }
+                None => debug!("combat: {by}'s hit (another game's) on {} at location {}: no dismemberment roll", hit.target, hit.location),
+            }
+        }
         if hit.blast_at.is_none() {
             spread_hit_areas(script.as_deref_mut(), &mut sim, &mut stats, hit.target, &items, Some(by));
         }
