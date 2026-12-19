@@ -235,16 +235,38 @@ pub(crate) fn told_units(inv: Option<&fnv_sim::Inventory>) -> Vec<repl::TradeUni
     inv.into_iter().flat_map(|i| i.groups()).filter(|(_, e, _)| !e.equipped && !e.live && (e.condition.is_some() || e.mods != 0)).map(|(f, e, n)| (f.0, n, repl::unit_condition(e.condition), e.mods)).collect()
 }
 
+/// The units of `inv` for a view of a container or a body (§26.201): those that are not
+/// plain, and every unit of an item `rolled` names (a weapon, apparel: a player's game
+/// rolls the condition of those on a body it draws itself, so a whole one is told too);
+/// with `worn` the worn ones too (a body's, shown with what it wears), first, so that the
+/// game gives its worn marks to those.
+pub(crate) fn told_view_units(inv: Option<&fnv_sim::Inventory>, worn: bool, rolled: impl Fn(FormId) -> bool) -> Vec<repl::TradeUnit> {
+    let mut all: Vec<_> = inv.into_iter().flat_map(|i| i.groups()).filter(|(f, e, _)| (worn || !e.equipped) && !e.live && (e.condition.is_some() || e.mods != 0 || rolled(*f))).collect();
+    all.sort_by_key(|g| !g.1.equipped);
+    all.into_iter().map(|(f, e, n)| (f.0, n, repl::unit_condition(e.condition), e.mods)).collect()
+}
+
 /// `inv` with the units the server told of (§26.200): of each item named, so many of its
 /// plain units (not worn, no condition or mods of this game's own) are these.
 pub(crate) fn with_units(inv: &fnv_sim::Inventory, told: &[repl::TradeUnit]) -> fnv_sim::Inventory {
+    with_units_worn(inv, told, false)
+}
+
+/// [`with_units`]; with `worn` (a view of a container or a body, §26.201) the worn units
+/// of the items named are the server's too: as many of the units told, the first ones,
+/// are worn as were worn here.
+pub(crate) fn with_units_worn(inv: &fnv_sim::Inventory, told: &[repl::TradeUnit], worn: bool) -> fnv_sim::Inventory {
     use fnv_sim::inventory::Extra;
     let named: std::collections::BTreeSet<u32> = told.iter().map(|u| u.0).collect();
     let mut out = fnv_sim::Inventory::new();
     let mut free: BTreeMap<u32, i32> = BTreeMap::new();
+    let mut on: BTreeMap<u32, i32> = BTreeMap::new();
     for (f, e, n) in inv.groups() {
-        if named.contains(&f.0) && !e.equipped && !e.live {
+        if named.contains(&f.0) && (worn || !e.equipped) && !e.live {
             *free.entry(f.0).or_default() += n;
+            if e.equipped {
+                *on.entry(f.0).or_default() += n;
+            }
         } else {
             out.add_extra(f, n, e);
         }
@@ -253,16 +275,63 @@ pub(crate) fn with_units(inv: &fnv_sim::Inventory, told: &[repl::TradeUnit]) -> 
         let left = free.entry(f).or_default();
         let k = n.clamp(0, *left);
         if k > 0 {
-            out.add_extra(FormId(f), k, Extra { condition: repl::condition_of_unit(c), mods, ..Default::default() });
+            let w = on.entry(f).or_default();
+            let put_on = k.min(*w);
+            *w -= put_on;
+            let unit = Extra { condition: repl::condition_of_unit(c), mods, ..Default::default() };
+            if put_on > 0 {
+                out.add_extra(FormId(f), put_on, Extra { equipped: true, ..unit });
+            }
+            if k > put_on {
+                out.add_extra(FormId(f), k - put_on, unit);
+            }
             *left -= k;
         }
     }
     for (f, n) in free.into_iter().filter(|(_, n)| *n > 0) {
-        out.add(FormId(f), n);
+        // What the server did not tell of an item it named: plain, worn as it was.
+        let w = on.remove(&f).unwrap_or(0).min(n);
+        if w > 0 {
+            out.add_extra(FormId(f), w, Extra { equipped: true, ..Default::default() });
+        }
+        if n > w {
+            out.add(FormId(f), n - w);
+        }
     }
     out
 }
 
 pub(crate) fn told(items: BTreeMap<u32, i32>) -> Vec<(u32, i32)> {
     items.into_iter().filter(|(_, n)| *n > 0).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fnv_sim::inventory::Extra;
+
+    /// A body's view (§26.201): the rifle it wears and a whole one are told, and the game
+    /// that rolled its own condition for them takes the server's, the worn one still worn.
+    #[test]
+    fn a_bodys_worn_unit_is_the_servers() {
+        const RIFLE: FormId = FormId(0x7EA24);
+        let at = |c: f32, equipped: bool| Extra { condition: Some(c), equipped, ..Default::default() };
+        let mut server = fnv_sim::Inventory::new();
+        server.add(RIFLE, 1);
+        server.add_extra(RIFLE, 1, at(0.4, true));
+        let told = told_view_units(Some(&server), true, |_| true);
+        assert_eq!(told, vec![(RIFLE.0, 1, 4_000, 0), (RIFLE.0, 1, -1, 0)]);
+        // A living holder's worn unit is not told, nor a plain unit of no rolled kind.
+        assert!(told_view_units(Some(&server), false, |_| false).is_empty());
+        let mut here = fnv_sim::Inventory::new();
+        here.add_extra(RIFLE, 1, at(0.3, true));
+        here.add_extra(RIFLE, 1, at(0.7, false));
+        let got = with_units_worn(&here, &told, true);
+        assert!(got.is_equipped(RIFLE));
+        assert_eq!(got.condition_in_use(RIFLE), Some(0.4));
+        let spare: Vec<_> = got.groups().filter(|g| !g.1.equipped).map(|g| (g.1.condition, g.2)).collect();
+        assert_eq!(spare, vec![(None, 1)]);
+        // Without the worn ones (a player's own items, a merchant): the worn unit is this game's.
+        assert_eq!(with_units(&here, &told).condition_in_use(RIFLE), Some(0.3));
+    }
 }

@@ -230,7 +230,8 @@ pub fn share_containers_client(
                 if st.view_units.0 == Some(serial) {
                     let told = std::mem::take(&mut st.view_units).1;
                     if !st.pocket {
-                        inv = crate::online::stash::with_units(&inv, &told);
+                        // A body's worn items too (§26.201); a merchant's are its own.
+                        inv = crate::online::stash::with_units_worn(&inv, &told, st.barter.is_none());
                     }
                 }
                 if let Ok(mine) = sim.world.inventory_mut(FormId(container)) {

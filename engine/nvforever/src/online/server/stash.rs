@@ -593,7 +593,14 @@ pub fn share_containers_server(
         // The units that are not plain first (§26.200): the view that follows lists them so.
         let told = match vault_for(c, s) {
             Some((a, b)) => crate::online::stash::told_units(chars.characters.banks.vault(a, b)),
-            None => crate::online::stash::told_units(sim.world.peek(FormId(c)).and_then(|x| x.inventory.as_ref())),
+            // A body's with what it wears, and a whole weapon or piece of apparel too
+            // (§26.201): the game that draws the body rolled its own condition for them.
+            None => {
+                let rt = script.as_deref().and_then(|s| s.rt.as_ref());
+                let worn = !rt.is_some_and(|rt| alive(sim, rt, c)) || rt.is_some_and(|rt| rt.game.is_teammate(FormId(c)));
+                let forms = sim.forms;
+                crate::online::stash::told_view_units(sim.world.peek(FormId(c)).and_then(|x| x.inventory.as_ref()), worn, |f| forms.item(f).is_some_and(|i| matches!(i.kind, fnv_sim::forms::ItemKind::Weapon | fnv_sim::forms::ItemKind::Armor)))
+            }
         };
         for chunk in told.chunks(repl::TRADE_STACKS) {
             link.send_reliable(Some(s.slot()), repl::pack_stash(&Stash::Units { container: c, serial: st.serial, units: chunk.to_vec() }));
