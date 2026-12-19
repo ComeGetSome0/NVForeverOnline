@@ -259,7 +259,7 @@ impl Tracker {
             }
             match (a.equipped, b.equipped) {
                 (false, true) => {
-                    self.out.push((intent::EQUIP, f, 0));
+                    self.out.push((intent::EQUIP, f, unit_told(b.condition)));
                     // A modded unit put on: its mods, for the server to pick that unit.
                     if b.mods != 0 {
                         self.out.push((intent::MODS, f, i32::from(b.mods)));
@@ -271,7 +271,14 @@ impl Tracker {
                     if a.mods != b.mods {
                         self.out.push((intent::MODS, f, i32::from(b.mods)));
                     }
-                    if let (Some(x), Some(y)) = (a.condition, b.condition) {
+                    // Another unit of the same item put on in the worn one's place
+                    // (§26.201): the worn unit's condition changed and a spare one is at
+                    // the condition it had. Neither a fall nor a repair: the unit is told.
+                    let whole = |c: Option<f32>| c.unwrap_or(1.0);
+                    let swapped = whole(a.condition) != whole(b.condition) && inv.is_some_and(|i| i.groups().any(|(g, e, n)| g.0 == f && n > 0 && !e.equipped && e.condition_or_whole() == whole(a.condition)));
+                    if swapped {
+                        self.out.push((intent::EQUIP, f, unit_told(b.condition)));
+                    } else if let (Some(x), Some(y)) = (a.condition, b.condition) {
                         if y < x - 0.0005 {
                             self.out.push((intent::WEAR, f, (y.clamp(0.0, 1.0) * net::CONDITION_SCALE).round() as i32));
                         }
@@ -371,7 +378,13 @@ pub fn apply(inv: &mut Inventory, kind: u8, form: u32, value: i32) -> Result<(),
             if inv.count(f) == 0 {
                 return Err(format!("{form:#010X} put on, none held"));
             }
-            inv.set_equipped(f);
+            match value {
+                // The unit is not told (a bot, an item without a condition): any.
+                0 => {
+                    inv.set_equipped(f);
+                }
+                v => wear_unit(inv, f, ((v - 1) as f32 / net::CONDITION_SCALE).clamp(0.0, 1.0)),
+            }
             Ok(())
         }
         intent::UNEQUIP => {
@@ -393,6 +406,34 @@ pub fn apply(inv: &mut Inventory, kind: u8, form: u32, value: i32) -> Result<(),
         }
         _ => Err(format!("intent kind {kind}")),
     }
+}
+
+/// An [`intent::EQUIP`]'s value for a unit at `condition` (`None`: whole, or an item
+/// without one): the condition times [`net::CONDITION_SCALE`] and one, so that 0 stays
+/// "not told".
+pub fn unit_told(condition: Option<f32>) -> i32 {
+    (condition.unwrap_or(1.0).clamp(0.0, 1.0) * net::CONDITION_SCALE).round() as i32 + 1
+}
+
+/// The stand-in wears the unit of `item` nearest `condition` (§26.201): a player's game
+/// that holds two units of an item says which one it put on, so that a fall, a repair
+/// kit and a sale are the right unit's. The worn unit stays when it is the nearest; a
+/// unit that cannot be worn (a broken one) leaves what is worn as it is.
+pub fn wear_unit(inv: &mut Inventory, item: FormId, condition: f32) {
+    use fnv_sim::inventory::Pick;
+    let Some(e) = nearest_unit(inv, item, condition, None) else { return };
+    if e.equipped {
+        return;
+    }
+    let pick = Pick::row(Some(e.condition_or_whole()), e.mods);
+    let worn = inv.is_equipped(item);
+    if !inv.can_equip_at(item, pick, worn) {
+        return;
+    }
+    if worn {
+        inv.clear_equipped(item);
+    }
+    inv.set_equipped_at(item, pick);
 }
 
 /// The unit of `item` in `inv` whose condition is nearest `condition` (a whole one counts
@@ -662,6 +703,60 @@ mod tests {
         // A vendor's or a kit's: only upwards.
         assert!(repair_unit(&mut i, GUN, 0.5, |c| Some(c - 0.1)).is_err());
         assert_eq!(repair_unit(&mut i, GUN, 0.5, |_| Some(0.9)).map(|r| r.1), Ok(0.9));
+    }
+
+    /// The stand-in wears the unit the player's game put on, not any unit of the item.
+    #[test]
+    fn the_unit_put_on_is_the_one_told() {
+        const GUN: FormId = FormId(0x4242);
+        let at = |c: f32| Extra { condition: Some(c), ..Default::default() };
+        let mut i = Inventory::new();
+        i.add(GUN, 2);
+        i.add_extra(GUN, 1, at(0.8));
+        // Not told: a whole one, as before.
+        assert!(apply(&mut i, intent::EQUIP, GUN.0, 0).is_ok());
+        assert_eq!(i.condition_in_use(GUN), Some(1.0));
+        assert!(apply(&mut i, intent::UNEQUIP, GUN.0, 0).is_ok());
+        // Told: the worn one at 80%.
+        assert!(apply(&mut i, intent::EQUIP, GUN.0, unit_told(Some(0.8))).is_ok());
+        assert_eq!(i.condition_in_use(GUN), Some(0.8));
+        // A whole one in its place (a rise): no unit changes its condition.
+        assert!(apply(&mut i, intent::EQUIP, GUN.0, unit_told(None)).is_ok());
+        assert_eq!(i.condition_in_use(GUN), Some(1.0));
+        assert_eq!(i.count_at(GUN, fnv_sim::inventory::Pick::at(Some(0.8))), 1);
+        // The worn one in its place again: the whole ones stay whole.
+        assert!(apply(&mut i, intent::EQUIP, GUN.0, unit_told(Some(0.8))).is_ok());
+        assert_eq!(i.condition_in_use(GUN), Some(0.8));
+        assert_eq!(i.count_at(GUN, fnv_sim::inventory::Pick::at(Some(1.0))), 2);
+        // Its own wear after that is a fall of that unit.
+        assert!(apply(&mut i, intent::WEAR, GUN.0, 7_900).is_ok());
+        assert_eq!(i.condition_in_use(GUN), Some(0.79));
+        assert_eq!((i.count(GUN), i.count_at(GUN, fnv_sim::inventory::Pick::at(Some(1.0)))), (3, 2));
+    }
+
+    /// A player's game that swaps the worn unit for another of the same item tells the
+    /// unit, not a fall; its wear and a repair's rise are not a swap.
+    #[test]
+    fn a_swap_of_the_worn_unit_tells_the_unit() {
+        const G: FormId = FormId(GUN);
+        let at = |c: f32, equipped: bool| Extra { condition: Some(c), equipped, ..Default::default() };
+        let held = |worn: f32, spare: f32| {
+            let mut i = Inventory::new();
+            i.add_extra(G, 1, at(worn, true));
+            i.add_extra(G, 1, at(spare, false));
+            i
+        };
+        let mut t = Tracker::default();
+        t.observe(Some(&held(1.0, 0.4)), 0.0, |_, _| None);
+        // The worse one put on: not a fall to 40%.
+        t.observe(Some(&held(0.4, 1.0)), 1.0, |_, _| None);
+        assert_eq!(list(&t.take(1.0, |_| false)), vec![(intent::EQUIP, GUN, unit_told(Some(0.4)))]);
+        // Its wear: a fall.
+        t.observe(Some(&held(0.39, 1.0)), 2.0, |_, _| None);
+        assert_eq!(list(&t.take(2.0, |_| false)), vec![(intent::WEAR, GUN, 3_900)]);
+        // A rise with no spare at the old condition (a kit's repair): nothing here.
+        t.observe(Some(&held(0.5, 1.0)), 3.0, |_, _| None);
+        assert!(list(&t.take(3.0, |_| false)).is_empty());
     }
 
     #[test]

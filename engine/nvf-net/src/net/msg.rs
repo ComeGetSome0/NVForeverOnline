@@ -537,7 +537,9 @@ pub mod intent {
     pub const USE: u8 = 0;
     /// The player spent `value` of it otherwise: ammunition fired, a grenade or mine thrown.
     pub const SPENT: u8 = 1;
-    /// The player put the item on (`value` 0).
+    /// The player put the item on. `value`: 0, or the unit's condition times
+    /// [`super::CONDITION_SCALE`] and one, for the server to wear that unit of several
+    /// (online-server.md §26.201).
     pub const EQUIP: u8 = 2;
     /// The player took the item off (`value` 0).
     pub const UNEQUIP: u8 = 3;
