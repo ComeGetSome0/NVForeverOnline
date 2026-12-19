@@ -279,7 +279,8 @@ name_ru = "Опасное ранчо"
 # The owner's MPFarm.esp [observed: the plugin read on 2026-12-19 and its markers placed
 # in the editor that day]: the worldspace MPFarm02 "Danger Ranch", all of it closed; the
 # marker on its road, six markers for the animals. `exit` is a marker by the board, which
-# the owner said he placed (2026-12-19 19:29; not read from the plugin yet). The tiers'
+# the owner placed (MPFarm02Exit in the Mojave's cell -17, 0 [observed: the editor's
+# search, 2026-12-19]). The tiers'
 # forms are FalloutNV.esm's creatures [observed: read from the data, 2026-12-19].
 world = "MPFarm02"
 enter = "MPFarm02Enter"
