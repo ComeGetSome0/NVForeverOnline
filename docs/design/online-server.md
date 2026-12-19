@@ -12868,3 +12868,39 @@ while hunted; two clients looking at one far body; netbots' load on this build.
 **The test build** is the `--release` build of bddc26593's code. The `quests` package is
 shipped off, and the owner's server.toml is as he left it: the four plugins above are not in
 its `plugins`.
+
+### 26.214 The quests in a player's hands: long windows, E on a quest giver, Goodbye, the scripts' time (2026-12-20, claude/project-thread-6r9mak)
+
+The owner put batch 27's quests on a remote server: the job board did not open and the
+quest givers had nothing to say. Batch 27's check had opened the talks through the agent
+bridge and the board in English only. Four faults:
+
+- **A window longer than one item was lost.** The reliable queue cuts an item at 1100 bytes
+  (`rel::ITEM_MAX`) and a cut window does not parse, so the player's game dropped it without a
+  word: ten jobs in Russian. `repl::pack_window_items` sends a long window in parts, in order
+  in its lane, and `repl::WindowParts` puts them together. Protocol 210. The scripts' and the
+  factions' windows both go this way.
+- **E did nothing on a quest giver.** The crosshair offered a talk only where a guest's own
+  lines are (trade, games, doctors). It offers one too where the server runs the talk
+  (`Game::talks_on_server`).
+- **No way out of the talk.** The givers' greeting lists its topics and no Goodbye, and Tab
+  is refused at a line's own list. The server adds Goodbye to such a list, and Tab leaves a
+  server's talk at any list.
+- **The scripts' time limit counted the clock.** A call of under 1 ms of work was cut when the
+  machine held the thread (66 and 77 ms on the clock, 0 ms of the processor's, while another
+  build ran), and three cuts turn a package off. A call is cut once past its limit on the
+  clock and on the processor's time (`GetThreadTimes`, steps of about 16 ms; elsewhere than
+  Windows the clock alone). The defaults are `lua-call-ms` 50 and `lua-hook-ms` 5. A call past
+  its limit on the clock is logged with both times.
+
+**Seen** (a server and one client on this PC, E through the bridge's key, the board's
+buttons by a real click): the board opens in Russian and in English; a job taken there and
+turned in pays; Easy Pete and Sunny Smiles offer their topics by E; Pete's scrap quest taken
+and handed in; Goodbye listed and Tab leaves (Sunny); calls of 66 and 77 ms not cut.
+
+**Seen, not changed**: Cyrillic shows as Latin letters with accents where the game's own
+fonts have no Cyrillic, so the pack for the owner's server is in English; a long job line
+runs past the window's edge; the board's prompt says "Locked (Very Easy)".
+
+**Not checked**: the faction window past one item; two players at the board at once; the
+owner's remote server.
