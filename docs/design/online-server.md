@@ -12409,3 +12409,107 @@ no protocol change, no schema change.
   (any interior of the plugin with markers) taken by a player, a second player walking
   in, the animals killed, the loot taken, the cell entered again after the rest (the
   bodies gone, the containers full), and a restart in the middle of a run.
+
+### 26.206 Batch 26: the quests' plan on the server, Q1 to Q4 (2026-12-19, online/batch-26)
+
+`online/p1-server` d9ce3d588 with `online/quest-module-0` c5eb3c38d merged (26.202 to
+26.205; no conflicts), and three fixes the live check asked for. Protocol 208 and schema
+16 as before: none of the merged files is the protocol's or the store's.
+
+**Checked before the build**: clippy of `fnv-game`, `nvf-lua` and `nvforever` with
+`-D warnings`; `cargo test -p nvf-lua` (18); `cargo test -p fnv-game --test integration
+an_online_servers` (the gate's test lives there: the crate has no `dialogue` test target).
+The engine's whole suite was not run (the owner's standing word).
+
+**Live check** (a `--release` build; the server on a copy of the owner's server.toml with
+the `quests` package switched on and a test package of commands; two windowed clients over
+the agent bridge, netbots; four starts of the server, no panic, every exit normal):
+
+- **Q1, variables: pass.** A command counting its uses in `p:vars()`, `p:vars("GSChet")`
+  and `p:party_vars()`: 2, 20 and 200 after two uses; the same after a leave and a join;
+  2 and 20 after a restart of the server, the party's scope empty again (26.202: a
+  party's are dropped at the start, and so is the scope a character without a party has
+  in their place). In a party of two each member's use moved one shared number (100, then
+  200, read by both); after the party was left the scope was each one's own again.
+- **Q2, a topic's gate: pass, with a fix.** The sample daily's topic `OnlineDailyAsk`
+  (Chet), gated by two packages: listed while both say yes, and its choice told to both
+  (`lua: Tester2 chose topic OnlineDailyAsk with GSChet`). Found: a gate turned false
+  while the list was already on show left the topic there, and the server took its choice
+  1.8 s later. Fixed (below); after the fix the choice is refused (`Choose(0) refused:
+  the topic is no longer offered`) and nothing is told to the scripts.
+- **Q3, kept timers: pass.** A character's timer of 240 s and a server's own of 200 s,
+  the server stopped and started 40 s later with the player away: the server's own ran
+  at its second with nobody on; the character's ran once when the player came back, 294 s
+  after it was set.
+- **Q4, quests: pass.** A fetch quest on the daily's two topics (`offer`, `done`): taken
+  by the first topic, `/quests` shows it ready, the second topic listed only then, 3 items
+  taken, 30 caps and 50 XP given (150 with the server's XP multiplier; the plugin's own
+  result added its 10 caps and 25 XP), offered again after its cooldown of 120 s. A kill
+  quest started by an admin's `/quest start`: two kills by a real client counted ("1 of
+  2", then done), `/quest finish` gave 60 caps, 120 XP and 2 items, a second start
+  refused ("You have done this quest"). Tagged spawns: `spawn` beside a player, `alive`
+  2, then 0 after the kills, `despawn` "2 of 2 references taken away".
+- **Q4, farms.** With the shipped example (no such cell, markers or forms): the package
+  loads, `farm.define` takes the row, a take is answered at once and called off 20 s
+  later ("none of its animals appeared (its forms and spawn markers?)", the taker told,
+  its cooldown taken back), each refused action named in the log. With a test row on the
+  arena plugin's cell and markers (after the spawn's fix): taken, the taker put inside,
+  three animals at the marker; a stranger moved in was put out ("This place is closed");
+  all killed: "cleared", `/farm collect` paid 100 caps and 150 XP once; after `/farm
+  leave` the bodies went and the farm rested 30 s, then was free; a run left without
+  clearing closed the same way with nothing owed; the server restarted in the middle of a
+  run took the run's three references away at its start ("the run a restart cut short is
+  closed").
+- **The hook's 0.5 ms**: no cut in any run: 0 of about 1400 gate calls of the quests
+  package and 500 of the test package with ten netbots on, and none while a release build
+  was compiling beside the server (its frame's work 35 to 44 ms then).
+- **Ten netbots and both clients** (12 players, nine bots logged in): 30 fps, the frame's
+  work 12.0 ms (median of 83 s and of 119 s; 11.0 to 20.5; batch 25: 12.5), `lua_ms` at
+  most 0.46.
+
+**Fixed in the batch**:
+
+- 26decbd8f: a topic a script shut leaves the list on show (`Game::drop_shut_choices`,
+  called after each asking) and is refused when picked from a list not yet cleaned
+  (`Game::choose`; with nothing else to choose the conversation ends). A topic opened
+  since is in the next list built, not put into the one on show.
+- 4533ee92f: `nvf.world.spawn` beside a reference, `lock` and `unlock` built their console
+  line with `0x` before the reference's digits, which a console line does not resolve
+  ("unresolved name: 0x13000B67"): a farm never got its animals. Lock and unlock had the
+  same line before this batch.
+- f191533c4: the package's example Editor IDs were guesses the server refused ("no form
+  CrGeckoYoung"); they are names FalloutNV.esm has [observed: the file's EDID fields].
+
+**Seen, not changed**:
+
+- Right after a quest is taken by its `offer` topic the `done` topic is not in the list
+  that follows even when the goal is already met; it is at the next talk.
+- An actor's and a victim's `name` in a script is the base's Editor ID ("GSChet",
+  "CrRadroach"), not the name players read (`GameData::name`); so it was for `kill`
+  before this batch.
+- A broken farm (wrong cell or markers) is "taken" for 20 s and then rests like one that
+  was run; nothing checks a row's names when it is defined (a script cannot ask whether a
+  form or reference exists).
+- An admin who logs in inside a farm's cell stays there; whether a player who is no
+  taker is put out at a login (no `cell_enter`) was not checked.
+- Chet in the general store stood at another place in the clients' games than in the
+  server's after the third start of the server (the server: (-70, 398); the clients: about
+  (-890, 525), also after a rejoin), so the server refused the talk ("GSChetRef is 750
+  units away, more than 600"); the check went on after his place was set by hand. None of
+  the batch's files moves actors.
+- A client's window ignored the first request to close once (30 s), and closed at the
+  second. A client whose server stopped tries a new run with `--menu` and fails on its
+  own arguments (`--agent-bridge`), then stays: the test kit's arguments, as before.
+- One of ten netbots stayed "(not logged in)", as in batches 23 to 25.
+
+**Not checked**: a farm of the owner's own plugin (its ESP is not made yet): the board
+terminal and its window's buttons, the `offer` and `done` topics of a farm, several takers
+of a party, a taker's death, the limit and the `offline` time, the tiers by level, and
+`reset_cell` on a cell that has containers or items (the arena's reset "0 objects"); a
+`deliver` and a `talk` quest; `quest.night` and the other conditions but the level and
+"done before"; the cleaned list with several choices on show in a real client (the test
+covers it; live the gated topic was the only choice); a script's `lock` and `unlock`
+after their fix.
+
+**The test build** is the `--release` build of f191533c4's code; the scripts folder of the
+players' set gets the `quests` package as shipped (off).
