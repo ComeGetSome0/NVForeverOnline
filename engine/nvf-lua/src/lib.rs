@@ -52,6 +52,11 @@ pub const VARS_MARK: char = '\u{1}';
 /// `<character>/<name>`, or `-/<name>` for the server's own. Its value is
 /// `{"due": <real seconds>, "data": ...}`.
 pub const TIMERS: &str = "\u{1}t/";
+/// What the key of a tag's spawns starts with (`nvf.world.spawn`'s tag; §26.205): after it
+/// the tag, its value the references made under it (a JSON list of numbers).
+pub const SPAWNS: &str = "\u{1}s/";
+/// The most references a tag holds.
+pub const SPAWNS_MAX: usize = 256;
 /// What a party's variables' keys start with.
 pub const PARTY_VARS: &str = "\u{1}g/";
 
@@ -269,6 +274,41 @@ impl Host {
         let (s, d) = self.store_of(package);
         s.borrow_mut().insert(key.to_string(), value.to_string());
         d.borrow_mut().insert(key.to_string());
+    }
+
+    /// The server made `refs` for `package`'s spawn under `tag`: kept with the tag's others
+    /// in the package's store (so a restart still knows them), [`SPAWNS_MAX`] at most.
+    pub fn spawned(&mut self, package: &str, tag: &str, refs: &[u32]) {
+        let key = format!("{SPAWNS}{tag}");
+        let (s, d) = self.store_of(package);
+        let mut all: Vec<u32> = s.borrow().get(&key).and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
+        all.extend(refs.iter().copied().filter(|r| !all.contains(r)).collect::<Vec<_>>());
+        if all.len() > SPAWNS_MAX {
+            self.note(true, format!("lua[{package}]: tag {tag:?} holds {SPAWNS_MAX} spawns at most: {} more are not its", all.len() - SPAWNS_MAX));
+            all.truncate(SPAWNS_MAX);
+        }
+        s.borrow_mut().insert(key.clone(), serde_json::to_string(&all).unwrap_or_else(|_| "[]".into()));
+        d.borrow_mut().insert(key);
+    }
+
+    /// Every tag's spawns: package, tag, references.
+    pub fn spawns(&self) -> Vec<(String, String, Vec<u32>)> {
+        let mut out = Vec::new();
+        for (p, (s, _)) in &self.stores {
+            for (k, v) in s.borrow().range(SPAWNS.to_string()..).take_while(|(k, _)| k.starts_with(SPAWNS)) {
+                out.push((p.clone(), k[SPAWNS.len()..].to_string(), serde_json::from_str(v).unwrap_or_default()));
+            }
+        }
+        out
+    }
+
+    /// The references of `package`'s `tag`, which it holds no longer (`nvf.world.despawn`).
+    pub fn take_spawns(&mut self, package: &str, tag: &str) -> Vec<u32> {
+        let key = format!("{SPAWNS}{tag}");
+        let (s, d) = self.store_of(package);
+        let Some(v) = s.borrow_mut().remove(&key) else { return Vec::new() };
+        d.borrow_mut().insert(key);
+        serde_json::from_str(&v).unwrap_or_default()
     }
 
     fn store_of(&mut self, package: &str) -> Shared {

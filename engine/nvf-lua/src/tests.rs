@@ -484,3 +484,185 @@ fn a_topic_s_gate_and_its_listener() {
     let acts: Vec<Action> = h.take_actions().into_iter().map(|(_, _, a)| a).collect();
     assert_eq!(acts, vec![Action::Tell { session: 7, text: "thanks from Buster".into() }]);
 }
+
+/// The shipped `quests` package (turned on in a copy) with its own rows: its files.
+fn quests_package(test: &str) -> PathBuf {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/server/scripts/quests");
+    let dir = std::env::temp_dir().join(format!("nvf-lua-test-{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let p = dir.join("quests");
+    std::fs::create_dir_all(&p).unwrap();
+    for f in ["main.luau", "quest.luau", "farm.luau"] {
+        std::fs::copy(from.join(f), p.join(f)).unwrap();
+    }
+    let manifest = std::fs::read_to_string(from.join("package.toml")).unwrap();
+    assert!(manifest.contains("enabled = false"), "the shipped package is off until its Editor IDs are the plugin's");
+    std::fs::write(p.join("package.toml"), manifest.replace("enabled = false", "enabled = true")).unwrap();
+    dir
+}
+
+fn acts(h: &mut Host) -> Vec<Action> {
+    h.take_actions().into_iter().map(|a| a.2).collect()
+}
+
+/// The quests of quest.luau, by the shipped rows: a kill quest is offered by its topic only
+/// to a character of its level, counts the kills of its targets, and pays at its `done`
+/// topic once; a fetch quest takes its items and can be taken again after its cooldown.
+#[test]
+fn the_quest_module_s_quests() {
+    let dir = quests_package("quests");
+    let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+    assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+    let ann = who(7, "Ann");
+    let npc = Victim { reference: 0x0A00_0001, base: 0x0A00_0002, edid: "MPSunny".into(), name: "Sunny".into() };
+    let mut v = one_player();
+    v.players[0].level = 1;
+    h.set_view(v.clone());
+    // Level 1: the hunt (level 2) is not offered; its `done` neither.
+    assert!(!h.gate("MPSunnyGeckoOffer", &ann, &npc), "{:?}", h.take_log());
+    v.players[0].level = 3;
+    h.set_view(v.clone());
+    assert!(h.gate("MPSunnyGeckoOffer", &ann, &npc), "{:?}", h.take_log());
+    assert!(!h.gate("MPSunnyGeckoDone", &ann, &npc));
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPSunnyGeckoOffer".into(), speaker: npc.clone() });
+    h.tick(clock(1.0), 8.0);
+    assert!(acts(&mut h).contains(&Action::Notify { session: 7, text: "Quest taken: Gecko hunt".into() }), "{:?}", h.take_log());
+    // Taken: not offered again; four kills of its targets and one of something else.
+    assert!(!h.gate("MPSunnyGeckoOffer", &ann, &npc));
+    let gecko = Victim { reference: 0xFF00_0010, base: 0x0010_0001, edid: "CrGecko".into(), name: "Gecko".into() };
+    for edid in ["CrGecko", "crgeckoyoung", "CrCoyote", "CrGecko", "CrGecko"] {
+        h.emit(Event::Kill { killer: Some(ann.clone()), victim: Victim { edid: edid.into(), ..gecko.clone() } });
+    }
+    h.tick(clock(2.0), 8.0);
+    let a = acts(&mut h);
+    assert_eq!(a.last(), Some(&Action::Notify { session: 7, text: "Gecko hunt: 4 of 5".into() }), "{a:?}");
+    assert!(!h.gate("MPSunnyGeckoDone", &ann, &npc));
+    h.emit(Event::Kill { killer: Some(ann.clone()), victim: gecko.clone() });
+    h.emit(Event::Kill { killer: Some(ann.clone()), victim: gecko });
+    h.tick(clock(3.0), 8.0);
+    assert_eq!(acts(&mut h), vec![Action::Notify { session: 7, text: "Gecko hunt: done, go back for your reward".into() }]);
+    assert!(h.gate("MPSunnyGeckoDone", &ann, &npc));
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPSunnyGeckoDone".into(), speaker: npc.clone() });
+    h.tick(clock(4.0), 8.0);
+    let a = acts(&mut h);
+    assert!(a.contains(&Action::Reward { session: 7, xp: 120, caps: 60 }), "{a:?}");
+    assert!(a.contains(&Action::Give { session: 7, item: "Stimpak".into(), count: 2, why: "quest gecko_hunt".into() }), "{a:?}");
+    // Done once: neither topic is listed again.
+    assert!(!h.gate("MPSunnyGeckoOffer", &ann, &npc) && !h.gate("MPSunnyGeckoDone", &ann, &npc));
+
+    // The fetch quest: its `done` is listed with the three packs held; it takes them, pays,
+    // and waits its hour.
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPBusterSmokesOffer".into(), speaker: npc.clone() });
+    h.tick(clock(5.0), 8.0);
+    acts(&mut h);
+    assert!(!h.gate("MPBusterSmokesDone", &ann, &npc));
+    v.players[0].items.push(("Cigarettes".into(), 3));
+    h.set_view(v);
+    assert!(h.gate("MPBusterSmokesDone", &ann, &npc));
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPBusterSmokesDone".into(), speaker: npc.clone() });
+    h.tick(clock(6.0), 8.0);
+    let a = acts(&mut h);
+    assert!(a.contains(&Action::Take { session: 7, item: "Cigarettes".into(), count: 3, why: "quest buster_smokes".into() }), "{a:?}");
+    assert!(a.contains(&Action::Reward { session: 7, xp: 50, caps: 30 }), "{a:?}");
+    assert!(!h.gate("MPBusterSmokesOffer", &ann, &npc), "its cooldown runs");
+    h.tick(clock(3700.0), 8.0);
+    assert!(h.gate("MPBusterSmokesOffer", &ann, &npc), "an hour later it is offered again: {:?}", h.take_log());
+    let log = h.take_log();
+    assert!(!log.iter().any(|l| l.warn), "{log:?}");
+}
+
+/// A farm of farm.luau, by the shipped row: taken at its board it spawns 9 to 12 tagged
+/// animals of the taker's tier and moves the taker in; anyone else coming in is put out;
+/// with no animal alive each taker is owed the tier's reward; once they have left the
+/// animals go, the cell is reset and the farm rests; the reward is paid at the board.
+#[test]
+fn the_farm_module_s_farm() {
+    let dir = quests_package("farm");
+    let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+    assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+    assert_eq!(h.terminals(), vec![("MPFarmBoardGoodsprings".to_string(), "quests".to_string())]);
+    let (ann, bob) = (who(7, "Ann"), who(8, "Bob"));
+    let mut v = one_player();
+    v.players[0].level = 9;
+    v.players[0].cell = "GSTown".into();
+    v.players.push(PlayerView { session: 8, slot: 2, character: "Bob-1".into(), name: "Bob".into(), account: "bob".into(), ready: true, level: 2, cell: "GSTown".into(), ..Default::default() });
+    v.players[0].character = "Ann-1".into();
+    h.set_view(v.clone());
+    let press = |h: &mut Host, w: &Who, button: &str, t: f64| {
+        h.emit(Event::Activate { who: w.clone(), package: "quests".into(), reference: "MPFarmBoardGoodsprings".into() });
+        h.tick(clock(t), 8.0);
+        let shown = acts(h);
+        assert!(shown.iter().any(|a| matches!(a, Action::Window { window, .. } if window.id == "farms" && window.list.len() == 1)), "{shown:?} {:?}", h.take_log());
+        h.emit(Event::Ui { who: w.clone(), package: "quests".into(), window: "farms".into(), button: button.into(), selected: Some(0), input: None });
+        h.tick(clock(t + 0.1), 8.0);
+        acts(h)
+    };
+    // Ann (level 9: the level 8 tier) takes it.
+    let a = press(&mut h, &ann, "take", 1.0);
+    let spawned: Vec<&Action> = a.iter().filter(|x| matches!(x, Action::Spawn { .. })).collect();
+    assert!((9..=12).contains(&spawned.len()), "{a:?} {:?}", h.take_log());
+    let Action::Spawn { tag: Some(tag), form, count: 1, at: Target::Reference(at) } = spawned[0] else { panic!("{:?}", spawned[0]) };
+    assert!(tag.starts_with("farm:goodsprings:") && ["CrGecko", "CrCoyote", "CrNightstalker"].contains(&form.as_str()) && at == "MPFarm01Spawn1", "{:?}", spawned[0]);
+    assert!(a.contains(&Action::Teleport { session: 7, to: Target::Reference("MPFarm01Enter".into()) }), "{a:?}");
+    // The server made them: the host keeps them under the tag, and counts those alive.
+    let refs: Vec<u32> = (0..spawned.len() as u32).map(|i| 0xFF00_0100 + i).collect();
+    h.spawned("quests", tag, &refs);
+    assert_eq!(h.spawns(), vec![("quests".to_string(), tag.clone(), refs.clone())]);
+    v.players[0].cell = "MPFarm01".into();
+    v.tagged.insert(("quests".into(), tag.clone()), refs.len() as u32);
+    h.set_view(v.clone());
+    // Bob cannot take it, and is put out when he walks in.
+    let a = press(&mut h, &bob, "take", 3.0);
+    assert_eq!(a, vec![Action::Notify { session: 8, text: "This farm is taken by Ann".into() }]);
+    h.emit(Event::CellEnter { who: bob.clone(), cell: "MPFarm01".into(), from: "GSTown".into() });
+    h.emit(Event::CellEnter { who: ann.clone(), cell: "MPFarm01".into(), from: "GSTown".into() });
+    h.tick(clock(5.0), 8.0);
+    let a = acts(&mut h);
+    assert_eq!(a, vec![Action::Teleport { session: 8, to: Target::Reference("MPFarm01Exit".into()) }, Action::Notify { session: 8, text: "This place is closed: someone else is clearing it".into() }]);
+    // One of its animals killed carries the tag in the kill.
+    assert_eq!(h.run("quests", "local t = nil nvf.on('kill', function(k, v) nvf.log('tag ' .. tostring(v.tag)) end) return 1").as_deref(), Ok("1"));
+    h.emit(Event::Kill { killer: Some(ann.clone()), victim: Victim { reference: refs[0], base: 1, edid: "CrGecko".into(), name: "Gecko".into() } });
+    h.tick(clock(7.0), 8.0);
+    assert!(h.take_log().iter().any(|l| l.text.ends_with(&format!("tag {tag}"))));
+    // None alive: cleared, Ann is owed the tier's reward.
+    v.tagged.insert(("quests".into(), tag.clone()), 0);
+    h.set_view(v.clone());
+    h.tick(clock(9.5), 8.0);
+    let a = acts(&mut h);
+    assert_eq!(a, vec![Action::Notify { session: 7, text: "The farm by Goodsprings is cleared. Loot what you like, then go back for your reward (250 caps, 400 XP).".into() }], "{:?}", h.take_log());
+    // She leaves: a little later the animals go, the cell is reset and the farm rests.
+    v.players[0].cell = "GSTown".into();
+    h.set_view(v.clone());
+    h.tick(clock(12.0), 8.0);
+    assert!(acts(&mut h).is_empty());
+    h.tick(clock(24.5), 8.0);
+    let a = acts(&mut h);
+    assert_eq!(a, vec![Action::Despawn { tag: tag.clone() }, Action::ResetCell { cell: "MPFarm01".into() }], "{:?}", h.take_log());
+    assert_eq!(h.take_spawns("quests", tag), refs);
+    assert!(h.spawns().is_empty());
+    let a = press(&mut h, &bob, "take", 26.0);
+    assert!(matches!(a.as_slice(), [Action::Notify { session: 8, text }] if text.starts_with("This farm is resting: free in ")), "{a:?}");
+    // The reward is paid once, at the board; her own cooldown holds her from another farm.
+    let a = press(&mut h, &ann, "collect", 28.0);
+    assert_eq!(a, vec![Action::Reward { session: 7, xp: 400, caps: 250 }, Action::Notify { session: 7, text: "Reward for The farm by Goodsprings: 250 caps, 400 XP".into() }]);
+    let a = press(&mut h, &ann, "collect", 30.0);
+    assert_eq!(a, vec![Action::Notify { session: 7, text: "Nobody owes you a farm's reward".into() }]);
+    // Rested (300 s), Bob takes it; Ann is still held by her hour.
+    let a = press(&mut h, &ann, "take", 400.0);
+    assert!(matches!(a.as_slice(), [Action::Notify { session: 7, text }] if text.starts_with("You can take a farm again in ")), "{a:?}");
+    let a = press(&mut h, &bob, "take", 402.0);
+    assert!(a.iter().any(|x| matches!(x, Action::Spawn { form, .. } if ["CrGeckoYoung", "CrCoyote", "CrMantis"].contains(&form.as_str()))), "{a:?}");
+    // The time limit with animals alive: lost, nothing owed, Bob (inside) is put out.
+    let Some(Action::Spawn { tag: Some(tag2), .. }) = a.iter().find(|x| matches!(x, Action::Spawn { .. })) else { panic!() };
+    h.spawned("quests", tag2, &[0xFF00_0200]);
+    v.players[1].cell = "MPFarm01".into();
+    v.tagged.insert(("quests".into(), tag2.clone()), 1);
+    h.set_view(v);
+    h.tick(clock(410.0), 8.0);
+    assert!(acts(&mut h).is_empty(), "{:?}", h.take_log());
+    h.tick(clock(402.0 + 1801.0), 8.0);
+    let a = acts(&mut h);
+    assert_eq!(a, vec![Action::Notify { session: 8, text: "The farm by Goodsprings: time is up, the farm is lost".into() }, Action::Teleport { session: 8, to: Target::Reference("MPFarm01Exit".into()) }, Action::Despawn { tag: tag2.clone() }, Action::ResetCell { cell: "MPFarm01".into() }], "{:?}", h.take_log());
+    let log = h.take_log();
+    assert!(!log.iter().any(|l| l.warn), "{log:?}");
+}

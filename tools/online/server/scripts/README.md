@@ -58,8 +58,8 @@ warns.
 | (none) | listen, read players and the world, tell or notify one player, show windows, keep its store, make commands, set timers |
 | `chat` | `nvf.chat.broadcast`, `nvf.chat.notify_all` |
 | `players.write` | `kick`, `teleport`, `heal`, `kill`, `set_av` |
-| `items` | `give`, `take` |
-| `world.write` | `nvf.world.spawn`, `lock`, `unlock`, `respawn`, `nvf.events.open`, `close` |
+| `items` | `give`, `take`, `equip`, `reward` |
+| `world.write` | `nvf.world.spawn`, `despawn`, `reset_cell`, `lock`, `unlock`, `respawn`, `nvf.events.open`, `close` |
 | `world.console` | `nvf.world.run`: any console line on the server's game |
 | `quests` | `nvf.quests.rule`, `start`, `stage`, `participant` |
 | `hooks` | `nvf.hook` |
@@ -69,7 +69,7 @@ warns.
 **Events** `nvf.on(name, fn)`: `load`, `unload`, `server_start`, `server_stop`,
 `server_restart`, `player_join(p)`, `player_ready(p)` (in the world), `player_leave(p, why)`,
 `chat(p, text, channel)`, `kill(killer?, victim)` (victim: `reference`, `base`, `edid`,
-`name`), `death(p, killer?)`, `respawn(p)`, `cell_enter(p, cell, from)`, `level_up(p, level)`,
+`name`, and `tag` when the package spawned it under one), `death(p, killer?)`, `respawn(p)`, `cell_enter(p, cell, from)`, `level_up(p, level)`,
 `xp(p, amount)`, `item_op(p, kind, lines)`, `event_open(name)`, `event_close(name)`,
 `object_respawn(reference)`, `quest_start(p?, quest)`, `quest_refused(p?, quest, why)`, `party_join(p, party)`, `party_leave(p, party)`,
 `action_done(id, ok, why)` (every action returns an id), `ui(p, window, button, selected,
@@ -98,7 +98,8 @@ number, nil in none), `party_leader`; `p:party_members()` (players), `p:inventor
 `p:close_window(id)`, `p:give(item, count, why)`, `p:take(...)`, `p:equip(item)` (its
 game puts it on once it holds it; permission `items`), `p:teleport(place)` (a
 player, a reference's Editor ID, or a spot `{cell = "MPArena", x =, y =, z =, yaw =}`, yaw
-in degrees), `p:heal(amount?)`, `p:kill()`, `p:set_av(name, value)`, `p:kick(why)`,
+in degrees), `p:reward(xp, caps)` (XP and caps as an event's reward gives them; permission `items`),
+`p:heal(amount?)`, `p:kill()`, `p:set_av(name, value)`, `p:kick(why)`,
 `p:respawn_rule{at = place or {places}, wait = 3, keep = true}` (its next deaths: back at
 one of the places in turn after `wait` seconds, no kit; `keep`: no body, it keeps what it
 carries; `p:respawn_rule(nil)` gives it the server's own way again).
@@ -111,11 +112,21 @@ nil for a window without a list.
 
 **World** `nvf.world.terminal(reference)` (a placed terminal, by Editor ID: its use no
 longer opens its own screen but is heard as `activate`, within the player's reach),
-`nvf.world.spawn(form, count, place)`, `lock(reference, level)`,
+`nvf.world.spawn(form, count, place, tag?)`, `despawn(tag)`, `alive(tag)`,
+`reset_cell(cell)` (below), `lock(reference, level)`,
 `unlock(reference)`, `respawn(reference)`, `run(line, p?)`, `hour()`, `days()`;
 `nvf.events.list()`, `status(name)` (`never`, `running`, `passed`, `finished`), `count(name)`,
 `open(name)`, `close(name)`; `nvf.chat.broadcast(text, from?)`,
 `notify_all(text)`, `admins(text)`.
+
+**Tagged spawns** `nvf.world.spawn("CrGecko", 3, "MPFarm01Spawn1", "wave1")` remembers what
+it made under the package's tag `wave1` (kept in the database: a restart still knows them;
+256 a tag). `nvf.world.alive("wave1")` is how many of them live, counted by the server about
+once a second (`nil` for a tag that holds nothing, or whose spawn the server has not counted
+yet); a `kill`'s victim carries its `tag`; `nvf.world.despawn("wave1")` takes them all from
+the world, alive or dead. `nvf.world.reset_cell("MPFarm01")` brings back, now, everything of
+that cell with a respawn clock running: emptied containers, taken items, the dead placed
+there.
 
 **Quests** `nvf.quests.rule(edid, {cooldown = seconds, per = "player"|"server",
 min_players = n, message = "... {time}"})`: the server's game holds a start of that quest to
@@ -171,10 +182,85 @@ v.hides = (v.hides or 0) + 1
 **Other** `nvf.config`, `nvf.package`, `nvf.log(...)`, `nvf.warn(...)`, `print(...)`,
 `nvf.time.real()`, `uptime()`, `game_hour()`, `game_days()`.
 
+## Quests and farms (the `quests` package)
+
+`quests/quest.luau` and `quests/farm.luau` are modules written on the API above
+(`require("quest")`, `require("farm")` from the package's `main.luau`); the simple cases are
+rows of its `package.toml`. The package is off (`enabled = false`) until the Editor IDs in
+it are those of the server's own plugin.
+
+**A quest** is a variable of the character and a template that moves it:
+
+```lua
+quest.define({
+  id = "gecko_hunt", name = "Gecko hunt", kind = "kill",
+  target = { "CrGeckoYoung", "CrGecko" }, count = 5, party = true,
+  offer = "MPSunnyGeckoOffer", done = "MPSunnyGeckoDone",
+  need = { quest.level(2), quest.done("buster_smokes") },
+  reward = { caps = 60, xp = 120, items = { { "Stimpak", 2 } } },
+  cooldown = 6 * 3600,
+})
+```
+
+| Kind | The goal | At the end |
+|---|---|---|
+| `fetch` | hold `count` of `item` | the items are taken |
+| `deliver` | the same; the items are given at the start | the items are taken (`done` is the receiver's topic) |
+| `kill` | `count` kills of `target` (an Editor ID or a list) or of spawns tagged `tag`; `party = true` counts for the party's members in the cell | |
+| `talk` | choose the topic `to` | without `done`, that ends it |
+
+`offer` and `done` are dialogue topics of the plugin (DIAL Editor IDs): `offer` is among a
+player's choices while the quest can be taken, `done` while its goal is met; choosing them
+starts and pays. Without topics, `quest.start(p, id)`, `quest.finish(p, id)`,
+`quest.drop(p, id)` do the same from a window or a command (`false, why` when refused);
+`quest.state(p, id)` is `none`, `taken`, `ready`, `done` or `wait`. Conditions (`need`):
+`quest.level(n)`, `has(item, n)`, `lacks(item)`, `done(id)`, `taken(id)`, `never(id)`,
+`var(name, op, value)`, `pair_var(npc, name, op, value)`, `night()`, `day()`, `in_party()`,
+`all(...)`, `any(...)`, `no(c)`, or any `function(p) return ok, why end`. `reward` is a table
+or a function of the player; `on_start(p)` and `on_done(p)` run anything else; `cooldown`
+(seconds) makes it repeatable. `/quests` lists a player's quests; admins have
+`/quest start|finish|drop|reset <id> <player>`.
+
+**A farm** is a closed cell one player or one party clears of animals, busy for everyone
+else meanwhile (the server has no instances: it is one cell, taken in turn):
+
+```toml
+[[config.farms]]
+id = "goodsprings"
+cell = "MPFarm01"            # the closed cell
+enter = "MPFarm01Enter"      # a marker inside
+exit = "MPFarm01Exit"        # a marker beside the giver
+spawns = ["MPFarm01Spawn1", "MPFarm01Spawn2"]
+board = "MPFarmBoardGoodsprings"   # a terminal; and/or the giver's topics offer, done
+animals = { min = 9, max = 12 }
+tiers = [ { level = 1, forms = ["CrGeckoYoung"], caps = 100, xp = 150 },
+          { level = 8, forms = ["CrGecko"], caps = 250, xp = 400 } ]
+limit = 1800    # seconds to clear and loot it
+rest = 300      # before it is free again
+cooldown = 3600 # before the same player takes any farm again
+offline = 300   # with no taker inside: lost
+party = 4
+```
+
+Taken at its board (or by its `offer` topic), the taker and its party's members standing in
+the same cell are moved to `enter` and 9 to 12 animals of the tier (by the highest level
+among them) appear at the markers. Anyone else who comes into the cell is put out at `exit`.
+With no animal alive each taker is owed the tier's caps and XP, paid at the board (or by the
+`done` topic); they may loot until the limit. When all have left (`/farm leave`), or at the
+limit, the animals' bodies go, the cell's containers and items are reset and the farm rests.
+It is lost, with nothing owed, when the limit comes first, when every taker has died, or
+when none has been inside for `offline` seconds. A restart closes a run under way. `/farm`
+shows the farms; admins have `/farm take <id>` and `/farm reset <id>`.
+
+In the plugin a farm needs: an interior cell with no way in but the script's (a door out is
+fine), the three kinds of markers with Editor IDs, containers and loose items for the loot
+(the reset brings them back), and a terminal for the board or the giver's two topics.
+
 ## The examples
 
 - `daily-reward`: caps and an item once every 20 h of real time, by character; `/daily`.
 - `online`: `/online` shows who is on, their levels and places, in a window.
+- `quests`: the quests and farms above (off until its Editor IDs are the plugin's).
 - `arena`: the PvP arena of MPPvPArena.esp (its cell `MPArena`; `pvp = 'on'` in
   server.toml). Its terminal (`terminal`, a placed terminal's Editor ID) or `/arena` inside
   it opens the queues: 1x1, 2x2, 3x3. A full queue starts a match: each fighter picks a kit

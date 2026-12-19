@@ -395,6 +395,15 @@ impl UserData for PlayerRef {
             let rule = rule.as_ref().map(respawn_rule).transpose()?;
             act(lua, Action::RespawnRule { session: p.session, rule }).map(Some)
         });
+        // XP and caps as an event's reward gives them (the caps one operation, the XP on the
+        // character and the player's screen).
+        methods.add_method("reward", |lua, p, (xp, caps): (Option<f64>, Option<f64>)| {
+            if !p.live(lua, "reward")? {
+                return Ok(None);
+            }
+            let n = |v: Option<f64>| v.filter(|v| v.is_finite()).map_or(0, |v| v.clamp(0.0, 1.0e6).round() as u32);
+            act(lua, Action::Reward { session: p.session, xp: n(xp), caps: n(caps) }).map(Some)
+        });
         methods.add_method("heal", |lua, p, amount: Option<f32>| {
             if !p.live(lua, "heal")? {
                 return Ok(None);
@@ -494,6 +503,14 @@ pub(crate) fn actor(lua: &Lua, a: &Victim) -> mlua::Result<Table> {
     Ok(t)
 }
 
+/// A spawn's tag as its key is made of it: 1 to 64 bytes, nothing below a space.
+fn spawn_tag(what: &str, t: &str) -> mlua::Result<String> {
+    if t.is_empty() || t.len() > 64 || t.chars().any(|c| c.is_control()) {
+        return Err(mlua::Error::runtime(format!("{what}: a tag of 1 to 64 bytes")));
+    }
+    Ok(t.to_string())
+}
+
 /// A topic's Editor ID as the gates and listeners are kept by it.
 fn topic_name(what: &str, t: &str) -> mlua::Result<String> {
     let t = t.trim();
@@ -543,6 +560,11 @@ pub(crate) fn event_args(lua: &Lua, e: &Event) -> mlua::Result<Vec<Value>> {
             t.set("base", victim.base)?;
             t.set("edid", victim.edid.clone())?;
             t.set("name", victim.name.clone())?;
+            // The package's own tag it was spawned under (`nvf.world.spawn`), if any.
+            let tag = ctx(lua)?.store.borrow().range(crate::SPAWNS.to_string()..).take_while(|(k, _)| k.starts_with(crate::SPAWNS)).find(|(_, v)| serde_json::from_str::<Vec<u32>>(v).is_ok_and(|r| r.contains(&victim.reference))).map(|(k, _)| k[crate::SPAWNS.len()..].to_string());
+            if let Some(tag) = tag {
+                t.set("tag", tag)?;
+            }
             vec![opt(killer)?, Value::Table(t)]
         }
         Event::Death { who, killer } => vec![p(who)?, killer.as_deref().map_or(Ok(Value::Nil), s)?],
@@ -862,9 +884,33 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     world.set(
         "spawn",
-        lua.create_function(|lua, (form, count, at): (String, Option<u32>, Value)| {
+        lua.create_function(|lua, (form, count, at, tag): (String, Option<u32>, Value, Option<String>)| {
             let count = count.unwrap_or(1).clamp(1, 50);
-            act(lua, Action::Spawn { form, count, at: target(at)? })
+            let tag = tag.map(|t| spawn_tag("nvf.world.spawn", &t)).transpose()?;
+            act(lua, Action::Spawn { form, count, at: target(at)?, tag })
+        })?,
+    )?;
+    world.set("despawn", lua.create_function(|lua, tag: String| act(lua, Action::Despawn { tag: spawn_tag("nvf.world.despawn", &tag)? }))?)?;
+    // How many of a tag's spawns live: nil for a tag that holds none (never spawned, taken
+    // away, or spawned so lately that the server has not counted them yet).
+    world.set(
+        "alive",
+        lua.create_function(|lua, tag: String| {
+            let tag = spawn_tag("nvf.world.alive", &tag)?;
+            let c = ctx(lua)?;
+            if !c.store.borrow().contains_key(&format!("{}{tag}", crate::SPAWNS)) {
+                return Ok(None);
+            }
+            Ok(c.view.tagged.get(&(c.package.clone(), tag)).copied())
+        })?,
+    )?;
+    world.set(
+        "reset_cell",
+        lua.create_function(|lua, cell: String| {
+            if cell.trim().is_empty() || cell.len() > 64 {
+                return Err(mlua::Error::runtime("nvf.world.reset_cell: a cell's Editor ID"));
+            }
+            act(lua, Action::ResetCell { cell: cell.trim().to_string() })
         })?,
     )?;
     world.set("lock", lua.create_function(|lua, (r, level): (String, Option<u32>)| act(lua, Action::Lock { reference: r, level: level.unwrap_or(0).min(100) }))?)?;

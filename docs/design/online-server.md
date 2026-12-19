@@ -12347,3 +12347,65 @@ protocol change, no schema change.
   written and deleted) and clippy of `nvf-lua`; `cargo check -p nvforever`. Not checked
   live: the batch's check is a timer of 30 s set by a command, the server restarted
   within them, the event after the restart.
+
+### 26.205 Quests and farms in Lua: the `quests` package (2026-12-19, online/quest-module-0)
+
+The fourth step (Q4) of the quests' plan (26.202), on top of 26.202 (variables), 26.203
+(topics' gates) and 26.204 (kept timers), which the branch merges: what FOnline does with
+a quest variable and a library of ready demands and results [observed: rotators/fo2238's
+`dialog.fos`, `_vars.fos`], and its "farm", a location one player or group clears of
+animals for XP while nobody else can take it (the owner's words, 2026-12-19). Server only:
+no protocol change, no schema change.
+
+- **What the engine got** (`nvf-lua`, `server::scripting`), because Lua could not do it:
+  - `nvf.world.spawn(form, count, place, tag)`: the references the spawn made are told to
+    the host (`Host::spawned`; the server takes those created from
+    `World::next_created` on) and kept as a row of the package's store under
+    `nvf_lua::SPAWNS` (`U+0001 s/<tag>`), so a restart still knows them. 256 a tag.
+  - `nvf.world.alive(tag)`: how many of them are in the world, not deleted and not dead
+    (`Game::is_dead`), counted when the view is made (`View::tagged`). `nil` until the
+    server has counted a new tag. A `kill`'s victim carries the package's `tag`.
+  - `nvf.world.despawn(tag)`: each is deleted as a script's MarkForDelete deletes
+    (`World::set_deleted`, `marked_for_delete`), alive or dead; only references made at
+    run time. The row goes.
+  - `nvf.world.reset_cell(cell)` (`respawn::reset_cell`): the respawn clocks are scanned,
+    then every object with a clock whose place is that cell is reset now, seen or not,
+    whatever is left of its hours.
+  - `p:reward(xp, caps)`: an `OnlineReward` with no quest, so the XP goes through the
+    `xp_reward` hook onto the character and the caps are one operation (`online::progress`),
+    as an event's reward.
+- **`quest.luau`**: a quest is the character's variable `q.<id>` (`taken`, `done`; a kill
+  quest's count in `q.<id>.n`) and a template: `fetch`, `deliver`, `kill`, `talk`. Its
+  `offer` and `done` topics are gated on its state and conditions and start and pay it
+  (the gate only reads; the listener checks again). Conditions are functions of the player
+  (`quest.level`, `has`, `done`, `var`, `pair_var`, `night`, `all`, `any`...). A cooldown
+  is a kept timer of the character, so a repeatable quest's wait outlasts a restart. The
+  journal is a window (`/quests`): the Pip-Boy's quest list is the client's own and is
+  not fed.
+- **`farm.luau`**: a farm is a cell of the plugin, taken in turn (no instances: 22's
+  phase I is not built). A run: the takers (the taker and its party's members in its
+  cell, 4 at most), a tag of its own (`farm:<id>:<time>`, so an old count is never read
+  for a new run), the tier by the highest level among them, 9 to 12 spawns. Closed: a
+  `cell_enter` of anyone but a taker or an admin is answered by a teleport to the exit.
+  Cleared when the tag's alive count, once seen above 0, is 0 (so a death by anything
+  counts, not only a player's kill); each taker inside is then owed the reward
+  (`farm_due`, the character's variable), paid at the board or by a topic. Closed (despawn,
+  cell reset, a kept timer of rest) when all takers have left, at the limit, when all have
+  died, or with nobody inside for `offline` seconds. The run's tag is in the store, so the
+  first definition after a restart takes its animals away.
+- **Defaults nobody confirmed** [design]: limit 30 min, rest 5 min, a player's own
+  cooldown 60 min, a party of 4, 5 min with nobody inside. The creature Editor IDs in
+  package.toml are examples [hypothesis: not checked against the data in this session].
+- **Not done**: skill checks (`quest.skill_roll`: the view carries no actor values); the
+  Pip-Boy's quest list; a way back into a farm for a taker who died; several parties in
+  copies of one farm (instances). The package ships off: its topics, cells, markers and
+  terminal are in no plugin yet.
+- **Checked**: `cargo test -p nvf-lua` (18: `the_quest_module_s_quests`,
+  `the_farm_module_s_farm` run the shipped files on the host: gates by level and state,
+  kills counted, the reward once, the cooldown; a farm taken at its board, a stranger put
+  out, the tag in a kill, cleared, closed after the takers left, the rest, the reward at
+  the board, the limit) and clippy of `nvf-lua` and `nvforever`. Not checked live, and
+  the server's side of the four actions is unrun: the batch's check needs a test farm
+  (any interior of the plugin with markers) taken by a player, a second player walking
+  in, the animals killed, the loot taken, the cell entered again after the rest (the
+  bodies gone, the containers full), and a restart in the middle of a run.

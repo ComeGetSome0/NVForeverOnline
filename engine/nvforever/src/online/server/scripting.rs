@@ -409,7 +409,13 @@ pub(in crate::online) fn scripts_server(
     let hooked = gating || nvf_lua::HOOKS.iter().any(|h| host.hooks(h));
     if host.wants(&clock, game_hour) || (hooked && now - scripts.last_view >= VIEW_EVERY) || now - scripts.last_view >= 1.0 {
         scripts.last_view = now;
-        let view = view(online_state, &sessions, chars, sim, rt, game_hour);
+        let mut view = view(online_state, &sessions, chars, sim, rt, game_hour);
+        // The tagged spawns that live (`nvf.world.alive`): in the world, not taken away,
+        // not dead.
+        for (package, tag, refs) in host.spawns() {
+            let alive = refs.iter().filter(|r| sim.world.peek(FormId(**r)).is_some_and(|s| !s.deleted()) && !rt.game.is_dead(FormId(**r))).count();
+            view.tagged.insert((package, tag), alive as u32);
+        }
         // Cells, levels and XP that changed since the last view.
         for p in &view.players {
             let s = session_of(p.session);
@@ -440,7 +446,26 @@ pub(in crate::online) fn scripts_server(
 
     // The actions asked (module notes).
     for (package, id, a) in host.take_actions() {
-        let r = act(online_state, chars, &mut persist, &mut sessions, &mut vet, sim, rt, &package, &a, &mut scripts.windows, now);
+        // A tag's spawns are the host's to keep: those a tagged spawn made, those a
+        // despawn takes away.
+        let r = match &a {
+            Action::Despawn { tag } => {
+                let refs = host.take_spawns(&package, tag);
+                let gone = despawn(sim, rt, &refs);
+                info!("lua[{package}]: despawn {tag:?}: {gone} of {} references taken away", refs.len());
+                Ok(())
+            }
+            Action::Spawn { tag: Some(tag), .. } => {
+                let from = sim.world.next_created();
+                let r = act(online_state, chars, &mut persist, &mut sessions, &mut vet, sim, rt, &package, &a, &mut scripts.windows, now);
+                let made: Vec<u32> = sim.world.created().filter(|(id, s)| id.0 >= from && !s.deleted()).map(|(id, _)| id.0).collect();
+                if !made.is_empty() {
+                    host.spawned(&package, tag, &made);
+                }
+                r
+            }
+            _ => act(online_state, chars, &mut persist, &mut sessions, &mut vet, sim, rt, &package, &a, &mut scripts.windows, now),
+        };
         match r {
             Ok(()) => host.done(&package, id, true, ""),
             Err(why) => host.done(&package, id, false, &why),
@@ -687,7 +712,7 @@ fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::onli
     }
     players.sort_by_key(|p| p.slot);
     let days = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_DAYS_PASSED).and_then(|(id, _)| sim.world.global(id).ok()).unwrap_or(0.0);
-    nvf_lua::View { players, events: crate::online::events::states().into_iter().map(|e| nvf_lua::EventView { name: e.name, open: e.status == crate::online::events::Status::Running, status: e.status.word(), count: e.count }).collect(), game_hour, game_days: f64::from(days), max_players: super::admin::max_players() as usize }
+    nvf_lua::View { players, events: crate::online::events::states().into_iter().map(|e| nvf_lua::EventView { name: e.name, open: e.status == crate::online::events::Status::Running, status: e.status.word(), count: e.count }).collect(), game_hour, game_days: f64::from(days), max_players: super::admin::max_players() as usize, tagged: BTreeMap::new() }
 }
 
 fn reply(t: impl AsRef<str>) {
@@ -926,7 +951,7 @@ fn act(
             let actor = online_state.peers.stand_in(s).ok_or("the player has no body here")?;
             super::admin::run_as(rt, sim, actor, &format!("player.SetAV {av} {value}"))?;
         }
-        Action::Spawn { form: f, count, at } => {
+        Action::Spawn { form: f, count, at, .. } => {
             let base = form(&rt.game, f).ok_or_else(|| format!("no form {f:?}"))?;
             match at {
                 Target::Player(k) => {
@@ -940,6 +965,21 @@ fn act(
                 }
                 Target::Spot { .. } => return Err("a spawn goes beside a player or a reference, not at a spot".into()),
             }
+        }
+        // The host's own rows are taken in `scripts_server`, before this.
+        Action::Despawn { .. } => return Err("a despawn is made with the host's tags".into()),
+        Action::ResetCell { cell } => {
+            let c = form(&rt.game, cell).filter(|c| rt.game.data.sig(*c) == Some(*b"CELL")).ok_or_else(|| format!("no cell {cell:?}"))?;
+            let n = nvf_play::script::with_world(rt, sim, |rt| crate::online::respawn::reset_cell(chars, &mut rt.game, c, "a script's cell reset"));
+            info!("lua[{package}]: cell {cell} reset: {n} objects back as authored");
+        }
+        Action::Reward { session, xp, caps } => {
+            let s = live(*session)?;
+            let actor = online_state.peers.stand_in(s).ok_or("the player has no body here")?;
+            // An event's reward with no quest: `online::progress` puts the XP on the
+            // character, gives the caps as one operation and tells the player's game.
+            rt.game.online_rewards.push(fnv_game::online_fns::OnlineReward { player: actor, quest: FormId(0), xp: f64::from(*xp), caps: (*caps).min(i32::MAX as u32) as i32, item: None });
+            info!("lua[{package}]: reward for {}: {xp} XP, {caps} caps", who(online_state, sessions, s).name);
         }
         Action::Lock { reference, level } => {
             let r = self::reference(rt, reference)?;
@@ -1021,6 +1061,23 @@ fn act(
         }
     }
     Ok(())
+}
+
+/// Take a tag's spawns from the world (`nvf.world.despawn`), alive or dead, as a script's
+/// MarkForDelete would; how many were there to take.
+fn despawn(sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, refs: &[u32]) -> usize {
+    let mut gone = 0;
+    for r in refs.iter().map(|r| FormId(*r)) {
+        // Only what was made at run time: a tag never names a placed reference.
+        if r < FormId::FIRST_DYNAMIC || sim.world.peek(r).is_none_or(|s| s.deleted()) {
+            continue;
+        }
+        if sim.world.set_deleted(r, true).is_ok() {
+            rt.game.extra.entry(r).or_default().marked_for_delete = true;
+            gone += 1;
+        }
+    }
+    gone
 }
 
 /// A script's window as the wire carries it.

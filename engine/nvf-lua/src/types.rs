@@ -67,6 +67,9 @@ pub struct View {
     pub game_days: f64,
     /// The server's most players.
     pub max_players: usize,
+    /// The spawns the packages tagged (`nvf.world.spawn`'s tag; [`crate::Host::spawns`]):
+    /// by package and tag, how many of them live.
+    pub tagged: BTreeMap<(String, String), u32>,
 }
 
 impl View {
@@ -300,8 +303,17 @@ pub enum Action {
     Heal { session: u64, amount: Option<f32> },
     Kill { session: u64 },
     SetAv { session: u64, av: String, value: f32 },
-    /// A form placed beside a player or a reference.
-    Spawn { form: String, count: u32, at: Target },
+    /// A form placed beside a player or a reference. With a `tag` the server tells the
+    /// host which references it made ([`crate::Host::spawned`]), so the package can count
+    /// those alive and take them away.
+    Spawn { form: String, count: u32, at: Target, tag: Option<String> },
+    /// Every reference spawned under the package's `tag` goes from the world, alive or dead.
+    Despawn { tag: String },
+    /// Everything of a cell (its Editor ID) with a respawn clock running is back as
+    /// authored now: emptied containers, taken items, the dead placed there.
+    ResetCell { cell: String },
+    /// XP and caps for a player, as an event's reward is given (the `xp_reward` hook asked).
+    Reward { session: u64, xp: u32, caps: u32 },
     /// A reference locked (at `level`, 0 to 100) or unlocked.
     Lock { reference: String, level: u32 },
     Unlock { reference: String },
@@ -331,8 +343,8 @@ impl Action {
             Action::Tell { .. } | Action::Notify { .. } | Action::Window { .. } | Action::CloseWindow { .. } | Action::AdminNotice { .. } => return None,
             Action::Broadcast { .. } | Action::NotifyAll { .. } => "chat",
             Action::Kick { .. } | Action::Teleport { .. } | Action::RespawnRule { .. } | Action::Heal { .. } | Action::Kill { .. } | Action::SetAv { .. } => "players.write",
-            Action::Give { .. } | Action::Take { .. } | Action::Equip { .. } => "items",
-            Action::Spawn { .. } | Action::Lock { .. } | Action::Unlock { .. } | Action::Respawn { .. } | Action::EventOpen { .. } | Action::EventClose { .. } => "world.write",
+            Action::Give { .. } | Action::Take { .. } | Action::Equip { .. } | Action::Reward { .. } => "items",
+            Action::Spawn { .. } | Action::Despawn { .. } | Action::ResetCell { .. } | Action::Lock { .. } | Action::Unlock { .. } | Action::Respawn { .. } | Action::EventOpen { .. } | Action::EventClose { .. } => "world.write",
             Action::Run { .. } => "world.console",
             Action::QuestStart { .. } | Action::QuestStage { .. } | Action::QuestParticipant { .. } => "quests",
         })
