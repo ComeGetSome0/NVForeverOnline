@@ -26,6 +26,23 @@ use fnv_sim::FormId;
 /// Seconds between the rounds.
 const EVERY: f32 = 5.0;
 
+/// The containers the world respawn made anew since the last round (`respawn::after_reset`):
+/// each is filled at the next round, at once, whatever state it has by then. Since §26.197 a
+/// container is made anew with a player beside it, and what that player is told of it (the
+/// containers near, their windows) gives it a state with no contents before the round
+/// comes: it stayed empty for good (found in batch 25's live check, §26.201).
+static ANEW: std::sync::Mutex<Vec<FormId>> = std::sync::Mutex::new(Vec::new());
+
+/// The world respawn made container `r` anew: its preset's roll is due.
+pub(in crate::online) fn made_anew(r: FormId) {
+    // Bounded: a server with no such preset never takes them.
+    if let Ok(mut a) = ANEW.lock() {
+        if a.len() < 4096 {
+            a.push(r);
+        }
+    }
+}
+
 /// The server's state of it.
 #[derive(Resource, Default)]
 pub struct WorldLoot {
@@ -75,7 +92,7 @@ fn find(game: &mut fnv_game::Game<'_>, presets: &[super::loot::Preset]) -> Vec<(
 /// The server, every few seconds (module notes).
 pub(in crate::online) fn world_loot_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut persist: ResMut<crate::online::PersistenceQueue>, mut st: ResMut<WorldLoot>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
     let now = time.elapsed_secs();
-    if now - st.last < EVERY {
+    if now - st.last < EVERY && ANEW.lock().is_ok_and(|a| a.is_empty()) {
         return;
     }
     st.last = now;
@@ -97,8 +114,10 @@ pub(in crate::online) fn world_loot_server(time: Res<Time>, mut online_state: Re
         st.found = Some(nvf_play::script::with_world(rt, sim, |rt| find(&mut rt.game, presets)));
     }
     let Some(found) = st.found.as_ref() else { return };
-    // Still as their plugin made them: no contents of their own in the world.
-    let due: Vec<(FormId, usize)> = found.iter().copied().filter(|(r, _)| sim.world.peek(*r).is_none_or(|s| s.inventory.is_none() && !s.deleted())).collect();
+    // Still as their plugin made them (no contents of their own in the world), or made anew
+    // by the world respawn since the last round.
+    let anew: Vec<FormId> = ANEW.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default();
+    let due: Vec<(FormId, usize)> = found.iter().copied().filter(|(r, _)| sim.world.peek(*r).is_none_or(|s| !s.deleted() && (s.inventory.is_none() || anew.contains(r)))).collect();
     if due.is_empty() {
         return;
     }

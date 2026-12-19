@@ -195,6 +195,10 @@ pub(in crate::online) fn after_reset(chars: &crate::online::ServerCharacters, ga
         r.kind.word(),
         if why.is_empty() { String::new() } else { format!(" ({why})") }
     );
+    // A container the loot presets fill is given its roll again (`world_loot`).
+    if matches!(r.kind, ClockKind::Opened) {
+        super::world_loot::made_anew(r.reference);
+    }
     // A start on an older snapshot resets it again (§26.54).
     if let Some(store) = chars.characters.store() {
         store.fact(super::revisions::Fact::Reset(r.kind).row(r.reference, super::revisions::current()));
