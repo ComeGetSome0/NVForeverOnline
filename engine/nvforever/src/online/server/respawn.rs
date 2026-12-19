@@ -216,12 +216,13 @@ pub(in crate::online) fn after_reset(chars: &crate::online::ServerCharacters, ga
     }
 }
 
-/// Everything of `cell` with a respawn clock back as authored now, seen or not (a script's
-/// `nvf.world.reset_cell`, §26.205): the clocks are looked for first, so what was emptied
-/// or killed a moment ago is among them. How many objects were reset.
-pub(in crate::online) fn reset_cell(chars: &crate::online::ServerCharacters, game: &mut fnv_game::Game<'_>, cell: FormId, why: &str) -> usize {
+/// Everything of `cells` (one cell, or a worldspace's: §26.209) with a respawn clock back
+/// as authored now, seen or not (a script's `nvf.world.reset_cell`, §26.205): the clocks
+/// are looked for first, so what was emptied or killed a moment ago is among them. How
+/// many objects were reset.
+pub(in crate::online) fn reset_cell(chars: &crate::online::ServerCharacters, game: &mut fnv_game::Game<'_>, cells: &std::collections::BTreeSet<FormId>, why: &str) -> usize {
     game.scan_respawn_clocks(rules());
-    let due: Vec<(FormId, ClockKind)> = game.respawn_pending(hours(game)).into_iter().filter(|p| game.respawn_places(p.reference, p.kind).iter().any(|(c, _)| *c == Some(cell))).map(|p| (p.reference, p.kind)).collect();
+    let due: Vec<(FormId, ClockKind)> = game.respawn_pending(hours(game)).into_iter().filter(|p| game.respawn_places(p.reference, p.kind).iter().any(|(c, _)| c.is_some_and(|c| cells.contains(&c)))).map(|p| (p.reference, p.kind)).collect();
     let mut n = 0;
     for (r, kind) in due {
         if let Some(done) = game.respawn_object(r, kind) {

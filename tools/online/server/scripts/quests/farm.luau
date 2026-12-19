@@ -8,7 +8,9 @@
 --   local farm = require("farm")
 --   farm.define({
 --     id = "goodsprings", name = "The farm by Goodsprings",
---     cell = "MPFarm01",             -- the closed cell, by Editor ID
+--     cell = "MPFarm01",             -- the closed cell, by Editor ID; or, for a farm
+--                                    -- under the sky, world = "MPFarm02": a worldspace
+--                                    -- of the plugin, all of it closed
 --     enter = "MPFarm01Enter",       -- where the takers are put (a marker in the cell)
 --     exit = "MPFarm01Exit",         -- where they come out (a marker by the giver)
 --     spawns = { "MPFarm01Spawn1", "MPFarm01Spawn2" },  -- markers the animals appear at
@@ -162,8 +164,21 @@ local function run_of(character)
 	return nil
 end
 
+-- Whether a place a player is said to be in (`p.cell`, a `cell_enter`'s cell) is the
+-- farm: its cell, or any cell of its worldspace (a named one, or "<worldspace> x,y").
+local function at(def, cell)
+	local c = string.lower(cell)
+	if def.cell_lower ~= nil then
+		return c == def.cell_lower
+	end
+	if c == def.world_lower or string.sub(c, 1, #def.world_lower + 1) == def.world_lower .. " " then
+		return true
+	end
+	return def.cells_lower[c] == true
+end
+
 local function inside(def, p)
-	return p ~= nil and p.valid and p.ready and string.lower(p.cell or "") == def.cell_lower
+	return p ~= nil and p.valid and p.ready and at(def, p.cell or "")
 end
 
 -- The run's takers who play now: each as a player.
@@ -206,7 +221,7 @@ local function close(id, why)
 		end
 	end
 	nvf.world.despawn(run.tag)
-	nvf.world.reset_cell(def.cell)
+	nvf.world.reset_cell(def.cell or def.world)
 	runs[id] = nil
 	nvf.store.set(run_key(id), nil)
 	if def.rest > 0 then
@@ -444,9 +459,16 @@ end
 function M.define(def)
 	assert(type(def.id) == "string" and #def.id >= 1 and #def.id <= 32, "farm.define: an id of 1 to 32 bytes")
 	assert(farms[def.id] == nil, "farm.define: " .. def.id .. " is defined twice")
-	for _, k in { "cell", "enter", "exit" } do
+	for _, k in { "enter", "exit" } do
 		assert(type(def[k]) == "string" and def[k] ~= "", "farm.define: " .. def.id .. " names its " .. k)
 	end
+	if def.cell == "" then
+		def.cell = nil
+	end
+	if def.world == "" then
+		def.world = nil
+	end
+	assert((type(def.cell) == "string") ~= (type(def.world) == "string"), "farm.define: " .. def.id .. " names its cell or its world, one of them")
 	assert(type(def.spawns) == "table" and #def.spawns >= 1, "farm.define: " .. def.id .. " names its spawn markers")
 	assert(type(def.tiers) == "table" and #def.tiers >= 1, "farm.define: " .. def.id .. " has a tier")
 	for _, t in def.tiers do
@@ -456,7 +478,14 @@ function M.define(def)
 		return a.level < b.level
 	end)
 	def.name = def.name or def.id
-	def.cell_lower = string.lower(def.cell)
+	def.cell_lower = if def.cell ~= nil then string.lower(def.cell) else nil
+	def.world_lower = if def.world ~= nil then string.lower(def.world) else nil
+	-- The worldspace's cells that have an Editor ID of their own (`cells`, optional): a
+	-- player in one is said to be in it, not in "<worldspace> x,y".
+	def.cells_lower = {}
+	for _, c in def.cells or {} do
+		def.cells_lower[string.lower(c)] = true
+	end
 	def.animals = def.animals or {}
 	def.animals.min = math.clamp(def.animals.min or 9, 1, 50)
 	def.animals.max = math.clamp(def.animals.max or 12, def.animals.min, 50)
@@ -475,7 +504,7 @@ function M.define(def)
 		if type(left) == "table" and type(left.tag) == "string" then
 			nvf.world.despawn(left.tag)
 		end
-		nvf.world.reset_cell(def.cell)
+		nvf.world.reset_cell(def.cell or def.world)
 		nvf.store.set(run_key(id), nil)
 		if def.rest > 0 then
 			nvf.timer(rest_name(id), def.rest)
@@ -511,11 +540,34 @@ function M.define(def)
 	return def
 end
 
+-- The farms listed at the board `reference` (a terminal's Editor ID).
+function M.listed(reference)
+	local ids = {}
+	for _, id in order do
+		if farms[id].board ~= nil and string.lower(farms[id].board) == string.lower(reference) then
+			table.insert(ids, id)
+		end
+	end
+	return ids
+end
+
+-- A board another module opens on its use (the quests' job board, which shows the farms
+-- behind a button of its window): the farms open no window of their own there.
+local shared = {}
+function M.share(reference)
+	shared[string.lower(reference)] = true
+end
+
+M.title = W.title
+
 -- The listeners and `/farm`: once, after the farms are defined.
 function M.start()
 	nvf.every(2, look)
 
 	nvf.on("activate", function(p, reference)
+		if shared[string.lower(reference)] then
+			return
+		end
 		local ids = {}
 		for _, id in order do
 			if farms[id].board ~= nil and string.lower(farms[id].board) == string.lower(reference) then
@@ -529,10 +581,9 @@ function M.start()
 
 	-- The closed cell: only a run's takers (and admins) stay in it.
 	nvf.on("cell_enter", function(p, cell, _from)
-		local c = string.lower(cell)
 		for _, id in order do
 			local def = farms[id]
-			if def.cell_lower == c then
+			if at(def, cell) then
 				local run = runs[id]
 				local taker = false
 				if run ~= nil then

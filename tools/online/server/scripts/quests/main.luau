@@ -29,7 +29,9 @@ for _, row in cfg.quests or {} do
 end
 
 for _, row in cfg.farms or {} do
-	farm.define(table.clone(row))
+	local def = table.clone(row)
+	def.name = row["name_" .. (cfg.lang or "en")] or row.name
+	farm.define(def)
 end
 
 -- A quest written in Lua, for what a row cannot say: its conditions and reward are
@@ -45,5 +47,15 @@ end
 -- })
 
 quest.commands()
+-- A farm listed at a job board's terminal is behind a button of the board's window.
+for _, b in cfg.boards or {} do
+	local t = b.terminal
+	if type(t) == "string" and t ~= "" and #farm.listed(t) > 0 then
+		farm.share(t)
+		quest.board_button(t, "farms", farm.title, function(p)
+			farm.board(p, farm.listed(t))
+		end)
+	end
+end
 quest.boards(cfg.boards, cfg.jobs_command ~= false)
 farm.start()

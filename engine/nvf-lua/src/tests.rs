@@ -580,13 +580,14 @@ fn the_quest_module_s_quests() {
 /// A farm of farm.luau, by the shipped row: taken at its board it spawns 9 to 12 tagged
 /// animals of the taker's tier and moves the taker in; anyone else coming in is put out;
 /// with no animal alive each taker is owed the tier's reward; once they have left the
-/// animals go, the cell is reset and the farm rests; the reward is paid at the board.
+/// animals go, the cell is reset and the farm rests; the reward is paid at the board. The
+/// shipped farm is a worldspace (26.209): a player is in it in any of its cells.
 #[test]
 fn the_farm_module_s_farm() {
     let dir = quests_package("farm");
     let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
     assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
-    assert_eq!(h.terminals(), vec![("MPFarmBoardGoodsprings".to_string(), "quests".to_string()), ("MPJobBoard".to_string(), "quests".to_string())]);
+    assert_eq!(h.terminals(), vec![("MPJobBoardGS".to_string(), "quests".to_string())]);
     let (ann, bob) = (who(7, "Ann"), who(8, "Bob"));
     let mut v = one_player();
     v.players[0].level = 9;
@@ -595,7 +596,13 @@ fn the_farm_module_s_farm() {
     v.players[0].character = "Ann-1".into();
     h.set_view(v.clone());
     let press = |h: &mut Host, w: &Who, button: &str, t: f64| {
-        h.emit(Event::Activate { who: w.clone(), package: "quests".into(), reference: "MPFarmBoardGoodsprings".into() });
+        // The farm is listed at the job board: its use opens the jobs, whose "farms"
+        // button opens the farms (one window, not two).
+        h.emit(Event::Activate { who: w.clone(), package: "quests".into(), reference: "MPJobBoardGS".into() });
+        h.tick(clock(t - 0.2), 8.0);
+        let shown = acts(h);
+        assert!(matches!(shown.as_slice(), [Action::Window { window, .. }] if window.id == "jobs" && window.buttons.iter().any(|b| b.0 == "farms")), "{shown:?} {:?}", h.take_log());
+        h.emit(Event::Ui { who: w.clone(), package: "quests".into(), window: "jobs".into(), button: "farms".into(), selected: None, input: None });
         h.tick(clock(t), 8.0);
         let shown = acts(h);
         assert!(shown.iter().any(|a| matches!(a, Action::Window { window, .. } if window.id == "farms" && window.list.len() == 1)), "{shown:?} {:?}", h.take_log());
@@ -608,23 +615,23 @@ fn the_farm_module_s_farm() {
     let spawned: Vec<&Action> = a.iter().filter(|x| matches!(x, Action::Spawn { .. })).collect();
     assert!((9..=12).contains(&spawned.len()), "{a:?} {:?}", h.take_log());
     let Action::Spawn { tag: Some(tag), form, count: 1, at: Target::Reference(at) } = spawned[0] else { panic!("{:?}", spawned[0]) };
-    assert!(tag.starts_with("farm:goodsprings:") && ["NVCrGoldenGecko", "CrCoyote", "NVCrNightStalker"].contains(&form.as_str()) && at == "MPFarm01Spawn1", "{:?}", spawned[0]);
-    assert!(a.contains(&Action::Teleport { session: 7, to: Target::Reference("MPFarm01Enter".into()) }), "{a:?}");
+    assert!(tag.starts_with("farm:ranch:") && ["NVCrGoldenGecko", "CrCoyote", "NVCrNightStalker"].contains(&form.as_str()) && at == "MPFarm02Spawn01", "{:?}", spawned[0]);
+    assert!(a.contains(&Action::Teleport { session: 7, to: Target::Reference("MPFarm02Enter".into()) }), "{a:?}");
     // The server made them: the host keeps them under the tag, and counts those alive.
     let refs: Vec<u32> = (0..spawned.len() as u32).map(|i| 0xFF00_0100 + i).collect();
     h.spawned("quests", tag, &refs);
     assert_eq!(h.spawns(), vec![("quests".to_string(), tag.clone(), refs.clone())]);
-    v.players[0].cell = "MPFarm01".into();
+    v.players[0].cell = "MPFarm02 1,4".into();
     v.tagged.insert(("quests".into(), tag.clone()), refs.len() as u32);
     h.set_view(v.clone());
     // Bob cannot take it, and is put out when he walks in.
     let a = press(&mut h, &bob, "take", 3.0);
     assert_eq!(a, vec![Action::Notify { session: 8, text: "This farm is taken by Ann".into() }]);
-    h.emit(Event::CellEnter { who: bob.clone(), cell: "MPFarm01".into(), from: "GSTown".into() });
-    h.emit(Event::CellEnter { who: ann.clone(), cell: "MPFarm01".into(), from: "GSTown".into() });
+    h.emit(Event::CellEnter { who: bob.clone(), cell: "MPFarm02 1,4".into(), from: "GSTown".into() });
+    h.emit(Event::CellEnter { who: ann.clone(), cell: "MPFarm02 1,5".into(), from: "MPFarm02 1,4".into() });
     h.tick(clock(5.0), 8.0);
     let a = acts(&mut h);
-    assert_eq!(a, vec![Action::Teleport { session: 8, to: Target::Reference("MPFarm01Exit".into()) }, Action::Notify { session: 8, text: "This place is closed: someone else is clearing it".into() }]);
+    assert_eq!(a, vec![Action::Teleport { session: 8, to: Target::Reference("MPFarm02Exit".into()) }, Action::Notify { session: 8, text: "This place is closed: someone else is clearing it".into() }]);
     // One of its animals killed carries the tag in the kill.
     assert_eq!(h.run("quests", "local t = nil nvf.on('kill', function(k, v) nvf.log('tag ' .. tostring(v.tag)) end) return 1").as_deref(), Ok("1"));
     h.emit(Event::Kill { killer: Some(ann.clone()), victim: Victim { reference: refs[0], base: 1, edid: "NVCrGoldenGecko".into(), name: "Gecko".into() } });
@@ -635,7 +642,7 @@ fn the_farm_module_s_farm() {
     h.set_view(v.clone());
     h.tick(clock(9.5), 8.0);
     let a = acts(&mut h);
-    assert_eq!(a, vec![Action::Notify { session: 7, text: "The farm by Goodsprings is cleared. Loot what you like, then go back for your reward (250 caps, 400 XP).".into() }], "{:?}", h.take_log());
+    assert_eq!(a, vec![Action::Notify { session: 7, text: "Danger Ranch is cleared. Loot what you like, then go back for your reward (250 caps, 400 XP).".into() }], "{:?}", h.take_log());
     // She leaves: a little later the animals go, the cell is reset and the farm rests.
     v.players[0].cell = "GSTown".into();
     h.set_view(v.clone());
@@ -643,14 +650,14 @@ fn the_farm_module_s_farm() {
     assert!(acts(&mut h).is_empty());
     h.tick(clock(24.5), 8.0);
     let a = acts(&mut h);
-    assert_eq!(a, vec![Action::Despawn { tag: tag.clone() }, Action::ResetCell { cell: "MPFarm01".into() }], "{:?}", h.take_log());
+    assert_eq!(a, vec![Action::Despawn { tag: tag.clone() }, Action::ResetCell { cell: "MPFarm02".into() }], "{:?}", h.take_log());
     assert_eq!(h.take_spawns("quests", tag), refs);
     assert!(h.spawns().is_empty());
     let a = press(&mut h, &bob, "take", 26.0);
     assert!(matches!(a.as_slice(), [Action::Notify { session: 8, text }] if text.starts_with("This farm is resting: free in ")), "{a:?}");
     // The reward is paid once, at the board; her own cooldown holds her from another farm.
     let a = press(&mut h, &ann, "collect", 28.0);
-    assert_eq!(a, vec![Action::Reward { session: 7, xp: 400, caps: 250 }, Action::Notify { session: 7, text: "Reward for The farm by Goodsprings: 250 caps, 400 XP".into() }]);
+    assert_eq!(a, vec![Action::Reward { session: 7, xp: 400, caps: 250 }, Action::Notify { session: 7, text: "Reward for Danger Ranch: 250 caps, 400 XP".into() }]);
     let a = press(&mut h, &ann, "collect", 30.0);
     assert_eq!(a, vec![Action::Notify { session: 7, text: "Nobody owes you a farm's reward".into() }]);
     // Rested (300 s), Bob takes it; Ann is still held by her hour.
@@ -661,14 +668,14 @@ fn the_farm_module_s_farm() {
     // The time limit with animals alive: lost, nothing owed, Bob (inside) is put out.
     let Some(Action::Spawn { tag: Some(tag2), .. }) = a.iter().find(|x| matches!(x, Action::Spawn { .. })) else { panic!() };
     h.spawned("quests", tag2, &[0xFF00_0200]);
-    v.players[1].cell = "MPFarm01".into();
+    v.players[1].cell = "MPFarm02 2,3".into();
     v.tagged.insert(("quests".into(), tag2.clone()), 1);
     h.set_view(v);
     h.tick(clock(410.0), 8.0);
     assert!(acts(&mut h).is_empty(), "{:?}", h.take_log());
     h.tick(clock(402.0 + 1801.0), 8.0);
     let a = acts(&mut h);
-    assert_eq!(a, vec![Action::Notify { session: 8, text: "The farm by Goodsprings: time is up, the farm is lost".into() }, Action::Teleport { session: 8, to: Target::Reference("MPFarm01Exit".into()) }, Action::Despawn { tag: tag2.clone() }, Action::ResetCell { cell: "MPFarm01".into() }], "{:?}", h.take_log());
+    assert_eq!(a, vec![Action::Notify { session: 8, text: "Danger Ranch: time is up, the farm is lost".into() }, Action::Teleport { session: 8, to: Target::Reference("MPFarm02Exit".into()) }, Action::Despawn { tag: tag2.clone() }, Action::ResetCell { cell: "MPFarm02".into() }], "{:?}", h.take_log());
     let log = h.take_log();
     assert!(!log.iter().any(|l| l.warn), "{log:?}");
 }
@@ -689,7 +696,7 @@ fn the_board_s_repeatable_jobs() {
     let t = Cell::new(0.0);
     let board = |h: &mut Host, button: &str, line: Option<u32>| -> (Vec<String>, Vec<Action>) {
         t.set(t.get() + 1.0);
-        h.emit(Event::Activate { who: who(7, "Ann"), package: "quests".into(), reference: "MPJobBoard".into() });
+        h.emit(Event::Activate { who: who(7, "Ann"), package: "quests".into(), reference: "MPJobBoardGS".into() });
         h.tick(clock(t.get()), 8.0);
         let shown = acts(h);
         let [Action::Window { window, .. }] = shown.as_slice() else { panic!("{shown:?} {:?}", h.take_log()) };
