@@ -135,6 +135,9 @@ pub enum Event {
     /// A kept timer of `package` came due (`p:timer`, `nvf.timer`): its player (none: the
     /// server's own), its name and its data (JSON, `null` for none).
     Timer { package: String, who: Option<Who>, name: String, data: String },
+    /// A player chose a topic some package hears (`nvf.dialogue.on`): the topic's Editor ID
+    /// and the actor spoken with.
+    Dialogue { who: Who, topic: String, speaker: Victim },
 }
 
 /// What died in a [`Event::Kill`].
@@ -177,6 +180,7 @@ impl Event {
             Event::ActionDone { .. } => "action_done",
             Event::Activate { .. } => "activate",
             Event::Timer { .. } => "timer",
+            Event::Dialogue { .. } => "dialogue",
         }
     }
 

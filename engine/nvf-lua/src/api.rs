@@ -483,6 +483,29 @@ fn window(t: &Table) -> mlua::Result<Window> {
     })
 }
 
+/// An actor as a script reads it (a kill's victim, the actor spoken with): `reference`,
+/// `base`, `edid`, `name`.
+pub(crate) fn actor(lua: &Lua, a: &Victim) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("reference", a.reference)?;
+    t.set("base", a.base)?;
+    t.set("edid", a.edid.clone())?;
+    t.set("name", a.name.clone())?;
+    Ok(t)
+}
+
+/// A topic's Editor ID as the gates and listeners are kept by it.
+fn topic_name(what: &str, t: &str) -> mlua::Result<String> {
+    let t = t.trim();
+    if t.is_empty() || t.len() > 64 {
+        return Err(mlua::Error::runtime(format!("{what}: a topic's Editor ID")));
+    }
+    Ok(t.to_ascii_lowercase())
+}
+
+/// The most topics one package gates, and hears.
+const TOPICS_MAX: usize = 128;
+
 /// A value for the console.
 pub(crate) fn show(v: &Value) -> String {
     match v {
@@ -547,6 +570,7 @@ pub(crate) fn event_args(lua: &Lua, e: &Event) -> mlua::Result<Vec<Value>> {
             let v: serde_json::Value = serde_json::from_str(data).map_err(mlua::Error::external)?;
             vec![opt(who)?, s(name)?, lua.to_value_with(&v, mlua::serde::SerializeOptions::new().serialize_none_to_null(false).serialize_unit_to_null(false))?]
         }
+        Event::Dialogue { who, topic, speaker } => vec![p(who)?, s(topic)?, Value::Table(actor(lua, speaker)?)],
     })
 }
 
@@ -959,6 +983,36 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     nvf.set("quests", quests)?;
+
+    // nvf.dialogue: a topic of the server's plugin, by Editor ID, asks a script whether a
+    // player is offered it and tells a script it was chosen (online-server.md §26.203).
+    let dialogue = lua.create_table()?;
+    dialogue.set(
+        "gate",
+        lua.create_function(|lua, (topic, f): (String, Function)| {
+            need(lua, "quests")?;
+            let t = topic_name("nvf.dialogue.gate", &topic)?;
+            let mut c = ctx(lua)?;
+            if c.gates.len() >= TOPICS_MAX && !c.gates.contains_key(&t) {
+                return Err(mlua::Error::runtime(format!("nvf.dialogue.gate: {TOPICS_MAX} topics at most")));
+            }
+            c.gates.insert(t, f);
+            Ok(())
+        })?,
+    )?;
+    dialogue.set(
+        "on",
+        lua.create_function(|lua, (topic, f): (String, Function)| {
+            let t = topic_name("nvf.dialogue.on", &topic)?;
+            let mut c = ctx(lua)?;
+            if c.topics.len() >= TOPICS_MAX && !c.topics.contains_key(&t) {
+                return Err(mlua::Error::runtime(format!("nvf.dialogue.on: {TOPICS_MAX} topics at most")));
+            }
+            c.topics.entry(t).or_default().push(f);
+            Ok(())
+        })?,
+    )?;
+    nvf.set("dialogue", dialogue)?;
 
     g.raw_set("nvf", nvf)?;
     Ok(())

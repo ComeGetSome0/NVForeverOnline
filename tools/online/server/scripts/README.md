@@ -132,6 +132,24 @@ player's timer that came due while its character was away runs when it plays aga
 timer set again under the same name starts over. 32 a character and 32 of the server's
 own, a package; a year at most.
 
+**Dialogue** `nvf.dialogue.gate(topic, function(p, npc) ... end)`: the topic (a DIAL's
+Editor ID in the server's plugin) is in a player's list of choices only while the function
+answers true, on top of the topic's own GECK conditions (permission `quests`). The server
+asks when a talk starts and four times a second while it lasts, so the function only
+reads (it runs as a hook: no actions, 0.5 ms). `nvf.dialogue.on(topic, function(p, npc)
+... end)` hears the topic chosen; check there again before paying out. `npc` is the actor
+spoken with: `reference`, `base`, `edid`, `name`. The first line an actor says (its
+greeting) is not a choice and cannot be gated.
+
+```lua
+nvf.dialogue.gate("MPBusterSmokesDone", function(p, npc) return p:count("Cigarettes") >= 3 end)
+nvf.dialogue.on("MPBusterSmokesDone", function(p, npc)
+  if p:count("Cigarettes") < 3 then return end
+  p:take("Cigarettes", 3, "Buster's smokes")
+  p:give("Caps001", 30, "Buster's smokes")
+end)
+```
+
 **Store** `nvf.store.get(key)`, `set(key, value)` (`nil` deletes; numbers, text, tables;
 64 KB a value), `keys(prefix?)`: kept in the server's database, by package.
 

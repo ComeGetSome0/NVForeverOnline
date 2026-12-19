@@ -237,6 +237,7 @@ pub mod revision;
 mod retired_scene;
 pub mod quest;
 pub mod quest_gate;
+pub mod line_rules;
 pub mod quest_rules;
 pub mod online_fns;
 pub mod players;

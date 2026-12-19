@@ -132,6 +132,10 @@ pub(crate) struct Ctx {
     pub store: Rc<RefCell<Store>>,
     pub dirty: Rc<RefCell<BTreeSet<String>>>,
     pub rules: Vec<QuestRule>,
+    /// The topics it gates (`nvf.dialogue.gate`) and hears (`nvf.dialogue.on`), by the
+    /// topic's Editor ID in lower case.
+    pub gates: BTreeMap<String, Function>,
+    pub topics: BTreeMap<String, Vec<Function>>,
     pub log: Rc<RefCell<Vec<LogLine>>>,
     /// The package's folder and the modules `require` loaded.
     pub dir: PathBuf,
@@ -409,6 +413,8 @@ impl Host {
             store,
             dirty,
             rules: Vec::new(),
+            gates: BTreeMap::new(),
+            topics: BTreeMap::new(),
             log: self.log.clone(),
             dir: dir.clone(),
             modules: BTreeMap::new(),
@@ -578,6 +584,16 @@ impl Host {
                     f.call::<()>((p, a, line.clone()))
                 });
                 self.after_call(i, r, &format!("command /{name}"));
+                self.collect(i);
+                continue;
+            }
+            if let Event::Dialogue { who, topic, speaker } = e {
+                let fs: Vec<Function> = self.packages[i].lua.app_data_ref::<Ctx>().and_then(|c| c.topics.get(&topic.to_ascii_lowercase()).cloned()).unwrap_or_default();
+                let lua = self.packages[i].lua.clone();
+                for f in fs {
+                    let r = timed(&mut self.packages[i], self.limits.call, |_| f.call::<()>((api::player(&lua, who)?, api::actor(&lua, speaker)?)));
+                    self.after_call(i, r, &format!("topic {topic}"));
+                }
                 self.collect(i);
                 continue;
             }
@@ -783,6 +799,67 @@ impl Host {
         for e in due {
             self.emit(e);
         }
+    }
+
+    /// The topics the packages gate and those they hear (Editor IDs in lower case), in
+    /// order, each once.
+    pub fn dialogue_topics(&self) -> (Vec<String>, Vec<String>) {
+        let (mut gated, mut heard) = (BTreeSet::new(), BTreeSet::new());
+        for p in self.packages.iter().filter(|p| p.off.is_none()) {
+            if let Some(c) = p.lua.app_data_ref::<Ctx>() {
+                gated.extend(c.gates.keys().cloned());
+                heard.extend(c.topics.keys().cloned());
+            }
+        }
+        (gated.into_iter().collect(), heard.into_iter().collect())
+    }
+
+    /// Ask the gates of `topic` (`nvf.dialogue.gate`) whether `who`, talking with
+    /// `speaker`, is offered it: every package that gates it must say so, within
+    /// [`Limits::hook`] each. A gate that fails or is cut says no. True when nobody gates it.
+    pub fn gate(&mut self, topic: &str, who: &Who, speaker: &Victim) -> bool {
+        let key = topic.to_ascii_lowercase();
+        for i in 0..self.packages.len() {
+            if self.packages[i].off.is_some() {
+                continue;
+            }
+            let f = self.packages[i].lua.app_data_ref::<Ctx>().and_then(|c| c.gates.get(&key).cloned());
+            let Some(f) = f else { continue };
+            let lua = self.packages[i].lua.clone();
+            if let Some(mut c) = lua.app_data_mut::<Ctx>() {
+                c.acting = false;
+            }
+            let mut open = false;
+            let r = timed(&mut self.packages[i], self.limits.hook, |_| {
+                let v: Value = f.call((api::player(&lua, who)?, api::actor(&lua, speaker)?))?;
+                open = !matches!(v, Value::Nil | Value::Boolean(false));
+                Ok(())
+            });
+            if let Some(mut c) = lua.app_data_mut::<Ctx>() {
+                c.acting = true;
+            }
+            let why = match r {
+                Ok(()) => None,
+                Err(Fail::Cut) => {
+                    self.packages[i].cuts += 1;
+                    Some(format!("cut after {} ms", self.limits.hook.as_secs_f64() * 1000.0))
+                }
+                Err(Fail::Error(e)) => {
+                    self.packages[i].errors += 1;
+                    Some(e)
+                }
+            };
+            if let Some(why) = why {
+                let name = self.packages[i].name.clone();
+                self.note(true, format!("lua[{name}]: gate of topic {topic}: {why}; the topic is not offered"));
+                self.strike(i);
+                return false;
+            }
+            if !open {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether any package hooks `name` (the server asks only then).

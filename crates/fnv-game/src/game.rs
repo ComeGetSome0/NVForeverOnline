@@ -1929,6 +1929,8 @@ pub struct Game<'a> {
     /// An online server's quest rules its Lua scripts set (`crate::quest_rules`): a start
     /// of a quest of a rule is held to it. `None` everywhere else.
     pub quest_rules: Option<crate::quest_rules::QuestRules>,
+    /// An online server's rules for dialogue topics its Lua scripts set (`crate::line_rules`).
+    pub line_rules: Option<crate::line_rules::LineRules>,
     /// A player of an online server (its host's player is a ghost, nvforever `online.rs`):
     /// service lines are offered though their quest does not run (`crate::dialogue`,
     /// `line_verdict`). False everywhere else.
@@ -3086,6 +3088,7 @@ impl<'a> Game<'a> {
             story_plugins: Vec::new(),
             quest_gate: None,
             quest_rules: None,
+            line_rules: None,
             online_services: false,
             online_server: false,
             calm_script_ticks: 0,
