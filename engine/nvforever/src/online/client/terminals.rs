@@ -16,7 +16,7 @@ pub(in crate::online) fn terminals_client(mut online_state: ResMut<OnlineState>,
     if !online_state.server_heard() {
         remote.refs.clear();
         remote.out.clear();
-        // Off the server its travel points are terminals of their own again (§26.208).
+        // Off the server its travel points are terminals of their own again (§26.212).
         if let Some(p) = points.as_mut().filter(|p| !p.points.is_empty() || !p.out.is_empty()) {
             p.points.clear();
             p.out.clear();
@@ -58,7 +58,7 @@ pub(in crate::online) fn terminals_client(mut online_state: ResMut<OnlineState>,
         };
         link.send_reliable(None, repl::pack_term(&m));
     }
-    // The trips chosen on a travel point's map (§26.208): the server makes them.
+    // The trips chosen on a travel point's map (§26.212): the server makes them.
     for (from, to) in points.as_mut().map(|p| std::mem::take(&mut p.out)).unwrap_or_default() {
         link.send_reliable(None, repl::pack_term(&Term::Travel { from, to }));
     }

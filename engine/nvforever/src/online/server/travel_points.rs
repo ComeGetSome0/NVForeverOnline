@@ -1,4 +1,4 @@
-//! The server's travel points (docs/design/online-server.md §26.208; the owner,
+//! The server's travel points (docs/design/online-server.md §26.212; the owner,
 //! 2026-12-19): on an online server a player has no fast travel from the World Map (an
 //! admin keeps it: `passages`, `nvf_play::pipboy::data::travel`); it goes between travel
 //! points, terminals a plugin places.
@@ -17,8 +17,9 @@
 //!   (`lang`, `travel.*`).
 //! - **Where it arrives** ([`arrival`]): at the point's linked reference when the plugin
 //!   gives it one (`XLKR`: a marker with a heading), else [`FRONT`] units before the
-//!   terminal, facing it [hypothesis: a terminal's screen faces its model's -Y; the
-//!   player's game settles the feet as for any travel].
+//!   terminal's screen, facing it [observed, the batch 27 live check, §26.213: the screen
+//!   of the owner's terminals (base 0x000EAC00, hung on a wall) faces its model's +X, and
+//!   -Y is behind the wall's corner; the player's game settles the feet as for any travel].
 //!
 //! Log: `travel points: ...`.
 
@@ -74,10 +75,10 @@ pub(super) fn point_name(edid: &str) -> Option<String> {
 }
 
 /// Where a trip to a terminal at `pos`, turned `yaw` (radians, clockwise from north),
-/// arrives when it has no linked reference: [`FRONT`] units before it, and the heading
-/// that faces it (module notes).
+/// arrives when it has no linked reference: [`FRONT`] units before its screen (the
+/// model's +X), and the heading that faces it (module notes).
 pub(super) fn arrival(pos: [f32; 3], yaw: f32) -> ([f32; 3], f32) {
-    ([pos[0] - FRONT * yaw.sin(), pos[1] - FRONT * yaw.cos(), pos[2]], yaw)
+    ([pos[0] + FRONT * yaw.cos(), pos[1] - FRONT * yaw.sin(), pos[2]], yaw - std::f32::consts::FRAC_PI_2)
 }
 
 /// The points of the load order (module notes).
@@ -199,12 +200,16 @@ mod tests {
 
     #[test]
     fn a_trip_arrives_before_the_terminal_facing_it() {
-        // A terminal turned to the north: the player stands to its south, looking north.
+        use std::f32::consts::FRAC_PI_2;
+        // A terminal not turned: its screen looks east, the player stands to its east,
+        // looking west.
         let (feet, yaw) = arrival([100.0, 200.0, 5.0], 0.0);
-        assert!((feet[0] - 100.0).abs() < 1e-3 && (feet[1] - (200.0 - FRONT)).abs() < 1e-3 && feet[2] == 5.0 && yaw == 0.0);
-        // Turned to the east: to its west.
-        let (feet, _) = arrival([0.0; 3], std::f32::consts::FRAC_PI_2);
-        assert!((feet[0] + FRONT).abs() < 1e-3 && feet[1].abs() < 1e-3);
+        assert!((feet[0] - (100.0 + FRONT)).abs() < 1e-3 && (feet[1] - 200.0).abs() < 1e-3 && feet[2] == 5.0);
+        assert!((yaw + FRAC_PI_2).abs() < 1e-6);
+        // Turned a quarter clockwise: the screen looks south, the player to its south,
+        // looking north.
+        let (feet, yaw) = arrival([0.0; 3], FRAC_PI_2);
+        assert!(feet[0].abs() < 1e-3 && (feet[1] + FRONT).abs() < 1e-3 && yaw.abs() < 1e-6);
     }
 
     #[test]

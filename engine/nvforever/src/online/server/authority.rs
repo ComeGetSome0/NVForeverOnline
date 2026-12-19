@@ -266,7 +266,7 @@ impl Authority {
     /// Whether the server takes player `id`'s state at `feet` in `place` (module notes).
     /// `passable`: whether the player may pass a door that leads elsewhere (unlocked here,
     /// or its key held: `checks::passable`); `travels`: whether it may fast travel (an
-    /// admin, §26.208).
+    /// admin, §26.212).
     #[allow(clippy::too_many_arguments)]
     pub(in crate::online) fn judge_place(&mut self, ways: Option<&Passages>, passable: &dyn Fn(FormId) -> bool, travels: bool, id: SessionId, place: Place, feet: [f32; 3], now: f32) -> bool {
         if !feet.iter().all(|x| x.is_finite()) {

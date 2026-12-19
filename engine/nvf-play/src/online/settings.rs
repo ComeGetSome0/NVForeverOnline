@@ -80,7 +80,7 @@ fn admin() -> bool {
 }
 
 /// On a server: whether this game's player is its admin; `None` off a server (the fast
-/// travel's rule and the World Map's markers, `crate::pipboy::data`, §26.208).
+/// travel's rule and the World Map's markers, `crate::pipboy::data`, §26.212).
 pub fn role() -> Option<bool> {
     with(|w| w.as_ref().map(|w| w.admin))
 }

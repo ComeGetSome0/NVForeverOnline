@@ -621,7 +621,7 @@ pub struct DataState {
     /// The question box over the map: fast travel's (`travel`) or Place Marker's.
     popup: Option<Popup>,
     /// The World Map opened at an online server's travel point (`travel::TravelPoints`,
-    /// §26.208): that point's terminal and the other points, drawn alone as its markers.
+    /// §26.212): that point's terminal and the other points, drawn alone as its markers.
     points: Option<(u32, Vec<read::Marker>)>,
     /// The pointer on the page this frame, whatever the input device (the question box's
     /// answers take the pointer's hover with either).
@@ -3087,7 +3087,7 @@ fn known(st: &DataState, game: &Game, m: &read::Marker) -> Option<bool> {
     let shown = rt.is_some_and(|rt| rt.game.map_marker_shown(id, hidden));
     let enabled = game.sim.as_ref().is_none_or(|s| s.present(m.form));
     // On an online server every place is on the map from the start, as found (the owner,
-    // 2026-12-19, §26.208): but for those "Show All" leaves out and those not there.
+    // 2026-12-19, §26.212): but for those "Show All" leaves out and those not there.
     if crate::online::settings::role().is_some() {
         return (enabled && !hidden).then_some(true);
     }
@@ -3240,7 +3240,7 @@ fn world_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>, aiming: boo
     let mut drawn_other = 0;
     let red_recent = rt.is_some_and(|rt| rt.game.tweaks.recent_markers_red);
     let rep_off = rt.is_some_and(|rt| rt.game.tweaks.hide_marker_reputation);
-    // Opened at a travel point: the other points alone, as found places (§26.208).
+    // Opened at a travel point: the other points alone, as found places (§26.212).
     let points = st.points.as_ref().map(|p| p.1.clone());
     let at_point = points.is_some();
     let all = match points {

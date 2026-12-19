@@ -2393,7 +2393,7 @@ pub enum Term {
     /// Server to client: open container `reference`'s menu (the player's vault at a
     /// banker's bank, §26.105); the stash's own messages follow as for any container.
     OpenContainer { reference: u32 },
-    /// Server to client: the server's travel points (§26.208), each its terminal's
+    /// Server to client: the server's travel points (§26.212), each its terminal's
     /// reference and its name (after log-in, and again when the list changes): activated,
     /// one opens the World Map on the others.
     Points { points: Vec<(u32, String)> },

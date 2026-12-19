@@ -241,7 +241,7 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// units are named (`repl::Trade::Units`, `repl::Stash::Units` from a client), and a
 /// container's view tells its units' condition and mods (`repl::Stash::Units` from the
 /// server).
-/// 209 (26.208, travel points): the server names its travel points (`repl::Term::Points`)
+/// 209 (26.212, travel points): the server names its travel points (`repl::Term::Points`)
 /// and a player asks for a trip between two (`repl::Term::Travel`); a game of 208 would
 /// drop both.
 pub const VERSION: u16 = 209;

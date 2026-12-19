@@ -281,7 +281,7 @@ pub(in crate::online) fn terminals_server(
                 t.open.remove(&(id, reference));
                 continue;
             }
-            // A trip between travel points: `travel_points`' (§26.208).
+            // A trip between travel points: `travel_points`' (§26.212).
             Term::Travel { from, to } => {
                 t.travels.push((id, from, to));
                 continue;

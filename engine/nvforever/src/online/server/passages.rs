@@ -6,7 +6,7 @@
 //!   where it leads ([`ARRIVE`]); the door unlocked in the server's world, or its key held
 //!   (`checks::passable`, §26.20).
 //! - **A fast travel**, from outdoors: to a map marker (or the reference it lands at,
-//!   [`MARKER`]), or beside another player outdoors. An admin's alone (§26.208: the
+//!   [`MARKER`]), or beside another player outdoors. An admin's alone (§26.212: the
 //!   players travel between the server's points, `travel_points`, by the server's word).
 //! - **A script's move of the player** (`player.MoveTo`, `MoveToMarkerWithFade`: a lift, a
 //!   trip a conversation offers): the player's own game runs those scripts, so the server
@@ -135,7 +135,7 @@ mod tests {
         assert_eq!(by((out, [0.0; 3]), (out, [-70_100.0, 0.0, 0.0])), Some("a fast travel to a player"));
         assert_eq!(by((shop, [0.0; 3]), (lift, [0.0; 3])), Some("a script's move"));
         assert_eq!(by((out, [0.0; 3]), (out, [40_000.0, 0.0, 0.0])), None);
-        // A player who is no admin has no fast travel (§26.208); the doors stay.
+        // A player who is no admin has no fast travel (§26.212); the doors stay.
         let player = |from, to| p.way(from, to, &[(out, [-70_000.0, 0.0, 0.0])], &|_| true, false);
         assert_eq!(player((out, [0.0; 3]), (out, [90_300.0, 0.0, 0.0])), None);
         assert_eq!(player((out, [0.0; 3]), (out, [-70_100.0, 0.0, 0.0])), None);

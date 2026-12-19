@@ -12781,9 +12781,9 @@ activated, one opens the map, which shows only the other such points.
   the player's language (`travel.*` in `server/lang`). It tells the game to go
   (`Life::SpawnAt`, as an admin's `tp`) and the authority expects it there.
 - **Where a trip arrives**: at the point's linked reference when the plugin gives one
-  (`XLKR`), else 90 units before the terminal, facing it [hypothesis: the screen faces the
-  model's -Y; the owner's terminals have no linked reference, so the live check shows
-  whether a player lands before the screen or behind it].
+  (`XLKR`), else 90 units before the terminal's screen, facing it [observed: batch 27's
+  live check, the screen of the owner's terminals (base 0x000EAC00) faces the model's +X;
+  the first guess, -Y, landed a player beside and behind a wall-mounted one, §26.213].
 
 Checked: clippy of nvf-net, nvf-play and nvforever; the unit tests of `travel_points`,
 `passages` and nvf-net (the golden packets written again for 209). **Not checked** (the

@@ -714,7 +714,7 @@ fn open(
         warn!("terminal: {reference} is not a placed reference");
         return;
     };
-    // An online server's travel point (online-server.md §26.208): no screen, the World
+    // An online server's travel point (online-server.md §26.212): no screen, the World
     // Map with the other points (`crate::pipboy::data::travel`).
     if let Some(points) = points.as_mut().filter(|p| p.points.contains_key(&asked.reference)) {
         info!("terminal: open {reference}: a server's travel point, the World Map opens with the other points");

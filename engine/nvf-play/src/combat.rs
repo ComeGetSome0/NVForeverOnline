@@ -4877,7 +4877,7 @@ type RemoteHitParts<'w> = (Option<ResMut<'w, Combat>>, Option<ResMut<'w, PhysSta
 
 /// The dismemberment check of another game's hit ([`remote_hits`]) that killed `hit`'s
 /// target here or landed on its corpse, as this game's own shots and blasts make theirs
-/// (`fly`; online-server.md §26.207). The other game sends the hit's location, not where
+/// (`fly`; online-server.md §26.210). The other game sends the hit's location, not where
 /// it landed, so [design]: the part is the target's first part at that location that can
 /// go (else the first there), a blast's (location -1, with the place it went off) the
 /// posed part nearest to it; the point is that part's posed middle and the way is from
@@ -4994,7 +4994,7 @@ fn remote_hits(
         let r = apply_hit(script.as_deref_mut(), &mut sim, hit.target, dealt, info, &mut stats, &mut feedback, None, &mut messages, &items, false, crit);
         // A kill, or a hit on a corpse, may dismember the part it landed on, as this game's
         // own hits do: before, another player's hit rolled nothing anywhere, so online no
-        // part ever went (§26.207).
+        // part ever went (§26.210).
         if let (Some(r), Some(c), Some(parts), Some(dm)) = (r.as_ref().filter(|r| r.died || r.corpse), combat.as_deref(), parts.as_deref(), dm.as_deref_mut()) {
             match remote_dismember_check(c, parts, &sim, by, &hit, r) {
                 Some(mut check) => {

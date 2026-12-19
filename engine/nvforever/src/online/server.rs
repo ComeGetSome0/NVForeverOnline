@@ -124,7 +124,7 @@ pub(super) fn add(app: &mut App) {
                 factions::factions_server.after(chat::chat_server),
                 // The server's own terminals: the bank's pages (`terminals`, §26.59).
                 terminals::terminals_server,
-                // The trips between travel points (`travel_points`, §26.208), which the
+                // The trips between travel points (`travel_points`, §26.212), which the
                 // terminals' round hears.
                 travel_points::travel_points_server.after(terminals::terminals_server),
                 trade::trades_server,

@@ -169,7 +169,7 @@ pub struct Terminals {
     /// The bank's screens asked of a banker: a talk with it, or the chat's `/bank` (the
     /// banker within reach).
     pub(in crate::online) asks: Vec<(SessionId, Option<u32>)>,
-    /// The trips between travel points asked (`server::travel_points`, §26.208): who, from
+    /// The trips between travel points asked (`server::travel_points`, §26.212): who, from
     /// which point, to which.
     pub(in crate::online) travels: Vec<(SessionId, u32, u32)>,
 }

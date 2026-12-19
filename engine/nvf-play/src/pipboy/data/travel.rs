@@ -15,7 +15,7 @@
 //!   or where no one may travel to it (`super::super::glance::Mate`), else tries this
 //!   player's refusals as for a found marker; [`go`] lands [`BESIDE`] units to that
 //!   player's right, facing as it faces [design].
-//! - On an online server (online-server.md §26.208; the owner, 2026-12-19) only its admin
+//! - On an online server (online-server.md §26.212; the owner, 2026-12-19) only its admin
 //!   travels so: a player's ask is refused in NVForever's own words ([`NO_TRAVEL`]). The
 //!   players travel between the server's travel points ([`TravelPoints`]): a point's
 //!   terminal, activated (`crate::terminal`), opens the World Map with the other points
@@ -48,7 +48,7 @@ pub struct FastTravelAsk(pub u32);
 pub struct FastTravelGo(pub u32);
 
 /// What a player who is no admin is told on an online server when it asks to fast travel
-/// from the World Map (NVForever's own words, §26.208).
+/// from the World Map (NVForever's own words, §26.212).
 pub const NO_TRAVEL: &str = "On this server you travel from a travel terminal.";
 
 /// The icon type of a travel point on the World Map: "Settlement" (`model::marker_icon`)
@@ -456,7 +456,7 @@ pub fn answer(
     let encumbered = over && !long_haul;
     let tw = tweaks.as_deref().cloned().unwrap_or_default();
     let mut checks = Checks {
-        // A server's admin travels to any place of its map (§26.208).
+        // A server's admin travels to any place of its map (§26.212).
         target: role == Some(true) || travel_target(&st, script.as_deref(), &m),
         script_block,
         place,
