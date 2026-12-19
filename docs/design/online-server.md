@@ -12789,3 +12789,82 @@ Checked: clippy of nvf-net, nvf-play and nvforever; the unit tests of `travel_po
 `passages` and nvf-net (the golden packets written again for 209). **Not checked** (the
 batch's live check): the map at a terminal and a trip in a real game, where a trip lands
 at each of the four points, an admin's fast travel, a player's refusal, the notices.
+
+### 26.213 Batch 27: repeatable quests, the job board, the ranch, dismemberment, far bodies, travel points (2026-12-19, online/batch-27)
+
+`online/p1-server` cd7736192 with six branches merged: `online/quests-sample-0` (26.207),
+`online/quest-cycle-0` (26.208), `online/farm-world-0` (26.209), `online/dismember-online-0`
+(26.210), `claude/project-thread-7nvr6y` (26.211) and `claude/project-thread-geg1mq`
+(26.212). Only this file conflicted (the notes' numbers, given again here; the code's
+comments follow). **Protocol 209** (26.212's): a server and games of batches 25 and 26 do
+not meet these. Schema 16, unchanged.
+
+**Checked before the build**: clippy of `nvf-lua`, `nvf-net`, `nvf-play` and `nvforever`
+with `-D warnings`; the tests of `nvf-net` (117) and `nvf-lua` (19); after the fixes the
+unit tests of `travel_points`, `passages` and `authority` (13). The engine's whole suite was
+not run (the owner's standing word).
+
+**Live check** (a `release-quick` build; the server on a copy of the owner's server.toml
+with `OnlineQuestsSample.esp`, `MPJobBoard.esp`, `MPFarm.esp` and `FastTravelPoints.esp`
+in its plugins and the `quests` package switched on; two windowed clients over the agent
+bridge):
+
+- **26.207, quests of two NPCs: pass.** Sunny Smiles: the hides and the hunt taken in one
+  conversation; eight geckos counted one by one, the hand-ins listed only when met, 10
+  hides taken, 120 XP and 150 caps, then 150 XP and 80 caps; both offered again after the
+  kit's short cooldown. Easy Pete, the second player: his three offers, the scrap metal
+  taken and handed in within one conversation.
+- **26.208, the job board: pass.** The board's reference opens the window; the coyote hides
+  taken, 8 turned in (80 XP, 120 caps), then waiting its cooldown. The hides came from the
+  console, not from skinned coyotes.
+- **26.209, the ranch: pass.** Taken by the board's Farms button, the taker put on the road
+  with 12 animals of the first tier, which attacked; cleared in about a minute; a player
+  who is no taker and no admin was put out; a footlocker held the `[farm]` preset's
+  things; `/farm leave` took the 12 bodies away, reset the world's 144 cells and filled the
+  opened footlocker again; the board paid 150 XP and 100 caps once.
+- **26.210, dismemberment: pass.** A Riot Shotgun's kills and a Grenade Rifle's blast (four
+  geckos, one severed and three exploded): the server's "dismember:" line and "the guests
+  see it too" for each, the gore in both clients' logs, the head gone on both screens.
+- **26.211, a far body: pass, by the log.** A bighorner killed 4640 units away (twice)
+  and a settler: `killed where no ground is loaded: the square under it is asked for`; the
+  bighorner lay at rest on the ground 6 to 7 s later. At that distance the screenshots
+  are too small to judge the fall by eye.
+- **26.212, travel points: pass, with two fixes.** The terminal opens the map with the
+  other points alone; trips Good Springs to Freeside and Good Springs to Primm asked,
+  answered and made; after the fix the player stands before the screen at all four. A
+  player's click on a marker of the whole map is refused in the game's own words, and a
+  game that asked anyway was pulled back by the server; every marker is on the map from
+  the start; an admin travelled to Hidden Valley.
+
+**Fixed in the batch**:
+
+- 146783529: a trip landed beside and behind a wall-mounted terminal: the screen faces the
+  model's +X, not -Y (26.212's last point).
+- 146783529 and bddc26593: the client's admin word (the World Map's travel, the settings
+  rows) came from the admin modes' message alone, which stays as last heard: a player whose
+  role was taken away was still asked the travel question (the server refused the trip),
+  and one just made an admin was not. It is the server's game-master role now.
+
+After the second one, on the `--release` build: a plain player made an admin while in the
+world is asked the travel question; the role taken away, the same marker answers with the
+refusal's words.
+
+**Seen, not changed**:
+
+- A quest's giver can be dead: Sunny Smiles was after the gecko fights in her saloon, and
+  Easy Pete was on the kit's saved world (who killed them was not looked at). Their quests
+  cannot be taken or handed in until the world's respawn; `respawn now <ref>` brings one
+  back. The first client did not list Sunny, back alive, until it left the saloon and came
+  in again; the second did at once.
+- An admin is never put out of the ranch (26.205's rule), and a player whose admin role is
+  taken away while inside stays there until the next change of cell.
+- The travel map opens centred on the player, zoomed in: a far point is off the picture
+  until the map is dragged or zoomed out.
+
+**Not checked**: the ranch taken by a party; a taker's death; the tiers above the first;
+the quests and jobs not named above; a cull by shown name with a real kill; a trip refused
+while hunted; two clients looking at one far body; netbots' load on this build.
+
+**The test build** is the `--release` build of bddc26593's code. The `quests` package is
+shipped off, and the owner's server.toml is as he left it: the four plugins above are not in
+its `plugins`.
