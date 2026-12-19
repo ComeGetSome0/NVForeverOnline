@@ -658,6 +658,11 @@ fn topics(host: &mut nvf_lua::Host, kept: TopicsKept<'_>, online_state: &OnlineS
             r.open.retain(|(q, _)| *q != p);
             r.open.extend(open.into_iter().map(|t| (p, t)));
         }
+        // A list the player is choosing from loses what was shut since it was made.
+        let gone = game.drop_shut_choices(p);
+        if gone > 0 {
+            info!("lua: {gone} topics shut since {}'s list was made are taken out of it", w.name);
+        }
     }
     !talking.is_empty()
 }

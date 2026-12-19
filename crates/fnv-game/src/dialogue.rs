@@ -1417,6 +1417,16 @@ impl<'a> Game<'a> {
         }
         let (actor, lines) = (c.actor, c.lines);
         let choice = c.choices.get(index).cloned().ok_or_else(|| format!("no choice {index} ({} offered)", c.choices.len()))?;
+        // An online server's script shut the topic after the list was made
+        // (`crate::line_rules`): it is not chosen. With nothing else to choose the
+        // conversation ends, so the player is not left before an empty list.
+        if self.topic_shut(choice.topic) {
+            self.drop_shut(true);
+            if self.dialogue.as_ref().is_some_and(|c| c.choices.is_empty()) {
+                self.end_dialogue();
+            }
+            return Err("the topic is no longer offered".into());
+        }
         self.emit(EventKind::ChoiceMade { actor, index, topic: choice.topic, info: choice.info });
         self.note_chosen(actor, choice.topic);
         // A Fallout 3 style speech challenge (the flag and a DNAM difficulty 1..=5) rolls

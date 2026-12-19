@@ -10,6 +10,10 @@
 //!   ([`LineRules::open`], which the server fills from the scripts' answers while the
 //!   player talks). The topic's own conditions hold as before: the gate only takes away.
 //!   With no player as the subject (`crate::personal`) a gated topic is not offered.
+//!   A list already offered loses a topic shut since ([`crate::Game::drop_shut_choices`],
+//!   which the server calls after each asking), and a shut topic picked from a list the
+//!   server has not cleaned yet is refused (`Game::choose`). A topic opened since is in
+//!   the next list built, not put into the one on show.
 //! - **Heard**: a choice of a heard topic is noted ([`LineRules::chosen`]) for the server
 //!   to tell the scripts.
 //!
@@ -46,6 +50,27 @@ impl crate::Game<'_> {
     /// Whether `topic` is gated and not open for the subject (module notes).
     pub(crate) fn topic_shut(&self, topic: FormId) -> bool {
         self.line_rules.as_ref().is_some_and(|r| r.gated.contains(&topic) && !self.subject.is_some_and(|p| r.open.contains(&(p, topic))))
+    }
+
+    /// Take the topics shut for `player` out of the list it is choosing from; how many
+    /// went. A list that would be left empty stays (the choice is refused instead).
+    pub fn drop_shut_choices(&mut self, player: FormId) -> usize {
+        self.with_subject(player, |g| g.drop_shut(false))
+    }
+
+    /// The subject's list without the topics shut for it. `all`: also when none is left.
+    pub(crate) fn drop_shut(&mut self, all: bool) -> usize {
+        let Some(c) = self.dialogue.as_ref() else { return 0 };
+        let keep: Vec<bool> = c.choices.iter().map(|ch| !self.topic_shut(ch.topic)).collect();
+        let gone = keep.iter().filter(|k| !**k).count();
+        if gone == 0 || (!all && gone == keep.len()) {
+            return 0;
+        }
+        if let Some(c) = self.dialogue.as_mut() {
+            let mut k = keep.into_iter();
+            c.choices.retain(|_| k.next().unwrap_or(true));
+        }
+        gone
     }
 
     /// Note that the subject chose `topic` in its talk with `actor`, if a script hears it.

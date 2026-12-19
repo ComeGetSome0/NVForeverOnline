@@ -4053,6 +4053,18 @@ fn an_online_servers_script_gates_a_topic_and_hears_it_chosen() {
     assert_eq!(offered(&g), vec![T_ASK, T_BYE]);
     pick(&mut g, T_ASK);
     assert_eq!(g.line_rules.as_ref().unwrap().chosen, vec![Chosen { player: Some(p), actor: actor(), topic: FormId(T_ASK) }]);
+    // Shut after the list was made: taken out of the list; picked from a list not yet
+    // cleaned, it is refused and nothing is noted.
+    let mut g = talk(Some(p), &[(p, FormId(T_ASK))]);
+    g.line_rules.as_mut().unwrap().open.clear();
+    let ask = g.dialogue.as_ref().unwrap().choices.iter().position(|c| c.topic.0 == T_ASK).unwrap();
+    assert!(g.choose(ask).is_err());
+    assert_eq!(offered(&g), vec![T_BYE]);
+    assert!(g.line_rules.as_ref().unwrap().chosen.is_empty());
+    let mut g = talk(Some(p), &[(p, FormId(T_ASK))]);
+    g.line_rules.as_mut().unwrap().open.clear();
+    assert_eq!(g.drop_shut_choices(p), 1);
+    assert_eq!(offered(&g), vec![T_BYE]);
     // A topic nobody hears is not noted.
     pick_bye_is_not_noted(&f, p);
 }
