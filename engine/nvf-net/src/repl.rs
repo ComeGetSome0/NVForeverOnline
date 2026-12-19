@@ -2393,6 +2393,12 @@ pub enum Term {
     /// Server to client: open container `reference`'s menu (the player's vault at a
     /// banker's bank, §26.105); the stash's own messages follow as for any container.
     OpenContainer { reference: u32 },
+    /// Server to client: the server's travel points (§26.208), each its terminal's
+    /// reference and its name (after log-in, and again when the list changes): activated,
+    /// one opens the World Map on the others.
+    Points { points: Vec<(u32, String)> },
+    /// Client to server: the player at travel point `from` chose to go to point `to`.
+    Travel { from: u32, to: u32 },
 }
 
 /// A page of a server's terminal ([`Term::Page`]).
@@ -2424,6 +2430,8 @@ pub const TERM_LINE: usize = 72;
 pub const TERM_LINES: usize = 16;
 /// The most references a [`Term::Remote`] names.
 pub const TERM_REMOTE: usize = 200;
+/// The most travel points a [`Term::Points`] names.
+pub const TERM_POINTS: usize = 64;
 
 pub fn pack_term(m: &Term) -> Vec<u8> {
     let mut b = vec![kind::TERM];
@@ -2511,6 +2519,20 @@ pub fn pack_term(m: &Term) -> Vec<u8> {
             b.push(7);
             u(&mut b, *reference);
         }
+        Term::Points { points } => {
+            b.push(8);
+            let p = &points[..points.len().min(TERM_POINTS)];
+            b.push(p.len() as u8);
+            for (r, name) in p {
+                u(&mut b, *r);
+                line(&mut b, name);
+            }
+        }
+        Term::Travel { from, to } => {
+            b.push(9);
+            u(&mut b, *from);
+            u(&mut b, *to);
+        }
     }
     b
 }
@@ -2559,6 +2581,12 @@ pub fn unpack_term(item: &[u8]) -> Option<Term> {
         5 => Term::Close { reference: r.u32()? },
         6 => Term::Show { reference: r.u32()? },
         7 => Term::OpenContainer { reference: r.u32()? },
+        8 => {
+            let n = r.u8()? as usize;
+            (n <= TERM_POINTS).then_some(())?;
+            Term::Points { points: (0..n).map(|_| Some((r.u32()?, line(&mut r)?))).collect::<Option<_>>()? }
+        }
+        9 => Term::Travel { from: r.u32()?, to: r.u32()? },
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -2653,6 +2681,9 @@ mod tests {
             Term::Close { reference: 1 },
             Term::Show { reference: 2 },
             Term::OpenContainer { reference: 3 },
+            Term::Points { points: vec![(0x0100_080F, "Primm".into()), (0x0100_0826, "Good Springs".into())] },
+            Term::Points { points: Vec::new() },
+            Term::Travel { from: 0x0100_080F, to: 0x0100_0826 },
         ] {
             let b = pack_term(&m);
             assert_eq!(unpack_term(&b), Some(m), "{b:?}");

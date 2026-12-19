@@ -79,6 +79,12 @@ fn admin() -> bool {
     with(|w| w.as_ref().is_some_and(|w| w.admin))
 }
 
+/// On a server: whether this game's player is its admin; `None` off a server (the fast
+/// travel's rule and the World Map's markers, `crate::pipboy::data`, §26.208).
+pub fn role() -> Option<bool> {
+    with(|w| w.as_ref().map(|w| w.admin))
+}
+
 /// Why row `key` cannot be changed now, on a server (module notes); `None`: it can, or off
 /// a server.
 pub fn status(key: &str) -> Option<&'static str> {

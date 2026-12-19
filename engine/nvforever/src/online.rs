@@ -2211,7 +2211,7 @@ fn take_events(
                     if flies {
                         vet.authority.fly_place(from, state.place, state.feet, now);
                     }
-                    if !free && !flies && !vet.authority.judge_place(srepl.passages.as_ref(), &passable, from, state.place, state.feet, now) {
+                    if !free && !flies && !vet.authority.judge_place(srepl.passages.as_ref(), &passable, roles::is_admin(&sessions, from), from, state.place, state.feet, now) {
                         continue;
                     }
                     // Its first state where it was sent, once let in: it plays (`sessions`).
