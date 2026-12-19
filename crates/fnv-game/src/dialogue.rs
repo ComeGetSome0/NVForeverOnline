@@ -1213,6 +1213,12 @@ impl<'a> Game<'a> {
             self.merchant_caravan_in_list(actor, topic, &mut out);
             if self.is_remote_client {
                 out = self.guest_choices(actor, out);
+            } else if self.online_server && !out.is_empty() && !out.iter().any(|c| c.goodbye) {
+                // A player of an online server can always leave: its quests' greetings list
+                // their topics and no Goodbye (§26.214) [design].
+                if let Some(bye) = data.goodbye {
+                    out.extend(self.offer_topic(actor, bye));
+                }
             }
             return self.itr_menu(actor, out);
         }

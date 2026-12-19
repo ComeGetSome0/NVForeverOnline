@@ -452,6 +452,14 @@ fn a_guest_gets_only_its_greetings_choices_where_the_greeting_has_them() {
     let alone = offered(&solo);
     assert!(alone.contains(&I_BUY) && !alone.contains(&I_CASH_IN) && !alone.contains(&I_MENU), "{alone:X?}");
 
+    // An online server's player gets a way out of such a list too (§26.214): its quests'
+    // greetings name their topics only, and Tab needs a Goodbye to leave.
+    let mut server = game(&f, false);
+    server.online_server = true;
+    server.start_dialogue(cashier, None).unwrap();
+    listen(&mut server);
+    assert_eq!(offered(&server), vec![I_BUY, I_BYE]);
+
     let mut g = game(&f, true);
     g.start_dialogue(cashier, None).unwrap();
     listen(&mut g);
