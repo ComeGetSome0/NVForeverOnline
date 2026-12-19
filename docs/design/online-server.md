@@ -12514,42 +12514,113 @@ after their fix.
 **The test build** is the `--release` build of f191533c4's code; the scripts folder of the
 players' set gets the `quests` package as shipped (off).
 
-### 26.207 Repeatable jobs and a job board (2026-12-19, online/quest-cycle-0)
+### 26.207 Quests to start with: six that can be taken again (2026-12-19, online/quests-sample-0)
+
+The owner (2026-12-19): "а ты сможешь сам несколько квестов циклических? по типу принести 10
+шкур гекко. Пока я ферму делаю". The `quests` package (26.205) had example rows whose
+topics were in no plugin. Now its rows are six quests of two people of Goodsprings, and a
+script writes the plugin with their topics.
+
+- **tools/online/make_quests_sample.py** writes `OnlineQuestsSample.esp` (one master,
+  FalloutNV.esm; a QUST for the lines, 12 DIAL with one INFO each, two INFO added to the
+  master's GREETING) and `quests-rows.toml`. It names two NPC_ records of the master
+  (GSSunnySmiles 0x00104E84, GSEasyPete 0x00104C7F [observed: `fnvtool esm inventory`])
+  and holds no game content; the lines are NVForever's own words. `--lang ru` writes the
+  lines and the quests' names in Russian (the plugin's text in Windows-1251, which the
+  loader takes for a plugin of mostly Cyrillic text, `fnv_esm::text_guess`).
+  `fnvtool esm verify` reads it back byte for byte; `esm stats` agrees with its HEDR count.
+- **The quests** (item and creature Editor IDs [observed: the same inventory]; the
+  rewards and the waits are defaults nobody confirmed [design]):
+
+  | id | Giver | Goal | Caps | XP | Again after |
+  |---|---|---|---|---|---|
+  | `gecko_hides` | Sunny Smiles | 10 x GeckoHide | 150 | 120 | 1 h |
+  | `gecko_hunt` | Sunny Smiles | 8 geckos of any kind | 80 | 150 | 30 min |
+  | `coyote_hunt` | Sunny Smiles | 6 coyotes (level 2) | 70 | 120 | 30 min |
+  | `scrap_metal` | Easy Pete | 5 x SpareParts | 60 | 60 | 1 h |
+  | `gecko_meat` | Easy Pete | 6 x NVGeckoMeat | 50 | 50 | 1 h |
+  | `mantis_hunt` | Easy Pete | 6 mantises | 70 | 120 | 30 min |
+
+- **A giver's greeting** of the plugin (its quest's priority 100) opens the conversation
+  on the giver's topics, and **each topic's line offers them again** (TCLT), so one
+  conversation hands in a quest and takes the next; the package's gates say which are
+  listed (26.203). Seen live before that: after a topic's line only the goodbye was left.
+- **`match`** (quest.luau): a kill quest counts any creature whose Editor ID has the part
+  in it (lower case; a part or a list of parts, 3 letters at least). The placed and
+  levelled forms of one kind are many (the master has about a hundred Editor IDs with
+  "gecko"), and `target` names exact ones. `target` and `tag` stay.
+- **package.toml** of the shipped package has the six rows in English (the script's own
+  output); it is still `enabled = false`. The farm row is unchanged: a farm whose terminal
+  is missing is only warned of, and the quests work.
+- nvf-lua's test of the shipped package follows the new rows (the level, `match` over
+  six Editor IDs, the hand-in at nine and at ten hides, both cooldowns): 18 of 18.
+
+**Checked live** (the batch 26 kit: its server, f191533c4's `--release` program, the
+package's scripts of this branch, one client; first the English plugin, then the Russian
+one with `lang = "ru"`; cooldowns set to 90 s in the kit's copy):
+
+- The server loads both and warns of nothing but the farm's board. The client fetched the
+  plugin from the server at its log-in.
+- Sunny Smiles: her greeting, then "Need any hides?" and the hunts. `gecko_hides` taken;
+  with 9 hides its hand-in is not listed, with 10 it is; `took 10 x GeckoHide`, `reward
+  for Tester1: 120 XP, 150 caps` (the kit's XP is times 3).
+- Russian: the list reads "Гекко досаждают?", the corner says "Квест взят: Охота на
+  гекко", then "Охота на гекко: 1 из 8" ... "выполнено, вернись за наградой" for kills of
+  `VCrTier1GeckoSmall` (by `match`); at 4 of 8 the hand-in is not listed; handed in: 150
+  XP, 80 caps; not offered 47 s later, offered again 118 s later (its 90 s).
+- Easy Pete (outdoors, walking): his three offers; `scrap_metal` taken, 5 x SpareParts
+  given by the console while the conversation was open: the hand-in was in the list after
+  the next line; `took 5 x SpareParts`, 60 XP, 60 caps.
+- No hook was cut and no package was turned off.
+
+**Seen, not changed**: a character that had the old example's `gecko_hunt` done keeps it
+done (the id is the same; `/quest reset gecko_hunt <player>` clears it; the shipped
+package was never on, so only the test kit's characters have it). The saved world said
+"made with another load order" and moved its plugins' indexes when the new plugin was put
+in the middle of the list: add it at the end. Easy Pete walks: a player may have to
+follow him. Five young geckos killed the kit's level 3 character in 3 s under the copy
+of the owner's `npc-damage = 2`.
+
+**Not checked**: `coyote_hunt`, `gecko_meat` and `mantis_hunt` to their end (their topics
+were listed; the same code as the three that were run); a hunt's kills shared in a party;
+a screenshot of the Russian list (the kit's window gave a 1 x 1 picture); the plugin on
+the owner's own server and load order.
+
+### 26.208 A job board and ten more repeatable jobs (2026-12-19, online/quest-cycle-0)
 
 The owner's ask (2026-12-19): several repeatable quests "like bring 10 gecko hides",
-while he builds the farm's cell. Scripts only (26.205's `quests` package): no engine
-change, no protocol change, no schema change.
+while he builds the farm's cell. Two threads took it at once: 26.207 made six quests given
+by two NPCs of a generated plugin; this one, merged on top of it, adds what needs no
+plugin, and leaves out its own three jobs that 26.207 already has (gecko hides, scrap
+metal, mantises). Scripts only: no engine change, no protocol change, no schema change.
 
-- **A board** (`quest.board`, `quest.boards`): the quests of 26.205 were given only by
-  dialogue topics, which need a plugin. A board is a window listing its quests, each with
-  what it asks, what it pays and its state for the reader (free, taken with its count,
-  done, waiting its cooldown, closed by a condition and why), with Take, Turn in and
-  Drop. It opens at a placed terminal (`[config.boards.<key>] terminal`) or, with
-  `jobs_command = true`, by `/jobs` anywhere, so the jobs can be played before any board
-  stands in the world.
-- **Thirteen jobs** in package.toml, all with a cooldown (1 to 3 h): fetch 10 Gecko Hide,
-  8 Coyote Hide, 5 Golden Gecko Hide (level 6), 5 Fire Gecko Hide (level 12), 6
-  Radscorpion Poison Gland (level 4), 5 Cazador Poison Gland (level 14), 10 Broc Flower,
-  10 Xander Root, 10 Scrap Metal, 6 Bighorner Meat (level 3); kill 8 mantises, 10 ants
-  (level 5), 6 night stalkers (level 12), a party's kills shared. The rewards are caps,
-  XP and stimpaks [design: the owner has not seen the numbers].
-- **A kill by the shown name** (`names`): a creature has dozens of bases in the master
-  (24 CREA are shown as "Giant Mantis"), so a cull lists shown names and every base
-  counts. `target`'s Editor IDs still work.
+- **A board** (`quest.board`, `quest.boards`): a window listing its quests, each with what
+  it asks, what it pays and its state for the reader (free, taken with its count, done,
+  waiting its cooldown, closed by a condition and why), with Take, Turn in and Drop. It
+  opens at a placed terminal (`[config.boards.<key>] terminal`) or, with `jobs_command =
+  true`, by `/jobs` anywhere, so the jobs can be played before any board stands in the
+  world. A quest is on a board by its row's `board`; 26.207's six have none and stay
+  their NPCs'.
+- **Ten jobs** in package.toml, all with a cooldown (1 to 3 h): fetch 8 Coyote Hide, 5
+  Golden Gecko Hide (level 6), 5 Fire Gecko Hide (level 12), 6 Radscorpion Poison Gland
+  (level 4), 5 Cazador Poison Gland (level 14), 10 Broc Flower, 10 Xander Root, 6
+  Bighorner Meat (level 3); kill 10 ants (level 5), 6 night stalkers (level 12), a
+  party's kills shared. The rewards are caps, XP and stimpaks [design: the owner has not
+  seen the numbers].
+- **A kill by the shown name** (`names`): beside `target` (Editor IDs) and 26.207's
+  `match` (a part of the Editor ID), for where a part says too much: "ant" is in
+  "mantis" and "giant". A cull lists shown names and every base shown so counts.
 - **The Editor IDs and names** are FalloutNV.esm's [observed: `fnvtool esm inventory
-  FalloutNV.esm` on the owner's install, 2026-12-19: GeckoHide, GeckoGoldenHide,
-  GeckoFireHide, NVCoyoteHide, RadscorpionPoisonGland, CazadorPoisonGland, BrocFlower,
-  XanderRoot, SpareParts (shown "Scrap Metal"), BigHornerMeat, and the creatures' shown
-  names].
-- **The package ships on** now: its jobs need nothing of a plugin. The topic quest and
-  the farm of 26.205 are comments in package.toml until the plugin has their topics, cell
-  and markers (the tests add them back in their copy).
-- **Not done**: NPCs that give these jobs by dialogue (a topic per job in the owner's
-  plugin, then `offer` and `done` on the row); words of the items in Russian.
+  FalloutNV.esm` on the owner's install, 2026-12-19: GeckoGoldenHide, GeckoFireHide,
+  NVCoyoteHide, RadscorpionPoisonGland, CazadorPoisonGland, BrocFlower, XanderRoot,
+  BigHornerMeat, and the creatures' shown names].
+- **The package ships off**, as 26.207 left it (its six quests need the plugin). Switched
+  on without the plugin, the board's jobs work and the six quests' topics are never
+  asked.
+- **Not done**: words of the items in Russian; a board's terminal in any plugin.
 - **Checked**: `cargo test -p nvf-lua` (19: the new `the_board_s_repeatable_jobs` on the
-  shipped rows: 13 lines, a job above the level refused, taken, not turned in short,
-  turned in (items taken, reward once), waiting, a cull counting two bases by name and
-  not a gecko, dropped, offered again after the hour) and clippy of `nvf-lua`. Not checked
-  live: the batch's check is `/jobs`, the hides' job taken, geckos killed and skinned (that
-  a killed gecko carries a hide on the server is unseen), turned in; a cull's count with a
-  real kill; that the animals named live in reach of the start.
+  shipped rows: 10 lines, a job above the level refused, taken, not turned in short,
+  turned in (items taken, reward once), waiting, a cull counting two bases by name and not
+  a queen, dropped, offered again after the hour; 26.207's tests unchanged) and clippy of
+  `nvf-lua`. Not checked live: the batch's check is `/jobs`, the coyote hides' job taken,
+  coyotes killed and skinned, turned in; a cull's count with a real kill.

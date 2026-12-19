@@ -37,9 +37,9 @@ end
 --
 -- quest.define({
 --   id = "night_watch", name = "Night watch", kind = "kill",
---   target = { "CrCoyote", "VCrTier1CoyoteDenMother" }, count = 5, party = true,
+--   match = "coyote", count = 5, party = true,
 --   offer = "MPSheriffWatchOffer", done = "MPSheriffWatchDone",
---   need = { quest.level(4), quest.night(), quest.done("buster_smokes") },
+--   need = { quest.level(4), quest.night(), quest.done("gecko_hides") },
 --   reward = function(p) return { caps = 40 + p.level * 10, xp = 100 } end,
 --   cooldown = 6 * 3600,
 -- })

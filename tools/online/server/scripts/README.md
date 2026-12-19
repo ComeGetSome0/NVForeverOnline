@@ -186,20 +186,19 @@ v.hides = (v.hides or 0) + 1
 
 `quests/quest.luau` and `quests/farm.luau` are modules written on the API above
 (`require("quest")`, `require("farm")` from the package's `main.luau`); the simple cases are
-rows of its `package.toml`. It ships on, with a set of repeatable jobs that need nothing of
-a plugin (below); its examples of topics and of a farm are comments until the plugin has
-them.
+rows of its `package.toml`. The package is off (`enabled = false`) until the Editor IDs in
+it are those of the server's own plugin.
 
 **A quest** is a variable of the character and a template that moves it:
 
 ```lua
 quest.define({
   id = "gecko_hunt", name = "Gecko hunt", kind = "kill",
-  target = { "NVCrGecko", "NVCrGoldenGecko" }, count = 5, party = true,
-  offer = "MPSunnyGeckoOffer", done = "MPSunnyGeckoDone",
-  need = { quest.level(2), quest.done("buster_smokes") },
-  reward = { caps = 60, xp = 120, items = { { "Stimpak", 2 } } },
-  cooldown = 6 * 3600,
+  match = "gecko", count = 8, party = true,
+  offer = "MPQGeckoHuntOffer", done = "MPQGeckoHuntDone",
+  need = { quest.level(2), quest.done("gecko_hides") },
+  reward = { caps = 80, xp = 150, items = { { "Stimpak", 2 } } },
+  cooldown = 1800,
 })
 ```
 
@@ -207,7 +206,7 @@ quest.define({
 |---|---|---|
 | `fetch` | hold `count` of `item` | the items are taken |
 | `deliver` | the same; the items are given at the start | the items are taken (`done` is the receiver's topic) |
-| `kill` | `count` kills of `target` (an Editor ID or a list) or of spawns tagged `tag`; `party = true` counts for the party's members in the cell | |
+| `kill` | `count` kills of `target` (an Editor ID or a list), of any creature whose Editor ID has `match` in it (a part or a list: `"gecko"` is every form of gecko), or of spawns tagged `tag`; `party = true` counts for the party's members in the cell | |
 | `talk` | choose the topic `to` | without `done`, that ends it |
 
 `offer` and `done` are dialogue topics of the plugin (DIAL Editor IDs): `offer` is among a
@@ -222,15 +221,29 @@ or a function of the player; `on_start(p)` and `on_done(p)` run anything else; `
 (seconds) makes it repeatable. `/quests` lists a player's quests; admins have
 `/quest start|finish|drop|reset <id> <player>`.
 
+**Quests to start with.** The package's own rows are six quests that can be taken again
+and again, of two people of Goodsprings: Sunny Smiles (ten gecko hides, a gecko hunt, a
+coyote hunt) and Easy Pete (five pieces of scrap metal, six pieces of gecko meat, a mantis
+hunt). Their topics are in a plugin a script writes:
+
+```
+python tools/online/make_quests_sample.py <folder> [--lang ru]
+```
+
+Put its `OnlineQuestsSample.esp` in the server's NVForever home `mods` folder, add it at
+the end of server.toml's `plugins`, and set `enabled = true` in `quests/package.toml`
+(`--lang ru`: copy the rows of the `quests-rows.toml` it writes over the package's, for
+the quests' names in Russian, and set `lang = "ru"`). The players' games fetch the plugin
+from the server. A quest of your own is one more row and two topics of your plugin.
+
 **A job board** gives quests no NPC's topic gives. A quest's `board` names one of
 `[config.boards.<key>]` (`terminal`: a placed terminal's Editor ID, `name`: the window's
 title); the terminal's use opens a window with that board's jobs, each with what it asks,
 what it pays and its state for the reader, and the buttons Take, Turn in and Drop. With
 `jobs_command = true`, `/jobs` opens every board's jobs anywhere, for a server with no
-board placed yet. The shipped jobs are repeatable (a cooldown of 1 to 3 hours): hides of
-geckos, golden and fire geckos and coyotes, poison glands of radscorpions and cazadores,
-culls of mantises, ants and night stalkers, broc flowers, xander roots, scrap metal and
-bighorner meat. A cull names its creatures by their shown names (`names = ["Giant Mantis",
+board placed yet: they need no plugin. The shipped jobs are repeatable (a cooldown of 1 to
+3 hours): hides of coyotes, golden and fire geckos, poison glands of radscorpions and
+cazadores, culls of ants and night stalkers, broc flowers, xander roots and bighorner meat. A cull names its creatures by their shown names (`names = ["Giant Mantis",
 ...]`), so every base of the creature counts; `item_name` and `target_name` are the words
 the board shows for an Editor ID; `name_ru` and the like are used with `lang = "ru"`.
 
@@ -273,7 +286,7 @@ fine), the three kinds of markers with Editor IDs, containers and loose items fo
 
 - `daily-reward`: caps and an item once every 20 h of real time, by character; `/daily`.
 - `online`: `/online` shows who is on, their levels and places, in a window.
-- `quests`: the quests, job boards and farms above.
+- `quests`: the quests and farms above (off until its Editor IDs are the plugin's).
 - `arena`: the PvP arena of MPPvPArena.esp (its cell `MPArena`; `pvp = 'on'` in
   server.toml). Its terminal (`terminal`, a placed terminal's Editor ID) or `/arena` inside
   it opens the queues: 1x1, 2x2, 3x3. A full queue starts a match: each fighter picks a kit

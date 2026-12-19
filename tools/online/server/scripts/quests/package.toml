@@ -1,7 +1,12 @@
-# Quests and "farms" kept by the server (online-server.md 26.205, 26.207): quest.luau (a
-# quest is a character's variable moved by a job board, dialogue topics, kills and items),
-# farm.luau (a closed cell one player or party clears of animals for a reward).
-enabled = true
+# Quests and "farms" kept by the server (online-server.md 26.205): quest.luau (a quest is a
+# character's variable moved by dialogue topics, kills and items), farm.luau (a closed cell
+# one player or party clears of animals for a reward). Off until its plugin is on the
+# server: the quests' topics are OnlineQuestsSample.esp's (tools/online/make_quests_sample.py
+# writes it; six quests of Sunny Smiles and Easy Pete that can be taken again); the farm's
+# cell, markers and terminal are examples and are in no plugin yet (a farm whose terminal is
+# missing is only warned of: the quests work without it). The ten jobs of the boards
+# (26.208) need no plugin: with the package on they are taken by `/jobs`.
+enabled = false
 permissions = ["items", "quests", "world.write", "players.write"]
 
 [config]
@@ -26,28 +31,96 @@ name_ru = "Задания города"
 
 # A quest: `kind` is fetch (hold `count` of `item`, taken at the end), deliver (the items
 # are given at the start), kill (`count` kills of `target`, an Editor ID or a list, or of
-# anything whose shown name is one of `names`) or talk (choose the topic `to`). How it is
-# given: `board` (one of the boards above), or `offer` and `done`, dialogue topics (DIAL
-# Editor IDs) of the plugin: `offer` is listed while the quest can be taken, `done` while
-# its goal is met. `level`: the least level; `after`: a quest done before; `cooldown`:
-# seconds before it can be taken again (left out: once). The reward: `caps`, `xp`, `items`.
-# The Editor IDs and shown names below are FalloutNV.esm's [observed: `fnvtool esm
-# inventory FalloutNV.esm`, 2026-12-19].
+# any creature whose Editor ID has `match` in it: "gecko" is every kind of gecko) or talk
+# (choose the topic `to`). `offer` and `done` are dialogue topics (DIAL Editor IDs) of the
+# plugin: `offer` is listed while the quest can be taken, `done` while its goal is met.
+# `level`: the least level; `after`: a quest done before; `cooldown`: seconds before it can
+# be taken again (left out: once). The reward: `caps`, `xp`, `items` ([["Stimpak", 2]]).
+#
+# The quests of OnlineQuestsSample.esp (tools/online/make_quests_sample.py writes the plugin
+# and these rows).
 
-# Hides, glands and meat: what the animals of the Mojave carry.
 [[config.quests]]
 id = "gecko_hides"
-board = "hunters"
-name = "Gecko hides"
-name_ru = "Шкуры гекко"
+name = "Ten gecko hides"
 kind = "fetch"
 item = "GeckoHide"
-item_name = "Gecko Hide"
 count = 10
+offer = "MPQGeckoHidesOffer"
+done = "MPQGeckoHidesDone"
 caps = 150
-xp = 100
+xp = 120
 cooldown = 3600
 
+[[config.quests]]
+id = "gecko_hunt"
+name = "Gecko hunt"
+kind = "kill"
+match = ["gecko"]
+count = 8
+party = true
+offer = "MPQGeckoHuntOffer"
+done = "MPQGeckoHuntDone"
+caps = 80
+xp = 150
+cooldown = 1800
+
+[[config.quests]]
+id = "coyote_hunt"
+name = "Coyote hunt"
+kind = "kill"
+match = ["coyote"]
+count = 6
+party = true
+level = 2
+offer = "MPQCoyoteHuntOffer"
+done = "MPQCoyoteHuntDone"
+caps = 70
+xp = 120
+cooldown = 1800
+
+[[config.quests]]
+id = "scrap_metal"
+name = "Scrap for Pete"
+kind = "fetch"
+item = "SpareParts"
+count = 5
+offer = "MPQScrapMetalOffer"
+done = "MPQScrapMetalDone"
+caps = 60
+xp = 60
+cooldown = 3600
+
+[[config.quests]]
+id = "gecko_meat"
+name = "Meat for the saloon"
+kind = "fetch"
+item = "NVGeckoMeat"
+count = 6
+offer = "MPQGeckoMeatOffer"
+done = "MPQGeckoMeatDone"
+caps = 50
+xp = 50
+cooldown = 3600
+
+[[config.quests]]
+id = "mantis_hunt"
+name = "Mantis hunt"
+kind = "kill"
+match = ["mantis"]
+count = 6
+party = true
+offer = "MPQMantisHuntOffer"
+done = "MPQMantisHuntDone"
+caps = 70
+xp = 120
+cooldown = 1800
+
+# The jobs of the boards (26.208): taken and turned in at a board's terminal or by `/jobs`,
+# with no plugin. `board`: the board that lists the job; `names`: a cull counts anything
+# whose shown name is one of them; `item_name`, `target_name`: the board's words for an
+# Editor ID. The Editor IDs and shown names are FalloutNV.esm's [observed: `fnvtool esm
+# inventory FalloutNV.esm`, 2026-12-19].
 [[config.quests]]
 id = "coyote_hides"
 board = "hunters"
@@ -121,20 +194,6 @@ cooldown = 10800
 
 # Culls: kills counted by the creature's shown name, so every base of it counts.
 [[config.quests]]
-id = "mantis_cull"
-board = "hunters"
-name = "Mantis cull"
-name_ru = "Отстрел богомолов"
-kind = "kill"
-names = ["Giant Mantis", "Giant Mantis Nymph", "Giant Mantis Female"]
-target_name = "Giant Mantis"
-count = 8
-party = true
-caps = 100
-xp = 120
-cooldown = 3600
-
-[[config.quests]]
 id = "ant_cull"
 board = "hunters"
 name = "Ant cull"
@@ -194,23 +253,10 @@ items = [["Stimpak", 2]]
 cooldown = 3600
 
 [[config.quests]]
-id = "scrap_metal"
-board = "town"
-name = "Scrap for the workshop"
-name_ru = "Металлолом для мастерской"
-kind = "fetch"
-item = "SpareParts"
-item_name = "Scrap Metal"
-count = 10
-caps = 100
-xp = 60
-cooldown = 3600
-
-[[config.quests]]
 id = "bighorner_meat"
 board = "town"
-name = "Meat for the saloon"
-name_ru = "Мясо для салуна"
+name = "Bighorner meat"
+name_ru = "Мясо толсторога"
 kind = "fetch"
 item = "BigHornerMeat"
 item_name = "Bighorner Meat"
@@ -220,46 +266,30 @@ caps = 140
 xp = 100
 cooldown = 3600
 
-# A quest given by an NPC's topics instead of a board (an example: these topics are in no
-# plugin yet).
-#
-# [[config.quests]]
-# id = "buster_smokes"
-# name = "Smokes for Buster"
-# kind = "fetch"
-# item = "CigarettePack"
-# count = 3
-# offer = "MPBusterSmokesOffer"
-# done = "MPBusterSmokesDone"
-# caps = 30
-# xp = 50
-# cooldown = 3600
-
 # A farm: its closed cell, the marker the takers are put at, the marker they come out at
 # (beside the giver), the markers the animals appear at, and how it is taken: a terminal
 # (`board`), the giver's topics (`offer`, `done`), or both. The tier is the last whose
 # `level` is not above the highest level among the takers. Seconds: `limit` to clear and
 # loot it, `rest` before it is free again, `cooldown` before the same player takes any farm
-# again, `offline` with no taker inside before it is lost. `party`: the most takers. An
-# example: take the `# ` off once the cell, the markers and the terminal are in the plugin.
-# [[config.farms]]
-# id = "goodsprings"
-# name = "The farm by Goodsprings"
-# cell = "MPFarm01"
-# enter = "MPFarm01Enter"
-# exit = "MPFarm01Exit"
-# spawns = ["MPFarm01Spawn1", "MPFarm01Spawn2", "MPFarm01Spawn3", "MPFarm01Spawn4"]
-# board = "MPFarmBoardGoodsprings"
-# offer = ""
-# done = ""
-# animals = { min = 9, max = 12 }
-# limit = 1800
-# rest = 300
-# cooldown = 3600
-# offline = 300
-# party = 4
-# tiers = [
-#   { level = 1, forms = ["NVCrGecko", "CrCoyote", "NVCrGiantMantis"], caps = 100, xp = 150 },
-#   { level = 8, forms = ["NVCrGoldenGecko", "CrCoyote", "NVCrNightStalker"], caps = 250, xp = 400 },
-#   { level = 16, forms = ["NVCrFireGecko", "NVCrNightStalker", "NVCrCazador"], caps = 500, xp = 800 },
-# ]
+# again, `offline` with no taker inside before it is lost. `party`: the most takers.
+[[config.farms]]
+id = "goodsprings"
+name = "The farm by Goodsprings"
+cell = "MPFarm01"
+enter = "MPFarm01Enter"
+exit = "MPFarm01Exit"
+spawns = ["MPFarm01Spawn1", "MPFarm01Spawn2", "MPFarm01Spawn3", "MPFarm01Spawn4"]
+board = "MPFarmBoardGoodsprings"
+offer = ""
+done = ""
+animals = { min = 9, max = 12 }
+limit = 1800
+rest = 300
+cooldown = 3600
+offline = 300
+party = 4
+tiers = [
+  { level = 1, forms = ["NVCrGecko", "CrCoyote", "NVCrGiantMantis"], caps = 100, xp = 150 },
+  { level = 8, forms = ["NVCrGoldenGecko", "CrCoyote", "NVCrNightStalker"], caps = 250, xp = 400 },
+  { level = 16, forms = ["NVCrFireGecko", "NVCrNightStalker", "NVCrCazador"], caps = 500, xp = 800 },
+]
