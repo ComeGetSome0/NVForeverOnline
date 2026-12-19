@@ -976,9 +976,15 @@ fn act(
         // The host's own rows are taken in `scripts_server`, before this.
         Action::Despawn { .. } => return Err("a despawn is made with the host's tags".into()),
         Action::ResetCell { cell } => {
-            let c = form(&rt.game, cell).filter(|c| rt.game.data.sig(*c) == Some(*b"CELL")).ok_or_else(|| format!("no cell {cell:?}"))?;
-            let n = nvf_play::script::with_world(rt, sim, |rt| crate::online::respawn::reset_cell(chars, &mut rt.game, c, "a script's cell reset"));
-            info!("lua[{package}]: cell {cell} reset: {n} objects back as authored");
+            // A cell, or a worldspace: every cell of its grid (§26.209; a farm under the sky).
+            let c = form(&rt.game, cell).ok_or_else(|| format!("no cell {cell:?}"))?;
+            let cells: std::collections::BTreeSet<FormId> = match rt.game.data.sig(c) {
+                Some(s) if s == *b"CELL" => std::iter::once(c).collect(),
+                Some(s) if s == *b"WRLD" => sim.world.placed.world_grid.get(&c).map(|g| g.values().copied().collect()).unwrap_or_default(),
+                _ => return Err(format!("{cell:?} is no cell and no worldspace")),
+            };
+            let n = nvf_play::script::with_world(rt, sim, |rt| crate::online::respawn::reset_cell(chars, &mut rt.game, &cells, "a script's cell reset"));
+            info!("lua[{package}]: {cell} reset ({} cells): {n} objects back as authored", cells.len());
         }
         Action::Reward { session, xp, caps } => {
             let s = live(*session)?;
