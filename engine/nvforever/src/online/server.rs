@@ -60,6 +60,7 @@ pub(super) mod trade;
 pub(super) mod creation;
 pub(super) mod wagers;
 mod blackjack;
+mod travel_points;
 
 /// The server's systems, each in its phase ([`OnlineSet`], stage 5, online-server.md
 /// §26.47). Within a phase the order is said where one system needs another's work.
@@ -73,6 +74,7 @@ pub(super) fn add(app: &mut App) {
         .init_resource::<events::Events>()
         .init_resource::<vendors::Vendors>()
         .init_resource::<world_loot::WorldLoot>()
+        .init_resource::<travel_points::TravelPoints>()
         .init_resource::<housing::Housing>()
         .init_resource::<building::Building>()
         .init_resource::<factions::Factions>()
@@ -122,6 +124,9 @@ pub(super) fn add(app: &mut App) {
                 factions::factions_server.after(chat::chat_server),
                 // The server's own terminals: the bank's pages (`terminals`, §26.59).
                 terminals::terminals_server,
+                // The trips between travel points (`travel_points`, §26.208), which the
+                // terminals' round hears.
+                travel_points::travel_points_server.after(terminals::terminals_server),
                 trade::trades_server,
                 // The blackjack tables the server deals (`blackjack`, §26.177), before the
                 // stakes and wins they pay.

@@ -15,6 +15,13 @@
 //!   or where no one may travel to it (`super::super::glance::Mate`), else tries this
 //!   player's refusals as for a found marker; [`go`] lands [`BESIDE`] units to that
 //!   player's right, facing as it faces [design].
+//! - On an online server (online-server.md §26.208; the owner, 2026-12-19) only its admin
+//!   travels so: a player's ask is refused in NVForever's own words ([`NO_TRAVEL`]). The
+//!   players travel between the server's travel points ([`TravelPoints`]): a point's
+//!   terminal, activated (`crate::terminal`), opens the World Map with the other points
+//!   alone ([`points_map`]); a click on one asks the question and Yes is told to the
+//!   server ([`TravelPoints::out`]), which checks the trip and moves the player. No
+//!   refusal is tried here: the server's are the rule.
 
 use super::{read, DataState};
 use crate::hitvol::HitVolumes;
@@ -39,6 +46,78 @@ pub struct FastTravelAsk(pub u32);
 /// The player answered Yes: travel to this marker.
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub struct FastTravelGo(pub u32);
+
+/// What a player who is no admin is told on an online server when it asks to fast travel
+/// from the World Map (NVForever's own words, §26.208).
+pub const NO_TRAVEL: &str = "On this server you travel from a travel terminal.";
+
+/// The icon type of a travel point on the World Map: "Settlement" (`model::marker_icon`)
+/// [design].
+const POINT_ICON: u8 = 2;
+
+/// Frames a map asked for at a travel point may take to come up before it is let go.
+const POINT_WAIT: u32 = 180;
+
+/// An online server's travel points in a player's game (module notes; nvforever's
+/// `online::client::terminals` fills [`TravelPoints::points`] and sends
+/// [`TravelPoints::out`]).
+#[derive(Resource, Default, Debug)]
+pub struct TravelPoints {
+    /// The server's points: each terminal's reference and its name.
+    pub points: std::collections::BTreeMap<u32, String>,
+    /// A point's terminal was activated: the map is to open at it.
+    pub show: Option<u32>,
+    /// The trips chosen (from, to), for the server.
+    pub out: Vec<(u32, u32)>,
+    /// While the map is open at a point: whether the Pip-Boy was seen up, and the frames
+    /// waited for it.
+    open: Option<(bool, u32)>,
+}
+
+/// The World Map at a travel point (module notes): opened on the other points when a
+/// point's terminal was activated, and an ordinary map again once the Pip-Boy is down.
+pub fn points_map(
+    state: Res<State<PlayState>>,
+    mut points: ResMut<TravelPoints>,
+    data: Option<ResMut<DataState>>,
+    sim: Res<SimState>,
+    mut pip: ResMut<crate::pipboy::PipBoy>,
+    mut open: MessageWriter<crate::menu::OpenInventory>,
+) {
+    let Some(mut st) = data else { return };
+    if let Some(terminal) = points.show.take() {
+        if *state.get() != PlayState::Playing || pip.shown() {
+            return;
+        }
+        let others: Vec<read::Marker> = points
+            .points
+            .iter()
+            .filter(|(r, _)| **r != terminal)
+            .filter_map(|(r, name)| {
+                let placed = sim.refs.refs.get(&FormId(*r))?;
+                // The World Map is of the worldspaces: a point indoors is not drawn.
+                let world = placed.cell.and_then(|c| sim.refs.cell_world.get(&c))?.0;
+                Some(read::Marker { form: *r, world, pos: placed.pos, name: name.clone(), kind: POINT_ICON, flags: 3, ..Default::default() })
+            })
+            .collect();
+        info!("fast travel: the World Map opens at travel point {} with {} other point(s): {}", FormId(terminal), others.len(), others.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "));
+        st.points = Some((terminal, others));
+        st.popup = None;
+        pip.open_at = Some((crate::pipboy::Page::Data, super::WORLD));
+        open.write(crate::menu::OpenInventory);
+        points.open = Some((false, 0));
+        return;
+    }
+    let Some((up, waited)) = points.open else { return };
+    let shown = pip.shown();
+    if (up && !shown) || (!up && waited > POINT_WAIT) {
+        info!("fast travel: the travel point's map is closed: the World Map is its own again");
+        st.points = None;
+        points.open = None;
+    } else {
+        points.open = Some((up || shown, waited + 1));
+    }
+}
 
 /// Why the player cannot travel now (fast-travel.md §2), in the order they are tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -302,6 +381,26 @@ pub fn answer(
 ) {
     let Some(&FastTravelAsk(marker)) = asks.read().last() else { return };
     let Some(mut st) = state else { return };
+    // At an online server's travel point: the question for another point, and nothing for
+    // anything else on the map (module notes); the server tries the refusals.
+    if let Some((_, others)) = &st.points {
+        let Some(name) = others.iter().find(|p| p.form == marker).map(|p| p.name.clone()) else {
+            info!("fast travel: {} is not a travel point: nothing asked at a travel point's map", FormId(marker));
+            return;
+        };
+        let text = question(&setting_str(&sim, "sTravelQuestion").unwrap_or_else(|| OWN_QUESTION.to_string()), &name);
+        info!("fast travel: asks {text:?} (travel point {})", FormId(marker));
+        st.popup = Some(Popup::travel(marker, text));
+        return;
+    }
+    // On an online server only its admin travels from the World Map (module notes).
+    let role = crate::online::settings::role();
+    if role == Some(false) {
+        let text = fnv_util::words::tr(NO_TRAVEL).to_string();
+        info!("fast travel: to {} refused (an online server: a player travels between its travel points); the box says {text:?}", FormId(marker));
+        st.popup = Some(Popup::refused(text));
+        return;
+    }
     let mate = mates.as_ref().and_then(|m| m.0.iter().find(|m| m.reference == marker).cloned());
     if let Some(m) = mate.as_ref().filter(|m| m.combat || m.no_travel) {
         let text = mate_refusal(&m.name);
@@ -357,7 +456,8 @@ pub fn answer(
     let encumbered = over && !long_haul;
     let tw = tweaks.as_deref().cloned().unwrap_or_default();
     let mut checks = Checks {
-        target: travel_target(&st, script.as_deref(), &m),
+        // A server's admin travels to any place of its map (§26.208).
+        target: role == Some(true) || travel_target(&st, script.as_deref(), &m),
         script_block,
         place,
         // In water the player is not falling [hypothesis].
@@ -425,8 +525,18 @@ pub fn go(
     mut menu: MessageWriter<MenuInput>,
     mates: Option<Res<super::super::glance::OnlineMates>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
+    mut points: Option<ResMut<TravelPoints>>,
 ) {
     let Some(&FastTravelGo(marker)) = goes.read().last() else { return };
+    // At a travel point: the trip is the server's to make (module notes).
+    if let Some((terminal, others)) = state.as_ref().and_then(|st| st.points.as_ref()) {
+        if let (Some(p), Some(points)) = (others.iter().find(|p| p.form == marker), points.as_mut()) {
+            info!("fast travel: from travel point {} to {} ({}): asked of the server", FormId(*terminal), p.name, FormId(marker));
+            points.out.push((*terminal, marker));
+            menu.write(MenuInput(Command::Close));
+        }
+        return;
+    }
     if let Some(mate) = mates.as_ref().and_then(|m| m.0.iter().find(|m| m.reference == marker)) {
         let feet = beside(mate.feet, mate.yaw);
         let world = mate.interior.is_none().then_some(mate.world);

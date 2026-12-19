@@ -281,7 +281,12 @@ pub(in crate::online) fn terminals_server(
                 t.open.remove(&(id, reference));
                 continue;
             }
-            Term::Remote { .. } | Term::Page(_) | Term::Show { .. } | Term::OpenContainer { .. } => continue,
+            // A trip between travel points: `travel_points`' (§26.208).
+            Term::Travel { from, to } => {
+                t.travels.push((id, from, to));
+                continue;
+            }
+            Term::Remote { .. } | Term::Page(_) | Term::Show { .. } | Term::OpenContainer { .. } | Term::Points { .. } => continue,
         };
         let who = sessions.name(id).unwrap_or("?").to_string();
         let l = lang_of(id);

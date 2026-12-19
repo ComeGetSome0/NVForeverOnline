@@ -12748,3 +12748,44 @@ the client's log says `killed where no ground is loaded` and the body falls with
 second; the same on a slope; walk up to it: it lies where it fell. Not looked at: how
 long the standing pose shows before the fall on a slow disk, and two clients seeing the
 same far body (each has its own fall, as for any body the server has no ragdoll of).
+
+### 26.212 Fast travel is an admin's; the players travel between the server's travel points (2026-12-19, online/travel-points-0)
+
+The owner (2026-12-19): players have no fast travel, only admins; every place is open on
+the map from the start; a player travels at the terminals of his `FastTravelPoints.esp`:
+activated, one opens the map, which shows only the other such points.
+
+- **No fast travel from the World Map for a player** (`nvf_play::pipboy::data::travel`):
+  on a server (`online::settings::role`) a click on a marker, or a Friends row, is answered
+  with NVForever's own words (`NO_TRAVEL`) to a player who is no admin; an admin travels
+  as before, to any place (found or not). The server holds it too (`passages::way`'s
+  `travels`, from `roles::is_admin`): a jump to a map marker or to another player is a way
+  only for an admin, so a changed game is pulled back as for any place it cannot reach.
+- **Every place on the map** (`data::known`): on a server a marker is drawn as found from
+  the start, on the World and Local Maps, but those "Show All" leaves out and those not
+  there. Finding one still says so and gives its XP.
+- **A travel point** (`server::travel_points`): every placed reference whose Editor ID (or
+  its base's) starts with `MPFastTravelPoint`, by Editor ID; its name is the rest
+  (`MPFastTravelPointGoodSprings`: "Good Springs"). The owner's plugin has four, all
+  outdoors in the Mojave [observed: its records]: Primm, Novac, Freeside, GoodSprings.
+- **Protocol 209**: `repl::Term::Points` (the server's points and their names, to each
+  game once it is in the world) and `repl::Term::Travel` (a player's ask: from which
+  point, to which).
+- **In the player's game**: a point's terminal, activated, opens no screen
+  (`nvf_play::terminal`): the Pip-Boy comes up on the World Map with the other points
+  alone as its markers (`travel::points_map`, the settlement's icon), until it is put
+  away. A click on one asks the travel question; Yes is told to the server. A point
+  indoors is not drawn (the World Map is of the worldspaces).
+- **The server makes the trip**: from a living player within reach of the point it names
+  as its own (`terminals::out_of_reach`), not hunted, to another point; else a notice in
+  the player's language (`travel.*` in `server/lang`). It tells the game to go
+  (`Life::SpawnAt`, as an admin's `tp`) and the authority expects it there.
+- **Where a trip arrives**: at the point's linked reference when the plugin gives one
+  (`XLKR`), else 90 units before the terminal, facing it [hypothesis: the screen faces the
+  model's -Y; the owner's terminals have no linked reference, so the live check shows
+  whether a player lands before the screen or behind it].
+
+Checked: clippy of nvf-net, nvf-play and nvforever; the unit tests of `travel_points`,
+`passages` and nvf-net (the golden packets written again for 209). **Not checked** (the
+batch's live check): the map at a terminal and a trip in a real game, where a trip lands
+at each of the four points, an admin's fast travel, a player's refusal, the notices.
