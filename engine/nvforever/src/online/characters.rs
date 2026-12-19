@@ -1163,6 +1163,26 @@ fn server_holdings(
                                 _ => Err(format!("poison {form:#010X}: no weapon in hand that takes one")),
                             })
                         }
+                    } else if kind == intent::USE && sig == Some(*b"ALCH") && current && rt.game.is_weapon_repair_kit(f) {
+                        // A weapon repair kit used as an aid item (§26.201): its script
+                        // repairs the player's weapon, and the server has no player (before,
+                        // `consume` took the kit and repaired nothing: the repair was lost at
+                        // the next join). The server's repair by a kit, on the stand-in's
+                        // weapon in hand.
+                        let a = actor.expect("current");
+                        let forms = sim.forms;
+                        let in_hand = sim.world.inventory_mut(a).ok().and_then(|inv| {
+                            let weapon = inv.equipped().into_iter().find(|w| forms.item(*w).is_some_and(|i| matches!(i.kind, fnv_sim::forms::ItemKind::Weapon)))?;
+                            Some((weapon, inv.condition_in_use(weapon)?))
+                        });
+                        match in_hand {
+                            Some((weapon, c)) if value == 1 => {
+                                let who = name(k, id);
+                                server_repair(k, rt, sim, id, Some(a), &who, weapon, (c * net::CONDITION_SCALE).round() as i32, Some((intent::REPAIR_KIT, form, 0)))
+                            }
+                            Some(_) => Err(format!("{value} kits {form:#010X} used at once")),
+                            None => Err(format!("kit {form:#010X} used, no weapon in hand")),
+                        }
                     } else if kind == intent::USE && sig == Some(*b"ALCH") && current {
                         let a = actor.expect("current");
                         let has = sim.world.item_count(a, f).unwrap_or(0);
