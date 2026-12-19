@@ -76,7 +76,7 @@ fn an_action_without_its_permission_is_an_error() {
 #[test]
 fn an_endless_loop_is_cut_and_the_package_turned_off() {
     let dir = folder("loop", &[("spin", r#"nvf.on("chat", function() while true do end end)"#, "")]);
-    let mut h = Host::new(&dir, Limits { budget: Duration::from_millis(50), ..Limits::default() });
+    let mut h = Host::new(&dir, Limits { budget: Duration::from_millis(50), call: Duration::from_millis(5), ..Limits::default() });
     h.load_all();
     h.set_view(one_player());
     for _ in 0..3 {
@@ -89,6 +89,18 @@ fn an_endless_loop_is_cut_and_the_package_turned_off() {
     assert!(!st[0].on, "{st:?}");
     assert_eq!(st[0].cuts, 3);
     assert!(h.take_actions().iter().any(|(_, _, a)| matches!(a, Action::AdminNotice { .. })));
+}
+
+/// A call held up by the machine, not by its own work, is not cut (§26.214): past its time
+/// on the clock but not of the processor's.
+#[cfg(windows)]
+#[test]
+fn a_waiting_call_is_not_cut() {
+    let cpu = thread_cpu().unwrap();
+    let at = Instant::now();
+    assert!(!Deadline { at, cpu: Some(cpu + Duration::from_secs(60)) }.over());
+    assert!(Deadline { at, cpu: Some(cpu) }.over());
+    assert!(Deadline { at, cpu: None }.over());
 }
 
 /// The sandbox: no io, no loadstring, the globals read-only for the library tables;

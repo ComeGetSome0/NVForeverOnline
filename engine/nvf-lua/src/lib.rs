@@ -16,8 +16,8 @@
 //!   answers ([`Host::done`]). So no script bypasses the server's checks or its journal.
 //! - **Limits** ([`Limits`]): all packages' events and timers share a budget each frame
 //!   (2 ms by default; what is left waits for the next frame, in a bounded queue); one call
-//!   is cut by Luau's interrupt after 50 ms, one hook after 5 ms (the clock's time, not the
-//!   processor's: the machine's own stalls count, §26.214); a package holds at most
+//!   is cut by Luau's interrupt after 50 ms, one hook after 5 ms, of the processor's time
+//!   (a thread the system keeps waiting runs no script: its waits do not count, §26.214); a package holds at most
 //!   64 MB. A call that fails or is cut is logged and changes nothing; three in a minute
 //!   turn its package off until `lua reload`, and the admins are told. A hook that fails
 //!   leaves the value as it was. The server never stops for a script.
@@ -178,10 +178,13 @@ struct Package {
     name: String,
     lua: Lua,
     /// The interrupt's deadline, and whether it cut the last call.
-    deadline: Rc<Cell<Option<Instant>>>,
+    deadline: Rc<Cell<Option<Deadline>>>,
     cut: Rc<Cell<bool>>,
     off: Option<String>,
     strikes: VecDeque<Instant>,
+    /// The last call past its limit on the clock, not told yet: how long it took, and the
+    /// processor's time of it.
+    slow: Option<(Duration, Option<Duration>)>,
     spent: Duration,
     spent_window: Duration,
     calls: u64,
@@ -397,7 +400,7 @@ impl Host {
     /// A Lua state for a package not loaded (to keep it listed as off).
     fn empty(&mut self, name: &str) -> Result<Package, String> {
         let lua = Lua::new_with(StdLib::NONE, LuaOptions::default()).map_err(|e| e.to_string())?;
-        Ok(Package { name: name.into(), lua, deadline: Rc::default(), cut: Rc::default(), off: None, strikes: VecDeque::new(), spent: Duration::ZERO, spent_window: Duration::ZERO, calls: 0, errors: 0, cuts: 0 })
+        Ok(Package { name: name.into(), lua, deadline: Rc::default(), cut: Rc::default(), off: None, strikes: VecDeque::new(), slow: None, spent: Duration::ZERO, spent_window: Duration::ZERO, calls: 0, errors: 0, cuts: 0 })
     }
 
     /// Read and run package `name`'s main chunk and its `load` listeners. `None`: turned
@@ -426,12 +429,12 @@ impl Host {
         let libs = StdLib::COROUTINE | StdLib::TABLE | StdLib::OS | StdLib::STRING | StdLib::UTF8 | StdLib::BIT | StdLib::MATH | StdLib::BUFFER;
         let lua = Lua::new_with(libs, LuaOptions::default()).map_err(|e| e.to_string())?;
         lua.set_memory_limit(self.limits.memory).map_err(|e| e.to_string())?;
-        let deadline: Rc<Cell<Option<Instant>>> = Rc::default();
+        let deadline: Rc<Cell<Option<Deadline>>> = Rc::default();
         let cut: Rc<Cell<bool>> = Rc::default();
         {
             let (deadline, cut) = (deadline.clone(), cut.clone());
             lua.set_interrupt(move |_| {
-                if deadline.get().is_some_and(|d| Instant::now() >= d) {
+                if deadline.get().is_some_and(|d| d.over()) {
                     cut.set(true);
                     return Err(mlua::Error::runtime("cut: over its time limit"));
                 }
@@ -466,7 +469,7 @@ impl Host {
         });
         api::install(&lua).map_err(|e| e.to_string())?;
         lua.sandbox(true).map_err(|e| e.to_string())?;
-        let mut p = Package { name: name.to_string(), lua, deadline, cut, off: None, strikes: VecDeque::new(), spent: Duration::ZERO, spent_window: Duration::ZERO, calls: 0, errors: 0, cuts: 0 };
+        let mut p = Package { name: name.to_string(), lua, deadline, cut, off: None, strikes: VecDeque::new(), slow: None, spent: Duration::ZERO, spent_window: Duration::ZERO, calls: 0, errors: 0, cuts: 0 };
         let chunk = p.lua.load(source).set_name(format!("@{name}/{}", main.file_name().and_then(|f| f.to_str()).unwrap_or("main.luau")));
         let f = chunk.into_function().map_err(|e| first_lines(&e.to_string()))?;
         match timed(&mut p, self.limits.load, |_| f.call::<()>(())) {
@@ -699,6 +702,11 @@ impl Host {
     /// Log a call's failure and count its strike (module notes).
     fn after_call(&mut self, i: usize, r: Result<(), Fail>, what: &str) {
         let limits = self.limits;
+        if let Some((took, ran)) = self.packages[i].slow.take() {
+            let ms = |d: Duration| format!("{:.1} ms", d.as_secs_f64() * 1000.0);
+            let name = self.packages[i].name.clone();
+            self.note(r.is_err(), format!("lua[{name}]: {what}: took {}, of the processor's time {}", ms(took), ran.map_or("unknown".into(), ms)));
+        }
         let p = &mut self.packages[i];
         let why = match r {
             Ok(()) => return,
@@ -1111,15 +1119,54 @@ fn first_lines(e: &str) -> String {
     lines.join(" | ")
 }
 
+/// When a call is cut: past `at` on the clock and past `cpu` of the thread's own processor
+/// time (where the system tells it), so a call that waits for the machine is not cut for it.
+#[derive(Clone, Copy)]
+struct Deadline {
+    at: Instant,
+    cpu: Option<Duration>,
+}
+
+impl Deadline {
+    fn over(&self) -> bool {
+        Instant::now() >= self.at && self.cpu.zip(thread_cpu()).is_none_or(|(d, now)| now >= d)
+    }
+}
+
+/// The processor time this thread has used, user and kernel (in steps of the system's
+/// clock tick, about 16 ms).
+#[cfg(windows)]
+fn thread_cpu() -> Option<Duration> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let mut t = [FILETIME::default(); 4];
+    let [made, ended, kernel, user] = &mut t;
+    // SAFETY: the pseudo handle of the current thread needs no closing; the four out
+    // pointers are to live FILETIMEs.
+    let ok = unsafe { GetThreadTimes(GetCurrentThread(), made, ended, kernel, user) };
+    let ticks = |f: &FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    (ok != 0).then(|| Duration::from_nanos((ticks(&t[2]) + ticks(&t[3])) * 100))
+}
+
+#[cfg(not(windows))]
+fn thread_cpu() -> Option<Duration> {
+    None
+}
+
 /// Run `f` with package `p`'s interrupt set to cut it after `limit`; its time counted.
 fn timed(p: &mut Package, limit: Duration, f: impl FnOnce(&Lua) -> mlua::Result<()>) -> Result<(), Fail> {
     let start = Instant::now();
-    p.deadline.set(Some(start + limit));
+    let cpu = thread_cpu();
+    p.deadline.set(Some(Deadline { at: start + limit, cpu: cpu.map(|c| c + limit) }));
     p.cut.set(false);
     let lua = p.lua.clone();
     let r = f(&lua);
     p.deadline.set(None);
     let spent = start.elapsed();
+    if spent >= limit {
+        let ran = cpu.zip(thread_cpu()).map(|(a, b)| b.saturating_sub(a));
+        p.slow = Some((spent, ran));
+    }
     p.spent += spent;
     p.spent_window += spent;
     p.calls += 1;
