@@ -67,6 +67,9 @@ pub struct View {
     pub game_days: f64,
     /// The server's most players.
     pub max_players: usize,
+    /// The spawns the packages tagged (`nvf.world.spawn`'s tag; [`crate::Host::spawns`]):
+    /// by package and tag, how many of them live.
+    pub tagged: BTreeMap<(String, String), u32>,
 }
 
 impl View {
@@ -132,6 +135,12 @@ pub enum Event {
     /// A player used a terminal the package named (`nvf.world.terminal`), within reach:
     /// the reference as the script named it.
     Activate { who: Who, package: String, reference: String },
+    /// A kept timer of `package` came due (`p:timer`, `nvf.timer`): its player (none: the
+    /// server's own), its name and its data (JSON, `null` for none).
+    Timer { package: String, who: Option<Who>, name: String, data: String },
+    /// A player chose a topic some package hears (`nvf.dialogue.on`): the topic's Editor ID
+    /// and the actor spoken with.
+    Dialogue { who: Who, topic: String, speaker: Victim },
 }
 
 /// What died in a [`Event::Kill`].
@@ -173,13 +182,15 @@ impl Event {
             Event::Ui { .. } => "ui",
             Event::ActionDone { .. } => "action_done",
             Event::Activate { .. } => "activate",
+            Event::Timer { .. } => "timer",
+            Event::Dialogue { .. } => "dialogue",
         }
     }
 
     /// The one package an event is for, when it is not for every listener.
     pub fn package(&self) -> Option<&str> {
         match self {
-            Event::Command { package, .. } | Event::Ui { package, .. } | Event::ActionDone { package, .. } | Event::Activate { package, .. } => Some(package),
+            Event::Command { package, .. } | Event::Ui { package, .. } | Event::ActionDone { package, .. } | Event::Activate { package, .. } | Event::Timer { package, .. } => Some(package),
             _ => None,
         }
     }
@@ -188,7 +199,7 @@ impl Event {
 /// The names `nvf.on` takes (an unknown one is an error at its call, so a typo shows at
 /// load).
 pub const EVENTS: &[&str] = &[
-    "load", "unload", "server_start", "server_stop", "server_restart", "player_join", "player_ready", "player_leave", "chat", "kill", "death", "respawn", "cell_enter", "level_up", "xp", "item_op", "event_open", "event_close", "object_respawn", "quest_start", "quest_refused", "party_join", "party_leave", "action_done", "activate",
+    "load", "unload", "server_start", "server_stop", "server_restart", "player_join", "player_ready", "player_leave", "chat", "kill", "death", "respawn", "cell_enter", "level_up", "xp", "item_op", "event_open", "event_close", "object_respawn", "quest_start", "quest_refused", "party_join", "party_leave", "action_done", "activate", "timer",
 ];
 
 /// A question the server asks the scripts in the middle of its own work, for one value
@@ -292,8 +303,17 @@ pub enum Action {
     Heal { session: u64, amount: Option<f32> },
     Kill { session: u64 },
     SetAv { session: u64, av: String, value: f32 },
-    /// A form placed beside a player or a reference.
-    Spawn { form: String, count: u32, at: Target },
+    /// A form placed beside a player or a reference. With a `tag` the server tells the
+    /// host which references it made ([`crate::Host::spawned`]), so the package can count
+    /// those alive and take them away.
+    Spawn { form: String, count: u32, at: Target, tag: Option<String> },
+    /// Every reference spawned under the package's `tag` goes from the world, alive or dead.
+    Despawn { tag: String },
+    /// Everything of a cell (its Editor ID) with a respawn clock running is back as
+    /// authored now: emptied containers, taken items, the dead placed there.
+    ResetCell { cell: String },
+    /// XP and caps for a player, as an event's reward is given (the `xp_reward` hook asked).
+    Reward { session: u64, xp: u32, caps: u32 },
     /// A reference locked (at `level`, 0 to 100) or unlocked.
     Lock { reference: String, level: u32 },
     Unlock { reference: String },
@@ -323,8 +343,8 @@ impl Action {
             Action::Tell { .. } | Action::Notify { .. } | Action::Window { .. } | Action::CloseWindow { .. } | Action::AdminNotice { .. } => return None,
             Action::Broadcast { .. } | Action::NotifyAll { .. } => "chat",
             Action::Kick { .. } | Action::Teleport { .. } | Action::RespawnRule { .. } | Action::Heal { .. } | Action::Kill { .. } | Action::SetAv { .. } => "players.write",
-            Action::Give { .. } | Action::Take { .. } | Action::Equip { .. } => "items",
-            Action::Spawn { .. } | Action::Lock { .. } | Action::Unlock { .. } | Action::Respawn { .. } | Action::EventOpen { .. } | Action::EventClose { .. } => "world.write",
+            Action::Give { .. } | Action::Take { .. } | Action::Equip { .. } | Action::Reward { .. } => "items",
+            Action::Spawn { .. } | Action::Despawn { .. } | Action::ResetCell { .. } | Action::Lock { .. } | Action::Unlock { .. } | Action::Respawn { .. } | Action::EventOpen { .. } | Action::EventClose { .. } => "world.write",
             Action::Run { .. } => "world.console",
             Action::QuestStart { .. } | Action::QuestStage { .. } | Action::QuestParticipant { .. } => "quests",
         })

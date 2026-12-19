@@ -1,0 +1,71 @@
+# Quests and "farms" kept by the server (online-server.md 26.205): quest.luau (a quest is a
+# character's variable moved by dialogue topics, kills and items), farm.luau (a closed cell
+# one player or party clears of animals for a reward). Off until the Editor IDs below are
+# those of the server's own plugin: the topics, cells, markers and terminals named here are
+# examples and are in no plugin yet.
+enabled = false
+permissions = ["items", "quests", "world.write", "players.write"]
+
+[config]
+# "en" or "ru": the words players read.
+lang = "en"
+
+# A quest: `kind` is fetch (hold `count` of `item`, taken at the end), deliver (the items
+# are given at the start), kill (`count` kills of `target`, an Editor ID or a list) or talk
+# (choose the topic `to`). `offer` and `done` are dialogue topics (DIAL Editor IDs) of the
+# plugin: `offer` is listed while the quest can be taken, `done` while its goal is met.
+# `level`: the least level; `after`: a quest done before; `cooldown`: seconds before it can
+# be taken again (left out: once). The reward: `caps`, `xp`, `items`.
+[[config.quests]]
+id = "buster_smokes"
+name = "Smokes for Buster"
+kind = "fetch"
+item = "Cigarettes"
+count = 3
+offer = "MPBusterSmokesOffer"
+done = "MPBusterSmokesDone"
+caps = 30
+xp = 50
+cooldown = 3600
+
+[[config.quests]]
+id = "gecko_hunt"
+name = "Gecko hunt"
+kind = "kill"
+target = ["CrGeckoYoung", "CrGecko"]
+count = 5
+party = true
+level = 2
+offer = "MPSunnyGeckoOffer"
+done = "MPSunnyGeckoDone"
+caps = 60
+xp = 120
+items = [["Stimpak", 2]]
+
+# A farm: its closed cell, the marker the takers are put at, the marker they come out at
+# (beside the giver), the markers the animals appear at, and how it is taken: a terminal
+# (`board`), the giver's topics (`offer`, `done`), or both. The tier is the last whose
+# `level` is not above the highest level among the takers. Seconds: `limit` to clear and
+# loot it, `rest` before it is free again, `cooldown` before the same player takes any farm
+# again, `offline` with no taker inside before it is lost. `party`: the most takers.
+[[config.farms]]
+id = "goodsprings"
+name = "The farm by Goodsprings"
+cell = "MPFarm01"
+enter = "MPFarm01Enter"
+exit = "MPFarm01Exit"
+spawns = ["MPFarm01Spawn1", "MPFarm01Spawn2", "MPFarm01Spawn3", "MPFarm01Spawn4"]
+board = "MPFarmBoardGoodsprings"
+offer = ""
+done = ""
+animals = { min = 9, max = 12 }
+limit = 1800
+rest = 300
+cooldown = 3600
+offline = 300
+party = 4
+tiers = [
+  { level = 1, forms = ["CrGeckoYoung", "CrCoyote", "CrMantis"], caps = 100, xp = 150 },
+  { level = 8, forms = ["CrGecko", "CrCoyote", "CrNightstalker"], caps = 250, xp = 400 },
+  { level = 16, forms = ["CrGeckoFire", "CrNightstalker", "CrCazador"], caps = 500, xp = 800 },
+]

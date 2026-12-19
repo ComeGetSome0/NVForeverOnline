@@ -12252,3 +12252,160 @@ a small screen.
 
 **Test build**: code 1a1e4f756 (de865195f is a test's expectation, then this note),
 Desktop\NVForever-online-test and NVForever-online-test-1a1e4f756.zip beside it.
+
+### 26.202 Scripts' variables by character, by character and NPC, by party (2026-12-19, online/quest-vars-0)
+
+The owner's ask of 2026-12-18, after a look at how FOnline keeps a quest's state (a number
+per player, per player and NPC, or for the world; rotators/fo2238's `_vars.fos`) [observed:
+that repository's files]: the same three scopes for the server's Lua, the first step (Q1)
+of the quests' plan (dialogue asking Lua, kept timers, a `quest` module and the "farm"
+follow). No protocol change, no schema change.
+
+- **In a script** (`nvf_lua::api::Vars`): `p:vars()` is the character's variables,
+  `p:vars("MPTraderBuster")` its with the NPC named (any name, lower-cased), and
+  `p:party_vars()` its party's (in no party: the character's own, apart from `p:vars()`).
+  `v.name` reads, `v.name = value` writes, nil deletes, `v()` lists the names, `#v` counts
+  them; 64 names a scope, a name of 64 bytes, a value as the store's (64 KB of JSON).
+- **Kept** as rows of the package's own store (`script_kv`), under keys that start with
+  `nvf_lua::VARS_MARK` (U+0001): `p/<character>/<name>`, `n/<character>/<with>/<name>`,
+  `g/<party>/<name>`. `nvf.store.get`, `set` and `keys` neither read, write nor list such
+  a key, so a script reaches a variable only through its scope. By character, not by
+  session: a handle of a player who left still reads them, and they are there after a
+  restart. A party's are dropped at the server's start (`Host::load_store` deletes the
+  rows): a party is not kept across a restart (§23), so its number means another party.
+- **Not done**: a deleted character's variables stay in the table; a disbanded party's
+  stay until the restart; every package's variables of every character are in memory
+  while the server runs (as the store is), which is small for hundreds of characters and
+  wants a table of its own for many thousands.
+- **Checked**: `cargo test -p nvf-lua` (14, the new `scoped_variables`: the three scopes
+  apart, a forged store key refused, the rows written, a party's row of the database
+  deleted) and clippy of `nvf-lua`. Not checked live: the batch's check is a package that
+  counts a command's uses in `p:vars()`, a leave and a join, a restart of the server.
+
+### 26.203 A dialogue topic asks a script, and tells it (2026-12-19, online/dialogue-lua-0)
+
+The second step (Q2) of the quests' plan (26.202): what FOnline's dialogues do with a
+demand and a result on an answer [observed: rotators/fo2238's `.fodlg` files and
+`dialog.fos`], for a GECK topic of the server's plugin. No protocol change, no schema
+change; the client knows nothing of it, since a server's player's talk runs on the
+server (`fnv_game::personal`).
+
+- **In a script**: `nvf.dialogue.gate(topic, function(p, npc) ... end)` (permission
+  `quests`) and `nvf.dialogue.on(topic, function(p, npc) ... end)`, the topic by its
+  Editor ID (a line, an INFO, has none in the data files, a topic has), `npc` the actor
+  spoken with (`reference`, `base`, `edid`, `name`). 128 topics a package each.
+- **Gated** (`fnv_game::line_rules`, `Game::topic_shut` in `Game::offer`): a gated topic
+  is left out of a player's list of choices unless the server holds it open for that
+  player (`LineRules::open`). The topic's own conditions hold as before, the gate only
+  takes away. With no player as the subject a gated topic is not offered. The actor's
+  first line (the greeting) is not a choice and is not gated.
+- **Asked** (`scripting::topics`): the server asks a talking player's gates when its talk
+  starts or turns to another actor, and every 0.25 s while it lasts (`Host::gate`: every
+  package gating the topic must say yes, each within the hook's time; a gate that fails
+  or is cut says no and counts a strike). A list of choices is built when the actor's
+  line ends, so the first asking comes before the first list. The view is kept fresh
+  while anyone talks and a topic is gated. A player not talking has no topic open.
+- **Heard**: a choice of a heard topic (`Game::choose`, `LineRules::chosen`) is told to
+  the packages hearing it (the event `dialogue`), with the actor. The answer between the
+  asking and the choice can be up to 0.25 s old: a listener that pays out checks again.
+- **Not done**: a gate on the greeting; a script changing the line's text; a gate for
+  conversations between actors.
+- **Checked**: `cargo test -p nvf-lua` (14: the new `a_topic_s_gate_and_its_listener`),
+  `cargo test -p fnv-game --test integration an_online_servers` (the new
+  `an_online_servers_script_gates_a_topic_and_hears_it_chosen`: shut for a player nobody
+  opened it for, for another's opening and with no player; open: offered and its choice
+  noted), clippy of `fnv-game`, `nvf-lua` and `nvforever`. Seen: a hook's 0.5 ms is cut
+  now and then on a busy machine (1 run of 12 in the cloud; `hooks_answer_in_turn` fails
+  the same way, on `online/p1-server` too by its code), which hides a gated topic for a
+  quarter second and counts a strike. Not checked live: the batch's check is a plugin
+  topic gated on an item, a player without the item (not listed), with it (listed, the
+  listener's payout), and two players talking to the same actor at once.
+
+### 26.204 Scripts' timers kept across a restart (2026-12-19, online/quest-timers-0)
+
+The third step (Q3) of the quests' plan (26.202), on top of 26.202's branch: what
+FOnline's `CreateTimeEvent` with its save flag does [observed: rotators/fo2238's
+`utils.fos`, `SetQuestGarbager`]. `nvf.after` and `nvf.every` live in the package's Lua
+state and are gone at a reload or a restart; a quest's "again in a day" must not be. No
+protocol change, no schema change.
+
+- **In a script**: `p:timer(name, seconds, data?)` (the player's character's) and
+  `nvf.timer(name, seconds, data?)` (the server's own); `seconds` nil takes the timer
+  away; `p:timer_left(name)`, `nvf.timer_left(name)`. The package hears
+  `timer(p, name, data)`, `p` nil for the server's own.
+- **Kept** as rows of the package's store (26.202's way), under `nvf_lua::TIMERS`
+  (`U+0001 t/<character>/<name>`, `-` for the server's own), the value
+  `{"due": <real seconds>, "data": ...}`. 32 timers an owner, a year at most.
+- **Due** (`Host::kept_timers_due`, once a second): by the real clock, so the time the
+  server was down counts. The server's own run with nobody on; a character's only while
+  it plays (in the view and ready), so one that came due while it was away runs when it
+  is back. A due timer's row goes before its event is queued: it runs once.
+- **Not done**: a timer by the game's clock; a repeating kept timer (the listener sets it
+  again).
+- **Checked**: `cargo test -p nvf-lua` (15: the new `kept_timers`: not due, the server's
+  own without anyone, a player's waiting while away and running once back, the rows
+  written and deleted) and clippy of `nvf-lua`; `cargo check -p nvforever`. Not checked
+  live: the batch's check is a timer of 30 s set by a command, the server restarted
+  within them, the event after the restart.
+
+### 26.205 Quests and farms in Lua: the `quests` package (2026-12-19, online/quest-module-0)
+
+The fourth step (Q4) of the quests' plan (26.202), on top of 26.202 (variables), 26.203
+(topics' gates) and 26.204 (kept timers), which the branch merges: what FOnline does with
+a quest variable and a library of ready demands and results [observed: rotators/fo2238's
+`dialog.fos`, `_vars.fos`], and its "farm", a location one player or group clears of
+animals for XP while nobody else can take it (the owner's words, 2026-12-19). Server only:
+no protocol change, no schema change.
+
+- **What the engine got** (`nvf-lua`, `server::scripting`), because Lua could not do it:
+  - `nvf.world.spawn(form, count, place, tag)`: the references the spawn made are told to
+    the host (`Host::spawned`; the server takes those created from
+    `World::next_created` on) and kept as a row of the package's store under
+    `nvf_lua::SPAWNS` (`U+0001 s/<tag>`), so a restart still knows them. 256 a tag.
+  - `nvf.world.alive(tag)`: how many of them are in the world, not deleted and not dead
+    (`Game::is_dead`), counted when the view is made (`View::tagged`). `nil` until the
+    server has counted a new tag. A `kill`'s victim carries the package's `tag`.
+  - `nvf.world.despawn(tag)`: each is deleted as a script's MarkForDelete deletes
+    (`World::set_deleted`, `marked_for_delete`), alive or dead; only references made at
+    run time. The row goes.
+  - `nvf.world.reset_cell(cell)` (`respawn::reset_cell`): the respawn clocks are scanned,
+    then every object with a clock whose place is that cell is reset now, seen or not,
+    whatever is left of its hours.
+  - `p:reward(xp, caps)`: an `OnlineReward` with no quest, so the XP goes through the
+    `xp_reward` hook onto the character and the caps are one operation (`online::progress`),
+    as an event's reward.
+- **`quest.luau`**: a quest is the character's variable `q.<id>` (`taken`, `done`; a kill
+  quest's count in `q.<id>.n`) and a template: `fetch`, `deliver`, `kill`, `talk`. Its
+  `offer` and `done` topics are gated on its state and conditions and start and pay it
+  (the gate only reads; the listener checks again). Conditions are functions of the player
+  (`quest.level`, `has`, `done`, `var`, `pair_var`, `night`, `all`, `any`...). A cooldown
+  is a kept timer of the character, so a repeatable quest's wait outlasts a restart. The
+  journal is a window (`/quests`): the Pip-Boy's quest list is the client's own and is
+  not fed.
+- **`farm.luau`**: a farm is a cell of the plugin, taken in turn (no instances: 22's
+  phase I is not built). A run: the takers (the taker and its party's members in its
+  cell, 4 at most), a tag of its own (`farm:<id>:<time>`, so an old count is never read
+  for a new run), the tier by the highest level among them, 9 to 12 spawns. Closed: a
+  `cell_enter` of anyone but a taker or an admin is answered by a teleport to the exit.
+  Cleared when the tag's alive count, once seen above 0, is 0 (so a death by anything
+  counts, not only a player's kill); each taker inside is then owed the reward
+  (`farm_due`, the character's variable), paid at the board or by a topic. Closed (despawn,
+  cell reset, a kept timer of rest) when all takers have left, at the limit, when all have
+  died, or with nobody inside for `offline` seconds. The run's tag is in the store, so the
+  first definition after a restart takes its animals away.
+- **Defaults nobody confirmed** [design]: limit 30 min, rest 5 min, a player's own
+  cooldown 60 min, a party of 4, 5 min with nobody inside. The creature Editor IDs in
+  package.toml are examples [hypothesis: not checked against the data in this session].
+- **Not done**: skill checks (`quest.skill_roll`: the view carries no actor values); the
+  Pip-Boy's quest list; a way back into a farm for a taker who died; several parties in
+  copies of one farm (instances). The package ships off: its topics, cells, markers and
+  terminal are in no plugin yet.
+- **Checked**: `cargo test -p nvf-lua` (18: `the_quest_module_s_quests`,
+  `the_farm_module_s_farm` run the shipped files on the host: gates by level and state,
+  kills counted, the reward once, the cooldown; a farm taken at its board, a stranger put
+  out, the tag in a kill, cleared, closed after the takers left, the rest, the reward at
+  the board, the limit) and clippy of `nvf-lua` and `nvforever`. Not checked live, and
+  the server's side of the four actions is unrun: the batch's check needs a test farm
+  (any interior of the plugin with markers) taken by a player, a second player walking
+  in, the animals killed, the loot taken, the cell entered again after the rest (the
+  bodies gone, the containers full), and a restart in the middle of a run.

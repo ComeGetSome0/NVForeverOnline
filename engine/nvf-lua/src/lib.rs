@@ -24,7 +24,9 @@
 //!   new one loaded and its `load` listeners; its store is kept. A package that does not
 //!   load keeps its old state running.
 //! - **Store** (`nvf.store`): a key-value store per package, JSON values; the server keeps
-//!   it in its database ([`Host::take_store_writes`], [`Host::load_store`]).
+//!   it in its database ([`Host::take_store_writes`], [`Host::load_store`]). A character's
+//!   variables, its with an NPC and a party's (`p:vars()`, `p:party_vars()`) are rows of the
+//!   same store under keys of their own ([`VARS_MARK`]).
 //!
 //! No game types here: the server fills the view and makes the actions
 //! (`nvforever::online::server::scripting`).
@@ -40,6 +42,23 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+/// The first character of a store key that holds a scoped variable (`p:vars()`,
+/// online-server.md §26.202): `nvf.store` neither reads, writes nor lists such a key. After
+/// it `p/<character>/<name>` (a character's), `n/<character>/<with>/<name>` (a character's
+/// with an NPC) or `g/<party>/<name>` (a party's).
+pub const VARS_MARK: char = '\u{1}';
+/// What a kept timer's key starts with (`p:timer`, `nvf.timer`; §26.204): after it
+/// `<character>/<name>`, or `-/<name>` for the server's own. Its value is
+/// `{"due": <real seconds>, "data": ...}`.
+pub const TIMERS: &str = "\u{1}t/";
+/// What the key of a tag's spawns starts with (`nvf.world.spawn`'s tag; §26.205): after it
+/// the tag, its value the references made under it (a JSON list of numbers).
+pub const SPAWNS: &str = "\u{1}s/";
+/// The most references a tag holds.
+pub const SPAWNS_MAX: usize = 256;
+/// What a party's variables' keys start with.
+pub const PARTY_VARS: &str = "\u{1}g/";
 
 /// The scripts' limits (module notes; server.toml's `lua-*` keys).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -118,6 +137,10 @@ pub(crate) struct Ctx {
     pub store: Rc<RefCell<Store>>,
     pub dirty: Rc<RefCell<BTreeSet<String>>>,
     pub rules: Vec<QuestRule>,
+    /// The topics it gates (`nvf.dialogue.gate`) and hears (`nvf.dialogue.on`), by the
+    /// topic's Editor ID in lower case.
+    pub gates: BTreeMap<String, Function>,
+    pub topics: BTreeMap<String, Vec<Function>>,
     pub log: Rc<RefCell<Vec<LogLine>>>,
     /// The package's folder and the modules `require` loaded.
     pub dir: PathBuf,
@@ -178,6 +201,8 @@ pub struct Host {
     clock: Clock,
     /// The game hour of the last frame (for `nvf.at`).
     last_hour: Option<f32>,
+    /// When (uptime) the kept timers were last looked at.
+    kept_timers_at: f64,
     ids: Rc<Cell<u64>>,
     stores: BTreeMap<String, Shared>,
     log: Rc<RefCell<Vec<LogLine>>>,
@@ -203,6 +228,7 @@ impl Host {
             view: Rc::new(View::default()),
             clock: Clock::default(),
             last_hour: None,
+            kept_timers_at: 0.0,
             ids: Rc::new(Cell::new(0)),
             stores: BTreeMap::new(),
             log: Rc::new(RefCell::new(Vec::new())),
@@ -226,7 +252,13 @@ impl Host {
     /// value.
     pub fn load_store(&mut self, rows: impl IntoIterator<Item = (String, String, String)>) {
         for (p, k, v) in rows {
-            self.store_of(&p).0.borrow_mut().insert(k, v);
+            let (store, dirty) = self.store_of(&p);
+            // A party's variables do not outlast the run that made the party: the row goes.
+            if k.starts_with(PARTY_VARS) {
+                dirty.borrow_mut().insert(k);
+            } else {
+                store.borrow_mut().insert(k, v);
+            }
         }
     }
 
@@ -242,6 +274,41 @@ impl Host {
         let (s, d) = self.store_of(package);
         s.borrow_mut().insert(key.to_string(), value.to_string());
         d.borrow_mut().insert(key.to_string());
+    }
+
+    /// The server made `refs` for `package`'s spawn under `tag`: kept with the tag's others
+    /// in the package's store (so a restart still knows them), [`SPAWNS_MAX`] at most.
+    pub fn spawned(&mut self, package: &str, tag: &str, refs: &[u32]) {
+        let key = format!("{SPAWNS}{tag}");
+        let (s, d) = self.store_of(package);
+        let mut all: Vec<u32> = s.borrow().get(&key).and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
+        all.extend(refs.iter().copied().filter(|r| !all.contains(r)).collect::<Vec<_>>());
+        if all.len() > SPAWNS_MAX {
+            self.note(true, format!("lua[{package}]: tag {tag:?} holds {SPAWNS_MAX} spawns at most: {} more are not its", all.len() - SPAWNS_MAX));
+            all.truncate(SPAWNS_MAX);
+        }
+        s.borrow_mut().insert(key.clone(), serde_json::to_string(&all).unwrap_or_else(|_| "[]".into()));
+        d.borrow_mut().insert(key);
+    }
+
+    /// Every tag's spawns: package, tag, references.
+    pub fn spawns(&self) -> Vec<(String, String, Vec<u32>)> {
+        let mut out = Vec::new();
+        for (p, (s, _)) in &self.stores {
+            for (k, v) in s.borrow().range(SPAWNS.to_string()..).take_while(|(k, _)| k.starts_with(SPAWNS)) {
+                out.push((p.clone(), k[SPAWNS.len()..].to_string(), serde_json::from_str(v).unwrap_or_default()));
+            }
+        }
+        out
+    }
+
+    /// The references of `package`'s `tag`, which it holds no longer (`nvf.world.despawn`).
+    pub fn take_spawns(&mut self, package: &str, tag: &str) -> Vec<u32> {
+        let key = format!("{SPAWNS}{tag}");
+        let (s, d) = self.store_of(package);
+        let Some(v) = s.borrow_mut().remove(&key) else { return Vec::new() };
+        d.borrow_mut().insert(key);
+        serde_json::from_str(&v).unwrap_or_default()
     }
 
     fn store_of(&mut self, package: &str) -> Shared {
@@ -386,6 +453,8 @@ impl Host {
             store,
             dirty,
             rules: Vec::new(),
+            gates: BTreeMap::new(),
+            topics: BTreeMap::new(),
             log: self.log.clone(),
             dir: dir.clone(),
             modules: BTreeMap::new(),
@@ -477,6 +546,11 @@ impl Host {
             let Some(e) = self.queue.pop_front() else { break };
             self.dispatch(&e);
         }
+        // The kept timers that came due, looked at once a second.
+        if clock.uptime - self.kept_timers_at >= 1.0 || clock.uptime < self.kept_timers_at {
+            self.kept_timers_at = clock.uptime;
+            self.kept_timers_due();
+        }
         // Timers: each package's due ones, in the order they are due.
         let last_hour = self.last_hour.replace(game_hour);
         for i in 0..self.packages.len() {
@@ -550,6 +624,16 @@ impl Host {
                     f.call::<()>((p, a, line.clone()))
                 });
                 self.after_call(i, r, &format!("command /{name}"));
+                self.collect(i);
+                continue;
+            }
+            if let Event::Dialogue { who, topic, speaker } = e {
+                let fs: Vec<Function> = self.packages[i].lua.app_data_ref::<Ctx>().and_then(|c| c.topics.get(&topic.to_ascii_lowercase()).cloned()).unwrap_or_default();
+                let lua = self.packages[i].lua.clone();
+                for f in fs {
+                    let r = timed(&mut self.packages[i], self.limits.call, |_| f.call::<()>((api::player(&lua, who)?, api::actor(&lua, speaker)?)));
+                    self.after_call(i, r, &format!("topic {topic}"));
+                }
                 self.collect(i);
                 continue;
             }
@@ -716,6 +800,106 @@ impl Host {
             self.note(true, format!("lua[{name}]: turned off until `lua reload {name}`"));
             self.actions.push((name.clone(), 0, Action::AdminNotice { text: format!("Script package {name} is off: {} failures in a minute (lua reload {name} turns it on)", limits.strikes) }));
         }
+    }
+
+    /// The kept timers that are due (module notes of [`TIMERS`]): the server's own, and
+    /// those of the characters playing now (in the view and ready); a player's timer that
+    /// came due while it was away runs when it is back. Each goes out of the store and to
+    /// its package as a `timer` event.
+    fn kept_timers_due(&mut self) {
+        let playing: BTreeMap<String, Who> = self.view.players.iter().filter(|p| p.ready && !p.character.is_empty()).map(|p| (p.character.to_ascii_lowercase(), Who { session: p.session, character: p.character.clone(), name: p.name.clone() })).collect();
+        let mut due: Vec<Event> = Vec::new();
+        for p in self.packages.iter().filter(|p| p.off.is_none()) {
+            let Some((store, dirty)) = self.stores.get(&p.name) else { continue };
+            let mut gone = Vec::new();
+            for (k, v) in store.borrow().range(TIMERS.to_string()..).take_while(|(k, _)| k.starts_with(TIMERS)) {
+                let Some((owner, name)) = k[TIMERS.len()..].split_once('/') else { continue };
+                let who = match owner {
+                    "-" => None,
+                    c => match playing.get(c) {
+                        Some(w) => Some(w.clone()),
+                        None => continue,
+                    },
+                };
+                let Ok(t) = serde_json::from_str::<serde_json::Value>(v) else {
+                    gone.push(k.clone());
+                    continue;
+                };
+                if t.get("due").and_then(|d| d.as_f64()).is_some_and(|d| d > self.clock.real) {
+                    continue;
+                }
+                gone.push(k.clone());
+                due.push(Event::Timer { package: p.name.clone(), who, name: name.to_string(), data: t.get("data").map_or_else(|| "null".to_string(), |d| d.to_string()) });
+            }
+            for k in gone {
+                store.borrow_mut().remove(&k);
+                dirty.borrow_mut().insert(k);
+            }
+        }
+        for e in due {
+            self.emit(e);
+        }
+    }
+
+    /// The topics the packages gate and those they hear (Editor IDs in lower case), in
+    /// order, each once.
+    pub fn dialogue_topics(&self) -> (Vec<String>, Vec<String>) {
+        let (mut gated, mut heard) = (BTreeSet::new(), BTreeSet::new());
+        for p in self.packages.iter().filter(|p| p.off.is_none()) {
+            if let Some(c) = p.lua.app_data_ref::<Ctx>() {
+                gated.extend(c.gates.keys().cloned());
+                heard.extend(c.topics.keys().cloned());
+            }
+        }
+        (gated.into_iter().collect(), heard.into_iter().collect())
+    }
+
+    /// Ask the gates of `topic` (`nvf.dialogue.gate`) whether `who`, talking with
+    /// `speaker`, is offered it: every package that gates it must say so, within
+    /// [`Limits::hook`] each. A gate that fails or is cut says no. True when nobody gates it.
+    pub fn gate(&mut self, topic: &str, who: &Who, speaker: &Victim) -> bool {
+        let key = topic.to_ascii_lowercase();
+        for i in 0..self.packages.len() {
+            if self.packages[i].off.is_some() {
+                continue;
+            }
+            let f = self.packages[i].lua.app_data_ref::<Ctx>().and_then(|c| c.gates.get(&key).cloned());
+            let Some(f) = f else { continue };
+            let lua = self.packages[i].lua.clone();
+            if let Some(mut c) = lua.app_data_mut::<Ctx>() {
+                c.acting = false;
+            }
+            let mut open = false;
+            let r = timed(&mut self.packages[i], self.limits.hook, |_| {
+                let v: Value = f.call((api::player(&lua, who)?, api::actor(&lua, speaker)?))?;
+                open = !matches!(v, Value::Nil | Value::Boolean(false));
+                Ok(())
+            });
+            if let Some(mut c) = lua.app_data_mut::<Ctx>() {
+                c.acting = true;
+            }
+            let why = match r {
+                Ok(()) => None,
+                Err(Fail::Cut) => {
+                    self.packages[i].cuts += 1;
+                    Some(format!("cut after {} ms", self.limits.hook.as_secs_f64() * 1000.0))
+                }
+                Err(Fail::Error(e)) => {
+                    self.packages[i].errors += 1;
+                    Some(e)
+                }
+            };
+            if let Some(why) = why {
+                let name = self.packages[i].name.clone();
+                self.note(true, format!("lua[{name}]: gate of topic {topic}: {why}; the topic is not offered"));
+                self.strike(i);
+                return false;
+            }
+            if !open {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether any package hooks `name` (the server asks only then).

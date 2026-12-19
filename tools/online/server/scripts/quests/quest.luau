@@ -1,0 +1,603 @@
+--!nonstrict
+-- Quests kept by the server (tools/online/server/scripts/README.md, online-server.md
+-- §26.205): a quest is a variable of the character (`p:vars()`, §26.202) and a template
+-- that says what moves it, the way FOnline keeps a quest as a number that dialogue demands
+-- read and dialogue results write.
+--
+--   local quest = require("quest")
+--   quest.define({
+--     id = "buster_smokes", name = "Smokes for Buster", kind = "fetch",
+--     item = "Cigarettes", count = 3,
+--     offer = "MPBusterSmokesOffer",  -- a topic (DIAL Editor ID): listed while it can be taken
+--     done = "MPBusterSmokesDone",    -- a topic: listed while the goal is met; choosing it pays
+--     need = { quest.level(2) },
+--     reward = { caps = 30, xp = 50, items = { { "Stimpak", 1 } } },
+--     cooldown = 3600,                -- seconds before it can be taken again (nil: once)
+--   })
+--
+-- Kinds: `fetch` (hold `count` of `item`; taken at the end), `deliver` (the same, and the
+-- items are given at the start: `done` is then a topic of whoever receives them), `kill`
+-- (`count` kills of `target`, an Editor ID or a list of them, or of spawns tagged `tag`;
+-- `party = true` counts a kill for the party's members in the same cell too), `talk`
+-- (choose the topic `to`; without `done` that ends the quest at once).
+--
+-- The topics are optional: `quest.start(p, id)`, `quest.finish(p, id)` and `quest.drop(p,
+-- id)` do the same from a terminal's window or a command, and answer `false, why` when the
+-- quest's state or its conditions say no. `quest.state(p, id)` is `none`, `taken`,
+-- `ready`, `done` or `wait` (its cooldown runs).
+
+local M = {}
+
+local quests = {}
+local order = {}
+
+local WORDS = {
+	en = {
+		unknown = "No such quest",
+		already = "You have this quest already",
+		done_once = "You have done this quest",
+		wait = "You can take this quest again in %s",
+		need_level = "You need level %d",
+		need_item = "You need %d x %s",
+		need_quest = "Another quest comes first",
+		need = "You cannot take this quest now",
+		not_taken = "You do not have this quest",
+		not_ready = "The quest's goal is not met yet",
+		taken = "Quest taken: %s",
+		progress = "%s: %d of %d",
+		ready = "%s: done, go back for your reward",
+		finished = "Quest done: %s",
+		reward = "Reward: %s",
+		dropped = "Quest dropped: %s",
+		journal = "Quests",
+		nothing = "You have no quests",
+		row_taken = "%s (%d of %d)",
+		row_ready = "%s (done: go back for your reward)",
+		row_wait = "%s (again in %s)",
+		close = "Close",
+		caps = "%d caps",
+		xp = "%d XP",
+		help = "your quests",
+		admin_help = "quest start|finish|drop|reset <id> <player>",
+	},
+	ru = {
+		unknown = "Такого квеста нет",
+		already = "Этот квест у тебя уже есть",
+		done_once = "Ты уже выполнил этот квест",
+		wait = "Этот квест можно взять снова через %s",
+		need_level = "Нужен уровень %d",
+		need_item = "Нужно %d x %s",
+		need_quest = "Сначала выполни другой квест",
+		need = "Сейчас этот квест взять нельзя",
+		not_taken = "У тебя нет этого квеста",
+		not_ready = "Цель квеста ещё не выполнена",
+		taken = "Квест взят: %s",
+		progress = "%s: %d из %d",
+		ready = "%s: выполнено, вернись за наградой",
+		finished = "Квест выполнен: %s",
+		reward = "Награда: %s",
+		dropped = "Квест брошен: %s",
+		journal = "Квесты",
+		nothing = "У тебя нет квестов",
+		row_taken = "%s (%d из %d)",
+		row_ready = "%s (выполнено: вернись за наградой)",
+		row_wait = "%s (снова через %s)",
+		close = "Закрыть",
+		caps = "%d крышек",
+		xp = "%d XP",
+		help = "твои квесты",
+		admin_help = "quest start|finish|drop|reset <id> <игрок>",
+	},
+}
+local W = WORDS[nvf.config.lang or "en"] or WORDS.en
+
+local function say(key, ...)
+	return string.format(W[key] or key, ...)
+end
+
+-- Seconds as words: "45 s", "12 min", "3 h 20 min".
+function M.time_words(secs)
+	if secs < 60 then
+		return string.format("%d s", math.max(1, math.ceil(secs)))
+	end
+	local m = math.ceil(secs / 60)
+	if m < 60 then
+		return string.format("%d min", m)
+	end
+	return string.format("%d h %d min", math.floor(m / 60), m % 60)
+end
+
+local function stage_key(id)
+	return "q." .. id
+end
+
+local function count_key(id)
+	return "q." .. id .. ".n"
+end
+
+local function timer_name(id)
+	return "q." .. id
+end
+
+-- Conditions: functions of the player answering true, or false and why.
+
+function M.level(n)
+	return function(p)
+		return p.level >= n, say("need_level", n)
+	end
+end
+
+function M.has(item, n)
+	n = n or 1
+	return function(p)
+		return p:count(item) >= n, say("need_item", n, item)
+	end
+end
+
+function M.lacks(item)
+	return function(p)
+		return p:count(item) == 0, W.need
+	end
+end
+
+-- The quest `id` was done (once), is taken, or was never taken.
+function M.done(id)
+	return function(p)
+		return p:vars()[stage_key(id)] == "done", W.need_quest
+	end
+end
+
+function M.taken(id)
+	return function(p)
+		return p:vars()[stage_key(id)] == "taken", W.need_quest
+	end
+end
+
+function M.never(id)
+	return function(p)
+		return p:vars()[stage_key(id)] == nil, W.need
+	end
+end
+
+local OPS = {
+	["=="] = function(a, b) return a == b end,
+	["~="] = function(a, b) return a ~= b end,
+	[">="] = function(a, b) return (a or 0) >= b end,
+	["<="] = function(a, b) return (a or 0) <= b end,
+	[">"] = function(a, b) return (a or 0) > b end,
+	["<"] = function(a, b) return (a or 0) < b end,
+}
+
+-- A variable of the character (`quest.var("hides", ">=", 3)`), or of the character with
+-- an NPC (`quest.pair_var("MPTraderBuster", "known", "==", true)`).
+function M.var(name, op, value)
+	local f = OPS[op] or OPS["=="]
+	return function(p)
+		return f(p:vars()[name], value), W.need
+	end
+end
+
+function M.pair_var(npc, name, op, value)
+	local f = OPS[op] or OPS["=="]
+	return function(p)
+		return f(p:vars(npc)[name], value), W.need
+	end
+end
+
+-- The game's clock: night is 20:00 to 6:00.
+function M.night()
+	return function(_p)
+		local h = nvf.world.hour()
+		return h >= 20 or h < 6, W.need
+	end
+end
+
+function M.day()
+	return function(_p)
+		local h = nvf.world.hour()
+		return h >= 6 and h < 20, W.need
+	end
+end
+
+function M.in_party()
+	return function(p)
+		return p.party ~= nil, W.need
+	end
+end
+
+function M.all(...)
+	local list = { ... }
+	return function(p)
+		for _, c in list do
+			local ok, why = c(p)
+			if not ok then
+				return false, why
+			end
+		end
+		return true
+	end
+end
+
+function M.any(...)
+	local list = { ... }
+	return function(p)
+		local last = W.need
+		for _, c in list do
+			local ok, why = c(p)
+			if ok then
+				return true
+			end
+			last = why or last
+		end
+		return false, last
+	end
+end
+
+function M.no(c)
+	return function(p)
+		return not c(p), W.need
+	end
+end
+
+-- The quest's reward for this player: a table, or a function of the player giving one.
+local function reward_of(def, p)
+	local r = def.reward
+	if type(r) == "function" then
+		r = r(p)
+	end
+	return r or {}
+end
+
+local function reward_words(r)
+	local parts = {}
+	if (r.caps or 0) > 0 then
+		table.insert(parts, say("caps", r.caps))
+	end
+	if (r.xp or 0) > 0 then
+		table.insert(parts, say("xp", r.xp))
+	end
+	for _, it in r.items or {} do
+		table.insert(parts, string.format("%d x %s", it[2] or it.count or 1, it[1] or it.item))
+	end
+	return table.concat(parts, ", ")
+end
+
+local function kills(p, def)
+	return p:vars()[count_key(def.id)] or 0
+end
+
+-- Whether the goal of a taken quest is met, and how far it is: have, of.
+local function goal(p, def)
+	if def.kind == "fetch" or def.kind == "deliver" then
+		local have = math.min(p:count(def.item), def.count)
+		return have >= def.count, have, def.count
+	elseif def.kind == "kill" then
+		local n = math.min(kills(p, def), def.count)
+		return n >= def.count, n, def.count
+	end
+	local n = if p:vars()[count_key(def.id)] then 1 else 0
+	return n == 1, n, 1
+end
+
+-- `none`, `taken`, `ready`, `done` or `wait`; then how far (have, of) or the seconds left.
+function M.state(p, id)
+	local def = quests[id]
+	if def == nil then
+		return "none"
+	end
+	local stage = p:vars()[stage_key(id)]
+	if stage == "taken" then
+		local met, have, of = goal(p, def)
+		return if met then "ready" else "taken", have, of
+	elseif stage == "done" then
+		return "done"
+	end
+	local left = p:timer_left(timer_name(id))
+	if left ~= nil then
+		return "wait", left
+	end
+	return "none"
+end
+
+-- Whether the player may take the quest now: true, or false and why. Reads only, so a
+-- topic's gate may ask it.
+function M.can_take(p, id)
+	local def = quests[id]
+	if def == nil then
+		return false, W.unknown
+	end
+	local state, left = M.state(p, id)
+	if state == "taken" or state == "ready" then
+		return false, W.already
+	elseif state == "done" then
+		return false, W.done_once
+	elseif state == "wait" then
+		return false, say("wait", M.time_words(left))
+	end
+	for _, c in def.need or {} do
+		local ok, why = c(p)
+		if not ok then
+			return false, why or W.need
+		end
+	end
+	return true
+end
+
+function M.start(p, id)
+	local ok, why = M.can_take(p, id)
+	if not ok then
+		return false, why
+	end
+	local def = quests[id]
+	local v = p:vars()
+	v[stage_key(id)] = "taken"
+	v[count_key(id)] = nil
+	if def.kind == "deliver" then
+		p:give(def.item, def.count, "quest " .. id)
+	end
+	p:notify(say("taken", def.name))
+	if def.text and def.text.taken then
+		p:tell(def.text.taken)
+	end
+	if def.on_start then
+		def.on_start(p)
+	end
+	nvf.log(p.name .. " took the quest " .. id)
+	return true
+end
+
+function M.finish(p, id)
+	local def = quests[id]
+	if def == nil then
+		return false, W.unknown
+	end
+	local state = M.state(p, id)
+	if state ~= "ready" then
+		return false, if state == "taken" then W.not_ready else W.not_taken
+	end
+	local v = p:vars()
+	if def.kind == "fetch" or def.kind == "deliver" then
+		p:take(def.item, def.count, "quest " .. id)
+	end
+	v[count_key(id)] = nil
+	if def.cooldown and def.cooldown > 0 then
+		v[stage_key(id)] = nil
+		p:timer(timer_name(id), def.cooldown)
+	else
+		v[stage_key(id)] = "done"
+	end
+	local r = reward_of(def, p)
+	if (r.caps or 0) > 0 or (r.xp or 0) > 0 then
+		p:reward(r.xp or 0, r.caps or 0)
+	end
+	for _, it in r.items or {} do
+		p:give(it[1] or it.item, it[2] or it.count or 1, "quest " .. id)
+	end
+	p:notify(say("finished", def.name))
+	local words = reward_words(r)
+	if words ~= "" then
+		p:tell(say("reward", words))
+	end
+	if def.text and def.text.done then
+		p:tell(def.text.done)
+	end
+	if def.on_done then
+		def.on_done(p)
+	end
+	nvf.log(p.name .. " finished the quest " .. id)
+	return true
+end
+
+-- Give a taken quest up (what `deliver` gave is taken back, as far as it is still held).
+function M.drop(p, id)
+	local def = quests[id]
+	if def == nil then
+		return false, W.unknown
+	end
+	local v = p:vars()
+	if v[stage_key(id)] ~= "taken" then
+		return false, W.not_taken
+	end
+	if def.kind == "deliver" then
+		local have = math.min(p:count(def.item), def.count)
+		if have > 0 then
+			p:take(def.item, have, "quest " .. id .. " dropped")
+		end
+	end
+	v[stage_key(id)] = nil
+	v[count_key(id)] = nil
+	p:notify(say("dropped", def.name))
+	return true
+end
+
+-- Forget everything the character has of the quest (an admin's tool).
+function M.reset(p, id)
+	local v = p:vars()
+	v[stage_key(id)] = nil
+	v[count_key(id)] = nil
+	p:timer(timer_name(id), nil)
+end
+
+local function matches(def, victim)
+	if def.tag ~= nil then
+		return victim.tag == def.tag
+	end
+	local e = string.lower(victim.edid or "")
+	for _, t in def.targets do
+		if t == e then
+			return true
+		end
+	end
+	return false
+end
+
+local function credit(p, def)
+	local v = p:vars()
+	if v[stage_key(def.id)] ~= "taken" then
+		return
+	end
+	local n = v[count_key(def.id)] or 0
+	if n >= def.count then
+		return
+	end
+	n += 1
+	v[count_key(def.id)] = n
+	if n >= def.count then
+		p:notify(say("ready", def.name))
+	else
+		p:notify(say("progress", def.name, n, def.count))
+	end
+end
+
+nvf.on("kill", function(killer, victim)
+	if killer == nil then
+		return
+	end
+	for _, id in order do
+		local def = quests[id]
+		if def.kind == "kill" and matches(def, victim) then
+			credit(killer, def)
+			if def.party and killer.party ~= nil then
+				for _, m in killer:party_members() do
+					if m.character_id ~= killer.character_id and m.cell == killer.cell then
+						credit(m, def)
+					end
+				end
+			end
+		end
+	end
+end)
+
+function M.define(def)
+	assert(type(def.id) == "string" and #def.id >= 1 and #def.id <= 40, "quest.define: an id of 1 to 40 bytes")
+	assert(quests[def.id] == nil, "quest.define: " .. def.id .. " is defined twice")
+	def.name = def.name or def.id
+	def.kind = def.kind or "talk"
+	def.count = def.count or 1
+	if def.kind == "fetch" or def.kind == "deliver" then
+		assert(type(def.item) == "string", "quest.define: " .. def.id .. " names its item")
+	elseif def.kind == "kill" then
+		assert(def.target ~= nil or def.tag ~= nil, "quest.define: " .. def.id .. " names its target or tag")
+		local t = if type(def.target) == "table" then def.target else { def.target }
+		def.targets = {}
+		for _, e in t do
+			table.insert(def.targets, string.lower(e))
+		end
+	elseif def.kind == "talk" then
+		assert(type(def.to) == "string", "quest.define: " .. def.id .. " names the topic `to`")
+	else
+		error("quest.define: " .. def.id .. " is of no kind: fetch, deliver, kill or talk")
+	end
+	quests[def.id] = def
+	table.insert(order, def.id)
+	local id = def.id
+	if def.offer then
+		nvf.dialogue.gate(def.offer, function(p, _npc)
+			return (M.can_take(p, id))
+		end)
+		nvf.dialogue.on(def.offer, function(p, _npc)
+			local ok, why = M.start(p, id)
+			if not ok then
+				p:notify(why)
+			end
+		end)
+	end
+	if def.kind == "talk" then
+		nvf.dialogue.gate(def.to, function(p, _npc)
+			return p:vars()[stage_key(id)] == "taken" and p:vars()[count_key(id)] == nil
+		end)
+		nvf.dialogue.on(def.to, function(p, _npc)
+			local v = p:vars()
+			if v[stage_key(id)] ~= "taken" then
+				return
+			end
+			v[count_key(id)] = 1
+			if def.done then
+				p:notify(say("ready", def.name))
+			else
+				M.finish(p, id)
+			end
+		end)
+	end
+	if def.done then
+		nvf.dialogue.gate(def.done, function(p, _npc)
+			return (M.state(p, id)) == "ready"
+		end)
+		nvf.dialogue.on(def.done, function(p, _npc)
+			local ok, why = M.finish(p, id)
+			if not ok then
+				p:notify(why)
+			end
+		end)
+	end
+	return def
+end
+
+-- The player's quests as lines: those taken, and those waiting for their cooldown.
+function M.lines(p)
+	local out = {}
+	for _, id in order do
+		local def = quests[id]
+		local state, a, b = M.state(p, id)
+		if state == "taken" then
+			table.insert(out, say("row_taken", def.name, a, b))
+		elseif state == "ready" then
+			table.insert(out, say("row_ready", def.name))
+		elseif state == "wait" then
+			table.insert(out, say("row_wait", def.name, M.time_words(a)))
+		end
+	end
+	return out
+end
+
+function M.journal(p)
+	local lines = M.lines(p)
+	p:window({
+		id = "quests",
+		title = W.journal,
+		text = if #lines == 0 then W.nothing else "",
+		list = lines,
+		buttons = { { id = "close", label = W.close } },
+	})
+end
+
+-- `/quests` (the journal) and, for admins, `/quest start|finish|drop|reset <id> <player>`.
+function M.commands()
+	nvf.command("quests", { help = W.help }, function(p, _args, _line)
+		if p == nil then
+			nvf.log(table.concat(order, ", "))
+		else
+			M.journal(p)
+		end
+	end)
+	nvf.command("quest", { admin = true, help = W.admin_help }, function(p, args, _line)
+		local verb, id, name = args[1], args[2], args[3]
+		local on = if name then nvf.players.get(name) else p
+		local say_back = function(text)
+			if p then
+				p:tell(text)
+			else
+				nvf.log(text)
+			end
+		end
+		if on == nil or id == nil or quests[id] == nil then
+			say_back(W.admin_help)
+			return
+		end
+		local ok, why = true, nil
+		if verb == "start" then
+			ok, why = M.start(on, id)
+		elseif verb == "finish" then
+			ok, why = M.finish(on, id)
+		elseif verb == "drop" then
+			ok, why = M.drop(on, id)
+		elseif verb == "reset" then
+			M.reset(on, id)
+		else
+			ok, why = false, W.admin_help
+		end
+		say_back(if ok then verb .. " " .. id .. ": ok" else verb .. " " .. id .. ": " .. tostring(why))
+	end)
+end
+
+return M

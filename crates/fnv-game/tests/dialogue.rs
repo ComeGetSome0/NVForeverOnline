@@ -4027,3 +4027,43 @@ fn fo3_speech_challenge_intermediate_chance_rolls_probabilistically() {
     assert_eq!(passes + failures, 64);
     assert!(passes >= 15 && failures >= 15, "expected ~47% passes across 64 seeds, got {passes} passes / {failures} failures");
 }
+
+/// An online server's script gates a topic (`fnv_game::line_rules`): it is offered to a
+/// player only while held open for that player, and a heard topic chosen is noted.
+#[test]
+fn an_online_servers_script_gates_a_topic_and_hears_it_chosen() {
+    use fnv_game::line_rules::{Chosen, LineRules};
+    let f = fixture();
+    let (p, other) = (FormId(0xFF00_0001), FormId(0xFF00_0002));
+    let rules = |open: &[(FormId, FormId)]| LineRules { gated: [FormId(T_ASK)].into(), heard: [FormId(T_ASK)].into(), open: open.iter().copied().collect(), chosen: Vec::new() };
+    let talk = |subject: Option<FormId>, open: &[(FormId, FormId)]| {
+        let mut g = game(&f);
+        g.subject = subject;
+        g.line_rules = Some(rules(open));
+        g.start_dialogue(actor(), None).unwrap();
+        listen(&mut g);
+        g
+    };
+    // Shut: for a player nobody opened it for, for another player's opening, with no player.
+    assert_eq!(offered(&talk(Some(p), &[])), vec![T_BYE]);
+    assert_eq!(offered(&talk(Some(p), &[(other, FormId(T_ASK))])), vec![T_BYE]);
+    assert_eq!(offered(&talk(None, &[(p, FormId(T_ASK))])), vec![T_BYE]);
+    // Open for this player: offered as without rules, and its choice is noted.
+    let mut g = talk(Some(p), &[(p, FormId(T_ASK))]);
+    assert_eq!(offered(&g), vec![T_ASK, T_BYE]);
+    pick(&mut g, T_ASK);
+    assert_eq!(g.line_rules.as_ref().unwrap().chosen, vec![Chosen { player: Some(p), actor: actor(), topic: FormId(T_ASK) }]);
+    // A topic nobody hears is not noted.
+    pick_bye_is_not_noted(&f, p);
+}
+
+fn pick_bye_is_not_noted(f: &Fixture, p: FormId) {
+    let mut g = game(f);
+    g.subject = Some(p);
+    g.line_rules = Some(fnv_game::line_rules::LineRules { heard: [FormId(T_ASK)].into(), ..Default::default() });
+    g.start_dialogue(actor(), None).unwrap();
+    listen(&mut g);
+    assert_eq!(offered(&g), vec![T_ASK, T_BYE]);
+    pick(&mut g, T_BYE);
+    assert!(g.line_rules.as_ref().unwrap().chosen.is_empty());
+}

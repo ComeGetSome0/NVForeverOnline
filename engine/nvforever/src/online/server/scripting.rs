@@ -76,6 +76,8 @@ pub(in crate::online) fn stopping(restart: bool) {
 pub const QUEST_STORE: &str = "_quests";
 /// How often the view is made while only hooks need it (seconds).
 const VIEW_EVERY: f32 = 0.25;
+/// How often a talking player's gated topics are asked again (seconds).
+const GATES_EVERY: f32 = 0.25;
 
 /// Set the scripts' folder and limits (main, at the server's start). `None`: no scripts.
 pub fn set_settings(dir: Option<std::path::PathBuf>, budget_ms: f64, call_ms: f64, hook_ms: f64, memory_mb: u32) -> Result<(), String> {
@@ -217,6 +219,12 @@ pub struct Scripts {
     last_status: f32,
     /// The quest rules last set on the game, and the starts' times kept.
     rules_set: Vec<nvf_lua::QuestRule>,
+    /// The topics last set on the game (`nvf.dialogue.gate`, `on`): the names as the host
+    /// gave them, the gated ones found in the load order, and when each talking player's
+    /// gates were last asked, and about whom.
+    topics_set: (Vec<String>, Vec<String>),
+    gated: Vec<(FormId, String)>,
+    gates_asked: BTreeMap<FormId, (FormId, f32)>,
     /// The players with a window open: package, window id.
     windows: BTreeMap<(SessionId, String), String>,
     /// The terminals the packages named, as last resolved.
@@ -393,12 +401,21 @@ pub(in crate::online) fn scripts_server(
     // Quest rules on the game, and what came of them.
     quests(host, &mut scripts.rules_set, online_state, &sessions, rt, real);
 
+    // The topics the scripts gate and hear, on the game, and what came of them.
+    let gating = topics(host, TopicsKept { set: &mut scripts.topics_set, gated: &mut scripts.gated, asked: &mut scripts.gates_asked }, online_state, &sessions, rt, now);
+
     // The view, when a script will run (or a hook may) (module notes).
     let game_hour = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_HOUR).and_then(|(id, _)| sim.world.global(id).ok()).unwrap_or(0.0);
-    let hooked = nvf_lua::HOOKS.iter().any(|h| host.hooks(h));
+    let hooked = gating || nvf_lua::HOOKS.iter().any(|h| host.hooks(h));
     if host.wants(&clock, game_hour) || (hooked && now - scripts.last_view >= VIEW_EVERY) || now - scripts.last_view >= 1.0 {
         scripts.last_view = now;
-        let view = view(online_state, &sessions, chars, sim, rt, game_hour);
+        let mut view = view(online_state, &sessions, chars, sim, rt, game_hour);
+        // The tagged spawns that live (`nvf.world.alive`): in the world, not taken away,
+        // not dead.
+        for (package, tag, refs) in host.spawns() {
+            let alive = refs.iter().filter(|r| sim.world.peek(FormId(**r)).is_some_and(|s| !s.deleted()) && !rt.game.is_dead(FormId(**r))).count();
+            view.tagged.insert((package, tag), alive as u32);
+        }
         // Cells, levels and XP that changed since the last view.
         for p in &view.players {
             let s = session_of(p.session);
@@ -429,7 +446,26 @@ pub(in crate::online) fn scripts_server(
 
     // The actions asked (module notes).
     for (package, id, a) in host.take_actions() {
-        let r = act(online_state, chars, &mut persist, &mut sessions, &mut vet, sim, rt, &package, &a, &mut scripts.windows, now);
+        // A tag's spawns are the host's to keep: those a tagged spawn made, those a
+        // despawn takes away.
+        let r = match &a {
+            Action::Despawn { tag } => {
+                let refs = host.take_spawns(&package, tag);
+                let gone = despawn(sim, rt, &refs);
+                info!("lua[{package}]: despawn {tag:?}: {gone} of {} references taken away", refs.len());
+                Ok(())
+            }
+            Action::Spawn { tag: Some(tag), .. } => {
+                let from = sim.world.next_created();
+                let r = act(online_state, chars, &mut persist, &mut sessions, &mut vet, sim, rt, &package, &a, &mut scripts.windows, now);
+                let made: Vec<u32> = sim.world.created().filter(|(id, s)| id.0 >= from && !s.deleted()).map(|(id, _)| id.0).collect();
+                if !made.is_empty() {
+                    host.spawned(&package, tag, &made);
+                }
+                r
+            }
+            _ => act(online_state, chars, &mut persist, &mut sessions, &mut vet, sim, rt, &package, &a, &mut scripts.windows, now),
+        };
         match r {
             Ok(()) => host.done(&package, id, true, ""),
             Err(why) => host.done(&package, id, false, &why),
@@ -544,6 +580,88 @@ fn quests(host: &mut nvf_lua::Host, set: &mut Vec<nvf_lua::QuestRule>, online_st
     }
 }
 
+/// What [`topics`] keeps between frames ([`Scripts`]'s fields of the same names).
+struct TopicsKept<'a> {
+    set: &'a mut (Vec<String>, Vec<String>),
+    gated: &'a mut Vec<(FormId, String)>,
+    asked: &'a mut BTreeMap<FormId, (FormId, f32)>,
+}
+
+/// The topics the scripts gate and hear (`nvf.dialogue.gate`, `nvf.dialogue.on`;
+/// online-server.md §26.203), on the server's game (`fnv_game::line_rules`):
+///
+/// - the topics, by Editor ID, set on the game when the packages' lists change;
+/// - a heard topic a player chose, told to the scripts (`dialogue`);
+/// - each talking player's gated topics asked when its talk starts or turns to another
+///   actor, and every [`GATES_EVERY`] while it lasts: those the gates open are the game's
+///   `open` for that player. A player who does not talk has none open.
+///
+/// Returns whether a player's gates are being asked (the view is kept fresh for them).
+fn topics(host: &mut nvf_lua::Host, kept: TopicsKept<'_>, online_state: &OnlineState, sessions: &Sessions, rt: &mut nvf_play::script::Runtime, now: f32) -> bool {
+    let names = host.dialogue_topics();
+    let game = &mut rt.game;
+    if names.0.is_empty() && names.1.is_empty() && game.line_rules.is_none() {
+        return false;
+    }
+    if names != *kept.set || game.line_rules.is_none() {
+        let mut r = game.line_rules.take().unwrap_or_default();
+        let topic = |game: &fnv_game::Game<'_>, n: &str, what: &str| match form(game, n).filter(|f| game.data.topics.contains_key(f)) {
+            Some(f) => Some(f),
+            None => {
+                warn!("lua: {what} of topic {n:?}: no topic of that Editor ID in the load order");
+                None
+            }
+        };
+        *kept.gated = names.0.iter().filter_map(|n| topic(game, n, "a gate").map(|f| (f, n.clone()))).collect();
+        r.gated = kept.gated.iter().map(|(f, _)| *f).collect();
+        r.heard = names.1.iter().filter_map(|n| topic(game, n, "a listener")).collect();
+        r.open.retain(|(_, t)| r.gated.contains(t));
+        kept.asked.clear();
+        info!("lua: {} gated and {} heard topics set on the server's game", r.gated.len(), r.heard.len());
+        game.line_rules = Some(r);
+        *kept.set = names;
+    }
+    let actors: BTreeMap<FormId, SessionId> = online_state.peers.stand_ins(sessions).into_iter().filter_map(|(s, (a, _))| a.map(|a| (a, s))).collect();
+    let speaker = |game: &fnv_game::Game<'_>, actor: FormId| {
+        let base = game.world.placed.get(actor).map_or(FormId(0), |p| p.base);
+        nvf_lua::Victim { reference: actor.0, base: base.0, edid: edid(game, base), name: game.data.name(base).to_string() }
+    };
+    // The heard topics chosen.
+    let chosen = game.line_rules.as_mut().map(|r| std::mem::take(&mut r.chosen)).unwrap_or_default();
+    for c in chosen {
+        let Some(s) = c.player.and_then(|p| actors.get(&p).copied()) else { continue };
+        let (topic, w) = (edid(game, c.topic), who(online_state, sessions, s));
+        info!("lua: {} chose topic {topic} with {}", w.name, edid(game, game.world.placed.get(c.actor).map_or(FormId(0), |p| p.base)));
+        host.emit(Event::Dialogue { who: w, topic, speaker: speaker(game, c.actor) });
+    }
+    // The talking players' gates.
+    if kept.gated.is_empty() {
+        return false;
+    }
+    let talking: BTreeMap<FormId, FormId> = game.personal_talkers().into_iter().filter_map(|p| game.conversation_of(p).map(|c| (p, c.actor))).collect();
+    let gone: Vec<FormId> = kept.asked.keys().copied().filter(|p| !talking.contains_key(p)).collect();
+    for p in gone {
+        kept.asked.remove(&p);
+        if let Some(r) = game.line_rules.as_mut() {
+            r.open.retain(|(q, _)| *q != p);
+        }
+    }
+    for (&p, &actor) in &talking {
+        if kept.asked.get(&p).is_some_and(|(a, at)| *a == actor && now - *at < GATES_EVERY) {
+            continue;
+        }
+        let Some(&s) = actors.get(&p) else { continue };
+        kept.asked.insert(p, (actor, now));
+        let (w, sp) = (who(online_state, sessions, s), speaker(game, actor));
+        let open: Vec<FormId> = kept.gated.iter().filter(|(_, n)| host.gate(n, &w, &sp)).map(|(f, _)| *f).collect();
+        if let Some(r) = game.line_rules.as_mut() {
+            r.open.retain(|(q, _)| *q != p);
+            r.open.extend(open.into_iter().map(|t| (p, t)));
+        }
+    }
+    !talking.is_empty()
+}
+
 /// The frame's view of the world (module notes).
 fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, game_hour: f32) -> nvf_lua::View {
     let mut players = Vec::new();
@@ -594,7 +712,7 @@ fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::onli
     }
     players.sort_by_key(|p| p.slot);
     let days = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_DAYS_PASSED).and_then(|(id, _)| sim.world.global(id).ok()).unwrap_or(0.0);
-    nvf_lua::View { players, events: crate::online::events::states().into_iter().map(|e| nvf_lua::EventView { name: e.name, open: e.status == crate::online::events::Status::Running, status: e.status.word(), count: e.count }).collect(), game_hour, game_days: f64::from(days), max_players: super::admin::max_players() as usize }
+    nvf_lua::View { players, events: crate::online::events::states().into_iter().map(|e| nvf_lua::EventView { name: e.name, open: e.status == crate::online::events::Status::Running, status: e.status.word(), count: e.count }).collect(), game_hour, game_days: f64::from(days), max_players: super::admin::max_players() as usize, tagged: BTreeMap::new() }
 }
 
 fn reply(t: impl AsRef<str>) {
@@ -833,7 +951,7 @@ fn act(
             let actor = online_state.peers.stand_in(s).ok_or("the player has no body here")?;
             super::admin::run_as(rt, sim, actor, &format!("player.SetAV {av} {value}"))?;
         }
-        Action::Spawn { form: f, count, at } => {
+        Action::Spawn { form: f, count, at, .. } => {
             let base = form(&rt.game, f).ok_or_else(|| format!("no form {f:?}"))?;
             match at {
                 Target::Player(k) => {
@@ -847,6 +965,21 @@ fn act(
                 }
                 Target::Spot { .. } => return Err("a spawn goes beside a player or a reference, not at a spot".into()),
             }
+        }
+        // The host's own rows are taken in `scripts_server`, before this.
+        Action::Despawn { .. } => return Err("a despawn is made with the host's tags".into()),
+        Action::ResetCell { cell } => {
+            let c = form(&rt.game, cell).filter(|c| rt.game.data.sig(*c) == Some(*b"CELL")).ok_or_else(|| format!("no cell {cell:?}"))?;
+            let n = nvf_play::script::with_world(rt, sim, |rt| crate::online::respawn::reset_cell(chars, &mut rt.game, c, "a script's cell reset"));
+            info!("lua[{package}]: cell {cell} reset: {n} objects back as authored");
+        }
+        Action::Reward { session, xp, caps } => {
+            let s = live(*session)?;
+            let actor = online_state.peers.stand_in(s).ok_or("the player has no body here")?;
+            // An event's reward with no quest: `online::progress` puts the XP on the
+            // character, gives the caps as one operation and tells the player's game.
+            rt.game.online_rewards.push(fnv_game::online_fns::OnlineReward { player: actor, quest: FormId(0), xp: f64::from(*xp), caps: (*caps).min(i32::MAX as u32) as i32, item: None });
+            info!("lua[{package}]: reward for {}: {xp} XP, {caps} caps", who(online_state, sessions, s).name);
         }
         Action::Lock { reference, level } => {
             let r = self::reference(rt, reference)?;
@@ -928,6 +1061,23 @@ fn act(
         }
     }
     Ok(())
+}
+
+/// Take a tag's spawns from the world (`nvf.world.despawn`), alive or dead, as a script's
+/// MarkForDelete would; how many were there to take.
+fn despawn(sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, refs: &[u32]) -> usize {
+    let mut gone = 0;
+    for r in refs.iter().map(|r| FormId(*r)) {
+        // Only what was made at run time: a tag never names a placed reference.
+        if r < FormId::FIRST_DYNAMIC || sim.world.peek(r).is_none_or(|s| s.deleted()) {
+            continue;
+        }
+        if sim.world.set_deleted(r, true).is_ok() {
+            rt.game.extra.entry(r).or_default().marked_for_delete = true;
+            gone += 1;
+        }
+    }
+    gone
 }
 
 /// A script's window as the wire carries it.

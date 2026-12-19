@@ -4,6 +4,12 @@
 
 export type Pos = { x: number, y: number, z: number }
 
+-- A scope's variables (`p:vars()`, `p:vars(npc)`, `p:party_vars()`): numbers, text, booleans
+-- and tables, 64 names a scope, kept in the server's database with the package's store.
+export type Vars = { [string]: any }
+-- An actor of the world: the reference's and its base's ids, the base's Editor ID and name.
+export type Actor = { reference: number, base: number, edid: string, name: string }
+
 export type Player = {
 	name: string,
 	character_id: string,
@@ -25,6 +31,15 @@ export type Player = {
 	party: number?,
 	party_leader: boolean,
 	party_members: (self: Player) -> { Player },
+	-- Variables kept by character: its own, or its with an NPC (or any thing) named.
+	-- `v.name` reads, `v.name = value` writes (nil deletes), `v()` lists the names.
+	vars: (self: Player, with: string?) -> Vars,
+	-- A timer kept across a leave and a restart: the package hears `timer(p, name, data)`
+	-- once it is due and the character plays. `seconds` nil takes it away.
+	timer: (self: Player, name: string, seconds: number?, data: any?) -> (),
+	timer_left: (self: Player, name: string) -> number?,
+	-- Its party's variables (in no party: its own, apart from `vars()`); gone at a restart.
+	party_vars: (self: Player) -> Vars?,
 	inventory: (self: Player) -> { [string]: number }?,
 	count: (self: Player, item: string) -> number?,
 	tell: (self: Player, text: string) -> number?,
@@ -35,6 +50,7 @@ export type Player = {
 	teleport: (self: Player, to: Place) -> number?,
 	respawn_rule: (self: Player, rule: RespawnRule?) -> number?,
 	equip: (self: Player, item: string) -> number?,
+	reward: (self: Player, xp: number?, caps: number?) -> number?,
 	heal: (self: Player, amount: number?) -> number?,
 	kill: (self: Player) -> number?,
 	set_av: (self: Player, av: string, value: number) -> number?,
@@ -85,7 +101,10 @@ declare nvf: {
 	},
 	world: {
 		terminal: (reference: string) -> (),
-		spawn: (form: string, count: number?, at: Place) -> number,
+		spawn: (form: string, count: number?, at: Place, tag: string?) -> number,
+		despawn: (tag: string) -> number,
+		alive: (tag: string) -> number?,
+		reset_cell: (cell: string) -> number,
 		lock: (reference: string, level: number?) -> number,
 		unlock: (reference: string) -> number,
 		respawn: (reference: string) -> number,
@@ -102,6 +121,13 @@ declare nvf: {
 		open: (name: string) -> number,
 		close: (name: string) -> number,
 		list: () -> { [string]: boolean },
+	},
+	-- A topic of the server's plugin, by Editor ID. `gate`: the topic is offered to a player
+	-- only while the function answers true (asked while the player talks; permission
+	-- `quests`). `on`: the function hears the topic chosen.
+	dialogue: {
+		gate: (topic: string, f: (p: Player, npc: Actor) -> boolean) -> (),
+		on: (topic: string, f: (p: Player, npc: Actor) -> ()) -> (),
 	},
 	store: {
 		get: (key: string) -> any,
