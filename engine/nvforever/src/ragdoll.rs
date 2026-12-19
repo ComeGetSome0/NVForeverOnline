@@ -25,6 +25,11 @@
 //!   left moving for up to [`MAX_AWAKE_IN_WATER`] instead of [`MAX_AWAKE`] so that it
 //!   gets there. A corpse put back at rest (or in the pose its reference stores) stays
 //!   where it lay until a hit or a blast rouses it.
+//! - An actor killed in sight further off than the physics cells kept round the player
+//!   (`nvf_play::phys::cells`: 3x3 squares, the actors are drawn further) keeps the pose it
+//!   died in while [`hold_ground`] has the square under it loaded alone, and falls there
+//!   as any other; the square is let go once it lies [design, owner 2026-12-19: a far NPC
+//!   killed "hangs in the air, as if there were no physics"].
 //! - The player's own body drops the same way when the player dies (`death_cam.rs`): its
 //!   third-person rig carries a [`PlayerRig`] in place of an [`ActorRig`], so that the
 //!   systems of placed actors (head tracking, hit volumes, outfits) leave it alone.
@@ -121,6 +126,18 @@ pub const MAX_SETTLE: f32 = 2.0;
 pub fn settle_time(limit: f32) -> f32 {
     (limit / 4.0).clamp(MIN_SETTLE, MAX_SETTLE)
 }
+
+/// A body killed where no ground is loaded waits this long (seconds) for the square under
+/// it ([`hold_ground`]) before it is shown dead without its ragdoll, as before
+/// [engineering choice: a square loads in well under a second].
+pub const FAR_WAIT: f32 = 4.0;
+/// The longest a far body's square is held, from its death: the wait, [`MAX_AWAKE`] and
+/// a margin; a body still moving then (in water) stops where it is until its ground is
+/// back, as any body whose ground unloads.
+pub const FAR_HOLD: f32 = 20.0;
+/// The most squares held at once for far bodies; a body killed beyond that is shown dead
+/// without its ragdoll, as before [engineering choice: a cost guard].
+pub const FAR_SQUARES: usize = 4;
 
 pub const FELL_THROUGH: f32 = 150.0;
 pub const LIFT_ABOVE: f32 = 20.0;
@@ -330,7 +347,7 @@ impl Ragdolls {
         for (b, &n) in bones.iter().enumerate() {
             body_of[n] = Some(b);
         }
-        Some(Corpse { data: rag, bones, body_of, live: false, velocity: [0.0; 3], settled: false, lifts: 0, laid_out: false, ragdolled: false, calm: 0.0, since: Vec::new(), window: 0.0, awake: 0.0, woken: Woken::Fresh, settle: None, hits: 0, settle_contacts: None, fell_here: false })
+        Some(Corpse { data: rag, bones, body_of, live: false, velocity: [0.0; 3], settled: false, lifts: 0, laid_out: false, ragdolled: false, calm: 0.0, since: Vec::new(), window: 0.0, awake: 0.0, woken: Woken::Fresh, settle: None, hits: 0, settle_contacts: None, fell_here: false, far: None })
     }
 }
 
@@ -372,6 +389,9 @@ pub struct Corpse {
     /// It died in sight here and its ragdoll took the pose as it was (`deaths.rs`): an online
     /// guest keeps its own fall, not the host's resting pose (`online::replication`).
     pub fell_here: bool,
+    /// Killed where no ground was loaded: the seconds since, while the square under it is
+    /// held for its ragdoll ([`hold_ground`]). `None` once it lies or the hold is over.
+    pub far: Option<f32>,
     /// The velocity its bodies start with (game units a second, game space): a knockdown's
     /// shove (`knockouts.rs`); used once.
     pub velocity: [f32; 3],
@@ -458,7 +478,7 @@ pub struct RagdollPlugin;
 impl Plugin for RagdollPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Ragdolls>()
-            .add_systems(Update, pose.after(nvf_play::PlaySet::Physics).run_if(resource_exists::<PhysState>))
+            .add_systems(Update, (pose, hold_ground).chain().after(nvf_play::PlaySet::Physics).run_if(resource_exists::<PhysState>))
             .add_systems(PostUpdate, start.after(bevy::transform::TransformSystems::Propagate).run_if(resource_exists::<PhysState>))
             .add_systems(Last, report);
         app.world_mut().resource_mut::<Ragdolls>().fail = forced_failures(std::env::var("NVF_PLAY_TEST_RAGDOLL_FAIL").ok().as_deref());
@@ -569,6 +589,56 @@ fn body_parts(rig: &ActorRig, corpse: &Corpse, limbs: Option<&LimbRig>) -> Vec<u
             torso.unwrap_or(fnv_phys::actors::WHOLE)
         })
         .collect()
+}
+
+/// Whether a body killed now at a place whose ground is not loaded gets the square under
+/// it held for its ragdoll ([`hold_ground`]): outdoors, in a game with a player of its own
+/// (an online server keeps its players' squares, and its bodies are not what they see),
+/// and within [`FAR_SQUARES`].
+pub(crate) fn holds_ground(phys: &PhysState) -> bool {
+    phys.space == nvf_play::phys::cells::Space::Exterior && !phys.round_others && phys.held_squares.len() < FAR_SQUARES
+}
+
+/// What [`hold_ground`] reads of a corpse.
+type Far = (AnyRig, &'static mut Corpse, &'static GlobalTransform, Option<&'static mut Dying>, Option<&'static crate::locomotion::Locomotion>, &'static mut Transform);
+
+/// Keep loaded the squares under the bodies killed where no ground was ([`Corpse::far`],
+/// `deaths.rs`): each stands as it died until its square is in and [`start`] drops it,
+/// and the square is let go once it lies, [`FAR_HOLD`] at most. One whose square is not in
+/// within [`FAR_WAIT`] is shown dead without its ragdoll ([`show_unbuilt`]).
+fn hold_ground(time: Res<Time>, mut phys: ResMut<PhysState>, mut ragdolls: ResMut<Ragdolls>, mut corpses: Query<Far>) {
+    let dt = time.delta_secs();
+    let outdoors = phys.space == nvf_play::phys::cells::Space::Exterior && !phys.round_others;
+    let mut held: Vec<(i32, i32)> = Vec::new();
+    for (any, mut c, gt, mut dying, lo, mut t) in &mut corpses {
+        let Some(since) = c.far else { continue };
+        let id = rig_of(any).reference;
+        let since = since + dt;
+        // Not fallen yet: its ragdoll has not been in the world.
+        let waiting = !c.live && !c.ragdolled;
+        if c.settled || c.laid_out || c.lifts > MAX_LIFTS || !outdoors || since > FAR_HOLD || (waiting && since > FAR_WAIT) {
+            c.far = None;
+            if waiting && !c.laid_out {
+                unbuilt_now(&mut ragdolls, &mut c, dying.as_deref_mut(), lo, &mut t, id, "killed far off, and the ground under it was not loaded in time");
+            } else {
+                debug!("ragdoll: actor {id:08X}, killed far off: its square is let go after {since:.1} s");
+            }
+            continue;
+        }
+        c.far = Some(since);
+        // Where it is now: its ragdoll's first body once it falls (it can roll into the next
+        // square), and where it died.
+        let now = phys.world.ragdoll_nodes(id).and_then(|n| n.iter().flatten().next().map(|b| b.translation));
+        for at in now.into_iter().chain([space::to_game(gt.translation())]) {
+            let sq = fnv_world::cell_of(at[0], at[1]);
+            if !held.contains(&sq) {
+                held.push(sq);
+            }
+        }
+    }
+    if phys.held_squares != held {
+        phys.held_squares = held;
+    }
 }
 
 /// What [`start`] reads of a corpse.
