@@ -194,11 +194,11 @@ it are those of the server's own plugin.
 ```lua
 quest.define({
   id = "gecko_hunt", name = "Gecko hunt", kind = "kill",
-  target = { "NVCrGecko", "NVCrGoldenGecko" }, count = 5, party = true,
-  offer = "MPSunnyGeckoOffer", done = "MPSunnyGeckoDone",
-  need = { quest.level(2), quest.done("buster_smokes") },
-  reward = { caps = 60, xp = 120, items = { { "Stimpak", 2 } } },
-  cooldown = 6 * 3600,
+  match = "gecko", count = 8, party = true,
+  offer = "MPQGeckoHuntOffer", done = "MPQGeckoHuntDone",
+  need = { quest.level(2), quest.done("gecko_hides") },
+  reward = { caps = 80, xp = 150, items = { { "Stimpak", 2 } } },
+  cooldown = 1800,
 })
 ```
 
@@ -206,7 +206,7 @@ quest.define({
 |---|---|---|
 | `fetch` | hold `count` of `item` | the items are taken |
 | `deliver` | the same; the items are given at the start | the items are taken (`done` is the receiver's topic) |
-| `kill` | `count` kills of `target` (an Editor ID or a list) or of spawns tagged `tag`; `party = true` counts for the party's members in the cell | |
+| `kill` | `count` kills of `target` (an Editor ID or a list), of any creature whose Editor ID has `match` in it (a part or a list: `"gecko"` is every form of gecko), or of spawns tagged `tag`; `party = true` counts for the party's members in the cell | |
 | `talk` | choose the topic `to` | without `done`, that ends it |
 
 `offer` and `done` are dialogue topics of the plugin (DIAL Editor IDs): `offer` is among a
@@ -220,6 +220,21 @@ starts and pays. Without topics, `quest.start(p, id)`, `quest.finish(p, id)`,
 or a function of the player; `on_start(p)` and `on_done(p)` run anything else; `cooldown`
 (seconds) makes it repeatable. `/quests` lists a player's quests; admins have
 `/quest start|finish|drop|reset <id> <player>`.
+
+**Quests to start with.** The package's own rows are six quests that can be taken again
+and again, of two people of Goodsprings: Sunny Smiles (ten gecko hides, a gecko hunt, a
+coyote hunt) and Easy Pete (five pieces of scrap metal, six pieces of gecko meat, a mantis
+hunt). Their topics are in a plugin a script writes:
+
+```
+python tools/online/make_quests_sample.py <folder> [--lang ru]
+```
+
+Put its `OnlineQuestsSample.esp` in the server's NVForever home `mods` folder, add it at
+the end of server.toml's `plugins`, and set `enabled = true` in `quests/package.toml`
+(`--lang ru`: copy the rows of the `quests-rows.toml` it writes over the package's, for
+the quests' names in Russian, and set `lang = "ru"`). The players' games fetch the plugin
+from the server. A quest of your own is one more row and two topics of your plugin.
 
 **A farm** is a closed cell one player or one party clears of animals, busy for everyone
 else meanwhile (the server has no instances: it is one cell, taken in turn):
