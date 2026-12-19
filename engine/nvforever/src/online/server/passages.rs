@@ -6,7 +6,8 @@
 //!   where it leads ([`ARRIVE`]); the door unlocked in the server's world, or its key held
 //!   (`checks::passable`, §26.20).
 //! - **A fast travel**, from outdoors: to a map marker (or the reference it lands at,
-//!   [`MARKER`]), or beside another player outdoors.
+//!   [`MARKER`]), or beside another player outdoors. An admin's alone (§26.208: the
+//!   players travel between the server's points, `travel_points`, by the server's word).
 //! - **A script's move of the player** (`player.MoveTo`, `MoveToMarkerWithFade`: a lift, a
 //!   trip a conversation offers): the player's own game runs those scripts, so the server
 //!   takes an arrival at any reference some script moves the player to [design: the server
@@ -85,15 +86,15 @@ impl Passages {
     }
 
     /// How a player gets from `from` to `to` (`others`: where the other players are;
-    /// `passable`: whether it may pass a door, unlocked or with its key), in words; `None`:
-    /// no way.
-    pub fn way(&self, from: Spot, to: Spot, others: &[Spot], passable: &dyn Fn(FormId) -> bool) -> Option<&'static str> {
+    /// `passable`: whether it may pass a door, unlocked or with its key; `travels`: whether
+    /// it may fast travel, an admin), in words; `None`: no way.
+    pub fn way(&self, from: Spot, to: Spot, others: &[Spot], passable: &dyn Fn(FormId) -> bool, travels: bool) -> Option<&'static str> {
         let doors = || self.doors.iter().filter(|(_, a, b)| near(*b, to, ARRIVE) && near(*a, from, LEAVE));
         if doors().any(|(d, _, _)| passable(*d)) {
             return Some("a door");
         }
         let outdoors = |s: Spot| matches!(s.0, Place::Exterior(_));
-        if outdoors(from) && outdoors(to) {
+        if travels && outdoors(from) && outdoors(to) {
             if self.markers.iter().any(|m| near(*m, to, MARKER)) {
                 return Some("a fast travel");
             }
@@ -124,7 +125,7 @@ mod tests {
     fn a_door_a_marker_and_a_scripts_move_are_ways_and_nothing_else_is() {
         let (out, shop, lift) = (Place::Exterior(1), Place::Interior(7), Place::Interior(8));
         let p = Passages::of(vec![((out, [0.0; 3]), (shop, [50.0, 0.0, 0.0]))], vec![(out, [90_000.0, 0.0, 0.0])], vec![(lift, [10.0, 0.0, 0.0])]);
-        let by = |from, to| p.way(from, to, &[(out, [-70_000.0, 0.0, 0.0])], &|_| true);
+        let by = |from, to| p.way(from, to, &[(out, [-70_000.0, 0.0, 0.0])], &|_| true, true);
         assert_eq!(by((out, [300.0, 0.0, 0.0]), (shop, [60.0, 5.0, 0.0])), Some("a door"));
         assert_eq!(by((out, [5000.0, 0.0, 0.0]), (shop, [60.0, 5.0, 0.0])), None, "too far from the door");
         assert_eq!(by((out, [300.0, 0.0, 0.0]), (shop, [4000.0, 5.0, 0.0])), None, "not where the door leads");
@@ -134,9 +135,14 @@ mod tests {
         assert_eq!(by((out, [0.0; 3]), (out, [-70_100.0, 0.0, 0.0])), Some("a fast travel to a player"));
         assert_eq!(by((shop, [0.0; 3]), (lift, [0.0; 3])), Some("a script's move"));
         assert_eq!(by((out, [0.0; 3]), (out, [40_000.0, 0.0, 0.0])), None);
+        // A player who is no admin has no fast travel (§26.208); the doors stay.
+        let player = |from, to| p.way(from, to, &[(out, [-70_000.0, 0.0, 0.0])], &|_| true, false);
+        assert_eq!(player((out, [0.0; 3]), (out, [90_300.0, 0.0, 0.0])), None);
+        assert_eq!(player((out, [0.0; 3]), (out, [-70_100.0, 0.0, 0.0])), None);
+        assert_eq!(player((out, [300.0, 0.0, 0.0]), (shop, [60.0, 5.0, 0.0])), Some("a door"));
         // A door locked to the player is no way (§26.20).
         let locked = |d: FormId| d != FormId(0x100);
-        assert_eq!(p.way((out, [300.0, 0.0, 0.0]), (shop, [60.0, 5.0, 0.0]), &[], &locked), None);
+        assert_eq!(p.way((out, [300.0, 0.0, 0.0]), (shop, [60.0, 5.0, 0.0]), &[], &locked, true), None);
         assert!(p.locked_door((out, [300.0, 0.0, 0.0]), (shop, [60.0, 5.0, 0.0]), &locked));
         assert!(!p.locked_door((out, [300.0, 0.0, 0.0]), (shop, [60.0, 5.0, 0.0]), &|_| true));
     }

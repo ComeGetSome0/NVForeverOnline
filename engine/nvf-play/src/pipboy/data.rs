@@ -620,6 +620,9 @@ pub struct DataState {
     click_marker: Option<u32>,
     /// The question box over the map: fast travel's (`travel`) or Place Marker's.
     popup: Option<Popup>,
+    /// The World Map opened at an online server's travel point (`travel::TravelPoints`,
+    /// §26.208): that point's terminal and the other points, drawn alone as its markers.
+    points: Option<(u32, Vec<read::Marker>)>,
     /// The pointer on the page this frame, whatever the input device (the question box's
     /// answers take the pointer's hover with either).
     pointer_now: Option<Vec2>,
@@ -3083,6 +3086,11 @@ fn known(st: &DataState, game: &Game, m: &read::Marker) -> Option<bool> {
     let script_travel = rt.and_then(|rt| rt.game.marker_flag_override(id, fnv_game::nvse_lu2::MARKER_TRAVEL));
     let shown = rt.is_some_and(|rt| rt.game.map_marker_shown(id, hidden));
     let enabled = game.sim.as_ref().is_none_or(|s| s.present(m.form));
+    // On an online server every place is on the map from the start, as found (the owner,
+    // 2026-12-19, §26.208): but for those "Show All" leaves out and those not there.
+    if crate::online::settings::role().is_some() {
+        return (enabled && !hidden).then_some(true);
+    }
     let discovered = st.discovered.contains(&m.form);
     let visible = match script_visible {
         Some(false) => shown,
@@ -3232,11 +3240,17 @@ fn world_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>, aiming: boo
     let mut drawn_other = 0;
     let red_recent = rt.is_some_and(|rt| rt.game.tweaks.recent_markers_red);
     let rep_off = rt.is_some_and(|rt| rt.game.tweaks.hide_marker_reputation);
-    let all = markers(st, game).cloned().unwrap_or_default();
+    // Opened at a travel point: the other points alone, as found places (§26.208).
+    let points = st.points.as_ref().map(|p| p.1.clone());
+    let at_point = points.is_some();
+    let all = match points {
+        Some(p) => p,
+        None => markers(st, game).cloned().unwrap_or_default(),
+    };
     for mk in &all {
         let Some(projection) = map_for(st, game, mk.world).filter(|p| p.root == m.root) else { continue };
         total += 1;
-        let Some(found) = known(st, game, mk) else { continue };
+        let Some(found) = (if at_point { Some(true) } else { known(st, game, mk) }) else { continue };
         drawn_other += usize::from(mk.world != world);
         let recent = red_recent && st.found_this_run.contains(&mk.form);
         let uv = projection.uv(mk.pos[0], mk.pos[1]);

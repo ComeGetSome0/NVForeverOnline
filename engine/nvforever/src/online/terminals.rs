@@ -169,6 +169,9 @@ pub struct Terminals {
     /// The bank's screens asked of a banker: a talk with it, or the chat's `/bank` (the
     /// banker within reach).
     pub(in crate::online) asks: Vec<(SessionId, Option<u32>)>,
+    /// The trips between travel points asked (`server::travel_points`, §26.208): who, from
+    /// which point, to which.
+    pub(in crate::online) travels: Vec<(SessionId, u32, u32)>,
 }
 
 impl Terminals {
@@ -179,6 +182,7 @@ impl Terminals {
         self.open.retain(|(o, _), _| *o != s);
         self.pays.retain(|(o, _)| *o != s);
         self.asks.retain(|(o, _)| *o != s);
+        self.travels.retain(|(o, _, _)| *o != s);
     }
 
     /// The server's terminals now.

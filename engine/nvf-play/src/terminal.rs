@@ -698,6 +698,7 @@ fn open(
     mut stats: ResMut<TerminalStats>,
     mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>,
     (mut doors, mut opening_anim, mut remote): (Option<ResMut<crate::doors::Doors>>, ResMut<TerminalOpening>, ResMut<RemoteTerminals>),
+    mut points: Option<ResMut<crate::pipboy::data::travel::TravelPoints>>,
 ) {
     let Some(asked) = requests.read().last().copied() else { return };
     if *state.get() != PlayState::Playing || screen.0.is_some() || paused.0 {
@@ -713,6 +714,13 @@ fn open(
         warn!("terminal: {reference} is not a placed reference");
         return;
     };
+    // An online server's travel point (online-server.md §26.208): no screen, the World
+    // Map with the other points (`crate::pipboy::data::travel`).
+    if let Some(points) = points.as_mut().filter(|p| p.points.contains_key(&asked.reference)) {
+        info!("terminal: open {reference}: a server's travel point, the World Map opens with the other points");
+        points.show = Some(asked.reference);
+        return;
+    }
     // A banker's screen the server opened (`remote`) is not a terminal of the data.
     if !rt.game.data.terminals.contains_key(&base) && !remote.shown.contains(&asked.reference) {
         warn!("terminal: {reference} (base {base}) is not a terminal");

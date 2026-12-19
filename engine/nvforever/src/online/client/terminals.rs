@@ -9,13 +9,18 @@ use nvf_net::repl::{self, Term};
 
 /// A player's game, each frame (module notes): the server's list and pages to the screen,
 /// what the screen asks to the server.
-pub(in crate::online) fn terminals_client(mut online_state: ResMut<OnlineState>, remote: Option<ResMut<nvf_play::terminal::RemoteTerminals>>) {
+pub(in crate::online) fn terminals_client(mut online_state: ResMut<OnlineState>, remote: Option<ResMut<nvf_play::terminal::RemoteTerminals>>, mut points: Option<ResMut<nvf_play::pipboy::data::travel::TravelPoints>>) {
     let online_state = &mut *online_state;
     let heard = std::mem::take(&mut online_state.repl.term_in);
     let Some(mut remote) = remote else { return };
     if !online_state.server_heard() {
         remote.refs.clear();
         remote.out.clear();
+        // Off the server its travel points are terminals of their own again (§26.208).
+        if let Some(p) = points.as_mut().filter(|p| !p.points.is_empty() || !p.out.is_empty()) {
+            p.points.clear();
+            p.out.clear();
+        }
         return;
     }
     for (_, m) in heard {
@@ -33,6 +38,12 @@ pub(in crate::online) fn terminals_client(mut online_state: ResMut<OnlineState>,
                 info!("terminals: the server opens container {reference:08X} (a vault)");
                 remote.open_container = Some(reference);
             }
+            Term::Points { points: told } => {
+                info!("terminals: the server's travel points: {}", told.iter().map(|(r, n)| format!("{n} ({r:08X})")).collect::<Vec<_>>().join(", "));
+                if let Some(p) = points.as_mut() {
+                    p.points = told.into_iter().collect();
+                }
+            }
             _ => {}
         }
     }
@@ -46,5 +57,9 @@ pub(in crate::online) fn terminals_client(mut online_state: ResMut<OnlineState>,
             RemoteAsk::Close(reference) => Term::Close { reference },
         };
         link.send_reliable(None, repl::pack_term(&m));
+    }
+    // The trips chosen on a travel point's map (§26.208): the server makes them.
+    for (from, to) in points.as_mut().map(|p| std::mem::take(&mut p.out)).unwrap_or_default() {
+        link.send_reliable(None, repl::pack_term(&Term::Travel { from, to }));
     }
 }
