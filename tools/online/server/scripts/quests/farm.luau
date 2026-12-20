@@ -299,8 +299,10 @@ function M.take(p, id)
 	run.animals = n
 	run.started = now
 	run.deadline = now + def.limit
+	-- One pack a run: kinds that are enemies would kill each other before the taker comes.
+	local pack = if tier.packs then tier.packs[math.random(1, #tier.packs)] else tier.forms
 	for i = 1, n do
-		local form = tier.forms[math.random(1, #tier.forms)]
+		local form = pack[math.random(1, #pack)]
 		nvf.world.spawn(form, 1, def.spawns[(i - 1) % #def.spawns + 1], run.tag)
 	end
 	runs[id] = run
@@ -380,7 +382,7 @@ local function look()
 					run.seen = true
 				elseif alive == 0 and run.seen then
 					clear(id)
-				elseif now - run.started > 20 then
+				elseif not run.seen and now - run.started > 20 then
 					-- Nothing ever lived under the tag: the forms or the markers are wrong.
 					nvf.warn("farm " .. id .. ": none of its animals appeared (its forms and spawn markers?)")
 					close(id, "failed_spawn")
@@ -475,7 +477,11 @@ function M.define(def)
 	assert(type(def.spawns) == "table" and #def.spawns >= 1, "farm.define: " .. def.id .. " names its spawn markers")
 	assert(type(def.tiers) == "table" and #def.tiers >= 1, "farm.define: " .. def.id .. " has a tier")
 	for _, t in def.tiers do
-		assert(type(t.level) == "number" and type(t.forms) == "table" and #t.forms >= 1, "farm.define: " .. def.id .. ": a tier has its level and forms")
+		assert(type(t.level) == "number", "farm.define: " .. def.id .. ": a tier has its level")
+		for _, pack in t.packs or { t.forms or {} } do
+			assert(type(pack) == "table" and #pack >= 1, "farm.define: " .. def.id .. ": a tier has its forms, or packs of them")
+		end
+		assert(t.packs == nil or #t.packs >= 1, "farm.define: " .. def.id .. ": a tier's packs are not empty")
 	end
 	table.sort(def.tiers, function(a, b)
 		return a.level < b.level

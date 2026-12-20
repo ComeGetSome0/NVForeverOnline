@@ -264,7 +264,7 @@ exit = "MPFarm01Exit"        # a marker beside the giver
 spawns = ["MPFarm01Spawn1", "MPFarm01Spawn2"]
 board = "MPFarmBoardGoodsprings"   # a terminal; and/or the giver's topics offer, done
 # A farm under the sky names `world = "<worldspace>"` in place of `cell`: all of it is closed.
-animals = { min = 9, max = 12 }    # a tier may say its own `animals`
+animals = { min = 9, max = 12 }    # a tier may say its own `animals`, and `packs` (lists of forms, one drawn a run)
 tiers = [ { level = 1, forms = ["NVCrGecko"], caps = 100, xp = 150 },
           { level = 8, forms = ["NVCrGoldenGecko"], caps = 250, xp = 400 } ]
 limit = 1800    # seconds to clear and loot it

@@ -310,14 +310,17 @@ board = "MPJobBoardGS"
 offer = ""
 done = ""
 # How many animals; a tier may say its own (`animals` in its row).
-animals = { min = 4, max = 6 }
+animals = { min = 5, max = 7 }
 limit = 1800
 rest = 300
 cooldown = 3600
 offline = 300
 party = 4
+# `packs`: one of them is drawn for a run and its animals are of that pack only (geckos,
+# coyotes and the others are enemies, and a mixed farm clears itself); `forms` in its place
+# is one list for every run. A form named twice comes twice as often.
 tiers = [
-  { level = 1, forms = ["NVCrGecko", "CrCoyote"], animals = { min = 3, max = 4 }, caps = 100, xp = 150 },
-  { level = 8, forms = ["NVCrGoldenGecko", "CrCoyote"], animals = { min = 4, max = 6 }, caps = 250, xp = 400 },
-  { level = 16, forms = ["NVCrFireGecko", "NVCrNightStalker"], animals = { min = 4, max = 6 }, caps = 500, xp = 800 },
+  { level = 1, packs = [["VCrTier1GeckoSmall"], ["VCrTier1CoyoteSmall", "VCrTier1CoyoteSmall", "VCrTier1CoyoteSmall", "VCrTier1CoyoteMed"]], animals = { min = 5, max = 7 }, caps = 100, xp = 150 },
+  { level = 8, packs = [["VCrTier2GeckoMed", "VCrTier2GoldenGeckoSmall"], ["VCrTier1GiantMantisSmall", "VCrTier2GiantMantisMed"]], animals = { min = 6, max = 8 }, caps = 250, xp = 400 },
+  { level = 16, packs = [["VCrTier3FireGeckoSmall", "VCrTier3GoldenGeckoMed"], ["VCrTier2NightStalkerSmall"], ["VCrTier3CazadorSmall"]], animals = { min = 7, max = 9 }, caps = 500, xp = 800 },
 ]

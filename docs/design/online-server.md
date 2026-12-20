@@ -12920,7 +12920,14 @@ Branch `claude/project-thread-6r9mak`; scripts and the sample plugin only, no bu
   times while the row said the farm was free. It is set on clearing now; a lost farm costs
   its own rest (5 min), and the row tells the reader's own wait.
 - **The farm was too strong**: 9 to 12 animals at once, giant mantises (92 a hit) at level 1,
-  cazadores at 16. 3 to 4 at level 1, 4 to 6 above; no mantis, no cazador [design]. A tier
+  cazadores at 16; the owner's server also has `npc-damage = 2`, so a full-grown gecko (30 in
+  its record) killed a level 3 character with three bites in 1.3 s [observed]. The
+  owner keeps the server hard but by level (2026-12-20): 5 to 7 at level 1 (geckos and
+  coyotes only), 6 to 8 at 8 (mantises among them), 7 to 9 at 16 (cazadores among them), the
+  small forms of each kind. What a player who falls carried stays on the ranch: the bag
+  outlives the farm's reset [observed], to be fetched by taking the farm again within
+  `dropped-minutes`. A run draws one pack of its tier
+  (`packs`): geckos and coyotes together killed each other in half a minute [observed]. A tier
   may say its own `animals`.
 
 The owner's decision the same night: a quest is paid for what the player brings, not for

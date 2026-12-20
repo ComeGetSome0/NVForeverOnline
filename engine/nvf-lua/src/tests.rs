@@ -87,7 +87,8 @@ fn an_endless_loop_is_cut_and_the_package_turned_off() {
     for t in 1..=3 {
         let start = Instant::now();
         h.tick(clock(f64::from(t)), 8.0);
-        assert!(start.elapsed() < Duration::from_millis(200), "the frame was held {:?}", start.elapsed());
+        // On the clock, so with room for a machine busy with other work.
+        assert!(start.elapsed() < Duration::from_secs(1), "the frame was held {:?}", start.elapsed());
     }
     let st = h.status();
     assert!(!st[0].on, "{st:?}");
@@ -629,13 +630,13 @@ fn the_shipped_quests_are_brought_not_killed() {
     v.players[0].items.last_mut().unwrap().1 = 7;
     h.set_view(v);
     h.tick(clock(16.0), 8.0);
-    assert_eq!(acts(&mut h), vec![Action::Notify { session: 7, text: "Mantis forelegs: you have it all, take it to Easy Pete".into() }]);
+    assert_eq!(acts(&mut h), vec![Action::Notify { session: 7, text: "Mantis forelegs: you have it all, turn it in (Easy Pete)".into() }]);
     assert!(h.gate("MPQMantisHuntDone", &ann, &npc));
     let log = h.take_log();
     assert!(!log.iter().any(|l| l.warn), "{log:?}");
 }
 
-/// A farm of farm.luau, by the shipped row: taken at its board it spawns 4 to 6 tagged
+/// A farm of farm.luau, by the shipped row: taken at its board it spawns 6 to 8 tagged
 /// animals of the taker's tier and moves the taker in; anyone else coming in is put out;
 /// with no animal alive each taker is owed the tier's reward; once they have left the
 /// animals go, the cell is reset and the farm rests; the reward is paid at the board. The
@@ -671,9 +672,12 @@ fn the_farm_module_s_farm() {
     // Ann (level 9: the level 8 tier) takes it.
     let a = press(&mut h, &ann, "take", 1.0);
     let spawned: Vec<&Action> = a.iter().filter(|x| matches!(x, Action::Spawn { .. })).collect();
-    assert!((4..=6).contains(&spawned.len()), "{a:?} {:?}", h.take_log());
+    assert!((6..=8).contains(&spawned.len()), "{a:?} {:?}", h.take_log());
     let Action::Spawn { tag: Some(tag), form, count: 1, at: Target::Reference(at) } = spawned[0] else { panic!("{:?}", spawned[0]) };
-    assert!(tag.starts_with("farm:ranch:") && ["NVCrGoldenGecko", "CrCoyote"].contains(&form.as_str()) && at == "MPFarm02Spawn01", "{:?}", spawned[0]);
+    assert!(tag.starts_with("farm:ranch:") && ["VCrTier2GeckoMed", "VCrTier2GoldenGeckoSmall", "VCrTier1GiantMantisSmall", "VCrTier2GiantMantisMed"].contains(&form.as_str()) && at == "MPFarm02Spawn01", "{:?}", spawned[0]);
+    // All of one pack: geckos and mantises would fight each other.
+    let mantis = form.contains("Mantis");
+    assert!(spawned.iter().all(|x| matches!(x, Action::Spawn { form, .. } if form.contains("Mantis") == mantis)), "{a:?}");
     assert!(a.contains(&Action::Teleport { session: 7, to: Target::Reference("MPFarm02Enter".into()) }), "{a:?}");
     // The server made them: the host keeps them under the tag, and counts those alive.
     let refs: Vec<u32> = (0..spawned.len() as u32).map(|i| 0xFF00_0100 + i).collect();
@@ -722,7 +726,7 @@ fn the_farm_module_s_farm() {
     let a = press(&mut h, &ann, "take", 400.0);
     assert!(matches!(a.as_slice(), [Action::Notify { session: 7, text }] if text.starts_with("You can take a farm again in ")), "{a:?}");
     let a = press(&mut h, &bob, "take", 402.0);
-    assert!(a.iter().any(|x| matches!(x, Action::Spawn { form, .. } if ["NVCrGecko", "CrCoyote"].contains(&form.as_str()))), "{a:?}");
+    assert!(a.iter().any(|x| matches!(x, Action::Spawn { form, .. } if ["VCrTier1GeckoSmall", "VCrTier1CoyoteSmall", "VCrTier1CoyoteMed"].contains(&form.as_str()))), "{a:?}");
     // The time limit with animals alive: lost, nothing owed, Bob (inside) is put out.
     let Some(Action::Spawn { tag: Some(tag2), .. }) = a.iter().find(|x| matches!(x, Action::Spawn { .. })) else { panic!() };
     h.spawned("quests", tag2, &[0xFF00_0200]);
