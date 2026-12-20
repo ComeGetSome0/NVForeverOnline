@@ -38,12 +38,26 @@ name_ru = "Доска заданий"
 # `level`: the least level; `after`: a quest done before; `cooldown`: seconds before it can
 # be taken again (left out: once). The reward: `caps`, `xp`, `items` ([["Stimpak", 2]]).
 #
+# Who gives the quests, by a quest's `giver`: the name a player is sent back to, and the
+# topic that tells how the giver's quests stand ('' for none).
+[config.givers.sunny]
+name = "Sunny Smiles"
+name_ru = "Санни Смайлс"
+topic = "MPQSunnyStatus"
+
+[config.givers.pete]
+name = "Easy Pete"
+name_ru = "Изи Пит"
+topic = "MPQPeteStatus"
+
 # The quests of OnlineQuestsSample.esp (tools/online/make_quests_sample.py writes the plugin
 # and these rows).
 
 [[config.quests]]
 id = "gecko_hides"
 name = "Ten gecko hides"
+name_ru = "Десять шкур гекко"
+giver = "sunny"
 kind = "fetch"
 item = "GeckoHide"
 count = 10
@@ -55,11 +69,12 @@ cooldown = 3600
 
 [[config.quests]]
 id = "gecko_hunt"
-name = "Gecko hunt"
-kind = "kill"
-match = ["gecko"]
-count = 8
-party = true
+name = "Gecko eggs"
+name_ru = "Яйца гекко"
+giver = "sunny"
+kind = "fetch"
+item = "GeckoEgg"
+count = 2
 offer = "MPQGeckoHuntOffer"
 done = "MPQGeckoHuntDone"
 caps = 80
@@ -68,11 +83,12 @@ cooldown = 1800
 
 [[config.quests]]
 id = "coyote_hunt"
-name = "Coyote hunt"
-kind = "kill"
-match = ["coyote"]
-count = 6
-party = true
+name = "Coyote meat"
+name_ru = "Мясо койотов"
+giver = "sunny"
+kind = "fetch"
+item = "CoyoteMeat"
+count = 5
 level = 2
 offer = "MPQCoyoteHuntOffer"
 done = "MPQCoyoteHuntDone"
@@ -83,6 +99,8 @@ cooldown = 1800
 [[config.quests]]
 id = "scrap_metal"
 name = "Scrap for Pete"
+name_ru = "Металлолом для Пита"
+giver = "pete"
 kind = "fetch"
 item = "SpareParts"
 count = 5
@@ -95,6 +113,8 @@ cooldown = 3600
 [[config.quests]]
 id = "gecko_meat"
 name = "Meat for the saloon"
+name_ru = "Мясо для салуна"
+giver = "pete"
 kind = "fetch"
 item = "NVGeckoMeat"
 count = 6
@@ -106,11 +126,12 @@ cooldown = 3600
 
 [[config.quests]]
 id = "mantis_hunt"
-name = "Mantis hunt"
-kind = "kill"
-match = ["mantis"]
+name = "Mantis forelegs"
+name_ru = "Лапы богомолов"
+giver = "pete"
+kind = "fetch"
+item = "MantisLeg"
 count = 6
-party = true
 offer = "MPQMantisHuntOffer"
 done = "MPQMantisHuntDone"
 caps = 70
@@ -128,7 +149,7 @@ name = "Coyote hides"
 name_ru = "Шкуры койотов"
 kind = "fetch"
 item = "NVCoyoteHide"
-item_name = "Coyote Hide"
+item_name = "hide"
 count = 8
 caps = 120
 xp = 80
@@ -141,7 +162,7 @@ name = "Golden gecko hides"
 name_ru = "Шкуры золотых гекко"
 kind = "fetch"
 item = "GeckoGoldenHide"
-item_name = "Golden Gecko Hide"
+item_name = "hide"
 count = 5
 level = 6
 caps = 250
@@ -155,7 +176,7 @@ name = "Fire gecko hides"
 name_ru = "Шкуры огненных гекко"
 kind = "fetch"
 item = "GeckoFireHide"
-item_name = "Fire Gecko Hide"
+item_name = "hide"
 count = 5
 level = 12
 caps = 400
@@ -165,11 +186,11 @@ cooldown = 7200
 [[config.quests]]
 id = "scorpion_glands"
 board = "jobs"
-name = "Radscorpion poison"
-name_ru = "Яд радскорпионов"
+name = "Radscorpion glands"
+name_ru = "Железы радскорпионов"
 kind = "fetch"
 item = "RadscorpionPoisonGland"
-item_name = "Radscorpion Poison Gland"
+item_name = "gland"
 count = 6
 level = 4
 caps = 180
@@ -180,11 +201,11 @@ cooldown = 7200
 [[config.quests]]
 id = "cazador_glands"
 board = "jobs"
-name = "Cazador poison"
-name_ru = "Яд касадоров"
+name = "Cazador glands"
+name_ru = "Железы касадоров"
 kind = "fetch"
 item = "CazadorPoisonGland"
-item_name = "Cazador Poison Gland"
+item_name = "gland"
 count = 5
 level = 14
 caps = 450
@@ -192,17 +213,17 @@ xp = 400
 items = [["Stimpak", 2]]
 cooldown = 10800
 
-# Culls: kills counted by the creature's shown name, so every base of it counts.
+# These two counted kills before (hence their ids, kept so that a character's taken jobs go
+# on): the owner wants every quest paid for what is brought (2026-12-20).
 [[config.quests]]
 id = "ant_cull"
 board = "jobs"
-name = "Ant cull"
-name_ru = "Отстрел муравьёв"
-kind = "kill"
-names = ["Giant Worker Ant", "Giant Soldier Ant", "Fire Ant Worker", "Fire Ant Soldier", "Fire Ant Warrior"]
-target_name = "Giant Ant"
-count = 10
-party = true
+name = "Ant meat"
+name_ru = "Мясо муравьёв"
+kind = "fetch"
+item = "AntMeat"
+item_name = "piece"
+count = 8
 level = 5
 caps = 200
 xp = 220
@@ -211,13 +232,12 @@ cooldown = 7200
 [[config.quests]]
 id = "night_stalker_cull"
 board = "jobs"
-name = "Night stalker cull"
-name_ru = "Отстрел ночных охотников"
-kind = "kill"
-names = ["Night Stalker", "NightStalker", "Nightstalker", "Young Night Stalker"]
-target_name = "Night Stalker"
-count = 6
-party = true
+name = "Night stalker blood"
+name_ru = "Кровь ночных охотников"
+kind = "fetch"
+item = "NightStalkerBlood"
+item_name = "vial"
+count = 4
 level = 12
 caps = 350
 xp = 380
@@ -227,11 +247,11 @@ cooldown = 7200
 [[config.quests]]
 id = "broc_flowers"
 board = "jobs"
-name = "Flowers for the doctor"
-name_ru = "Цветы для доктора"
+name = "Broc flowers"
+name_ru = "Цветы брока"
 kind = "fetch"
 item = "BrocFlower"
-item_name = "Broc Flower"
+item_name = "flower"
 count = 10
 caps = 60
 xp = 60
@@ -241,11 +261,11 @@ cooldown = 3600
 [[config.quests]]
 id = "xander_roots"
 board = "jobs"
-name = "Roots for the doctor"
-name_ru = "Корни для доктора"
+name = "Xander roots"
+name_ru = "Корни ксандера"
 kind = "fetch"
 item = "XanderRoot"
-item_name = "Xander Root"
+item_name = "root"
 count = 10
 caps = 60
 xp = 60
@@ -259,7 +279,7 @@ name = "Bighorner meat"
 name_ru = "Мясо толсторога"
 kind = "fetch"
 item = "BigHornerMeat"
-item_name = "Bighorner Meat"
+item_name = "piece"
 count = 6
 level = 3
 caps = 140
@@ -270,8 +290,8 @@ cooldown = 3600
 # (beside the giver), the markers the animals appear at, and how it is taken: a terminal
 # (`board`), the giver's topics (`offer`, `done`), or both. The tier is the last whose
 # `level` is not above the highest level among the takers. Seconds: `limit` to clear and
-# loot it, `rest` before it is free again, `cooldown` before the same player takes any farm
-# again, `offline` with no taker inside before it is lost. `party`: the most takers.
+# loot it, `rest` before it is free again, `cooldown` before a player who cleared
+# one takes any farm again (a farm lost costs only its `rest`), `offline` with no taker inside before it is lost. `party`: the most takers.
 [[config.farms]]
 id = "ranch"
 name = "Danger Ranch"
@@ -289,14 +309,15 @@ spawns = ["MPFarm02Spawn01", "MPFarm02Spawn02", "MPFarm02Spawn03", "MPFarm02Spaw
 board = "MPJobBoardGS"
 offer = ""
 done = ""
-animals = { min = 9, max = 12 }
+# How many animals; a tier may say its own (`animals` in its row).
+animals = { min = 4, max = 6 }
 limit = 1800
 rest = 300
 cooldown = 3600
 offline = 300
 party = 4
 tiers = [
-  { level = 1, forms = ["NVCrGecko", "CrCoyote", "NVCrGiantMantis"], caps = 100, xp = 150 },
-  { level = 8, forms = ["NVCrGoldenGecko", "CrCoyote", "NVCrNightStalker"], caps = 250, xp = 400 },
-  { level = 16, forms = ["NVCrFireGecko", "NVCrNightStalker", "NVCrCazador"], caps = 500, xp = 800 },
+  { level = 1, forms = ["NVCrGecko", "CrCoyote"], animals = { min = 3, max = 4 }, caps = 100, xp = 150 },
+  { level = 8, forms = ["NVCrGoldenGecko", "CrCoyote"], animals = { min = 4, max = 6 }, caps = 250, xp = 400 },
+  { level = 16, forms = ["NVCrFireGecko", "NVCrNightStalker"], animals = { min = 4, max = 6 }, caps = 500, xp = 800 },
 ]

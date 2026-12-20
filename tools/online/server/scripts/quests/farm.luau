@@ -49,6 +49,7 @@ local WORDS = {
 		row_free = "%s: free (%d caps, %d XP)",
 		row_busy = "%s: taken by %s, %s left",
 		row_rest = "%s: resting, free in %s",
+		row_wait = "%s: you can go again in %s",
 		take = "Take",
 		collect = "Reward",
 		close = "Close",
@@ -84,6 +85,7 @@ local WORDS = {
 		row_free = "%s: свободна (%d крышек, %d XP)",
 		row_busy = "%s: занята (%s), осталось %s",
 		row_rest = "%s: отдыхает, свободна через %s",
+		row_wait = "%s: тебе снова можно через %s",
 		take = "Взять",
 		collect = "Награда",
 		close = "Закрыть",
@@ -290,7 +292,8 @@ function M.take(p, id)
 	end
 	local now = nvf.time.real()
 	local tier = tier_of(def, level)
-	local n = math.random(def.animals.min, def.animals.max)
+	local many = tier.animals or def.animals
+	local n = math.random(many.min, many.max)
 	run.tag = "farm:" .. id .. ":" .. math.floor(now)
 	run.tier = { level = tier.level, caps = tier.caps or 0, xp = tier.xp or 0 }
 	run.animals = n
@@ -304,9 +307,6 @@ function M.take(p, id)
 	-- Kept so that a restart in the middle knows what to take away.
 	nvf.store.set(run_key(id), { tag = run.tag })
 	for _, m in group do
-		if def.cooldown > 0 then
-			m:timer(CD, def.cooldown)
-		end
 		m:teleport(def.enter)
 		m:notify(say("taken", def.name, n, time_words(def.limit)))
 	end
@@ -358,6 +358,10 @@ local function clear(id)
 	for _, ch in run.members do
 		local p = nvf.players.by_character(ch)
 		if p ~= nil and p.valid and not run.out[ch] then
+			-- The wait is for a farm cleared: one lost costs only the farm's own rest.
+			if def.cooldown > 0 then
+				p:timer(CD, def.cooldown)
+			end
 			p:vars().farm_due = { id = id, name = def.name, caps = run.tier.caps, xp = run.tier.xp }
 			p:notify(say("cleared", def.name, run.tier.caps, run.tier.xp))
 		end
@@ -379,9 +383,6 @@ local function look()
 				elseif now - run.started > 20 then
 					-- Nothing ever lived under the tag: the forms or the markers are wrong.
 					nvf.warn("farm " .. id .. ": none of its animals appeared (its forms and spawn markers?)")
-					for _, p in members(run) do
-						p:timer(CD, nil)
-					end
 					close(id, "failed_spawn")
 				end
 			end
@@ -423,6 +424,8 @@ function M.board(p, ids)
 			table.insert(list, say("row_busy", def.name, table.concat(x.names, ", "), time_words(math.max(1, x.deadline - nvf.time.real()))))
 		elseif state == "rest" then
 			table.insert(list, say("row_rest", def.name, time_words(x)))
+		elseif p:timer_left(CD) ~= nil then
+			table.insert(list, say("row_wait", def.name, time_words(p:timer_left(CD))))
 		else
 			table.insert(list, say("row_free", def.name, tier.caps or 0, tier.xp or 0))
 		end
@@ -489,6 +492,13 @@ function M.define(def)
 	def.animals = def.animals or {}
 	def.animals.min = math.clamp(def.animals.min or 9, 1, 50)
 	def.animals.max = math.clamp(def.animals.max or 12, def.animals.min, 50)
+	-- A tier may say its own number of animals.
+	for _, t in def.tiers do
+		if t.animals ~= nil then
+			local low = math.clamp(t.animals.min or def.animals.min, 1, 50)
+			t.animals = { min = low, max = math.clamp(t.animals.max or low, low, 50) }
+		end
+	end
 	def.limit = def.limit or 1800
 	def.rest = def.rest or 300
 	def.cooldown = def.cooldown or 3600

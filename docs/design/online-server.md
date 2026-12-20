@@ -12904,3 +12904,32 @@ runs past the window's edge; the board's prompt says "Locked (Very Easy)".
 
 **Not checked**: the faction window past one item; two players at the board at once; the
 owner's remote server.
+
+### 26.215 Quests paid for what is brought; what the owner's first evening showed (2026-12-20)
+
+Branch `claude/project-thread-6r9mak`; scripts and the sample plugin only, no build needed
+(protocol 210). The owner's client log of two sessions on the owner's server showed:
+
+- **The givers went silent.** With all of a giver's quests taken or waiting no topic was let
+  through, and a greeting with no topic after it ends the conversation: Sunny and Pete spoke
+  a line and closed about 5 s later, time after time [observed]. Each giver has one more topic
+  now (`MPQSunnyStatus`, `MPQPeteStatus`, `[config.givers.*]`), listed once one of its
+  quests is taken or waiting: how each stands, as a notice and a chat line.
+- **The farm refused for an hour after a death.** The cooldown was set on taking it, so a
+  player who fell inside (9 s and 11 s after coming in [observed]) was refused some fifteen
+  times while the row said the farm was free. It is set on clearing now; a lost farm costs
+  its own rest (5 min), and the row tells the reader's own wait.
+- **The farm was too strong**: 9 to 12 animals at once, giant mantises (92 a hit) at level 1,
+  cazadores at 16. 3 to 4 at level 1, 4 to 6 above; no mantis, no cazador [design]. A tier
+  may say its own `animals`.
+
+The owner's decision the same night: a quest is paid for what the player brings, not for
+kills. The five quests of kills are `fetch` ones now, for what the creature drops
+(FalloutNV.esm's death lists [observed: `fnvtool esm decode`]): gecko eggs, coyote meat,
+mantis forelegs, ant meat, night stalker blood. Their ids stay, so a quest already taken
+goes on under its new goal. The `kill` kind stays in quest.luau for a server that wants it.
+
+A `fetch` quest tells its progress as a kill one did: what a player holds is looked at every
+4 s (there is no event for an item), and the last notice says whom to take it to. The board
+opens again after a press, and its lines are short enough for the window (62 letters, a test
+checks the shipped jobs).

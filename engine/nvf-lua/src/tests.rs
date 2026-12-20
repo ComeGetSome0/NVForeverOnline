@@ -82,9 +82,13 @@ fn an_endless_loop_is_cut_and_the_package_turned_off() {
     for _ in 0..3 {
         h.emit(Event::Chat { who: who(7, "Ann"), channel: "all".into(), text: "hi".into() });
     }
-    let start = Instant::now();
-    h.tick(clock(1.0), 8.0);
-    assert!(start.elapsed() < Duration::from_millis(200), "the frame was held {:?}", start.elapsed());
+    // The processor's time goes by ticks of about 16 ms: a frame's budget may hold only two
+    // of the calls, the third then runs in the next frame.
+    for t in 1..=3 {
+        let start = Instant::now();
+        h.tick(clock(f64::from(t)), 8.0);
+        assert!(start.elapsed() < Duration::from_millis(200), "the frame was held {:?}", start.elapsed());
+    }
     let st = h.status();
     assert!(!st[0].on, "{st:?}");
     assert_eq!(st[0].cuts, 3);
@@ -509,7 +513,9 @@ fn quests_package(test: &str) -> PathBuf {
     }
     let manifest = std::fs::read_to_string(from.join("package.toml")).unwrap();
     assert!(manifest.contains("enabled = false"), "the shipped package is off until its plugin is on the server");
-    std::fs::write(p.join("package.toml"), manifest.replace("enabled = false", "enabled = true")).unwrap();
+    // The shipped quests are all paid for what is brought; two quests of kills, for their kind.
+    let hunt = "\n[[config.quests]]\nid = \"test_hunt\"\nname = \"Coyote hunt\"\nkind = \"kill\"\nmatch = [\"coyote\"]\ncount = 6\nparty = true\nlevel = 2\noffer = \"MPTestHuntOffer\"\ndone = \"MPTestHuntDone\"\ncaps = 70\nxp = 120\ncooldown = 1800\n\n[[config.quests]]\nid = \"test_cull\"\nboard = \"jobs\"\nname = \"Ant cull\"\nkind = \"kill\"\nnames = [\"Giant Worker Ant\", \"Fire Ant Soldier\"]\ntarget_name = \"Giant Ant\"\ncount = 10\nlevel = 5\ncaps = 200\nxp = 220\ncooldown = 7200\n";
+    std::fs::write(p.join("package.toml"), manifest.replace("enabled = false", "enabled = true") + hunt).unwrap();
     dir
 }
 
@@ -517,7 +523,7 @@ fn acts(h: &mut Host) -> Vec<Action> {
     h.take_actions().into_iter().map(|a| a.2).collect()
 }
 
-/// The quests of quest.luau, by the shipped rows: a kill quest is offered by its topic only
+/// The quests of quest.luau, by the shipped rows and one of kills: a kill quest is offered by its topic only
 /// to a character of its level, counts the kills of whatever its `match` is part of the
 /// Editor ID of, pays at its `done` topic and waits its cooldown; a fetch quest takes its
 /// items and can be taken again after its cooldown.
@@ -532,16 +538,16 @@ fn the_quest_module_s_quests() {
     v.players[0].level = 1;
     h.set_view(v.clone());
     // Level 1: the coyote hunt (level 2) is not offered; its `done` neither.
-    assert!(!h.gate("MPQCoyoteHuntOffer", &ann, &npc), "{:?}", h.take_log());
+    assert!(!h.gate("MPTestHuntOffer", &ann, &npc), "{:?}", h.take_log());
     v.players[0].level = 3;
     h.set_view(v.clone());
-    assert!(h.gate("MPQCoyoteHuntOffer", &ann, &npc), "{:?}", h.take_log());
-    assert!(!h.gate("MPQCoyoteHuntDone", &ann, &npc));
-    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPQCoyoteHuntOffer".into(), speaker: npc.clone() });
+    assert!(h.gate("MPTestHuntOffer", &ann, &npc), "{:?}", h.take_log());
+    assert!(!h.gate("MPTestHuntDone", &ann, &npc));
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPTestHuntOffer".into(), speaker: npc.clone() });
     h.tick(clock(1.0), 8.0);
     assert!(acts(&mut h).contains(&Action::Notify { session: 7, text: "Quest taken: Coyote hunt".into() }), "{:?}", h.take_log());
     // Taken: not offered again; five kills of coyotes of any form and one of something else.
-    assert!(!h.gate("MPQCoyoteHuntOffer", &ann, &npc));
+    assert!(!h.gate("MPTestHuntOffer", &ann, &npc));
     let coyote = Victim { reference: 0xFF00_0010, base: 0x0010_0001, edid: "VCrTier1CoyoteMed".into(), name: "Coyote".into() };
     for edid in ["VCrTier1CoyoteMed", "vspawntier1coyotesmall", "NVCrGecko", "VCrTier1CoyoteDenMother", "LvlCoyote", "VCrTier1CoyoteSmallNR"] {
         h.emit(Event::Kill { killer: Some(ann.clone()), victim: Victim { edid: edid.into(), ..coyote.clone() } });
@@ -549,18 +555,18 @@ fn the_quest_module_s_quests() {
     h.tick(clock(2.0), 8.0);
     let a = acts(&mut h);
     assert_eq!(a.last(), Some(&Action::Notify { session: 7, text: "Coyote hunt: 5 of 6".into() }), "{a:?}");
-    assert!(!h.gate("MPQCoyoteHuntDone", &ann, &npc));
+    assert!(!h.gate("MPTestHuntDone", &ann, &npc));
     h.emit(Event::Kill { killer: Some(ann.clone()), victim: coyote.clone() });
     h.emit(Event::Kill { killer: Some(ann.clone()), victim: coyote });
     h.tick(clock(3.0), 8.0);
     assert_eq!(acts(&mut h), vec![Action::Notify { session: 7, text: "Coyote hunt: done, go back for your reward".into() }]);
-    assert!(h.gate("MPQCoyoteHuntDone", &ann, &npc));
-    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPQCoyoteHuntDone".into(), speaker: npc.clone() });
+    assert!(h.gate("MPTestHuntDone", &ann, &npc));
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPTestHuntDone".into(), speaker: npc.clone() });
     h.tick(clock(4.0), 8.0);
     let a = acts(&mut h);
     assert!(a.contains(&Action::Reward { session: 7, xp: 120, caps: 70 }), "{a:?}");
     // Its cooldown (half an hour) runs: neither topic is listed.
-    assert!(!h.gate("MPQCoyoteHuntOffer", &ann, &npc) && !h.gate("MPQCoyoteHuntDone", &ann, &npc));
+    assert!(!h.gate("MPTestHuntOffer", &ann, &npc) && !h.gate("MPTestHuntDone", &ann, &npc));
 
     // The fetch quest: its `done` is listed with the ten hides held; it takes them, pays,
     // and waits its hour.
@@ -581,15 +587,55 @@ fn the_quest_module_s_quests() {
     assert!(a.contains(&Action::Reward { session: 7, xp: 120, caps: 150 }), "{a:?}");
     assert!(!h.gate("MPQGeckoHidesOffer", &ann, &npc), "its cooldown runs");
     h.tick(clock(1700.0), 8.0);
-    assert!(!h.gate("MPQCoyoteHuntOffer", &ann, &npc), "the hunt's half hour is not over");
+    assert!(!h.gate("MPTestHuntOffer", &ann, &npc), "the hunt's half hour is not over");
     h.tick(clock(3700.0), 8.0);
     assert!(h.gate("MPQGeckoHidesOffer", &ann, &npc), "an hour later it is offered again: {:?}", h.take_log());
-    assert!(h.gate("MPQCoyoteHuntOffer", &ann, &npc), "and the hunt");
+    assert!(h.gate("MPTestHuntOffer", &ann, &npc), "and the hunt");
     let log = h.take_log();
     assert!(!log.iter().any(|l| l.warn), "{log:?}");
 }
 
-/// A farm of farm.luau, by the shipped row: taken at its board it spawns 9 to 12 tagged
+/// Every shipped quest is paid for what is brought; a taken one tells how it goes as its
+/// items come in and where to take them; its giver's status topic is listed once one of
+/// the giver's quests is taken (a giver with no topic closes the conversation).
+#[test]
+fn the_shipped_quests_are_brought_not_killed() {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/server/scripts/quests/package.toml");
+    let shipped = std::fs::read_to_string(from).unwrap();
+    assert!(shipped.contains("kind = \"fetch\"") && !shipped.contains("\nkind = \"kill\""));
+    let dir = quests_package("status");
+    let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+    assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+    let ann = who(7, "Ann");
+    let npc = Victim { reference: 0x0A00_0001, base: 0x0A00_0002, edid: "GSEasyPete".into(), name: "Pete".into() };
+    let mut v = one_player();
+    h.set_view(v.clone());
+    assert!(!h.gate("MPQPeteStatus", &ann, &npc), "nothing taken yet: {:?}", h.take_log());
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPQMantisHuntOffer".into(), speaker: npc.clone() });
+    h.tick(clock(1.0), 8.0);
+    assert_eq!(acts(&mut h), vec![Action::Notify { session: 7, text: "Quest taken: Mantis forelegs".into() }]);
+    assert!(h.gate("MPQPeteStatus", &ann, &npc));
+    assert!(!h.gate("MPQSunnyStatus", &ann, &npc), "none of hers");
+    // The first look notes what is held; two forelegs more are told of, and the last ones.
+    h.tick(clock(6.0), 8.0);
+    assert!(acts(&mut h).is_empty());
+    v.players[0].items.push(("MantisLeg".into(), 2));
+    h.set_view(v.clone());
+    h.tick(clock(11.0), 8.0);
+    assert_eq!(acts(&mut h), vec![Action::Notify { session: 7, text: "Mantis forelegs: 2 of 6".into() }]);
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPQPeteStatus".into(), speaker: npc.clone() });
+    h.tick(clock(12.0), 8.0);
+    assert!(acts(&mut h).contains(&Action::Notify { session: 7, text: "Mantis forelegs: 2 of 6".into() }));
+    v.players[0].items.last_mut().unwrap().1 = 7;
+    h.set_view(v);
+    h.tick(clock(16.0), 8.0);
+    assert_eq!(acts(&mut h), vec![Action::Notify { session: 7, text: "Mantis forelegs: you have it all, take it to Easy Pete".into() }]);
+    assert!(h.gate("MPQMantisHuntDone", &ann, &npc));
+    let log = h.take_log();
+    assert!(!log.iter().any(|l| l.warn), "{log:?}");
+}
+
+/// A farm of farm.luau, by the shipped row: taken at its board it spawns 4 to 6 tagged
 /// animals of the taker's tier and moves the taker in; anyone else coming in is put out;
 /// with no animal alive each taker is owed the tier's reward; once they have left the
 /// animals go, the cell is reset and the farm rests; the reward is paid at the board. The
@@ -625,9 +671,9 @@ fn the_farm_module_s_farm() {
     // Ann (level 9: the level 8 tier) takes it.
     let a = press(&mut h, &ann, "take", 1.0);
     let spawned: Vec<&Action> = a.iter().filter(|x| matches!(x, Action::Spawn { .. })).collect();
-    assert!((9..=12).contains(&spawned.len()), "{a:?} {:?}", h.take_log());
+    assert!((4..=6).contains(&spawned.len()), "{a:?} {:?}", h.take_log());
     let Action::Spawn { tag: Some(tag), form, count: 1, at: Target::Reference(at) } = spawned[0] else { panic!("{:?}", spawned[0]) };
-    assert!(tag.starts_with("farm:ranch:") && ["NVCrGoldenGecko", "CrCoyote", "NVCrNightStalker"].contains(&form.as_str()) && at == "MPFarm02Spawn01", "{:?}", spawned[0]);
+    assert!(tag.starts_with("farm:ranch:") && ["NVCrGoldenGecko", "CrCoyote"].contains(&form.as_str()) && at == "MPFarm02Spawn01", "{:?}", spawned[0]);
     assert!(a.contains(&Action::Teleport { session: 7, to: Target::Reference("MPFarm02Enter".into()) }), "{a:?}");
     // The server made them: the host keeps them under the tag, and counts those alive.
     let refs: Vec<u32> = (0..spawned.len() as u32).map(|i| 0xFF00_0100 + i).collect();
@@ -676,7 +722,7 @@ fn the_farm_module_s_farm() {
     let a = press(&mut h, &ann, "take", 400.0);
     assert!(matches!(a.as_slice(), [Action::Notify { session: 7, text }] if text.starts_with("You can take a farm again in ")), "{a:?}");
     let a = press(&mut h, &bob, "take", 402.0);
-    assert!(a.iter().any(|x| matches!(x, Action::Spawn { form, .. } if ["NVCrGecko", "CrCoyote", "NVCrGiantMantis"].contains(&form.as_str()))), "{a:?}");
+    assert!(a.iter().any(|x| matches!(x, Action::Spawn { form, .. } if ["NVCrGecko", "CrCoyote"].contains(&form.as_str()))), "{a:?}");
     // The time limit with animals alive: lost, nothing owed, Bob (inside) is put out.
     let Some(Action::Spawn { tag: Some(tag2), .. }) = a.iter().find(|x| matches!(x, Action::Spawn { .. })) else { panic!() };
     h.spawned("quests", tag2, &[0xFF00_0200]);
@@ -718,12 +764,23 @@ fn the_board_s_repeatable_jobs() {
         }
         h.emit(Event::Ui { who: who(7, "Ann"), package: "quests".into(), window: "jobs".into(), button: button.into(), selected: line, input: None });
         h.tick(clock(t.get() + 0.5), 8.0);
-        (list, acts(h))
+        // The press opens the board again; what the items' watch tells is not the press's.
+        let (windows, rest): (Vec<_>, Vec<_>) = acts(h).into_iter().partition(|a| matches!(a, Action::Window { .. }));
+        assert!(matches!(windows.as_slice(), [Action::Window { window, .. }] if window.id == "jobs"), "{windows:?}");
+        (list, rest.into_iter().filter(|a| !matches!(a, Action::Notify { text, .. } if text.starts_with("Coyote hides: "))).collect())
     };
     let (list, _) = board(&mut h, "", None);
-    assert_eq!(list.len(), 10, "{list:?}");
-    assert_eq!(list[0], "Coyote hides: bring 8 x Coyote Hide. Pay: 120 caps, 80 XP");
-    assert_eq!(list[5], "Ant cull: kill 10 x Giant Ant. Pay: 200 caps, 220 XP");
+    assert_eq!(list.len(), 11, "{list:?}");
+    assert_eq!(list[0], "Coyote hides: 8 x hide (120 caps, 80 XP)");
+    assert_eq!(list[5], "Ant meat: 8 x piece (200 caps, 220 XP)");
+    assert_eq!(list[10], "Ant cull: kill 10 x Giant Ant (200 caps, 220 XP)");
+    // A line fits the board's window (about 62 letters of it).
+    v.players[0].level = 50;
+    h.set_view(v.clone());
+    let (all, _) = board(&mut h, "", None);
+    assert!(all.iter().all(|l| l.chars().count() <= 62), "{all:?}");
+    v.players[0].level = 5;
+    h.set_view(v.clone());
     // Level 5: the fire geckos' job (level 12) is listed as closed, and is not given.
     assert_eq!(list[2], "[not for you yet] Fire gecko hides: You need level 12");
     assert_eq!(board(&mut h, "take", Some(2)).1, vec![Action::Notify { session: 7, text: "You need level 12".into() }]);
@@ -733,31 +790,31 @@ fn the_board_s_repeatable_jobs() {
     v.players[0].items.push(("NVCoyoteHide".into(), 4));
     h.set_view(v.clone());
     let (list, a) = board(&mut h, "finish", Some(0));
-    assert_eq!(list[0], "[taken, 4 of 8] Coyote hides: bring 8 x Coyote Hide");
+    assert_eq!(list[0], "[taken, 4 of 8] Coyote hides: 8 x hide");
     assert_eq!(a, vec![Action::Notify { session: 7, text: "The quest's goal is not met yet".into() }]);
     v.players[0].items.last_mut().unwrap().1 = 12;
     h.set_view(v.clone());
     let (list, a) = board(&mut h, "finish", Some(0));
-    assert_eq!(list[0], "[done: turn it in] Coyote hides. Pay: 120 caps, 80 XP");
+    assert_eq!(list[0], "[turn it in] Coyote hides (120 caps, 80 XP)");
     assert_eq!(a[..2], [Action::Take { session: 7, item: "NVCoyoteHide".into(), count: 8, why: "quest coyote_hides".into() }, Action::Reward { session: 7, xp: 80, caps: 120 }], "{a:?}");
     let (list, a) = board(&mut h, "take", Some(0));
     assert!(list[0].starts_with("[again in ") && list[0].ends_with("] Coyote hides"), "{list:?}");
     assert!(matches!(a.as_slice(), [Action::Notify { text, .. }] if text.starts_with("You can take this quest again in ")), "{a:?}");
     // The cull: any base whose shown name is one of its names counts; a queen does not.
-    assert_eq!(board(&mut h, "take", Some(5)).1, vec![Action::Notify { session: 7, text: "Quest taken: Ant cull".into() }]);
+    assert_eq!(board(&mut h, "take", Some(10)).1, vec![Action::Notify { session: 7, text: "Quest taken: Ant cull".into() }]);
     for (edid, name) in [("VCrTier1AntWorkerMedNR", "Giant Worker Ant"), ("MS04CrAnt2Soldier", "Fire Ant Soldier"), ("CrAnt3Queen", "Giant Ant Queen")] {
         h.emit(Event::Kill { killer: Some(ann.clone()), victim: Victim { reference: 0xFF00_0001, base: 2, edid: edid.into(), name: name.into() } });
     }
     h.tick(clock(60.0), 8.0);
     assert_eq!(acts(&mut h).last(), Some(&Action::Notify { session: 7, text: "Ant cull: 2 of 10".into() }));
-    let (list, a) = board(&mut h, "drop", Some(5));
-    assert_eq!(list[5], "[taken, 2 of 10] Ant cull: kill 10 x Giant Ant");
+    let (list, a) = board(&mut h, "drop", Some(10));
+    assert_eq!(list[10], "[taken, 2 of 10] Ant cull: kill 10 x Giant Ant");
     assert_eq!(a, vec![Action::Notify { session: 7, text: "Quest dropped: Ant cull".into() }]);
     // An hour later the hides are asked for again.
     h.tick(clock(3700.0), 8.0);
     t.set(3700.0);
     let (list, _) = board(&mut h, "", None);
-    assert_eq!(list[0], "Coyote hides: bring 8 x Coyote Hide. Pay: 120 caps, 80 XP");
+    assert_eq!(list[0], "Coyote hides: 8 x hide (120 caps, 80 XP)");
     let log = h.take_log();
     assert!(!log.iter().any(|l| l.warn), "{log:?}");
 }
