@@ -510,6 +510,8 @@ pub struct RowShown {
     pub key: u32,
     pub text: String,
     pub filled: bool,
+    /// An empty square before it, when it is not filled (an objective still to do).
+    pub empty: bool,
     pub done: bool,
 }
 
@@ -635,7 +637,7 @@ impl Shown {
             data::RADIO => ListKind::Stations,
             _ => return Err("the tab is not drawn from the file".into()),
         };
-        let row = |key: u32, r: &data::Row| RowShown { key, text: r.text.clone(), filled: r.mark == Mark::Filled, done: r.done };
+        let row = |key: u32, r: &data::Row| RowShown { key, text: r.text.clone(), filled: r.mark == Mark::Filled, empty: r.mark == Mark::Empty, done: r.done };
         let (pane, pane_first) = match right {
             Right::Objectives { rows, first } if list == ListKind::Quests => (Pane::Objectives(rows.iter().enumerate().map(|(i, r)| row(i as u32, r)).collect()), *first),
             Right::Text { text, first } if list.misc() => (Pane::Text(text.replace("\r\n", "\n")), *first),
@@ -688,10 +690,10 @@ fn num(ui: &Ui, t: TileId, name: &str) -> f64 {
 /// One row's code-fed traits: its words on the row, which the template's text copies; its square
 /// by `_selected` (and `_ShowEmptyMarker` for one shown unselected); its words' and square's
 /// strength by `_TextAlpha` [documented: `MM_ListMarkerTemplate`].
-fn write_row(ui: &mut Ui, tile: TileId, r: &RowShown, empty_marker: bool) {
+fn write_row(ui: &mut Ui, tile: TileId, r: &RowShown) {
     ui.write_changed(tile, "string", text(&r.text));
     ui.write_changed(tile, "_selected", on(r.filled));
-    ui.write_changed(tile, "_ShowEmptyMarker", on(empty_marker));
+    ui.write_changed(tile, "_ShowEmptyMarker", on(r.empty));
     ui.write_changed(tile, "_TextAlpha", Value::Num(if r.done { DONE_ALPHA } else { FULL_ALPHA }));
 }
 
@@ -715,7 +717,7 @@ fn write_model(ui: &mut Ui, s: &Shown, w: &mut Written) -> Result<(), String> {
             return Err(format!("{ROW_TEMPLATE} made no {}'s row", kind.words().1));
         }
         for (row, r) in w.rows[kind.index()].iter().zip(rows) {
-            write_row(ui, row.tile, r, false);
+            write_row(ui, row.tile, r);
         }
     }
     put(ui, DATA_RECT, "visible", on(s.pane.in_data_rect()));
@@ -736,7 +738,7 @@ fn write_model(ui: &mut Ui, s: &Shown, w: &mut Written) -> Result<(), String> {
         return Err(format!("{ROW_TEMPLATE} made no objective's row"));
     }
     for (row, r) in w.objectives.iter().zip(objectives) {
-        write_row(ui, row.tile, r, true);
+        write_row(ui, row.tile, r);
     }
     if let Some(world) = &s.world {
         write_world(ui, world, w.map_rows(world.local))?;
@@ -2762,7 +2764,7 @@ mod tests {
     const ROW_H: f64 = 40.0;
 
     fn quest(i: usize, filled: bool, done: bool) -> RowShown {
-        RowShown { key: 100 + i as u32, text: format!("Quest {i}"), filled, done }
+        RowShown { key: 100 + i as u32, text: format!("Quest {i}"), filled, empty: false, done }
     }
 
     fn x_hint() -> HintShown {
@@ -2784,7 +2786,7 @@ mod tests {
             navigated: 0,
             list: ListKind::Quests,
             group: 0,
-            pane: if n > 0 { Pane::Objectives((0..objectives).map(|i| RowShown { key: i as u32, text: format!("Step {i}"), filled: i == 1, done: i == 1 }).collect()) } else { Pane::None },
+            pane: if n > 0 { Pane::Objectives((0..objectives).map(|i| RowShown { key: i as u32, text: format!("Step {i}"), filled: i == 1, empty: i != 1, done: i == 1 }).collect()) } else { Pane::None },
             pane_first: 0.0,
             hints: vec![x_hint()],
             world: None,
@@ -2997,7 +2999,7 @@ mod tests {
         Shown {
             tab: data::NOTES,
             list,
-            rows: (0..n).map(|i| RowShown { key: 500 + i as u32, text: format!("Item {i}"), filled: false, done: list == ListKind::Challenges && i == 1 }).collect(),
+            rows: (0..n).map(|i| RowShown { key: 500 + i as u32, text: format!("Item {i}"), filled: false, empty: false, done: list == ListKind::Challenges && i == 1 }).collect(),
             selected: (n > 0).then_some(sel),
             pane,
             hints: vec![hint(Slot::X, ButtonKind::NotesFilter, "Fewer", "X)"), hint(Slot::Y, ButtonKind::Challenges, "Feats", "R)")],
@@ -3277,7 +3279,7 @@ mod tests {
         Shown {
             tab: data::RADIO,
             list: ListKind::Stations,
-            rows: (0..n).map(|i| RowShown { key: 700 + i as u32, text: format!("Station {i}"), filled: playing == Some(i), done: false }).collect(),
+            rows: (0..n).map(|i| RowShown { key: 700 + i as u32, text: format!("Station {i}"), filled: playing == Some(i), empty: false, done: false }).collect(),
             selected: (n > 0).then_some(sel),
             pane: Pane::Wave { on: playing.is_some() },
             hints: Vec::new(),
@@ -4144,10 +4146,10 @@ mod tests {
         };
         let p = Prepared { view: view.clone(), keys: vec![7, 9], sel: 5, pointer_pick: true, navigated: 3, challenges: false, filtered: true };
         let s = Shown::of(&p, false).unwrap();
-        assert_eq!(s.rows, vec![RowShown { key: 7, text: "Q1".into(), filled: true, done: false }, RowShown { key: 9, text: "Q2".into(), filled: false, done: true }]);
+        assert_eq!(s.rows, vec![RowShown { key: 7, text: "Q1".into(), filled: true, empty: false, done: false }, RowShown { key: 9, text: "Q2".into(), filled: false, empty: false, done: true }]);
         assert_eq!((s.selected, s.boxed, s.pointer_pick, s.navigated, s.pane_first, s.device), (Some(1), true, true, 3, 12.0, false));
         assert_eq!(s.pane.objectives().len(), 1);
-        assert!(!s.pane.objectives()[0].filled);
+        assert!(!s.pane.objectives()[0].filled && s.pane.objectives()[0].empty);
         assert_eq!((s.list, s.group), (ListKind::Quests, 0), "the notes' filter is Misc's");
         assert_eq!(s.hints.iter().map(|h| (h.slot, h.dim)).collect::<Vec<_>>(), vec![(Slot::A, true), (Slot::X, false)]);
         // A question box up is drawn over the page (`data::popup_over_tiles`): the page is read as
