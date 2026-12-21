@@ -140,6 +140,12 @@ impl HostStream {
 }
 
 impl Repl {
+    /// A guest: what the host's last Look heard while actor `r` was alive had it wear and
+    /// hold ([`Slow::alive_worn`]).
+    pub(in crate::online) fn alive_worn(&self, r: u32) -> Option<Vec<FormId>> {
+        self.slow.get(&r).and_then(|s| s.alive_worn.as_ref()).map(|w| w.iter().map(|&i| FormId(i)).collect())
+    }
+
     /// A guest's digest goes on its next frame (the syncing screen's ask follows it on
     /// the same stream, so what its own save changed in its area is sent back first).
     pub(super) fn digest_now(&mut self) {
@@ -363,6 +369,10 @@ struct Slow {
     hostile: bool,
     /// Its interior cell or worldspace in the host's world (`net::NpcState::space`).
     space: u32,
+    /// What the host's last Look heard while it was alive had it wear and hold (one heard
+    /// while it lay dead is a looted body's, not this): `respawned_npcs` dresses the actor
+    /// made anew by it (§26.218).
+    alive_worn: Option<Vec<u32>>,
 }
 
 #[derive(Default)]
@@ -1601,6 +1611,9 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
         Value::Look { base, level, all_levels, rolls, worn } => {
             let s = slow.entry(c.reference).or_default();
             (s.base, s.level, s.all_levels, s.rolls) = (*base, *level, *all_levels, *rolls);
+            if !s.dead {
+                s.alive_worn = Some(worn.clone());
+            }
             let items: Vec<FormId> = worn.iter().map(|&i| FormId(i)).collect();
             let dressed = w.wear_as(rf, &items).unwrap_or(false);
             if dressed {

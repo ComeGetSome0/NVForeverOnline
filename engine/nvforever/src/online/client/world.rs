@@ -560,16 +560,40 @@ pub(in crate::online) fn player_setup(online_state: Res<OnlineState>, mut script
 /// online-server.md §26.28) are made anew here as the host made them: alive at their
 /// authored place, their corpse taken away (`cell_resets.rs`); the actor stream then
 /// draws them where the host has them.
+///
+/// Dressed as the host has it (§26.218, the owner's report of 2026-12-21: NPCs came back
+/// naked, their clothes listed when looted): the server's view of its looted body
+/// (`stash::Stashes::server_view`, §26.65) is dropped, so this game no longer holds the
+/// living actor's inventory to the body's every half second (the server tells only bodies,
+/// so that view never changed again); and it wears the host's last Look heard while it
+/// was alive, not this game's own roll (a Look that came before it was made anew here
+/// was overwritten by that roll, and the host does not send an unchanged Look again).
 pub(in crate::online) fn respawned_npcs(mut online_state: ResMut<OnlineState>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
     if online_state.repl.revived.is_empty() {
         return;
     }
     let revived = std::mem::take(&mut online_state.repl.revived);
+    let st = &mut online_state.stash;
+    for r in &revived {
+        let had = st.server_view.remove(r).is_some();
+        st.glance_pages.remove(r);
+        st.to_mirror.remove(r);
+        if had {
+            st.view_dirty = true;
+            info!("online: {r:#010X} came back: the server's view of its body is dropped here");
+        }
+    }
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
+    let repl = &online_state.repl;
     nvf_play::script::with_world(rt, sim, |rt| {
         for r in revived {
             if rt.game.came_back_on_host(FormId(r)) {
                 info!("online: {} {:#010X} came back in the host's world: alive here too", rt.game.data.name(rt.game.world.placed.get(FormId(r)).map_or(FormId(r), |p| p.base)), r);
+                if let Some(worn) = repl.alive_worn(r) {
+                    if rt.game.world.wear_as(FormId(r), &worn).unwrap_or(false) {
+                        info!("online: {r:#010X} dressed as in the host's game ({} items)", worn.len());
+                    }
+                }
             }
         }
     });

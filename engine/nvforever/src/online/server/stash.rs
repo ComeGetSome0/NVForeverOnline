@@ -724,6 +724,15 @@ pub(in crate::online) fn glance_server(st: &mut Stashes, link: &nvf_net::net::Li
             bodies.entry(cell).or_default().push(id);
         }
     }
+    // A body told of that lives again (a respawn, §26.28) is forgotten as told, so its
+    // next body is told again even with the same contents (§26.218): its player's game
+    // dropped its view of it when it came back (`client::world::respawned_npcs`).
+    for known in st.glanced.values_mut() {
+        known.retain(|&c, _| {
+            let id = FormId(c);
+            id.is_dynamic() || !matches!(sim.world.placed.get(id).map(|p| p.sig), Some(sig) if &sig == b"ACHR" || &sig == b"ACRE") || rt.game.is_dead(id)
+        });
+    }
     // And the containers the server made (a player's body, one an admin or a script
     // placed, §26.46): its games make them under the server's numbers.
     for (id, s) in sim.world.created() {
