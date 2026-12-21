@@ -13114,7 +13114,7 @@ again, so its next body is told again even with the same contents. No protocol c
 it; kill it again, open it: its contents as the server's. Log: `came back: the server's
 view of its body is dropped here`, `dressed as in the host's game`.
 
-### 26.221 Loot and barter: no "taken by another player" for the player's own moves, no items back after Take All (2026-12-21, claude/project-thread-8sxnu5, provisional number)
+### 26.221 Loot and barter: no "taken by another player" for the player's own moves, no items back after Take All (2026-12-21, claude/project-thread-8sxnu5)
 
 The owner, 2026-12-21: while trading or looting, items often show up late and "taken by
 another player" (and others) spam the screen. His client's logs of that day [observed]:
@@ -13150,7 +13150,7 @@ at here. Clippy only (batch testing); live check in its batch: Take All from a c
 body right after opening, a barter buy and sell, and two players at one container (the real
 "taken by another player" still shows, once).
 
-### 26.222 The server moves a player back less readily (2026-12-21, claude/project-thread-1s2twx; number provisional)
+### 26.222 The server moves a player back less readily (2026-12-21, claude/project-thread-1s2twx)
 
 The owner, 2026-12-21: "the server's *moved back* should have a bigger threshold". A pull back
 (`authority::pull_backs`, P8) puts a player whose moves the server refuses back where it last
@@ -13180,8 +13180,7 @@ yet; waits for a batch.
 
 The owner, 2026-12-21: "there is a bug, an endless combat; I would make it simpler: took
 damage, 30 seconds you cannot go into cells; and some indicator of combat mode, top right,
-red". Number provisional (26.218 and 26.219 are taken by open branches); a batch may
-renumber it.
+red". Its note was 26.220 on its branch.
 
 **Why it was endless** [observed in the code]: the server's travel points (26.212) and the
 bank's `no-combat` asked `Awareness::hunted`, whether any NPC in combat still had the
