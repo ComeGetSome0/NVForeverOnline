@@ -331,6 +331,8 @@ pub enum Action {
     /// A script's window on a player's screen, or shut.
     Window { session: u64, window: Window },
     CloseWindow { session: u64, id: String },
+    /// The player's quests for its Pip-Boy's list, the whole of them (`p:journal`, §26.216).
+    Journal { session: u64, quests: Vec<JournalQuest> },
     /// Words to the admins on the server (their chat) and the console.
     AdminNotice { text: String },
 }
@@ -340,7 +342,7 @@ impl Action {
     /// package may ask.
     pub fn permission(&self) -> Option<&'static str> {
         Some(match self {
-            Action::Tell { .. } | Action::Notify { .. } | Action::Window { .. } | Action::CloseWindow { .. } | Action::AdminNotice { .. } => return None,
+            Action::Tell { .. } | Action::Notify { .. } | Action::Window { .. } | Action::CloseWindow { .. } | Action::Journal { .. } | Action::AdminNotice { .. } => return None,
             Action::Broadcast { .. } | Action::NotifyAll { .. } => "chat",
             Action::Kick { .. } | Action::Teleport { .. } | Action::RespawnRule { .. } | Action::Heal { .. } | Action::Kill { .. } | Action::SetAv { .. } => "players.write",
             Action::Give { .. } | Action::Take { .. } | Action::Equip { .. } | Action::Reward { .. } => "items",
@@ -385,6 +387,28 @@ pub struct Window {
     pub buttons: Vec<(String, String)>,
     /// A text box (its hint), when the window asks for words.
     pub input: Option<String>,
+}
+
+/// A quest as the player's Pip-Boy lists it ([`Action::Journal`]).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct JournalQuest {
+    /// The script's own name for it.
+    pub id: String,
+    pub name: String,
+    pub text: String,
+    /// `running`, `completed` or `failed`.
+    pub state: JournalState,
+    /// Its objectives: the words, done or not.
+    pub objectives: Vec<(String, bool)>,
+}
+
+/// Where a [`JournalQuest`] stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum JournalState {
+    #[default]
+    Running,
+    Completed,
+    Failed,
 }
 
 /// A package's state for `lua list` and the status line.

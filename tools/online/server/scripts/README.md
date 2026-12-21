@@ -104,6 +104,13 @@ in degrees), `p:reward(xp, caps)` (XP and caps as an event's reward gives them; 
 one of the places in turn after `wait` seconds, no kit; `keep`: no body, it keeps what it
 carries; `p:respawn_rule(nil)` gives it the server's own way again).
 
+**The Pip-Boy's quests** `p:journal{ {id=, name=, text=, state = "running" | "completed" |
+"failed", objectives = { {text=, done=}, "words", ... }}, ... }`: the player's whole list of
+the server's quests, shown in its Pip-Boy beside the game's own (48 quests, 8 objectives
+each at most; an empty table takes them away). The same `id` keeps its place in the list.
+They are no quest records: no script of the game runs for them, and no map marker or HUD
+notice knows them.
+
 **Windows** `p:window{id, title, text, list = {...}, buttons = {"ok", {id=, label=}},
 input = "hint", on = fn(p, button, selected, input)}`: drawn by the player's game with its
 own widgets (Up/Down a line, Left/Right a button, Enter, Esc closes as `close`). A press
@@ -220,6 +227,14 @@ starts and pays. Without topics, `quest.start(p, id)`, `quest.finish(p, id)`,
 or a function of the player; `on_start(p)` and `on_done(p)` run anything else; `cooldown`
 (seconds) makes it repeatable. `/quests` lists a player's quests; admins have
 `/quest start|finish|drop|reset <id> <player>`.
+
+**In the Pip-Boy.** Every 2 s the module sends each player in the world its quests
+(`p:journal`, below) when they changed, and once more after a log-in: DATA, Quests lists
+them with the game's own. A taken quest is under way with its goal and count ("kill 6 x
+coyote (1 of 6)"), then "Go back for your reward" once the goal is met; a quest turned in is
+completed (while its cooldown runs, for a repeatable one). A farm run, or a farm's reward
+owed, is listed too (`quest.pipboy_part(farm.pipboy)` in `main.luau`; another module adds
+its own the same way: `quest.pipboy_part(function(p) return { ... } end)`).
 
 **Quests to start with.** The package's own rows are six quests that can be taken again
 and again, of two people of Goodsprings: Sunny Smiles (ten gecko hides, two gecko eggs, five

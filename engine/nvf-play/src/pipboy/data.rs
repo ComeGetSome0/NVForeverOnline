@@ -939,6 +939,9 @@ pub struct Game<'w> {
     mates: Option<Res<'w, super::glance::OnlineMates>>,
     /// The head the others see this player as (`crate::online::heads`), chosen here.
     head: Option<ResMut<'w, crate::online::heads::MapHead>>,
+    /// The quests an online server's scripts keep for this player (§26.216), listed with
+    /// the game's own.
+    journal: Option<Res<'w, crate::online::journal::ServerJournal>>,
 }
 
 /// What the player presses.
@@ -1604,6 +1607,8 @@ fn discovery_radius(radius: f32, reveal: f32) -> f32 {
 fn track(st: &mut DataState, game: &Game) {
     if let Some(rt) = game.script.as_ref().and_then(|s| s.rt.as_ref()) {
         let mut new: Vec<u32> = rt.game.quests.iter().filter(|(q, s)| listed(&rt.game, **q, s) && !st.seen.contains_key(&q.0)).map(|(q, _)| q.0).collect();
+        // The server's quests are new to the list as the game's are (§26.216).
+        new.extend(game.journal.iter().flat_map(|j| j.quests()).map(|(f, _)| f).filter(|f| !st.seen.contains_key(f)));
         if !new.is_empty() {
             st.seen_count += 1;
             new.sort_unstable();
@@ -1742,6 +1747,12 @@ fn lists(st: &mut DataState, game: &Game) -> Lists {
     let Some(rt) = game.script.as_ref().and_then(|s| s.rt.as_ref()) else { return out };
     let g = &rt.game;
     out.quests = player_quests(Some(st), g);
+    if let Some(j) = game.journal.as_deref().filter(|j| j.quests().next().is_some()) {
+        // The server's quests among the game's own, in the same order (§26.216).
+        let seen = |q: u32| st.seen.get(&q).copied().unwrap_or(st.seen_count + 1);
+        out.quests.extend(j.quests().filter(|(_, q)| !(g.tweaks.hide_completed_quests && q.done())).map(|(form, q)| QuestKey { seen: seen(form), form, done: q.done() }));
+        model::sort_quests_with_top(&mut out.quests, g.top_ui_quest().map(|q| q.0));
+    }
     // A script's ForceActiveQuest makes its quest the active one [documented: GECK wiki
     // ForceActiveQuest]; the player's pick afterwards wins again.
     if !g.is_remote_client && g.ui.active_quest_count != st.forced_seen {
@@ -2232,8 +2243,9 @@ fn use_row(st: &mut DataState, tab: usize, i: usize, l: &Lists, game: &mut Game)
             if let Some(q) = l.quests.get(i).filter(|q| !q.done) {
                 st.active_quest = Some(q.form);
                 info!("pipboy data: active quest {}", FormId(q.form));
-                // Scripts read the player's pick too (not counted as a ForceActiveQuest).
-                if let Some(rt) = game.script.as_mut().and_then(|s| s.rt.as_mut()) {
+                // Scripts read the player's pick too (not counted as a ForceActiveQuest); a
+                // server's quest is no record they could read (§26.216).
+                if let Some(rt) = game.script.as_mut().and_then(|s| s.rt.as_mut()).filter(|_| !crate::online::journal::ServerJournal::is_server_quest(q.form)) {
                     rt.game.ui.active_quest = Some(FormId(q.form));
                 }
             }
@@ -2883,11 +2895,17 @@ fn tab_buttons(tab: usize, f: &HintFacts) -> Vec<Button> {
 const CHALLENGES: &str = "Challenges";
 
 fn quest_name(game: &Game, q: u32) -> String {
+    if let Some(j) = game.journal.as_deref().and_then(|j| j.get(q)) {
+        return j.name.clone();
+    }
     game.script.as_ref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.data.quests.get(&FormId(q))).and_then(|d| d.name.clone()).unwrap_or_default()
 }
 
 /// The quest's objectives shown or done, with text: on an online guest, the host's.
 fn objectives(game: &Game, q: u32) -> Vec<Row> {
+    if let Some(j) = game.journal.as_deref().and_then(|j| j.get(q)) {
+        return journal_rows(j);
+    }
     let Some(rt) = game.script.as_ref().and_then(|s| s.rt.as_ref()) else { return Vec::new() };
     let g = &rt.game;
     let Some(def) = g.data.quests.get(&FormId(q)) else { return Vec::new() };
@@ -2908,6 +2926,14 @@ fn objectives(game: &Game, q: u32) -> Vec<Row> {
     lines.into_iter().map(|o| Row { text: o.text, mark: if o.done { Mark::Filled } else { Mark::Empty }, done: o.done }).collect()
 }
 
+
+/// A server quest's right pane (§26.216): its words, then its objectives in the server's
+/// order, each with its box.
+fn journal_rows(q: &crate::online::journal::Quest) -> Vec<Row> {
+    let text = (!q.text.trim().is_empty()).then(|| Row { text: q.text.trim().to_string(), mark: Mark::None, done: false });
+    let objectives = q.objectives.iter().filter(|(t, _)| !t.trim().is_empty()).map(|(t, done)| Row { text: t.trim().to_string(), mark: if *done { Mark::Filled } else { Mark::Empty }, done: *done });
+    text.into_iter().chain(objectives).collect()
+}
 
 /// The heading's place name, kept per cell.
 fn place(st: &mut DataState, game: &Game) -> String {

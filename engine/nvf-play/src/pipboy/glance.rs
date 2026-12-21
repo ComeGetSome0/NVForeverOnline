@@ -311,7 +311,7 @@ pub(super) struct MapPicture;
 pub struct MapImage(pub Handle<Image>);
 
 pub(super) fn setup(app: &mut App) {
-    app.init_resource::<Glance>().init_resource::<OnlineMates>().init_resource::<ControlHold>().add_systems(Startup, make_image);
+    app.init_resource::<Glance>().init_resource::<OnlineMates>().init_resource::<crate::online::journal::ServerJournal>().init_resource::<ControlHold>().add_systems(Startup, make_image);
     crate::settings::add_setting(
         app,
         crate::settings::Setting {

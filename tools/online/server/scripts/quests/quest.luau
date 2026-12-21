@@ -80,6 +80,10 @@ local WORDS = {
 		drop = "Drop",
 		pick = "Pick a line first",
 		jobs_help = "the jobs you can take",
+		pip_goal = "%s (%d of %d)",
+		pip_back = "Go back for your reward",
+		pip_back_at = "Go back for your reward: %s",
+		pip_where = "Turned in at: %s",
 	},
 	ru = {
 		unknown = "Такого квеста нет",
@@ -127,6 +131,10 @@ local WORDS = {
 		drop = "Бросить",
 		pick = "Сначала выбери строку",
 		jobs_help = "задания, которые можно взять",
+		pip_goal = "%s (%d из %d)",
+		pip_back = "Вернуться за наградой",
+		pip_back_at = "Вернуться за наградой: %s",
+		pip_where = "Сдавать: %s",
 	},
 }
 local W = WORDS[nvf.config.lang or "en"] or WORDS.en
@@ -844,6 +852,75 @@ function M.boards(boards, command)
 		end)
 	end
 end
+
+-- The player's quests as its Pip-Boy lists them (online-server.md §26.216): those taken
+-- (running, the goal and how far, then "go back" once it is met), and those done or
+-- waiting for their cooldown (completed). Other modules add theirs (`M.pipboy_part`).
+local pipboy_parts = {}
+
+function M.pipboy_part(fn)
+	table.insert(pipboy_parts, fn)
+end
+
+function M.pipboy(p)
+	local out = {}
+	for _, id in order do
+		local def = quests[id]
+		local state, a, b = M.state(p, id)
+		local text = if def.place then say("pip_where", def.place) else ""
+		if state == "taken" or state == "ready" then
+			local objectives = { { text = say("pip_goal", goal_words(def), a, b), done = state == "ready" } }
+			if state == "ready" then
+				table.insert(objectives, { text = if def.place then say("pip_back_at", def.place) else W.pip_back, done = false })
+			end
+			table.insert(out, { id = id, name = def.name, text = text, state = "running", objectives = objectives })
+		elseif state == "done" or state == "wait" then
+			table.insert(out, { id = id, name = def.name, text = text, state = "completed", objectives = { { text = goal_words(def), done = true } } })
+		end
+	end
+	for _, part in pipboy_parts do
+		for _, q in part(p) or {} do
+			table.insert(out, q)
+		end
+	end
+	return out
+end
+
+-- The list as one string, to tell a change.
+local function pipboy_key(list)
+	local parts = {}
+	for _, q in list do
+		table.insert(parts, q.id .. "\1" .. q.name .. "\1" .. (q.text or "") .. "\1" .. q.state)
+		for _, o in q.objectives or {} do
+			table.insert(parts, o.text .. (if o.done then "\2" else "\3"))
+		end
+	end
+	return table.concat(parts, "\4")
+end
+
+-- What each player's Pip-Boy was last sent, by character (`player_ready` sends it anew).
+local pipboy_sent = {}
+
+local function pipboy_sync()
+	local here = {}
+	for _, p in nvf.players.all() do
+		if p.ready and p.character_id ~= nil then
+			local list = M.pipboy(p)
+			local key = pipboy_key(list)
+			if pipboy_sent[p.character_id] ~= key then
+				p:journal(list)
+			end
+			here[p.character_id] = key
+		end
+	end
+	pipboy_sent = here
+end
+nvf.every(2, pipboy_sync)
+nvf.on("player_ready", function(p)
+	if p.character_id ~= nil then
+		pipboy_sent[p.character_id] = nil
+	end
+end)
 
 function M.journal(p)
 	local lines = M.lines(p)

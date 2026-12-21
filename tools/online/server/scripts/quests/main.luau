@@ -65,6 +65,8 @@ end
 -- })
 
 quest.commands()
+-- The player's farm in its Pip-Boy, beside its quests.
+quest.pipboy_part(farm.pipboy)
 -- A farm listed at a job board's terminal is behind a button of the board's window.
 for _, b in cfg.boards or {} do
 	local t = b.terminal

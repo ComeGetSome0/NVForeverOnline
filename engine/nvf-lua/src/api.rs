@@ -438,6 +438,16 @@ impl UserData for PlayerRef {
             }
             act(lua, Action::Window { session: p.session, window: w }).map(Some)
         });
+        // The player's quests in its Pip-Boy's list (§26.216): the whole list each time, as
+        // `{ {id=, name=, text=, state = "running"|"completed"|"failed", objectives = {
+        // {text=, done=}, ... }}, ... }`; an empty table takes them away.
+        methods.add_method("journal", |lua, p, list: Table| {
+            if !p.live(lua, "journal")? {
+                return Ok(None);
+            }
+            let quests = journal(&list)?;
+            act(lua, Action::Journal { session: p.session, quests }).map(Some)
+        });
         methods.add_method("close_window", |lua, p, id: String| {
             {
                 let mut c = ctx(lua)?;
@@ -490,6 +500,48 @@ fn window(t: &Table) -> mlua::Result<Window> {
         buttons,
         input: t.get::<Option<String>>("input")?,
     })
+}
+
+/// The most quests a journal holds, objectives a quest (what the Pip-Boy is sent; nvf-net
+/// `repl::JOURNAL_QUESTS_MAX` and the like).
+const JOURNAL_QUESTS: usize = 48;
+const JOURNAL_OBJECTIVES: usize = 8;
+
+/// `p:journal`'s list read ([`JournalQuest`]).
+fn journal(t: &Table) -> mlua::Result<Vec<JournalQuest>> {
+    let mut out = Vec::new();
+    for q in t.sequence_values::<Table>() {
+        let q = q?;
+        let id: String = q.get::<Option<String>>("id")?.ok_or_else(|| mlua::Error::runtime("journal: each quest has an id"))?;
+        if id.is_empty() || id.len() > 64 {
+            return Err(mlua::Error::runtime("journal: an id of 1 to 64 characters"));
+        }
+        let state = match q.get::<Option<String>>("state")?.as_deref() {
+            None | Some("running") => JournalState::Running,
+            Some("completed") => JournalState::Completed,
+            Some("failed") => JournalState::Failed,
+            Some(other) => return Err(mlua::Error::runtime(format!("journal: {id}: a state is running, completed or failed, not {other:?}"))),
+        };
+        let mut objectives = Vec::new();
+        if let Some(os) = q.get::<Option<Table>>("objectives")? {
+            for o in os.sequence_values::<Value>() {
+                match o? {
+                    Value::String(s) => objectives.push((text(s.to_str()?.to_string()), false)),
+                    Value::Table(o) => objectives.push((text(o.get::<Option<String>>("text")?.unwrap_or_default()), o.get::<Option<bool>>("done")?.unwrap_or(false))),
+                    _ => return Err(mlua::Error::runtime(format!("journal: {id}: an objective is words or {{text=, done=}}"))),
+                }
+            }
+        }
+        if objectives.len() > JOURNAL_OBJECTIVES {
+            return Err(mlua::Error::runtime(format!("journal: {id}: at most {JOURNAL_OBJECTIVES} objectives")));
+        }
+        let name = text(q.get::<Option<String>>("name")?.unwrap_or_else(|| id.clone()));
+        out.push(JournalQuest { id, name, text: text(q.get::<Option<String>>("text")?.unwrap_or_default()), state, objectives });
+    }
+    if out.len() > JOURNAL_QUESTS {
+        return Err(mlua::Error::runtime(format!("journal: at most {JOURNAL_QUESTS} quests")));
+    }
+    Ok(out)
 }
 
 /// An actor as a script reads it (a kill's victim, the actor spoken with): `reference`,

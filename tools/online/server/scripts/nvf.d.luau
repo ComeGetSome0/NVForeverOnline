@@ -56,6 +56,16 @@ export type Player = {
 	set_av: (self: Player, av: string, value: number) -> number?,
 	window: (self: Player, spec: Window) -> number?,
 	close_window: (self: Player, id: string) -> number?,
+	journal: (self: Player, quests: { JournalQuest }) -> number?,
+}
+
+-- A quest in the player's Pip-Boy (`p:journal`): an objective is words or {text=, done=}.
+export type JournalQuest = {
+	id: string,
+	name: string?,
+	text: string?,
+	state: ("running" | "completed" | "failed")?,
+	objectives: { string | { text: string, done: boolean? } }?,
 }
 
 export type Spot = { cell: string, x: number, y: number, z: number, yaw: number? }
