@@ -22,6 +22,9 @@
 //!   never answered one, and the ask after the trip then waited out [`ASK_AGAIN`] behind
 //!   a still bar (up to 5 s; the owner, 2026-12-18). The first ask goes [`ASK_AFTER`]
 //!   after the trip's loading screen.
+//! - **Not over the character's menus** (§26.216). While a new account's character is made
+//!   (the creator and the chargen menus, drawn under this screen) the screen is down; it
+//!   comes up again once the character is made ([`join_flow`]).
 //! - **Never stuck.** It comes down after [`GIVE_UP`] whatever has come, and at once if
 //!   the host is lost or the lobby ends (log lines say which).
 //!
@@ -95,6 +98,7 @@ pub(in crate::online) fn syncing(
     player: Option<Res<nvf_play::player::Player>>,
     main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
     joining: Res<nvf_play::joining::Joining>,
+    chars: Res<crate::online::ServerCharacters>,
     mut screen: ResMut<SyncingScreen>,
     mut st: Local<Sync>,
 ) {
@@ -144,6 +148,12 @@ pub(in crate::online) fn syncing(
     // ask made before them names a place the server never held this player in: the
     // next goes as soon as the join is over, not [`ASK_AGAIN`] after that one.
     if joining.phase != nvf_play::joining::Phase::Playing {
+        // Not over the character's menus (§26.216): the creator and the chargen menus draw
+        // under this screen, and with no give-up clock here it never came down over them
+        // (the owner, 2026-12-20: a new account's join stood at "Getting your character").
+        if chars.characters.to_make() {
+            screen.0 = false;
+        }
         st.since = now;
         st.settled = None;
         if st.answered.is_none() {

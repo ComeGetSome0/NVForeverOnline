@@ -12940,3 +12940,23 @@ A `fetch` quest tells its progress as a kill one did: what a player holds is loo
 4 s (there is no event for an item), and the last notice says whom to take it to. The board
 opens again after a press, and its lines are short enough for the window (62 letters, a test
 checks the shipped jobs).
+
+### 26.216 A new character's menus are not hidden under the syncing screen (2026-12-20, online/creator-cover-0)
+
+The owner, 2026-12-20, after wiping the netcup server's database: the join stood at "Getting
+your character" (28 %) forever. His client's log [observed]: logged in as a new account, "the
+server keeps no character for this account: one is made first", the creator opened in its
+studio and the race menu was built. So the join was not stuck: it was waiting for him to make
+a character in menus he could not see.
+
+Cause: the syncing screen (`nvf-play` `online/sync_screen.rs`, z 150) draws over the tile
+menus (z 60) and the creator. Before §26.176 its give-up clock ran during the log-in and the
+character's making, so the screen came down after `GIVE_UP` and the menus showed; §26.176
+stopped the clock while the join's own steps run (Joining not Playing), so for a new character
+it never came down. Every player on a fresh server (or a new account) met this; a player with
+a kept character never sees the menus, which is why it showed only after the wipe.
+
+Fix: `client::syncing::syncing` keeps the screen down while the character is being made
+(`Kept::to_make`); `join_flow` puts it up again once the server took the character (Covered),
+for "Finding your place" and the trip. The log-in form keeps the screen's background under it
+as before (§26.102). Client only, no protocol change. Verified: clippy only.
