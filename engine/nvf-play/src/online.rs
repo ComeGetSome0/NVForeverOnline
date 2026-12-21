@@ -4,6 +4,7 @@
 //! tables ([`minigames`]).
 
 pub mod audio;
+pub mod combat_lock;
 pub mod companions;
 pub mod dialogue;
 pub mod downed;

@@ -10,6 +10,7 @@ pub(super) mod authority;
 pub(crate) mod bank;
 pub(crate) mod lang;
 pub(super) mod checks;
+pub(super) mod combat_lock;
 pub(super) mod drowning;
 pub mod events;
 pub mod loot;

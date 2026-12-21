@@ -23,6 +23,10 @@ pub fn standing_client(
     gm: Option<Res<nvf_play::gm_window::GmWindow>>,
 ) {
     let pres = &mut *pres;
+    // Off the server no combat holds the doors (`nvf_play::online::combat_lock`, §26.223).
+    if !online_state.server_heard() && nvf_play::online::combat_lock::left().is_some() {
+        nvf_play::online::combat_lock::clear();
+    }
     // An admin's modes (§26.154), off the server none.
     let admin = pres.admin.filter(|_| online_state.server_heard()).unwrap_or((0, false));
     if admin != *flying {

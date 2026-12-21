@@ -1090,6 +1090,13 @@ pub(crate) fn activate(
         hud.show(format!("Wait for {host}"));
         return;
     }
+    // In combat on an online server (hurt in the last 30 seconds): no door to another
+    // place (`crate::online::combat_lock`, online-server.md §26.223).
+    if let (Action::Travel { .. }, Some(left)) = (&t.action, crate::online::combat_lock::left()) {
+        info!("activate 0x{:08X} {}: in combat for {left:.0} s more: no door to another place", t.form_id, t.name);
+        hud.show(crate::online::combat_lock::door_line(left));
+        return;
+    }
     // An online guest leaves quest items to the host, who carries the quest (owner, item
     // 130): taking one says to wait for them.
     if matches!(t.action, Action::Take { .. }) {

@@ -152,6 +152,8 @@ pub(super) fn expect(authority: &mut super::authority::Authority, session: Optio
     if let (Some(s), Life::SpawnAt { world, interior, pos, .. }) = (session, m) {
         let place = if *interior != 0 { nvf_net::net::Place::Interior(*interior) } else { nvf_net::net::Place::Exterior(*world) };
         authority.expect(s, place, *pos, now);
+        // Sent elsewhere by the server (a respawn): its combat ends (`combat_lock`).
+        crate::online::server::combat_lock::clear(s);
     }
 }
 

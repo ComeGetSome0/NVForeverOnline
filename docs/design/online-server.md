@@ -13175,3 +13175,44 @@ hits and reach judged from there), so a cheat gains no more than before: it is o
 back on its own screen later. The rise and hang checks are unchanged. Unit tests in
 `authority.rs` updated (a bunched sample taken, no pull back after 1.4 s). Not live-checked
 yet; waits for a batch.
+
+### 26.223 Combat made simple: hurt, then 30 seconds without doors, and a red COMBAT box (2026-12-21, claude/project-thread-2wycqj)
+
+The owner, 2026-12-21: "there is a bug, an endless combat; I would make it simpler: took
+damage, 30 seconds you cannot go into cells; and some indicator of combat mode, top right,
+red". Number provisional (26.218 and 26.219 are taken by open branches); a batch may
+renumber it.
+
+**Why it was endless** [observed in the code]: the server's travel points (26.212) and the
+bank's `no-combat` asked `Awareness::hunted`, whether any NPC in combat still had the
+player as its target or an alarm's owner. An NPC that lost the player but stayed in combat
+(far off, unable to reach it, still searching) kept that true without end.
+
+**The rule now** (`nvf_play::online::combat_lock`, the player's game; `online::server::combat_lock`,
+the server's): a player is in combat for 30 seconds after the last hit that took health
+(an NPC's or another player's, as the server sends it to that player). Each hit starts the
+30 again; nothing else holds it. A hit effect's drain (a poison's tick) does not count, nor
+a hit on a god. Dying (the player's game) or being sent elsewhere by the server (a respawn,
+`life::expect`) ends it; so does leaving the server.
+
+- **Doors**: while it lasts, E on a door to another place says "You cannot go through doors
+  in combat (n s)" in the corner and does nothing (`activate`). The server keeps its own
+  count from the same hits and, while it lasts, no door is a way there for that player
+  (`judge_place`'s `passable`): a trip a game made anyway is refused and the player put back.
+  Doors inside one place (no teleport) are not touched.
+- **Travel points and the bank's `no-combat`**: the same 30-second rule instead of
+  `hunted`. The banker's own fight (`banker_check`) and the offline body's (26.132) are as
+  they were.
+- **The indicator**: a red box at the HUD's top right (40 in, 30 down, over the crippled
+  limb's picture), "COMBAT" and the whole seconds left, shown with the HUD. Words from the
+  lang files (ru "БОЙ"), English when the install's font has no letters for them.
+
+Only the one being hurt is held, as the owner worded it: the one who shoots is not.
+No protocol change (both sides count from the hit message they already have), no schema
+change. Log: `combat lock: ...`.
+
+**Checked**: clippy of `nvf-play` and `nvforever` (`--release --all-targets -D warnings`).
+Batch check: take a hit from an NPC, see the red box count from 30, E on a load door is
+refused with the line; after 30 s without hits the box goes and the door works; a travel
+point and a bank terminal work 30 s after the last hit even with the NPC still hostile
+nearby; a respawn clears the box.

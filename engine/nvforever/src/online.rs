@@ -2205,13 +2205,18 @@ fn take_events(
                     let (k, world) = (&chars.characters, sim.as_deref().map(|s| &s.world));
                     // A house's door is a way for those its owner lets in, whatever its
                     // lock (`housing`, §26.104).
-                    let passable = |d: FormId| housing::door_rule(d, from).unwrap_or_else(|| world.is_none_or(|w| checks::passable(w, d, |key| characters::held_by(k, actor, w, from, key.0).unwrap_or(0) > 0)));
+                    // In combat (hurt in the last 30 s) no door is a way (`combat_lock`, §26.223).
+                    let fighting = server::combat_lock::fighting(from);
+                    let passable = |d: FormId| !fighting && housing::door_rule(d, from).unwrap_or_else(|| world.is_none_or(|w| checks::passable(w, d, |key| characters::held_by(k, actor, w, from, key.0).unwrap_or(0) > 0)));
                     // An admin flying goes where it flies (`authority`, §26.154).
                     let flies = !free && vet.authority.flying(from, roles::fly_speed(&sessions, from).is_some(), now);
                     if flies {
                         vet.authority.fly_place(from, state.place, state.feet, now);
                     }
                     if !free && !flies && !vet.authority.judge_place(srepl.passages.as_ref(), &passable, roles::is_admin(&sessions, from), from, state.place, state.feet, now) {
+                        if fighting {
+                            debug!("combat lock: {from}'s change of place refused while in combat (a door is no way there)");
+                        }
                         continue;
                     }
                     // Its first state where it was sent, once let in: it plays (`sessions`).
@@ -2620,6 +2625,11 @@ fn take_events(
                         debug!("online: a hit effect took {:.1} off this player in the host's world", h.dealt);
                     } else {
                         info!("online: {} hit this player for {:.1} in the host's world", by.map_or("something".to_string(), |b| b.to_string()), h.dealt);
+                        // Hurt: in combat for 30 s, no doors to other places
+                        // (`nvf_play::online::combat_lock`, §26.223).
+                        if h.dealt > 0.0 {
+                            nvf_play::online::combat_lock::hurt();
+                        }
                     }
                     if h.taken {
                         chars.characters.health_excuse(h.dealt);
@@ -2935,6 +2945,12 @@ fn stand_ins(
                 // Godmode keeps the armour's condition too, as the player's own game does.
                 if let Some(a) = h.armour.filter(|_| server() && !sessions.session(id).is_some_and(|s| roles::is_god(&sessions, s))) {
                     wears.push((h.target, h.location, a.raw));
+                }
+            }
+            // A hit that took health: its player is in combat (`combat_lock`, §26.223).
+            if server() && h.taken && h.dealt > 0.0 {
+                if let Some(s) = sessions.session(id).filter(|s| !roles::is_god(&sessions, *s)) {
+                    server::combat_lock::hurt(s);
                 }
             }
             link.send_hit_to(id, encode_hurt(by, &h));
