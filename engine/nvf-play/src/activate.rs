@@ -1091,8 +1091,11 @@ pub(crate) fn activate(
         return;
     }
     // In combat on an online server (hurt in the last 30 seconds): no door to another
-    // place (`crate::online::combat_lock`, online-server.md §26.223).
-    if let (Action::Travel { .. }, Some(left)) = (&t.action, crate::online::combat_lock::left()) {
+    // place (`crate::online::combat_lock`, online-server.md §26.223). A load door locked
+    // in the data (one a server's `unlock = doors` opens, or one with a key) is prompted
+    // as locked, not as a way there, so the reference's teleport is what is asked.
+    let load_door = matches!(t.action, Action::Travel { .. }) || sim.refs.get(FormId(t.form_id)).is_some_and(|p| p.teleport.is_some());
+    if let (true, Some(left)) = (load_door, crate::online::combat_lock::left()) {
         info!("activate 0x{:08X} {}: in combat for {left:.0} s more: no door to another place", t.form_id, t.name);
         hud.show(crate::online::combat_lock::door_line(left));
         return;

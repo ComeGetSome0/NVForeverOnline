@@ -2626,8 +2626,9 @@ fn take_events(
                     } else {
                         info!("online: {} hit this player for {:.1} in the host's world", by.map_or("something".to_string(), |b| b.to_string()), h.dealt);
                         // Hurt: in combat for 30 s, no doors to other places
-                        // (`nvf_play::online::combat_lock`, §26.223).
-                        if h.dealt > 0.0 {
+                        // (`nvf_play::online::combat_lock`, §26.223). Not on a god: the
+                        // server still tells its hits, but holds no combat for it.
+                        if h.dealt > 0.0 && !nvf_play::combat::god_mode() {
                             nvf_play::online::combat_lock::hurt();
                         }
                     }
