@@ -12989,6 +12989,6 @@ provisional (another branch's 26.214 may take a number before it).
   keeps what fits: 23 of 23), nvf-lua 21 of 21 (new: `the_quests_are_in_the_pipboy`: an empty
   list once in the world, nothing while unchanged, the hunt running 0 of 6, 1 of 6, 6 of 6 with
   "Go back", completed after the hand-in, sent again after `player_ready`, a bad state
-  refused), nvf-play's `online::journal` test (a quest keeps its FormID through changes),
+  refused), nvf-play's `online::journal` and `pipboy::data` tests (121 of 121; new: a quest keeps its FormID through changes),
   clippy of nvf-net, nvf-lua, nvf-play and nvforever. Not run live: the batch checks the page
   with a real client.
