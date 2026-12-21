@@ -12959,4 +12959,39 @@ a kept character never sees the menus, which is why it showed only after the wip
 Fix: `client::syncing::syncing` keeps the screen down while the character is being made
 (`Kept::to_make`); `join_flow` puts it up again once the server took the character (Covered),
 for "Finding your place" and the trip. The log-in form keeps the screen's background under it
-as before (§26.102). Client only, no protocol change. Verified: clippy only.
+as before (§26.102). Client only, no protocol change. Seen live in batch 28 (§26.217).
+
+### 26.217 Batch 28: the quests in a player's hands, the creator under the syncing screen (2026-12-21, online/batch-28)
+
+`online/p1-server` 19c2ab6e1 with two branches merged: `claude/project-thread-6r9mak`
+(26.214 and 26.215, PR 21; the remote server already ran its build eb7b00c5b) and
+`online/creator-cover-0` (26.216, PR 22; its note was 26.214 on its branch). Only this file
+conflicted. **Protocol 210**, schema 16: games of this batch and the build eb7b00c5b meet.
+
+**Checked before the build**: clippy of `nvf-lua`, `nvf-net`, `nvf-play`, `nvforever`,
+`fnv-game` and `nvf-online-launcher` with `-D warnings`. No test suite was run on the merge
+(the owner's standing word).
+
+**Live check** (the `--release` build of e88c40f15; the server on a copy of the owner's
+server.toml with the quests' plugins and package on; one windowed client at a time over the
+agent bridge, then ten netbots):
+
+- **26.216, a new character: pass.** A new account on a server that keeps no character for
+  it: the syncing screen went down as the creator opened, the creator and the chargen menus
+  were gone through, the server took the character, the screen came up again and down 5 s
+  later in the world.
+- **26.214, the board: pass.** E on it opens the window with its ten jobs (in English); the
+  coyote hides taken, brought and turned in, 120 caps and 80 XP.
+- **26.214 and 26.215, the givers: pass.** Sunny Smiles by E: her offers, the topic on how
+  the quests stand and a goodbye; the gecko hides taken and handed in within one
+  conversation; Tab leaves. Easy Pete by E: the same list.
+- **Ten netbots for 60 s** beside the client: all joined, the server at 30 frames a second.
+
+**Seen, not changed**: a farm's geckos left on the saved world followed the player to Good
+Springs and into the saloon, and killed the tester in the middle of a talk (the talk ended
+as it should).
+
+**Not checked**: the ranch by level and a death on it (26.215's own check stands); two
+players at the board at once; the launcher's error after 20 s of silence; a game closed
+while its character is made and back within seconds, which stood at 76 % once on 2026-12-20
+(its cause not looked at).
