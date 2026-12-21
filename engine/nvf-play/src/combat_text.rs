@@ -179,7 +179,7 @@ pub fn anchor(target: u32, known: impl Fn(u32) -> bool, struck: &[(u32, f32)], n
 
 /// The words' letters: the game's font when it writes all of them, else English (a
 /// language the install's font has no letters for, Russian on an English install).
-fn writable(face: &Face, text: &str) -> bool {
+pub(crate) fn writable(face: &Face, text: &str) -> bool {
     face.font.lines(text, None).iter().all(|l| l.glyphs.iter().all(|g| g.ch == '?' || g.code != b'?'))
 }
 

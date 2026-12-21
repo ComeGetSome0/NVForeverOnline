@@ -216,7 +216,7 @@ pub(in crate::online) fn terminals_server(
             tell(lang::text(&l, "bank.pay-terminal", &[]));
             continue;
         }
-        if settings.rules.no_combat && rt.is_some_and(|rt| rt.game.awareness.hunted(actor)) {
+        if settings.rules.no_combat && crate::online::server::combat_lock::fighting(id) {
             tell(lang::text(&l, "bank.combat", &[]));
             continue;
         }
@@ -265,7 +265,7 @@ pub(in crate::online) fn terminals_server(
             tell(lang::text(&l, why, &[]));
             continue;
         }
-        if settings.rules.no_combat && rt.is_some_and(|rt| rt.game.awareness.hunted(actor)) {
+        if settings.rules.no_combat && crate::online::server::combat_lock::fighting(id) {
             tell(lang::text(&l, "bank.combat", &[]));
             continue;
         }
@@ -540,7 +540,7 @@ pub(in crate::online) fn terminals_server(
             send(page(at, n, reference, &s, &r, &statement(chars), l));
             continue;
         };
-        if settings.rules.no_combat && rt.is_some_and(|rt| rt.game.awareness.hunted(actor)) {
+        if settings.rules.no_combat && crate::online::server::combat_lock::fighting(id) {
             refuse(screen, &lang::text(l, "bank.combat", &[]), chars, &mut sim.world);
             continue;
         }
