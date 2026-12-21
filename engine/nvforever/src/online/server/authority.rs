@@ -72,9 +72,15 @@ pub const TELEPORT: f32 = 4000.0;
 /// anyway].
 pub const SETTLE: f32 = 1.5;
 /// A player whose moves are refused this long on end is put back where it last was right
-/// (P8: its game is told, `Life::SpawnAt`), at most once in [`PULL_EVERY`] [design].
-pub const PULL_AFTER: f32 = 0.75;
-pub const PULL_EVERY: f32 = 2.0;
+/// (P8: its game is told, `Life::SpawnAt`), at most once in [`PULL_EVERY`] [design;
+/// §26.219: 0.75 s and 2 s pulled honest players back for a lag spike or a bump into a
+/// wall's corner, so a refusal must last 2 s on end now].
+pub const PULL_AFTER: f32 = 2.0;
+pub const PULL_EVERY: f32 = 4.0;
+/// How far a sample may be beyond [`MAX_SPEED`] over its time (units) [design, §26.219:
+/// states that arrive bunched after a lag spike carry a run's distance in almost no time;
+/// it was 50].
+const SPEED_SLACK: f32 = 200.0;
 /// How long a joining player may be heard where its game started before it is sent again
 /// to where the server has its character, and how often one is put back for a change of
 /// place refused (its loading screen takes a while) [design].
@@ -102,8 +108,9 @@ pub const GROUND_LOOK: f32 = 30_000.0;
 /// player's chest, clear of steps and kerbs [design].
 const CHEST: f32 = 64.0;
 /// A wall closer than the move's length by less than this is the one the player stands
-/// against, not one it went through [design].
-const WALL_SLACK: f32 = 16.0;
+/// against, not one it went through [design, §26.219: 40, it was 16; a corner or a
+/// slope's edge brushed at a run was taken as a wall gone through].
+const WALL_SLACK: f32 = 40.0;
 /// The collision layers that stop a player walking [design: the solid ones; doors
 /// (animated statics), clutter, props and the rest may stand otherwise on the server].
 const WALL_LAYERS: [u8; 4] = [fnv_phys::layers::STATIC, fnv_phys::layers::TREES, fnv_phys::layers::INVISIBLE_WALL, fnv_phys::layers::COLLISION_BOX];
@@ -412,7 +419,7 @@ impl Authority {
                 let d = (feet[0] - m.feet[0]).hypot(feet[1] - m.feet[1]);
                 let dt = (now - m.at).max(1e-3);
                 let free = d >= TELEPORT || now < m.settle_until;
-                let fast = d > MAX_SPEED * dt + 50.0;
+                let fast = d > MAX_SPEED * dt + SPEED_SLACK;
                 // A rise is judged while settling too (only a teleport's jump is free of
                 // it): otherwise each pull back would let a flight up on for SETTLE seconds.
                 let rise = d < TELEPORT && feet[2] - m.feet[2] > JUMP_RISE + CLIMB_SPEED * dt;
@@ -651,6 +658,7 @@ mod tests {
         let p = Place::Exterior(1);
         assert!(a.check_move(who(0), p, [0.0, 0.0, 0.0], 0.0, false, None));
         assert!(a.check_move(who(0), p, [300.0, 0.0, 0.0], 1.0, false, None), "a run");
+        assert!(a.check_move(who(0), p, [450.0, 0.0, 0.0], 1.01, false, None), "states bunched after a lag spike (§26.219)");
         assert!(!a.check_move(who(0), p, [2300.0, 0.0, 0.0], 2.0, false, None), "2000 units in a second");
         // Refused: judged from the last right place.
         assert!(a.check_move(who(0), p, [700.0, 0.0, 0.0], 3.0, false, None));
@@ -770,14 +778,14 @@ mod tests {
         assert!(a.check_move(who(0), p, [100.0, 0.0, 0.0], 2.0, false, None));
         // Rushing on from 2.0: refused, and pulled back once it has been refused long enough.
         assert!(!a.check_move(who(0), p, [3000.0, 0.0, 0.0], 2.1, false, None));
-        assert!(a.pull_backs(2.5).is_empty(), "not yet");
-        assert!(!a.check_move(who(0), p, [3200.0, 0.0, 0.0], 2.9, false, None));
-        assert_eq!(a.pull_backs(2.9), vec![(who(0), p, [100.0, 0.0, 0.0])]);
-        assert!(!a.check_move(who(0), p, [3400.0, 0.0, 0.0], 3.8, false, None));
-        assert!(a.pull_backs(4.0).is_empty(), "not again so soon");
+        assert!(a.pull_backs(3.5).is_empty(), "not yet: a refusal of 1.4 s is a lag spike's (§26.219)");
+        assert!(!a.check_move(who(0), p, [3200.0, 0.0, 0.0], 4.0, false, None));
+        assert_eq!(a.pull_backs(4.1), vec![(who(0), p, [100.0, 0.0, 0.0])]);
+        assert!(!a.check_move(who(0), p, [3400.0, 0.0, 0.0], 5.0, false, None));
+        assert!(a.pull_backs(7.5).is_empty(), "not again so soon");
         // Back where it was right: taken, and nothing to pull.
-        assert!(a.check_move(who(0), p, [110.0, 0.0, 0.0], 5.0, false, None));
-        assert!(a.pull_backs(9.0).is_empty());
+        assert!(a.check_move(who(0), p, [110.0, 0.0, 0.0], 8.0, false, None));
+        assert!(a.pull_backs(14.0).is_empty());
     }
 
     #[test]
