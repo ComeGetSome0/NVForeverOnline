@@ -674,13 +674,16 @@ fn actor_action_in(g: &mut fnv_game::Game, creature: bool, id: u32, talkers: &mu
         return Action::Steal;
     }
     // An online guest talks only to trade, to play and to change chips at a cashier
-    // (`fnv_game::Game::guest_lines`).
+    // (`fnv_game::Game::guest_lines`), and to whom its server talks for
+    // (`fnv_game::Game::talks_on_server`).
     if g.is_remote_client {
         let now = g.time;
         let talks = match talkers.get(&id) {
             Some(&(t, at)) if (now - at).abs() < TALKER_SECONDS => t,
             _ => {
-                let t = g.guest_can_talk(r);
+                // Or the server runs the talk and knows its choices: an actor with lines of
+                // the server's own quests (§26.214).
+                let t = g.talks_on_server(r) || g.guest_can_talk(r);
                 talkers.insert(id, (t, now));
                 t
             }

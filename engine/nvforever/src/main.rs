@@ -985,10 +985,10 @@ struct Args {
     #[arg(long, default_value_t = 2.0, requires = "server")]
     lua_budget_ms: f64,
     /// Online server (§26.63): the longest one script's call may run before it is cut (ms).
-    #[arg(long, default_value_t = 5.0, requires = "server")]
+    #[arg(long, default_value_t = 50.0, requires = "server")]
     lua_call_ms: f64,
     /// Online server (§26.63): the longest one hook (chat filter, damage...) may run (ms).
-    #[arg(long, default_value_t = 0.5, requires = "server")]
+    #[arg(long, default_value_t = 5.0, requires = "server")]
     lua_hook_ms: f64,
     /// Online server (§26.63): each package's memory (MB).
     #[arg(long, default_value_t = 64, requires = "server")]

@@ -25,7 +25,25 @@ for _, row in cfg.quests or {} do
 	if row.caps or row.xp or row.items then
 		def.reward = { caps = row.caps, xp = row.xp, items = row.items }
 	end
+	-- Where it is turned in, in words: its giver, or its board.
+	local at = (cfg.givers or {})[row.giver or ""] or (cfg.boards or {})[row.board or ""]
+	if at ~= nil then
+		def.place = at["name_" .. (cfg.lang or "en")] or at.name
+	end
 	quest.define(def)
+end
+
+-- A giver's topic on how its quests stand, for a giver that names one.
+for key, g in cfg.givers or {} do
+	if type(g.topic) == "string" and g.topic ~= "" then
+		local ids = {}
+		for _, row in cfg.quests or {} do
+			if row.giver == key then
+				table.insert(ids, row.id)
+			end
+		end
+		quest.status_topic(g.topic, ids)
+	end
 end
 
 for _, row in cfg.farms or {} do

@@ -244,7 +244,9 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// 209 (26.212, travel points): the server names its travel points (`repl::Term::Points`)
 /// and a player asks for a trip between two (`repl::Term::Travel`); a game of 208 would
 /// drop both.
-pub const VERSION: u16 = 209;
+/// 210 (26.214, long windows): a script's or a faction's window longer than one item goes
+/// in parts (`repl::pack_window_items`); a game of 209 would show nothing.
+pub const VERSION: u16 = 210;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);

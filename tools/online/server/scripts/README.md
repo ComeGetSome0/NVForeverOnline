@@ -13,8 +13,8 @@ In `server.toml`:
 ```toml
 scripts = 'scripts'      # this folder, beside server.toml
 lua-budget-ms = 2        # all packages' time a frame
-lua-call-ms = 5          # one call, before it is cut
-lua-hook-ms = 0.5        # one hook (chat filter, damage...)
+lua-call-ms = 50          # one call, before it is cut
+lua-hook-ms = 5        # one hook (chat filter, damage...)
 lua-memory-mb = 64       # each package's memory
 ```
 
@@ -147,7 +147,7 @@ own, a package; a year at most.
 Editor ID in the server's plugin) is in a player's list of choices only while the function
 answers true, on top of the topic's own GECK conditions (permission `quests`). The server
 asks when a talk starts and four times a second while it lasts, so the function only
-reads (it runs as a hook: no actions, 0.5 ms). `nvf.dialogue.on(topic, function(p, npc)
+reads (it runs as a hook: no actions, 5 ms). `nvf.dialogue.on(topic, function(p, npc)
 ... end)` hears the topic chosen; check there again before paying out. `npc` is the actor
 spoken with: `reference`, `base`, `edid`, `name`. The first line an actor says (its
 greeting) is not a choice and cannot be gated.
@@ -222,9 +222,13 @@ or a function of the player; `on_start(p)` and `on_done(p)` run anything else; `
 `/quest start|finish|drop|reset <id> <player>`.
 
 **Quests to start with.** The package's own rows are six quests that can be taken again
-and again, of two people of Goodsprings: Sunny Smiles (ten gecko hides, a gecko hunt, a
-coyote hunt) and Easy Pete (five pieces of scrap metal, six pieces of gecko meat, a mantis
-hunt). Their topics are in a plugin a script writes:
+and again, of two people of Goodsprings: Sunny Smiles (ten gecko hides, two gecko eggs, five
+pieces of coyote meat) and Easy Pete (five pieces of scrap metal, six pieces of gecko meat,
+six mantis forelegs). All of them, and the board's jobs, are paid for what is brought, not
+for kills. A row's `giver` names one of `[config.givers.<key>]`: `name`, where the player is
+told to take the goods, and `topic`, a topic of that NPC listed once one of its quests is
+taken or waiting, which tells how they stand (a giver with no topic to offer closes the
+conversation after its greeting). Their topics are in a plugin a script writes:
 
 ```
 python tools/online/make_quests_sample.py <folder> [--lang ru]
@@ -244,7 +248,7 @@ what it pays and its state for the reader, and the buttons Take, Turn in and Dro
 the reference MPJobBoardGS of the owner's MPJobBoard.esp. With `jobs_command = true` (off as
 shipped), `/jobs` opens every board's jobs anywhere, for a server with no board placed. The shipped jobs are repeatable (a cooldown of 1 to
 3 hours): hides of coyotes, golden and fire geckos, poison glands of radscorpions and
-cazadores, culls of ants and night stalkers, broc flowers, xander roots and bighorner meat. A cull names its creatures by their shown names (`names = ["Giant Mantis",
+cazadores, ant meat, night stalker blood, broc flowers, xander roots and bighorner meat. A `kill` job can name its creatures by their shown names (`names = ["Giant Mantis",
 ...]`), so every base of the creature counts; `item_name` and `target_name` are the words
 the board shows for an Editor ID; `name_ru` and the like are used with `lang = "ru"`.
 
@@ -260,24 +264,25 @@ exit = "MPFarm01Exit"        # a marker beside the giver
 spawns = ["MPFarm01Spawn1", "MPFarm01Spawn2"]
 board = "MPFarmBoardGoodsprings"   # a terminal; and/or the giver's topics offer, done
 # A farm under the sky names `world = "<worldspace>"` in place of `cell`: all of it is closed.
-animals = { min = 9, max = 12 }
+animals = { min = 9, max = 12 }    # a tier may say its own `animals`, and `packs` (lists of forms, one drawn a run)
 tiers = [ { level = 1, forms = ["NVCrGecko"], caps = 100, xp = 150 },
           { level = 8, forms = ["NVCrGoldenGecko"], caps = 250, xp = 400 } ]
 limit = 1800    # seconds to clear and loot it
 rest = 300      # before it is free again
-cooldown = 3600 # before the same player takes any farm again
+cooldown = 3600 # before a player who cleared one takes any farm again
 offline = 300   # with no taker inside: lost
 party = 4
 ```
 
 Taken at its board (or by its `offer` topic), the taker and its party's members standing in
-the same cell are moved to `enter` and 9 to 12 animals of the tier (by the highest level
+the same cell are moved to `enter` and as many animals of the tier as `animals` says (by the highest level
 among them) appear at the markers. Anyone else who comes into the cell is put out at `exit`.
 With no animal alive each taker is owed the tier's caps and XP, paid at the board (or by the
 `done` topic); they may loot until the limit. When all have left (`/farm leave`), or at the
 limit, the animals' bodies go, the cell's containers and items are reset and the farm rests.
 It is lost, with nothing owed, when the limit comes first, when every taker has died, or
-when none has been inside for `offline` seconds. A restart closes a run under way. `/farm`
+when none has been inside for `offline` seconds; a farm lost has no `cooldown`, only the
+farm's own `rest`. A restart closes a run under way. `/farm`
 shows the farms; admins have `/farm take <id>` and `/farm reset <id>`.
 
 In the plugin a farm needs: an interior cell with no way in but the script's (a door out is

@@ -89,10 +89,13 @@ impl Game<'_> {
     /// Show the server's view of this player's conversation; `None` ends it here. A view
     /// after this player left is not shown, nor counted as a new list (the dialogue
     /// menu's stamp, `dialogue_serial`) unless what it says or offers changed.
+    ///
+    /// Tab leaves it at any list ([`Conversation::topic_list`]), with a Goodbye or without.
     pub fn apply_remote_talk(&mut self, view: Option<Conversation>) {
         match view {
             Some(_) if self.remote_talk_left => {}
             Some(c) => {
+                let c = Conversation { topic_list: true, ..c };
                 if !self.remote_talk {
                     tracing::info!("remote talk: the server's conversation with {} is shown here", self.data.name(c.actor));
                 }

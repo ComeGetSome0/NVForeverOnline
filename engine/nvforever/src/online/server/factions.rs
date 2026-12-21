@@ -1052,12 +1052,12 @@ impl Frame<'_> {
             None => (window_outside(book, self.set, self.held(p.s), book.invited(p.public, self.now), status), Vec::new()),
         };
         views.insert(p.s, View { rows, pending: None });
-        self.link.send_to(p.s, repl::pack_window(&repl::Window::Show(view)));
+        super::scripting::send_window(self.link, p.s, &repl::Window::Show(view));
     }
 
     fn show_confirm(&self, views: &mut BTreeMap<SessionId, View>, p: &Seen, pending: Pending, question: &str) {
         views.insert(p.s, View { rows: Vec::new(), pending: Some(pending) });
-        self.link.send_to(p.s, repl::pack_window(&repl::Window::Show(window_confirm(question))));
+        super::scripting::send_window(self.link, p.s, &repl::Window::Show(window_confirm(question)));
     }
 
     /// The players `p` may invite, as a list to pick from.
@@ -1074,7 +1074,7 @@ impl Frame<'_> {
         buttons.push(("back".into(), "Back".into()));
         views.insert(p.s, View { rows: free.iter().map(|o| o.public).collect(), pending: None });
         let view = repl::WindowView { id: W_INVITE.into(), title: "Factions: invite".into(), text, list: free.iter().map(|o| o.name.clone()).collect(), buttons, input: None };
-        self.link.send_to(p.s, repl::pack_window(&repl::Window::Show(view)));
+        super::scripting::send_window(self.link, p.s, &repl::Window::Show(view));
     }
 
     /// `by` invites `to`: its words for `by`.

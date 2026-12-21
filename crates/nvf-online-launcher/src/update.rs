@@ -161,8 +161,9 @@ pub fn hash_file(path: &Path) -> std::io::Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Every wait has an end: a hung server still takes connections and never answers.
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(5))).timeout_recv_body(Some(Duration::from_secs(30))).http_status_as_error(false).build().into()
+    ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(5))).timeout_recv_response(Some(Duration::from_secs(20))).timeout_recv_body(Some(Duration::from_secs(30))).http_status_as_error(false).build().into()
 }
 
 pub fn fetch_manifest(base: &str) -> Result<(String, Vec<Entry>), String> {
@@ -482,6 +483,14 @@ pub fn megabytes(b: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that takes the connection and never answers is an error, not an endless wait.
+    #[test]
+    fn a_silent_server_is_not_waited_for_forever() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let e = fetch_manifest(&format!("http://{}", l.local_addr().unwrap())).unwrap_err();
+        assert!(e.contains("does not answer"), "{e}");
+    }
 
     #[test]
     fn addresses() {

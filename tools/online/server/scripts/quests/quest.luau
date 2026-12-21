@@ -48,6 +48,8 @@ local WORDS = {
 		taken = "Quest taken: %s",
 		progress = "%s: %d of %d",
 		ready = "%s: done, go back for your reward",
+		ready_at = "%s: you have it all, turn it in (%s)",
+		status_none = "Nothing taken yet: ask about the work",
 		finished = "Quest done: %s",
 		reward = "Reward: %s",
 		dropped = "Quest dropped: %s",
@@ -62,15 +64,15 @@ local WORDS = {
 		help = "your quests",
 		admin_help = "quest start|finish|drop|reset <id> <player>",
 		board = "Jobs",
-		board_text = "Pick a job. Take it, do it, come back here and turn it in.",
+		board_text = "Take a job, bring what it asks for here and turn it in.",
 		board_empty = "No jobs here",
-		job_free = "%s: %s. Pay: %s",
+		job_free = "%s: %s (%s)",
 		job_taken = "[taken, %d of %d] %s: %s",
-		job_ready = "[done: turn it in] %s. Pay: %s",
+		job_ready = "[turn it in] %s (%s)",
 		job_wait = "[again in %s] %s",
 		job_done = "[done] %s",
 		job_closed = "[not for you yet] %s: %s",
-		goal_fetch = "bring %d x %s",
+		goal_fetch = "%d x %s",
 		goal_kill = "kill %d x %s",
 		goal_talk = "talk to %s",
 		take = "Take",
@@ -93,6 +95,8 @@ local WORDS = {
 		taken = "Квест взят: %s",
 		progress = "%s: %d из %d",
 		ready = "%s: выполнено, вернись за наградой",
+		ready_at = "%s: всё собрано, можно сдать (%s)",
+		status_none = "Пока ничего не взято: спроси о работе",
 		finished = "Квест выполнен: %s",
 		reward = "Награда: %s",
 		dropped = "Квест брошен: %s",
@@ -107,15 +111,15 @@ local WORDS = {
 		help = "твои квесты",
 		admin_help = "quest start|finish|drop|reset <id> <игрок>",
 		board = "Задания",
-		board_text = "Выбери задание. Возьми его, выполни, вернись сюда и сдай.",
+		board_text = "Возьми задание, принеси сюда, что просят, и сдай.",
 		board_empty = "Здесь заданий нет",
-		job_free = "%s: %s. Награда: %s",
+		job_free = "%s: %s (%s)",
 		job_taken = "[взято, %d из %d] %s: %s",
-		job_ready = "[выполнено: сдай] %s. Награда: %s",
+		job_ready = "[можно сдать] %s (%s)",
 		job_wait = "[снова через %s] %s",
 		job_done = "[сделано] %s",
 		job_closed = "[пока недоступно] %s: %s",
-		goal_fetch = "принести %d x %s",
+		goal_fetch = "%d x %s",
 		goal_kill = "убить %d x %s",
 		goal_talk = "поговорить: %s",
 		take = "Взять",
@@ -293,9 +297,21 @@ local function reward_words(r)
 		table.insert(parts, say("xp", r.xp))
 	end
 	for _, it in r.items or {} do
-		table.insert(parts, string.format("%d x %s", it[2] or it.count or 1, it[1] or it.item))
+		local n, what = it[2] or it.count or 1, it[1] or it.item
+		table.insert(parts, if n == 1 then what else string.format("%d x %s", n, what))
 	end
 	return table.concat(parts, ", ")
+end
+
+-- What was last seen held of a taken quest's item, by character and quest (`watch`).
+local seen = {}
+
+-- The words for a goal just met: where to take it, if the quest says (`place`).
+local function ready_words(def)
+	if def.place then
+		return say("ready_at", def.name, def.place)
+	end
+	return say("ready", def.name)
 end
 
 local function kills(p, def)
@@ -370,6 +386,9 @@ function M.start(p, id)
 	v[count_key(id)] = nil
 	if def.kind == "deliver" then
 		p:give(def.item, def.count, "quest " .. id)
+	end
+	if seen[p.character_id] then
+		seen[p.character_id][id] = nil
 	end
 	p:notify(say("taken", def.name))
 	if def.text and def.text.taken then
@@ -493,11 +512,42 @@ local function credit(p, def)
 	n += 1
 	v[count_key(def.id)] = n
 	if n >= def.count then
-		p:notify(say("ready", def.name))
+		p:notify(ready_words(def))
 	else
 		p:notify(say("progress", def.name, n, def.count))
 	end
 end
+
+-- A `fetch` quest tells how it goes as its items come in, as a `kill` one does by its
+-- kills: what each player holds is looked at every few seconds (no event tells of an item).
+-- The first look at a quest only notes the count, and a count that falls says nothing.
+local function watch()
+	local here = {}
+	for _, p in nvf.players.all() do
+		if p.ready and not p.dead and p.character_id ~= nil then
+			local mine = seen[p.character_id] or {}
+			here[p.character_id] = mine
+			local v = p:vars()
+			for _, id in order do
+				local def = quests[id]
+				if def.kind == "fetch" and v[stage_key(id)] == "taken" then
+					local n = math.min(p:count(def.item) or 0, def.count)
+					local was = mine[id]
+					mine[id] = n
+					if was ~= nil and n > was then
+						p:notify(if n >= def.count then ready_words(def) else say("progress", def.name, n, def.count))
+					elseif was == nil and n >= def.count then
+						p:notify(ready_words(def))
+					end
+				else
+					mine[id] = nil
+				end
+			end
+		end
+	end
+	seen = here
+end
+nvf.every(4, watch)
 
 nvf.on("kill", function(killer, victim)
 	if killer == nil then
@@ -573,7 +623,7 @@ function M.define(def)
 			end
 			v[count_key(id)] = 1
 			if def.done then
-				p:notify(say("ready", def.name))
+				p:notify(ready_words(def))
 			else
 				M.finish(p, id)
 			end
@@ -693,6 +743,7 @@ function M.board(p, ids, title, extra)
 			local id = selected and ids[selected]
 			if id == nil then
 				q:notify(W.pick)
+				M.board(q, ids, title, extra)
 				return
 			end
 			local ok, why
@@ -706,8 +757,47 @@ function M.board(p, ids, title, extra)
 			if ok == false then
 				q:notify(why)
 			end
+			-- The board again, with the job's new state: the press closed the window.
+			M.board(q, ids, title, extra)
 		end,
 	})
+end
+
+-- A giver's topic on how its quests stand: `ids` are its quests. It is listed once the
+-- player has one of them taken or waiting, so a giver with nothing new to offer still has
+-- something to say (a greeting with no topic after it closes the conversation).
+function M.status_topic(topic, ids)
+	nvf.dialogue.gate(topic, function(p, _npc)
+		for _, id in ids do
+			if M.state(p, id) ~= "none" then
+				return true
+			end
+		end
+		return false
+	end)
+	nvf.dialogue.on(topic, function(p, _npc)
+		local any = false
+		for _, id in ids do
+			local def = quests[id]
+			local state, a, b = M.state(p, id)
+			local line = nil
+			if state == "taken" then
+				line = say("progress", def.name, a, b)
+			elseif state == "ready" then
+				line = ready_words(def)
+			elseif state == "wait" then
+				line = say("row_wait", def.name, M.time_words(a))
+			end
+			if line ~= nil then
+				any = true
+				p:notify(line)
+				p:tell(line)
+			end
+		end
+		if not any then
+			p:notify(W.status_none)
+		end
+	end)
 end
 
 -- The boards of the world: `{ goodsprings = { terminal = "EditorID", name = "..." } }`. A

@@ -6,8 +6,14 @@ docs/design/online-server.md section 26.207. The server's `quests` package
 show (26.203). This plugin has those topics, and nothing else, for six quests that can be
 taken again and again, given by two people of Goodsprings:
 
-- Sunny Smiles: ten gecko hides; a gecko hunt; a coyote hunt.
-- Easy Pete: five pieces of scrap metal; six pieces of gecko meat; a mantis hunt.
+- Sunny Smiles: ten gecko hides; two gecko eggs; five pieces of coyote meat.
+- Easy Pete: five pieces of scrap metal; six pieces of gecko meat; six mantis forelegs.
+
+All six are paid for what the player brings, never for kills (the owner, 2026-12-20; the
+ids `gecko_hunt`, `coyote_hunt` and `mantis_hunt` are kept from when they counted kills,
+so that a character's taken quests go on). Each giver has one more topic, which tells the
+player how its quests stand: without it a giver whose quests are all taken has nothing to
+say and the conversation closes itself after the greeting.
 
 Each giver gets a greeting of this plugin's that opens the conversation on its topics
 (as tools/online/make_daily_sample.py does for Chet; the masters' greetings may be barks
@@ -43,8 +49,14 @@ FIRST = 0x01000810
 
 # A giver: its NPC_ record and its greeting, in each language.
 GIVERS = {
-    "sunny": (SUNNY, {"en": "Looking for work? There's always something that needs shooting.", "ru": "Ищешь работу? Тут всегда есть, в кого пострелять."}),
+    "sunny": (SUNNY, {"en": "Looking for work? There's always something the town is short of.", "ru": "Ищешь работу? Городу всегда чего-нибудь не хватает."}),
     "pete": (PETE, {"en": "Well, howdy. Could use a hand, if you've got one to spare.", "ru": "Ну здравствуй. Помощь мне бы не помешала, если есть время."}),
+}
+
+# A giver's topic on how its quests stand (the package's `[config.givers.<key>]`).
+STATUS = {
+    "sunny": ("MPQSunnyStatus", {"en": ("What did you need again?", "Let me go over it. Bring the lot and you get paid."), "ru": ("Что тебе было нужно?", "Давай напомню. Принесёшь всё, тогда и заплачу.")}),
+    "pete": ("MPQPeteStatus", {"en": ("What was I bringing you?", "Memory's going, eh? Here's how we stand."), "ru": ("Что я должен был принести?", "Память подводит? Вот как обстоят дела.")}),
 }
 
 # The quests: the package's row (id, kind, item or match, count, the reward, the wait) and
@@ -61,22 +73,22 @@ QUESTS = [
                  "ru": ("Вот десять шкур гекко.", "Хорошие шкуры. Держи плату. Скоро понадобятся ещё.")},
     },
     {
-        "id": "gecko_hunt", "giver": "sunny", "edid": "MPQGeckoHunt", "kind": "kill", "match": ["gecko"], "count": 8, "party": True,
+        "id": "gecko_hunt", "giver": "sunny", "edid": "MPQGeckoHunt", "kind": "fetch", "item": "GeckoEgg", "count": 2,
         "caps": 80, "xp": 150, "cooldown": 1800,
-        "name": {"en": "Gecko hunt", "ru": "Охота на гекко"},
-        "offer": {"en": ("Geckos giving you trouble?", "They're at the wells again. Put down eight of them and I'll make it worth your while."),
-                  "ru": ("Гекко досаждают?", "Опять лезут к колодцам. Уложи восьмерых, и я в долгу не останусь.")},
-        "done": {"en": ("Eight geckos, dead.", "The wells are quiet for now. Here, you earned it."),
-                 "ru": ("Восемь гекко готовы.", "У колодцев пока тихо. Держи, заслужил.")},
+        "name": {"en": "Gecko eggs", "ru": "Яйца гекко"},
+        "offer": {"en": ("Geckos giving you trouble?", "They're nesting by the wells again. Bring me two gecko eggs and I'll make it worth your while."),
+                  "ru": ("Гекко досаждают?", "Опять гнездятся у колодцев. Принеси два яйца гекко, и я в долгу не останусь.")},
+        "done": {"en": ("Two gecko eggs, as asked.", "Fewer of them to chase off the wells. Here, you earned it."),
+                 "ru": ("Вот два яйца гекко.", "Меньше придётся гонять от колодцев. Держи, заслужил.")},
     },
     {
-        "id": "coyote_hunt", "giver": "sunny", "edid": "MPQCoyoteHunt", "kind": "kill", "match": ["coyote"], "count": 6, "party": True, "level": 2,
+        "id": "coyote_hunt", "giver": "sunny", "edid": "MPQCoyoteHunt", "kind": "fetch", "item": "CoyoteMeat", "count": 5, "level": 2,
         "caps": 70, "xp": 120, "cooldown": 1800,
-        "name": {"en": "Coyote hunt", "ru": "Охота на койотов"},
-        "offer": {"en": ("What about the coyotes?", "A pack keeps circling the bighorners. Six fewer coyotes would do."),
-                  "ru": ("А что с койотами?", "Стая кружит возле толсторогов. Шестью койотами меньше, и хватит.")},
-        "done": {"en": ("Six coyotes won't bother anyone.", "The herd will sleep easier. Take this."),
-                 "ru": ("Шесть койотов больше никого не тронут.", "Стаду будет спокойнее. Возьми.")},
+        "name": {"en": "Coyote meat", "ru": "Мясо койотов"},
+        "offer": {"en": ("What about the coyotes?", "A pack keeps circling the bighorners, and the dogs need feeding. Bring me five pieces of coyote meat."),
+                  "ru": ("А что с койотами?", "Стая кружит возле толсторогов, а собак надо кормить. Принеси пять кусков мяса койота.")},
+        "done": {"en": ("Five pieces of coyote meat.", "Cheyenne will be glad of it. Take this."),
+                 "ru": ("Вот пять кусков мяса койота.", "Шайенн будет рада. Возьми.")},
     },
     {
         "id": "scrap_metal", "giver": "pete", "edid": "MPQScrapMetal", "kind": "fetch", "item": "SpareParts", "count": 5,
@@ -97,13 +109,13 @@ QUESTS = [
                  "ru": ("Шесть кусков мяса гекко.", "Достаточно свежее. Вот, сколько оно стоит.")},
     },
     {
-        "id": "mantis_hunt", "giver": "pete", "edid": "MPQMantisHunt", "kind": "kill", "match": ["mantis"], "count": 6, "party": True,
+        "id": "mantis_hunt", "giver": "pete", "edid": "MPQMantisHunt", "kind": "fetch", "item": "MantisLeg", "count": 6,
         "caps": 70, "xp": 120, "cooldown": 1800,
-        "name": {"en": "Mantis hunt", "ru": "Охота на богомолов"},
-        "offer": {"en": ("Any pests around?", "Mantises, up by the old schoolhouse. Six of them, if you would."),
-                  "ru": ("Вредители завелись?", "Богомолы, у старой школы. Шестерых, будь добр.")},
-        "done": {"en": ("Six mantises squashed.", "Folks can walk by the schoolhouse again. Here."),
-                 "ru": ("Шесть богомолов раздавлены.", "Мимо школы снова можно ходить. Держи.")},
+        "name": {"en": "Mantis forelegs", "ru": "Лапы богомолов"},
+        "offer": {"en": ("Any pests around?", "Mantises, up by the old schoolhouse. Bring me six of their forelegs, if you would."),
+                  "ru": ("Вредители завелись?", "Богомолы, у старой школы. Принеси шесть их лап, будь добр.")},
+        "done": {"en": ("Six mantis forelegs.", "Folks can walk by the schoolhouse again. Here."),
+                 "ru": ("Вот шесть лап богомолов.", "Мимо школы снова можно ходить. Держи.")},
     },
 ]
 
@@ -156,6 +168,13 @@ class Writer:
                 dials[q["id"], part] = fid
                 of_giver[q["giver"]].append(fid)
                 fid += 2
+        greetings = fid
+        fid += len(GIVERS)
+        status = {}
+        for g in GIVERS:
+            status[g] = fid
+            of_giver[g].append(fid)
+            fid += 2
         topics = b""
         for q in QUESTS:
             speaker = GIVERS[q["giver"]][0]
@@ -167,18 +186,21 @@ class Writer:
                 # one conversation.
                 line = self.info(dial + 1, speaker, answer, tuple(of_giver[q["giver"]]))
                 topics += self.topic(dial, q["edid"] + part.capitalize(), prompt, line)
+        for g, (edid, words) in STATUS.items():
+            prompt, answer = words[self.lang]
+            topics += self.topic(status[g], edid, prompt, self.info(status[g] + 1, GIVERS[g][0], answer, tuple(of_giver[g])))
         hellos = b""
-        for g, (speaker, words) in GIVERS.items():
-            hellos += self.info(fid, speaker, words[self.lang], tuple(of_giver[g]))
-            fid += 1
+        for i, (g, (speaker, words)) in enumerate(GIVERS.items()):
+            hellos += self.info(greetings + i, speaker, words[self.lang], tuple(of_giver[g]))
         # Priority 100: its greetings come before the masters' (their quests are at 50 and below).
         talk = record(b"QUST", TALK_QUEST, [sub(b"EDID", b"OnlineQuestsSampleTalk\0"), sub(b"DATA", struct.pack("<BBxxf", 0x01, 100, 5.0))])
         body = group(b"QUST", 0, talk) + group(b"DIAL", 0, group(struct.pack("<I", GREETING), 7, hellos) + topics)
         # HEDR's count: records plus groups after the header [observed: `fnvtool esm stats`]:
-        # the quest, each quest's two topics and two lines, each giver's greeting; the two
+        # the quest, each quest's two topics and two lines, each giver's greeting, its status
+        # topic and that topic's line; the two
         # top groups, the greeting's group, each topic's group.
-        records = 1 + 4 * len(QUESTS) + len(GIVERS)
-        groups = 2 + 1 + 2 * len(QUESTS)
+        records = 1 + 4 * len(QUESTS) + 3 * len(GIVERS)
+        groups = 2 + 1 + 2 * len(QUESTS) + len(GIVERS)
         hedr = struct.pack("<fiI", 1.34, records + groups, 0x800 + (fid & 0xFFF))
         header = record(b"TES4", 0, [sub(b"HEDR", hedr), sub(b"MAST", b"FalloutNV.esm\0"), sub(b"DATA", b"\0" * 8)])
         return header + body
@@ -188,7 +210,7 @@ def rows(lang: str) -> str:
     """The package's `[[config.quests]]` rows for these quests."""
     out = ["# The quests of OnlineQuestsSample.esp (tools/online/make_quests_sample.py writes the plugin\n# and these rows)."]
     for q in QUESTS:
-        out += ["", "[[config.quests]]", f'id = "{q["id"]}"', f'name = "{q["name"][lang]}"', f'kind = "{q["kind"]}"']
+        out += ["", "[[config.quests]]", f'id = "{q["id"]}"', f'name = "{q["name"][lang]}"', f'giver = "{q["giver"]}"', f'kind = "{q["kind"]}"']
         if q["kind"] == "fetch":
             out.append(f'item = "{q["item"]}"')
         else:

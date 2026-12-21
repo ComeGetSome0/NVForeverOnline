@@ -5915,8 +5915,8 @@ watcher later); the bank's Lua API comes later.
 (server.toml `scripts`), its `main.luau` and `package.toml` (`enabled`, `permissions`,
 `[config]`), its own Lua state, globals and memory limit. The sandbox: `io`, `os`, `debug`,
 `loadstring`, `getfenv`, `setfenv` are not there; `require` loads only the package's own
-files; `print` goes to the log. Limits (server.toml `lua-budget-ms` 2, `lua-call-ms` 5,
-`lua-hook-ms` 0.5, `lua-memory-mb` 64): a call past its time is cut by Luau's interrupt;
+files; `print` goes to the log. Limits (server.toml `lua-budget-ms` 2, `lua-call-ms` 50,
+`lua-hook-ms` 5, `lua-memory-mb` 64): a call past its time is cut by Luau's interrupt;
 events wait for the next frame once the frame's budget is spent; three failures (errors or
 cuts) in a minute turn a package off and tell the admins (console and chat). A reload
 reads the package again and keeps the old one when the new one fails. The API (types in
@@ -12868,3 +12868,75 @@ while hunted; two clients looking at one far body; netbots' load on this build.
 **The test build** is the `--release` build of bddc26593's code. The `quests` package is
 shipped off, and the owner's server.toml is as he left it: the four plugins above are not in
 its `plugins`.
+
+### 26.214 The quests in a player's hands: long windows, E on a quest giver, Goodbye, the scripts' time (2026-12-20, claude/project-thread-6r9mak)
+
+The owner put batch 27's quests on a remote server: the job board did not open and the
+quest givers had nothing to say. Batch 27's check had opened the talks through the agent
+bridge and the board in English only. Four faults:
+
+- **A window longer than one item was lost.** The reliable queue cuts an item at 1100 bytes
+  (`rel::ITEM_MAX`) and a cut window does not parse, so the player's game dropped it without a
+  word: ten jobs in Russian. `repl::pack_window_items` sends a long window in parts, in order
+  in its lane, and `repl::WindowParts` puts them together. Protocol 210. The scripts' and the
+  factions' windows both go this way.
+- **E did nothing on a quest giver.** The crosshair offered a talk only where a guest's own
+  lines are (trade, games, doctors). It offers one too where the server runs the talk
+  (`Game::talks_on_server`).
+- **No way out of the talk.** The givers' greeting lists its topics and no Goodbye, and Tab
+  is refused at a line's own list. The server adds Goodbye to such a list, and Tab leaves a
+  server's talk at any list.
+- **The scripts' time limit counted the clock.** A call of under 1 ms of work was cut when the
+  machine held the thread (66 and 77 ms on the clock, 0 ms of the processor's, while another
+  build ran), and three cuts turn a package off. A call is cut once past its limit on the
+  clock and on the processor's time (`GetThreadTimes`, steps of about 16 ms; elsewhere than
+  Windows the clock alone). The defaults are `lua-call-ms` 50 and `lua-hook-ms` 5. A call past
+  its limit on the clock is logged with both times.
+
+**Seen** (a server and one client on this PC, E through the bridge's key, the board's
+buttons by a real click): the board opens in Russian and in English; a job taken there and
+turned in pays; Easy Pete and Sunny Smiles offer their topics by E; Pete's scrap quest taken
+and handed in; Goodbye listed and Tab leaves (Sunny); calls of 66 and 77 ms not cut.
+
+**Seen, not changed**: Cyrillic shows as Latin letters with accents where the game's own
+fonts have no Cyrillic, so the pack for the owner's server is in English; a long job line
+runs past the window's edge; the board's prompt says "Locked (Very Easy)".
+
+**Not checked**: the faction window past one item; two players at the board at once; the
+owner's remote server.
+
+### 26.215 Quests paid for what is brought; what the owner's first evening showed (2026-12-20)
+
+Branch `claude/project-thread-6r9mak`; scripts and the sample plugin only, no build needed
+(protocol 210). The owner's client log of two sessions on the owner's server showed:
+
+- **The givers went silent.** With all of a giver's quests taken or waiting no topic was let
+  through, and a greeting with no topic after it ends the conversation: Sunny and Pete spoke
+  a line and closed about 5 s later, time after time [observed]. Each giver has one more topic
+  now (`MPQSunnyStatus`, `MPQPeteStatus`, `[config.givers.*]`), listed once one of its
+  quests is taken or waiting: how each stands, as a notice and a chat line.
+- **The farm refused for an hour after a death.** The cooldown was set on taking it, so a
+  player who fell inside (9 s and 11 s after coming in [observed]) was refused some fifteen
+  times while the row said the farm was free. It is set on clearing now; a lost farm costs
+  its own rest (5 min), and the row tells the reader's own wait.
+- **The farm was too strong**: 9 to 12 animals at once, giant mantises (92 a hit) at level 1,
+  cazadores at 16; the owner's server also has `npc-damage = 2`, so a full-grown gecko (30 in
+  its record) killed a level 3 character with three bites in 1.3 s [observed]. The
+  owner keeps the server hard but by level (2026-12-20): 5 to 7 at level 1 (geckos and
+  coyotes only), 6 to 8 at 8 (mantises among them), 7 to 9 at 16 (cazadores among them), the
+  small forms of each kind. What a player who falls carried stays on the ranch: the bag
+  outlives the farm's reset [observed], to be fetched by taking the farm again within
+  `dropped-minutes`. A run draws one pack of its tier
+  (`packs`): geckos and coyotes together killed each other in half a minute [observed]. A tier
+  may say its own `animals`.
+
+The owner's decision the same night: a quest is paid for what the player brings, not for
+kills. The five quests of kills are `fetch` ones now, for what the creature drops
+(FalloutNV.esm's death lists [observed: `fnvtool esm decode`]): gecko eggs, coyote meat,
+mantis forelegs, ant meat, night stalker blood. Their ids stay, so a quest already taken
+goes on under its new goal. The `kill` kind stays in quest.luau for a server that wants it.
+
+A `fetch` quest tells its progress as a kill one did: what a player holds is looked at every
+4 s (there is no event for an item), and the last notice says whom to take it to. The board
+opens again after a press, and its lines are short enough for the window (62 letters, a test
+checks the shipped jobs).

@@ -1065,7 +1065,7 @@ fn act(
             }
             let s = live(*session)?;
             windows.insert((s, window.id.clone()), package.to_string());
-            link.send_to(s, repl::pack_window(&repl::Window::Show(to_wire(window))));
+            send_window(link, s, &repl::Window::Show(to_wire(window)));
         }
         Action::CloseWindow { session, id } => {
             let s = live(*session)?;
@@ -1091,6 +1091,13 @@ fn despawn(sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime
         }
     }
     gone
+}
+
+/// Send player `s` a window, in parts where it is longer than one item (§26.214).
+pub(super) fn send_window(link: &nvf_net::net::Link, s: SessionId, w: &repl::Window) {
+    for item in repl::pack_window_items(w) {
+        link.send_to(s, item);
+    }
 }
 
 /// A script's window as the wire carries it.
