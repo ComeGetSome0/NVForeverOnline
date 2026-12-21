@@ -78,6 +78,9 @@ local WORDS = {
 		paid = "Reward for %s: %d caps, %d XP",
 		help = "farm (the farms) | leave (admins: take <id> | reset <id>)",
 		reset = "%s: reset",
+		pip_clear = "Clear the farm of its animals (%d)",
+		pip_cleared = "Clear the farm of its animals",
+		pip_back = "Go back for your reward (%d caps, %d XP)",
 	},
 	ru = {
 		title = "Фермы",
@@ -114,6 +117,9 @@ local WORDS = {
 		paid = "Награда за %s: %d крышек, %d XP",
 		help = "farm (фермы) | leave (админы: take <id> | reset <id>)",
 		reset = "%s: сброшена",
+		pip_clear = "Зачистить ферму от животных (%d)",
+		pip_cleared = "Зачистить ферму от животных",
+		pip_back = "Вернуться за наградой (%d крышек, %d XP)",
 	},
 }
 local W = WORDS[nvf.config.lang or "en"] or WORDS.en
@@ -413,6 +419,25 @@ local function look()
 			end
 		end
 	end
+end
+
+-- The player's farm in its Pip-Boy's list (`quest.pipboy_part`, §26.218): the run it is in,
+-- or the reward it is owed.
+function M.pipboy(p)
+	local id, run = run_of(p.character_id)
+	if id ~= nil then
+		local def = farms[id]
+		local objectives = { { text = say("pip_clear", run.animals or 0), done = run.cleared == true } }
+		if run.cleared then
+			table.insert(objectives, { text = say("pip_back", run.tier.caps, run.tier.xp), done = false })
+		end
+		return { { id = "farm:" .. id, name = def.name, state = "running", objectives = objectives } }
+	end
+	local due = p:vars().farm_due
+	if type(due) == "table" and due.id ~= nil then
+		return { { id = "farm:" .. tostring(due.id), name = due.name or tostring(due.id), state = "running", objectives = { { text = W.pip_cleared, done = true }, { text = say("pip_back", due.caps or 0, due.xp or 0), done = false } } } }
+	end
+	return {}
 end
 
 -- The board: the farms it lists, each with its state, and the reward for the reader's level.

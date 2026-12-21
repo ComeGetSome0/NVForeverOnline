@@ -1072,6 +1072,10 @@ fn act(
             windows.remove(&(s, id.clone()));
             link.send_to(s, repl::pack_window(&repl::Window::Close { id: id.clone() }));
         }
+        Action::Journal { session, quests } => {
+            let s = live(*session)?;
+            send_window(link, s, &repl::Window::Journal(quests.iter().map(journal_to_wire).collect()));
+        }
     }
     Ok(())
 }
@@ -1103,6 +1107,16 @@ pub(super) fn send_window(link: &nvf_net::net::Link, s: SessionId, w: &repl::Win
 /// A script's window as the wire carries it.
 fn to_wire(w: &nvf_lua::Window) -> repl::WindowView {
     repl::WindowView { id: w.id.clone(), title: w.title.clone(), text: w.text.clone(), list: w.list.clone(), buttons: w.buttons.clone(), input: w.input.clone() }
+}
+
+/// A script's quest for the Pip-Boy as the wire carries it (§26.218).
+fn journal_to_wire(q: &nvf_lua::JournalQuest) -> repl::JournalEntry {
+    let state = match q.state {
+        nvf_lua::JournalState::Running => repl::JournalState::Running,
+        nvf_lua::JournalState::Completed => repl::JournalState::Completed,
+        nvf_lua::JournalState::Failed => repl::JournalState::Failed,
+    };
+    repl::JournalEntry { id: q.id.clone(), name: q.name.clone(), text: q.text.clone(), state, objectives: q.objectives.clone() }
 }
 
 /// A console line on the server's game.

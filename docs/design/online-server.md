@@ -12995,3 +12995,54 @@ as it should).
 players at the board at once; the launcher's error after 20 s of silence; a game closed
 while its character is made and back within seconds, which stood at 76 % once on 2026-12-20
 (its cause not looked at).
+
+### 26.218 The server's quests in the Pip-Boy (2026-12-21, online/pipboy-quests-0)
+
+The owner (2026-12-21): "а можно как то что бы квесты в пипбое отоброжались?". The quests of
+the `quests` package (26.205, 26.207, 26.208) were seen only in its `/quests` window: the
+Pip-Boy's list is the client's own `Game::quests`, fed by quest records, and 26.205 left it
+"not fed". Now the server sends each player its quests, and the Pip-Boy lists them with the
+game's own. Branch `online/pipboy-quests-0`, on top of `claude/project-thread-6r9mak`
+(26.214, 26.215: it changes the same quest.luau and nvf-lua); its note was 26.216 there.
+
+- **The wire** (nvf-net `repl`): `Window::Journal(Vec<JournalEntry>)`, a fourth message of
+  the script windows' kind (`kind::WINDOW`, sub 4), server to client: the player's whole list
+  each time (an id, a name, a text, running/completed/failed, up to 8 objectives with done or
+  not; up to 48 quests). It goes in parts when long (`pack_window_items`, 26.214); the packer
+  leaves out the quests past a window's whole (32 KB) so the parts always come together.
+  **No protocol change** [design]: a game of 210 that hears sub 4 finds no window in it and
+  drops it, and nothing goes the other way, so `VERSION` stays 210.
+- **The scripts' side** (nvf-lua): `p:journal(list)`, no permission needed (as `p:window`);
+  the host checks the list (an id of 1 to 64, a known state, 8 objectives, 48 quests) and an
+  error is the script's, logged. `Action::Journal` → `server::scripting` sends it to that
+  player's session only.
+- **quest.luau**: `quest.pipboy(p)` makes the list: a taken quest is running with one
+  objective, its goal and count ("kill 6 x coyote (1 of 6)", "5 x Gecko Egg (2 of 5)"), done
+  once met, then a second one, "Go back for your reward" (with the giver or board, when the
+  row names one); a quest turned in (done once, or waiting for its cooldown) is completed. The
+  text over the objectives says where it is turned in. Every 2 s each player in the world is
+  sent its list when it differs from the last one sent (a string of it is kept by character),
+  and once more after a `player_ready` (a log-in). Other modules add their own
+  (`quest.pipboy_part(fn)`): `farm.pipboy` lists the run a player is in ("Clear the farm of its
+  animals (7)", then the reward) or a farm's reward owed. Words in English and Russian.
+- **The client** (nvf-play `online::journal::ServerJournal`, nvforever
+  `client::script_windows`): the list as heard, emptied when the server is not heard. Each id
+  heard is given a FormID of its own from `0xFF7F0000` on, kept while the game runs, so the
+  same quest keeps its place, its "seen" order and the active mark when the list changes. The
+  DATA page (`pipboy::data`) adds them to its quest list (`lists`, `track`), names them
+  (`quest_name`) and shows their text and objectives on the right (`journal_rows`: the text
+  with no box, then each objective with its box, filled when done), in the page's order
+  (running before done, newest first) and under the player's tweak that hides completed
+  quests. Picking one as active marks it on the page but does not hand its FormID to the game's
+  scripts (`rt.game.ui.active_quest`), which know no such quest.
+- **Not done** [design]: no map marker or compass target for a server quest (the package
+  knows no place but the giver's Editor ID), no "Quest added"/"Completed" banner of the HUD
+  (the package's own notices tell it), no failed state from the package yet (a farm lost is
+  just gone from the list).
+- **Checked**: nvf-net `repl` tests (a journal round-trips, in parts, and one past the whole
+  keeps what fits: 23 of 23), nvf-lua 21 of 21 (new: `the_quests_are_in_the_pipboy`: an empty
+  list once in the world, nothing while unchanged, the hunt running 0 of 6, 1 of 6, 6 of 6 with
+  "Go back", completed after the hand-in, sent again after `player_ready`, a bad state
+  refused), nvf-play's `online::journal` and `pipboy::data` tests (121 of 121; new: a quest keeps its FormID through changes),
+  clippy of nvf-net, nvf-lua, nvf-play and nvforever. Not run live: the batch checks the page
+  with a real client.

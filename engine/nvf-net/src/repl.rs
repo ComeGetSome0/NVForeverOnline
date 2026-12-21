@@ -409,7 +409,38 @@ pub enum Window {
     /// Client to server: button `button` of window `id` pressed (`selected`: the list's
     /// line picked, from 0; `input`: the words typed, when the window asks for some).
     Press { id: String, button: String, selected: Option<u32>, input: Option<String> },
+    /// Server to client: the player's quests kept by the server's scripts, the whole list
+    /// (online-server.md §26.218): the Pip-Boy's quest list shows them beside the game's
+    /// own. An empty list takes them all away. A game that does not know it drops it.
+    Journal(Vec<JournalEntry>),
 }
+
+/// A quest of a server's script as the Pip-Boy lists it ([`Window::Journal`]).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct JournalEntry {
+    /// The script's own name for it: the same quest keeps its place in the list.
+    pub id: String,
+    pub name: String,
+    /// A few words about it, shown over its objectives (may be empty).
+    pub text: String,
+    pub state: JournalState,
+    /// Its objectives in order: the words, and whether it is done.
+    pub objectives: Vec<(String, bool)>,
+}
+
+/// Where a [`JournalEntry`] stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum JournalState {
+    #[default]
+    Running,
+    Completed,
+    Failed,
+}
+
+/// The most quests a journal carries, objectives a quest, and bytes of a quest's text.
+pub const JOURNAL_QUESTS_MAX: usize = 48;
+pub const JOURNAL_OBJECTIVES_MAX: usize = 8;
+pub const JOURNAL_TEXT_MAX: usize = 600;
 
 /// What a script's window holds (its sizes are cut at [`WINDOW_TEXT_MAX`] and the like).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -476,6 +507,37 @@ pub fn pack_window(m: &Window) -> Vec<u8> {
         Window::Close { id } => {
             b.push(1);
             short(&mut b, id);
+        }
+        Window::Journal(quests) => {
+            b.push(4);
+            // The quests that fit a window's whole (its parts are put together up to
+            // that), in order: those past it are left out.
+            let at = b.len();
+            b.push(0);
+            let mut n = 0u8;
+            for q in quests.iter().take(JOURNAL_QUESTS_MAX) {
+                let mut e = Vec::new();
+                short(&mut e, &q.id);
+                short(&mut e, &q.name);
+                put_str16(&mut e, &q.text, JOURNAL_TEXT_MAX);
+                e.push(match q.state {
+                    JournalState::Running => 0,
+                    JournalState::Completed => 1,
+                    JournalState::Failed => 2,
+                });
+                let objectives = &q.objectives[..q.objectives.len().min(JOURNAL_OBJECTIVES_MAX)];
+                e.push(objectives.len() as u8);
+                for (text, done) in objectives {
+                    short(&mut e, text);
+                    e.push(u8::from(*done));
+                }
+                if b.len() + e.len() > WINDOW_WHOLE_MAX - 16 {
+                    break;
+                }
+                b.extend_from_slice(&e);
+                n += 1;
+            }
+            b[at] = n;
         }
         Window::Press { id, button, selected, input } => {
             b.push(2);
@@ -564,6 +626,35 @@ pub fn unpack_window(item: &[u8]) -> Option<Window> {
                 _ => return None,
             };
             Window::Press { id, button, selected, input }
+        }
+        4 => {
+            let n = r.u8()? as usize;
+            (n <= JOURNAL_QUESTS_MAX).then_some(())?;
+            let mut quests = Vec::with_capacity(n);
+            for _ in 0..n {
+                let (id, name) = (short(&mut r)?, short(&mut r)?);
+                let text = get_str16(&mut r, JOURNAL_TEXT_MAX)?;
+                let state = match r.u8()? {
+                    0 => JournalState::Running,
+                    1 => JournalState::Completed,
+                    2 => JournalState::Failed,
+                    _ => return None,
+                };
+                let k = r.u8()? as usize;
+                (k <= JOURNAL_OBJECTIVES_MAX).then_some(())?;
+                let objectives = (0..k)
+                    .map(|_| {
+                        let t = short(&mut r)?;
+                        match r.u8()? {
+                            0 => Some((t, false)),
+                            1 => Some((t, true)),
+                            _ => None,
+                        }
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                quests.push(JournalEntry { id, name, text, state, objectives });
+            }
+            Window::Journal(quests)
         }
         _ => return None,
     };
@@ -2714,6 +2805,35 @@ mod tests {
         let short = Window::Close { id: "jobs".into() };
         assert_eq!(pack_window_items(&short), vec![pack_window(&short)]);
         assert_eq!(WindowParts::default().take(&pack_window(&short)), None);
+    }
+
+    /// The server's quests for the Pip-Boy read back as they went, in parts when long; a cut
+    /// one does not parse; a journal past a window's whole keeps the quests that fit.
+    #[test]
+    fn a_journal_round_trips_and_keeps_what_fits() {
+        let q = |id: &str, state| JournalEntry { id: id.into(), name: "Шкуры гекко".into(), text: "Санни Смайлс просит шкуры.".into(), state, objectives: vec![("Принести 10 x Gecko Hide (3 из 10)".into(), false), ("Вернуться за наградой".into(), true)] };
+        for m in [Window::Journal(vec![]), Window::Journal(vec![q("gecko_hides", JournalState::Running), q("coyote_hunt", JournalState::Completed), q("f", JournalState::Failed)])] {
+            let b = pack_window(&m);
+            assert_eq!(unpack_window(&b), Some(m.clone()));
+            assert_eq!(unpack_window(&b[..b.len() - 1]), None);
+            let mut parts = WindowParts::default();
+            let items = pack_window_items(&m);
+            let got = items.iter().fold(None, |_, i| parts.take(i).unwrap_or_else(|| unpack_window(i)));
+            assert_eq!(got, Some(m));
+        }
+        let big = JournalEntry { id: "i".repeat(WINDOW_SHORT_MAX), name: "n".repeat(WINDOW_SHORT_MAX), text: "t".repeat(JOURNAL_TEXT_MAX), state: JournalState::Running, objectives: vec![("o".repeat(WINDOW_SHORT_MAX), false); JOURNAL_OBJECTIVES_MAX] };
+        let m = Window::Journal(vec![big; JOURNAL_QUESTS_MAX]);
+        let whole = pack_window(&m);
+        assert!(whole.len() <= WINDOW_WHOLE_MAX);
+        let Some(Window::Journal(kept)) = unpack_window(&whole) else { panic!("no journal") };
+        assert!(!kept.is_empty() && kept.len() < JOURNAL_QUESTS_MAX, "{}", kept.len());
+        let mut parts = WindowParts::default();
+        let items = pack_window_items(&m);
+        let (last, first) = items.split_last().unwrap();
+        for i in first {
+            assert_eq!(parts.take(i), Some(None));
+        }
+        assert_eq!(parts.take(last), Some(Some(Window::Journal(kept))));
     }
 
     /// A server terminal's messages read back as they went; a cut one does not parse; a page

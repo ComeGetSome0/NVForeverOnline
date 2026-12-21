@@ -11,6 +11,7 @@ pub mod heads;
 pub mod factions;
 pub mod build;
 pub mod houses;
+pub mod journal;
 pub mod minigames;
 pub mod party;
 pub mod progress;

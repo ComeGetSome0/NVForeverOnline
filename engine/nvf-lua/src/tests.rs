@@ -520,8 +520,73 @@ fn quests_package(test: &str) -> PathBuf {
     dir
 }
 
+/// The actions asked, but the Pip-Boy's journal (sent every 2 s when it changed; its own
+/// test, [`the_quests_are_in_the_pipboy`]).
 fn acts(h: &mut Host) -> Vec<Action> {
-    h.take_actions().into_iter().map(|a| a.2).collect()
+    h.take_actions().into_iter().map(|a| a.2).filter(|a| !matches!(a, Action::Journal { .. })).collect()
+}
+
+/// The last journal the package sent player 7, if any since the last look.
+fn journal_of(h: &mut Host) -> Option<Vec<JournalQuest>> {
+    h.take_actions().into_iter().filter_map(|a| match a.2 {
+        Action::Journal { session: 7, quests } => Some(quests),
+        _ => None,
+    }).next_back()
+}
+
+/// The player's quests go to its Pip-Boy (§26.218): the list once it is in the world (an
+/// empty one at first), again only when it changes; a taken quest is running with its goal
+/// and count, then "go back"; one turned in is completed while its cooldown runs. A
+/// journal's state is checked by the host.
+#[test]
+fn the_quests_are_in_the_pipboy() {
+    let dir = quests_package("pipboy");
+    let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+    assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+    let ann = who(7, "Ann");
+    let npc = Victim { reference: 0x0A00_0001, base: 0x0A00_0002, edid: "GSSunnySmiles".into(), name: "Sunny".into() };
+    h.set_view(one_player());
+    h.tick(clock(3.0), 8.0);
+    assert_eq!(journal_of(&mut h), Some(vec![]), "{:?}", h.take_log());
+    h.tick(clock(6.0), 8.0);
+    assert_eq!(journal_of(&mut h), None, "nothing changed");
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPTestHuntOffer".into(), speaker: npc.clone() });
+    h.tick(clock(9.0), 8.0);
+    let j = journal_of(&mut h).expect("a journal once the quest is taken");
+    let hunt = j.iter().find(|q| q.id == "test_hunt").expect("the hunt");
+    assert_eq!((hunt.name.as_str(), hunt.state), ("Coyote hunt", JournalState::Running));
+    assert_eq!(hunt.objectives, vec![("kill 6 x coyote (0 of 6)".to_string(), false)]);
+    let coyote = Victim { reference: 0xFF00_0010, base: 0x0010_0001, edid: "VCrTier1CoyoteMed".into(), name: "Coyote".into() };
+    h.emit(Event::Kill { killer: Some(ann.clone()), victim: coyote.clone() });
+    h.tick(clock(12.0), 8.0);
+    let j = journal_of(&mut h).unwrap();
+    assert_eq!(j.iter().find(|q| q.id == "test_hunt").unwrap().objectives[0].0, "kill 6 x coyote (1 of 6)");
+    for _ in 0..5 {
+        h.emit(Event::Kill { killer: Some(ann.clone()), victim: coyote.clone() });
+    }
+    h.tick(clock(15.0), 8.0);
+    let j = journal_of(&mut h).unwrap();
+    assert_eq!(j.iter().find(|q| q.id == "test_hunt").unwrap().objectives, vec![("kill 6 x coyote (6 of 6)".to_string(), true), ("Go back for your reward".to_string(), false)]);
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPTestHuntDone".into(), speaker: npc.clone() });
+    h.tick(clock(18.0), 8.0);
+    let j = journal_of(&mut h).unwrap();
+    let hunt = j.iter().find(|q| q.id == "test_hunt").unwrap();
+    assert_eq!(hunt.state, JournalState::Completed);
+    // A rejoin (ready again) is sent the list anew though nothing changed.
+    h.emit(Event::PlayerReady { who: Who { character: "ann-1".into(), ..ann.clone() } });
+    h.tick(clock(21.0), 8.0);
+    assert!(journal_of(&mut h).is_some_and(|j| j.iter().any(|q| q.id == "test_hunt")));
+    let log = h.take_log();
+    assert!(!log.iter().any(|l| l.warn), "{log:?}");
+    // The host checks what a script sends.
+    let bad = folder("pipboy-bad", &[("j", "nvf.on('player_ready', function(p) p:journal({ { id = 'x', state = 'lost' } }) end)", "")]);
+    let mut h = Host::new(&bad, Limits::default());
+    assert_eq!(h.load_all(), vec!["j".to_string()]);
+    h.set_view(one_player());
+    h.emit(Event::PlayerReady { who: ann });
+    h.tick(clock(1.0), 8.0);
+    assert!(journal_of(&mut h).is_none());
+    assert!(h.take_log().iter().any(|l| l.warn && l.text.contains("running, completed or failed")));
 }
 
 /// The quests of quest.luau, by the shipped rows and one of kills: a kill quest is offered by its topic only
