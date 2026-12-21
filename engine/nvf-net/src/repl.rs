@@ -1347,6 +1347,12 @@ pub enum Stash {
     /// the server holds them; more than one message for many. Client to server, before
     /// its [`Stash::Take`] or [`Stash::Put`] of the same `serial`: the units it moved.
     Units { container: u32, serial: u32, units: Vec<TradeUnit> },
+    /// Server to client, before the units and pages of the [`Stash::View`] of the same
+    /// `serial` (online-server.md §26.221): the last of this player's [`Stash::Take`] and
+    /// [`Stash::Put`] serials the server had made or refused when it read the contents
+    /// (0: none yet). A view older than the player's own moves is not taken as another
+    /// player's: its game keeps those moves on top of it until a view that has them.
+    Seen { container: u32, serial: u32, upto: u32 },
 }
 
 /// What came of a [`Stash::Steal`].
@@ -1435,6 +1441,12 @@ pub fn pack_stash(m: &Stash) -> Vec<u8> {
             u(*serial);
             u(u32::from(*how));
         }
+        Stash::Seen { container, serial, upto } => {
+            u(10);
+            u(*container);
+            u(*serial);
+            u(*upto);
+        }
     }
     b
 }
@@ -1477,6 +1489,7 @@ pub fn unpack_stash(item: &[u8]) -> Option<Stash> {
             let units = (0..n).map(|_| Some((r.u32()?, r.u32()? as i32, r.u32()? as i32, u8::try_from(r.u32()?).ok()?))).collect::<Option<Vec<_>>>()?;
             Stash::Units { container, serial, units }
         }
+        10 => Stash::Seen { container: r.u32()?, serial: r.u32()?, upto: r.u32()? },
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -2987,6 +3000,7 @@ mod tests {
             Stash::Glance { container: 0x0010_4C41, serial: 8, page: 0, pages: 1, items: vec![(0x0F, 3)] },
             Stash::Refused { container: 0x0010_4C40, item: 0x0F, count: 25, put: true, gone: false },
             Stash::Refused { container: 0x0010_4C40, item: 0x0F, count: 1, put: false, gone: true },
+            Stash::Seen { container: 0x0010_4C40, serial: 7, upto: 41 },
         ];
         for m in all {
             let b = pack_stash(&m);

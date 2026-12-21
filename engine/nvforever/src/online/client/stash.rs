@@ -108,6 +108,8 @@ pub fn share_containers_client(
                     link.send_reliable(None, repl::pack_stash(&Stash::Units { container: c, serial, units: rows }));
                 }
                 link.send_reliable(None, repl::pack_stash(&m));
+                // Kept on top of a view older than it (§26.221).
+                st.in_flight.push((serial, f, d));
                 // What the server holds there as this move leaves it, until it says
                 // otherwise (a glance, a view): a container closed before its answer is
                 // not put back as it was (§26.65).
@@ -140,6 +142,8 @@ pub fn share_containers_client(
         st.pages.clear();
         st.page_serial = None;
         st.viewed = false;
+        st.in_flight.clear();
+        st.view_upto = None;
         if let Some(c) = open {
             st.known = counts(&sim.world, c);
             st.known_units = crate::online::stash::units(&sim.world, c);
@@ -158,6 +162,8 @@ pub fn share_containers_client(
     let mut redraw = false;
     for (_, m) in heard {
         match m {
+            // Which of this player's own moves the view coming has (§26.221).
+            Stash::Seen { container, serial, upto } if Some(container) == st.open => st.view_upto = Some((serial, upto)),
             Stash::Units { container, serial, units } if Some(container) == st.open => {
                 // The units of the view coming (§26.200).
                 if st.view_units.0 != Some(serial) {
@@ -176,6 +182,31 @@ pub fn share_containers_client(
                 }
                 let whole: Vec<(u32, i32)> = std::mem::take(&mut st.pages).into_values().flatten().collect();
                 st.page_serial = None;
+                // This player's own moves the server had not read when it made this view
+                // (§26.221): kept on top of it, so a view older than a Take All neither
+                // shows the items back nor tells them as another player's. A view with no
+                // word of them (a server of before) ends them, as before.
+                match st.view_upto.take() {
+                    Some((s, upto)) if s == serial => st.in_flight.retain(|(m, ..)| *m > upto),
+                    _ => st.in_flight.clear(),
+                }
+                let own: BTreeMap<u32, i32> = st.in_flight.iter().fold(BTreeMap::new(), |mut m, &(_, f, d)| {
+                    *m.entry(f).or_default() += d;
+                    m
+                });
+                if !own.is_empty() {
+                    info!("stash: {} of this player's moves not in the server's view yet: kept on top of it", st.in_flight.len());
+                }
+                let mut seen: BTreeMap<u32, i32> = whole.iter().fold(BTreeMap::new(), |mut m, &(f, n)| {
+                    *m.entry(f).or_default() += n;
+                    m
+                });
+                for (f, d) in &own {
+                    *seen.entry(*f).or_default() += d;
+                }
+                // A barter of this player's own still waiting for its answer: the goods it
+                // bought leave the list with the answer, not another player's buy.
+                let own_barter = st.barter.is_some() && trade.as_deref().is_some_and(|t| t.barter_waiting());
                 // A restock: told once, not as every good another player bought.
                 let restock = st.restocked.remove(&container);
                 if restock && st.viewed {
@@ -186,17 +217,27 @@ pub fn share_containers_client(
                     }
                 }
                 // What another player took while this menu was open leaves the list, and
-                // the player is told (§18.1; this player's own moves are known already).
-                for (f, had) in st.known.iter().filter(|_| st.viewed && !st.pocket && !restock) {
-                    let now = whole.iter().filter(|(g, _)| g == f).map(|(_, n)| *n).sum::<i32>();
+                // the player is told once for the view (§18.1; this player's own moves are
+                // known already, those still on their way are in `seen`).
+                let mut gone: Vec<&str> = Vec::new();
+                for (f, had) in st.known.iter().filter(|_| st.viewed && !st.pocket && !restock && !own_barter) {
+                    let now = seen.get(f).copied().unwrap_or(0).max(0);
                     // A merchant's caps go and come with every trade: not told.
                     if now < *had && !(st.barter.is_some() && *f == nvf_play::menu::model::CAPS.0) {
                         let what = sim.name(FormId(*f)).unwrap_or("Something");
-                        let line = if st.barter.is_some() { format!("{what} was bought by another player") } else { format!("{what} was taken by another player") };
-                        info!("stash: {line} ({} of {had})", had - now);
-                        if let Some(c) = corner.as_deref_mut() {
-                            c.push(line.into());
-                        }
+                        info!("stash: {what} was {} by another player ({} of {had})", if st.barter.is_some() { "bought" } else { "taken" }, had - now);
+                        gone.push(what);
+                    }
+                }
+                if let Some(first) = gone.first() {
+                    let verb = if st.barter.is_some() { "bought" } else { "taken" };
+                    // [design: NVForever's own words]
+                    let line = match gone.len() {
+                        1 => format!("{first} was {verb} by another player"),
+                        n => format!("{first} and {} more were {verb} by another player", n - 1),
+                    };
+                    if let Some(c) = corner.as_deref_mut() {
+                        c.push(line.into());
                     }
                 }
                 let mut inv = fnv_sim::Inventory::new();
@@ -220,10 +261,7 @@ pub fn share_containers_client(
                 // A container's or a body's view is what the server holds there (§26.65); a
                 // pocket's leaves out what its owner wears, a merchant's is its trade's.
                 if !st.pocket && st.barter.is_none() {
-                    st.server_view.insert(container, told(whole.iter().fold(BTreeMap::new(), |mut m, &(f, n)| {
-                        *m.entry(f).or_default() += n;
-                        m
-                    })));
+                    st.server_view.insert(container, told(seen.clone()));
                     st.view_dirty = true;
                 }
                 // Its units as the server holds them (§26.200), told before the pages.
@@ -232,6 +270,17 @@ pub fn share_containers_client(
                     if !st.pocket {
                         // A body's worn items too (§26.201); a merchant's are its own.
                         inv = crate::online::stash::with_units_worn(&inv, &told, st.barter.is_none());
+                    }
+                }
+                // This player's moves on their way, on top (§26.221): what it took is not
+                // listed again, what it put in stays.
+                if !st.pocket && st.barter.is_none() {
+                    for (f, d) in &own {
+                        if *d < 0 {
+                            inv.remove(FormId(*f), -d);
+                        } else if *d > 0 {
+                            inv.add(FormId(*f), *d);
+                        }
                     }
                 }
                 if let Ok(mine) = sim.world.inventory_mut(FormId(container)) {

@@ -1121,6 +1121,11 @@ pub enum TradeAsk {
 }
 
 impl OnlineTrade {
+    /// A barter asked of the server and not answered yet (or not sent yet).
+    pub fn barter_waiting(&self) -> bool {
+        !self.barters.is_empty() || self.asks.iter().any(|(_, a)| matches!(a, TradeAsk::Barter { .. }))
+    }
+
     fn serial(&mut self) -> u32 {
         self.next = self.next.wrapping_add(1);
         self.next

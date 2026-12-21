@@ -246,7 +246,10 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// drop both.
 /// 210 (26.214, long windows): a script's or a faction's window longer than one item goes
 /// in parts (`repl::pack_window_items`); a game of 209 would show nothing.
-pub const VERSION: u16 = 210;
+/// 211 (26.221, a container's view after the player's own moves): the server tells which
+/// of the player's takes and puts a container's view already has (`repl::Stash::Seen`);
+/// a game of 210 would drop it and tell its own moves as another player's again.
+pub const VERSION: u16 = 211;
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);
