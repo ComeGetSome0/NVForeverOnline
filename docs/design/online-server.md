@@ -13149,3 +13149,29 @@ taken" on a coyote just killed, then fine when opened again) is a separate case,
 at here. Clippy only (batch testing); live check in its batch: Take All from a container and a
 body right after opening, a barter buy and sell, and two players at one container (the real
 "taken by another player" still shows, once).
+
+### 26.222 The server moves a player back less readily (2026-12-21, claude/project-thread-1s2twx; number provisional)
+
+The owner, 2026-12-21: "the server's *moved back* should have a bigger threshold". A pull back
+(`authority::pull_backs`, P8) puts a player whose moves the server refuses back where it last
+moved right, with the notice "The server moved you back". Its thresholds were tight enough
+for an honest player to meet them [hypothesis: from the numbers, not a log]: a refusal of
+0.75 s on end was enough (one lag spike's), states that arrive bunched after such a spike
+carry a run's distance in almost no time and had only 50 units of slack over `MAX_SPEED`,
+and a corner or a slope's edge brushed at a run within 16 units of the move's end counted
+as a wall gone through.
+
+Now (server only, `online/server/authority.rs`, no protocol change):
+
+| Number | Was | Now |
+| --- | --- | --- |
+| `PULL_AFTER` (moves refused on end before a pull back; also before a refused change of place is put back) | 0.75 s | 2 s |
+| `PULL_EVERY` (at most one pull back in) | 2 s | 4 s |
+| `SPEED_SLACK` (units a sample may be beyond `MAX_SPEED` × its time) | 50 | 200 |
+| `WALL_SLACK` (a wall this close to the move's end is the one stood against) | 16 | 40 |
+
+A refused move still leaves the player's actor on the server where it last was right (its
+hits and reach judged from there), so a cheat gains no more than before: it is only shown
+back on its own screen later. The rise and hang checks are unchanged. Unit tests in
+`authority.rs` updated (a bunched sample taken, no pull back after 1.4 s). Not live-checked
+yet; waits for a batch.
