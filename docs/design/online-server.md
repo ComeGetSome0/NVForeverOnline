@@ -13044,5 +13044,45 @@ game's own. Branch `online/pipboy-quests-0`, on top of `claude/project-thread-6r
   list once in the world, nothing while unchanged, the hunt running 0 of 6, 1 of 6, 6 of 6 with
   "Go back", completed after the hand-in, sent again after `player_ready`, a bad state
   refused), nvf-play's `online::journal` and `pipboy::data` tests (121 of 121; new: a quest keeps its FormID through changes),
-  clippy of nvf-net, nvf-lua, nvf-play and nvforever. Not run live: the batch checks the page
-  with a real client.
+  clippy of nvf-net, nvf-lua, nvf-play and nvforever. Seen live in batch 29 (26.219), which also took the square off the
+  text's row.
+
+### 26.219 Batch 29: the server's quests in the Pip-Boy (2026-12-21, online/batch-29)
+
+`online/p1-server` 268f5e431 with one branch merged: `online/pipboy-quests-0` (26.218, PR 23;
+no other pull request was open). Only this file conflicted. **Protocol 210**, schema 16: games
+of this batch and of e88c40f15 meet; an older game drops the list it does not know. The page
+needs the server's new `scripts/quests` files as well as the new build, and those files need the
+new build (`p:journal`).
+
+**Two faults found live and fixed here** (23747cd22):
+
+- The text over the objectives ("Turned in at: Job board") had an empty square, as if it were an
+  objective: the page drawn from the menu's file (`tiles::map_menu`) wrote `_ShowEmptyMarker`
+  for every row of the right pane. It is now written for an objective still to do only
+  (`RowShown::empty`).
+- "5 x SpareParts": the six quests of Sunny Smiles and Easy Pete named no item, so the Editor
+  ID was shown. They have `item_name` and `item_name_ru` now.
+
+**Checked before the build**: clippy of `nvf-lua`, `nvf-net`, `nvf-play` and `nvforever` with
+`-D warnings`. No test suite was run on the merge (the owner's standing word).
+
+**Live check** (`--release`; the server on a copy of the owner's server.toml with the quests on,
+one windowed client over the agent bridge). The board's part ran on the merge 717cf7234, before
+the two fixes; Pete's part on 23747cd22:
+
+- **A job of the board: pass.** Coyote hides taken by E at the board: DATA > Quests lists it,
+  "8 x hide (3 of 8)", then 8 of 8 with "Go back for your reward" while the page stays open;
+  turned in at the board (120 caps, the XP), it is dimmed under the running ones, its objective
+  filled.
+- **A giver's quest: pass.** Scrap for Pete, taken in an earlier session and still listed after
+  the server's restart: "5 x scrap metal (0 of 5)", 5 of 5, handed in to Easy Pete by E, then
+  completed on the page.
+- **Ten netbots for 75 s** beside the client: all joined; the server held 29 to 30 frames a
+  second in the samples read, but for one of 19.
+
+**Seen, not changed**: "Show Location" is offered for a server's quest and opens the World Map
+with nothing marked (26.218: no marker for these quests).
+
+**Not checked**: the farm's entry in the list, the Russian words on the page, two players with
+quests at once.
