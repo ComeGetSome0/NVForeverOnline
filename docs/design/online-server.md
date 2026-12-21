@@ -13255,3 +13255,29 @@ clients over the agent bridge). The merge's build first, then 7c4b4f8c1 for the 
 
 **Not checked**: two players at one container (the real "taken by another player" once); a
 travel point and a bank terminal in combat; a lag spike's moves under 26.222's new numbers.
+
+### 26.225 A death moves the player's things to its body even when one row is no item (2026-12-21, claude/project-thread-n8lby2)
+
+**The owner's report** (2026-12-21): "у меня почему не проподают вещи после смерти" (his
+things stay with him after he dies). **Cause** [observed, the owner's server log of
+2026-12-21 21:42]: at each of Pavel's seven deaths the server logged `ops: Pavel's died
+refused: 0x18000AE2 is no item` and `life: Pavel's things did not go to its body`. The
+death's move (§26.45 operations) is one plan, checked whole: one row in the character whose
+form is no item of the server's load order (0x18000AE2; the same armour was spawned that
+evening as 0x17000AE2, so [hypothesis] a row kept under an earlier load order) refused the
+move of all 65 stacks. The body (Duffle Bag) was made empty, went after 60 s as an empty
+bag, and the player kept everything. The other player (sex), with no such row, lost his
+things as meant.
+
+**Fix** (`server/life.rs`, server only, no protocol or schema change):
+- A row whose form the server does not know as an item (`Holdings::known`) stays with the
+  player and is named once in a warning (`carries N row(s) that are no item of this load
+  order`); everything else goes to the body in one move, as before.
+- Should the one move still be refused (any other reason), each stack is moved alone, so
+  only the stacks that cannot move stay with the player (`… went one by one; left with it:
+  […]`). A death is never all or nothing again.
+- The stray row itself is not deleted (the player's data; an admin can decide).
+
+**Live check for the batch**: a character with a row of a form that is no item (or the
+owner's Pavel): dies, the body holds everything but that row, the client's inventory is
+empty but the kit; the server log has the new warning and no `did not go to its body`.

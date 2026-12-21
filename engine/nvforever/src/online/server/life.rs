@@ -331,17 +331,41 @@ pub(in crate::online) fn lives_server(
         let mut live = super::server::ops::Live { world: &mut sim.world, kept: &mut chars.characters, actors: super::server::ops::Live::actors_of(&online_state.peers, &sessions) };
         use super::server::ops::Holdings;
         let held: Vec<(FormId, i32)> = live.inventory(super::server::ops::Holder::Player(id)).map(|i| i.free_iter().collect()).unwrap_or_default();
+        // A row whose form is no item of this load order (a character kept under another
+        // load order, a plugin taken out) stays with the player: one such row refused the
+        // whole move before, and the player kept everything it carried (§26.225).
+        let mut strange: Vec<u32> = Vec::new();
         for (item, n) in held {
-            if !left_with_player(live.world, item) {
+            if !live.known(item.0) {
+                strange.push(item.0);
+            } else if !left_with_player(live.world, item) {
                 carried.insert(item.0, i64::from(n));
             }
         }
+        if !strange.is_empty() {
+            let list: Vec<String> = strange.iter().map(|f| format!("{f:#010X}")).collect();
+            warn!("life: {} carries {} row(s) that are no item of this load order ({}): they stay with it, the rest goes to its body", name(id), strange.len(), list.join(", "));
+        }
+        let from = super::server::ops::Holder::Player(id);
+        let to = super::server::ops::Holder::Container(body);
         let mut plan = fnv_game::online::ops::Plan::new();
-        plan.moving(super::server::ops::Holder::Player(id), super::server::ops::Holder::Container(body), &carried);
+        plan.moving(from, to, &carried);
         if !plan.is_empty() {
             let cmd = super::server::ops::Command::new("died", &name(id), format!("in {cell:#010X}, body {body}, {} stacks", carried.len()), plan);
             if let super::server::ops::Outcome::Refused(why) = persist.ops.execute(&mut live, cmd) {
-                warn!("life: {}'s things did not go to its body: {why}", name(id));
+                // Never all or nothing for a death: each stack alone, so that one row
+                // the move cannot take leaves only that row with the player.
+                let (mut moved, mut kept) = (0usize, Vec::new());
+                for (&form, &n) in &carried {
+                    let mut one = fnv_game::online::ops::Plan::new();
+                    one.moving(from, to, &std::collections::BTreeMap::from([(form, n)]));
+                    let cmd = super::server::ops::Command::new("died", &name(id), format!("in {cell:#010X}, body {body}, {form:#010X} x{n} alone"), one);
+                    match persist.ops.execute(&mut live, cmd) {
+                        super::server::ops::Outcome::Refused(w) => kept.push(format!("{form:#010X} ({w})")),
+                        _ => moved += 1,
+                    }
+                }
+                warn!("life: {}'s things did not go to its body in one move ({why}): {moved} of {} stacks went one by one; left with it: [{}]", name(id), carried.len(), kept.join(", "));
             }
         }
         st.bodies.push((body, name(id), now));
