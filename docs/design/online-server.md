@@ -12995,3 +12995,39 @@ as it should).
 players at the board at once; the launcher's error after 20 s of silence; a game closed
 while its character is made and back within seconds, which stood at 76 % once on 2026-12-20
 (its cause not looked at).
+
+### 26.218 Loot and barter: no "taken by another player" for the player's own moves, no items back after Take All (2026-12-21, claude/project-thread-8sxnu5, provisional number)
+
+The owner, 2026-12-21: while trading or looting, items often show up late and "taken by
+another player" (and others) spam the screen. His client's logs of that day [observed]:
+
+- *Take All before the open's view.* Quick Loot opened a Footlocker and took everything
+  within ~100 ms, before the server's view of the open came. That view (4 stacks, read
+  before the takes) then replaced the container: the items stood in the list again. The next
+  view (0 stacks, after the takes) took them out, and since the list "had" them again,
+  every one was told as "... was taken by another player" (4 lines for 4 own takes). A
+  single take of Dirty Water out of a First Aid Box did the same.
+- *Barter.* The merchant's view after the trade came a frame before the trade's own answer
+  (`Trade::Done`), so the goods the player had just bought were told as "... was bought by
+  another player" (Super Stimpak, Sawed-Off Shotgun, 10mm Pistol, 12 Gauge Round...).
+- Each line stands 2 s in the corner messages' queue, so with several of them the player's
+  real notes ("Med-X added", "4 items added") came up 10-15 s late: the "big delay".
+
+Fix:
+
+- The server tells, before each view's units and pages, the last of that player's
+  `Stash::Take`/`Put` serials it made or refused when it read the contents (`Stash::Seen`,
+  `Stashes::moves_seen` by session; protocol 211). The client keeps its own moves told and
+  not yet seen (`Stashes::in_flight`) on top of an older view: what it took is not listed
+  again, what it put in stays, and neither is taken for another player's. A view with no
+  `Seen` (never from a server of 211) ends them as before.
+- While a barter of the player's own waits for its answer (`OnlineTrade::barter_waiting`),
+  the merchant's view tells nothing as bought by another player.
+- What another player did take is told once a view: "X was taken by another player", or
+  "X and 2 more were taken by another player" [design: NVForever's own words].
+
+Not changed: a take refused because the server still held the body alive ("That cannot be
+taken" on a coyote just killed, then fine when opened again) is a separate case, not looked
+at here. Clippy only (batch testing); live check in its batch: Take All from a container and a
+body right after opening, a barter buy and sell, and two players at one container (the real
+"taken by another player" still shows, once).

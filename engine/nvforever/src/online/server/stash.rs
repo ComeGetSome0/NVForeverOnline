@@ -313,6 +313,11 @@ pub fn share_containers_server(
                 // The command's own number (§26.46): heard again, answered as the first
                 // (its refusal again, or nothing) and not checked or made again.
                 let key = sessions.if_live(id).map(|session| Key { session, kind: "stash", serial });
+                // Each view after this says it has this move (§26.218), made or refused.
+                if let Some(k) = key {
+                    let seen = st.moves_seen.entry(k.session).or_default();
+                    *seen = (*seen).max(serial);
+                }
                 if let Some(again) = persist.ops.replay(key) {
                     if let Some(r) = again {
                         link.send_to(id, r);
@@ -602,6 +607,9 @@ pub fn share_containers_server(
                 crate::online::stash::told_view_units(sim.world.peek(FormId(c)).and_then(|x| x.inventory.as_ref()), worn, |f| forms.item(f).is_some_and(|i| matches!(i.kind, fnv_sim::forms::ItemKind::Weapon | fnv_sim::forms::ItemKind::Armor)))
             }
         };
+        // Which of the player's own moves it has (§26.218), before its units and pages.
+        let upto = st.moves_seen.get(&s).copied().unwrap_or(0);
+        link.send_reliable(Some(s.slot()), repl::pack_stash(&Stash::Seen { container: c, serial: st.serial, upto }));
         for chunk in told.chunks(repl::TRADE_STACKS) {
             link.send_reliable(Some(s.slot()), repl::pack_stash(&Stash::Units { container: c, serial: st.serial, units: chunk.to_vec() }));
         }

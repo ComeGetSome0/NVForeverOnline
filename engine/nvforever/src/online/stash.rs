@@ -91,6 +91,14 @@ pub struct Stashes {
     /// The server: the units each player's next take or put names, by session and the
     /// move's serial (§26.200).
     pub(in crate::online) named: BTreeMap<(SessionId, u32), Vec<repl::TradeUnit>>,
+    /// The server: the last take or put serial of each player it made or refused, told
+    /// before each view (`Stash::Seen`, §26.218).
+    pub(in crate::online) moves_seen: BTreeMap<SessionId, u32>,
+    /// The client: the open container's own moves told and not yet in a view (serial,
+    /// form, count: a take less than 0), kept on top of an older view (§26.218); and the
+    /// last of them the view coming has (its serial, that move's).
+    pub(crate) in_flight: Vec<(u32, u32, i32)>,
+    pub(crate) view_upto: Option<(u32, u32)>,
     pub(crate) pages: BTreeMap<u16, Vec<(u32, i32)>>,
     pub(crate) page_serial: Option<u32>,
     /// The client: the open menu lists the server's contents already (its own game's roll
@@ -211,6 +219,7 @@ impl Stashes {
         self.watchers.retain(|_, w| !w.is_empty());
         self.owed.retain(|(_, id)| *id != s);
         self.glanced.remove(&s);
+        self.moves_seen.remove(&s);
         self.by_banker.retain(|(o, _), _| *o != s);
         self.faction_vaults.retain(|(o, _), _| *o != s);
     }
