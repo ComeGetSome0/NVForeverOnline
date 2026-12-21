@@ -13215,3 +13215,43 @@ Batch check: take a hit from an NPC, see the red box count from 30, E on a load 
 refused with the line; after 30 s without hits the box goes and the door works; a travel
 point and a bank terminal work 30 s after the last hit even with the NPC still hostile
 nearby; a respawn clears the box.
+
+### 26.224 Batch 30: dressed NPCs, loot and barter without the spam, a looser pull back, 30 s of combat (2026-12-21, online/batch-30)
+
+`online/p1-server` 3d260aff1 with four branches merged: `claude/project-thread-qhz97t` (26.220,
+PR 24), `claude/project-thread-8sxnu5` (26.221, PR 25), `claude/project-thread-1s2twx` (26.222,
+PR 26) and `claude/project-thread-2wycqj` (26.223, PR 27); their notes were 26.218, 26.218,
+26.219 and 26.220 on their branches. Only this file conflicted. **Protocol 211** (PR 25's
+`Stash::Seen`): the server and every player update together. Schema 16.
+
+**Two faults found live and fixed here** (7c4b4f8c1, 26.223):
+
+- A load door locked in the data (the Prospector Saloon's, opened for players by the server's
+  `unlock = doors`) is prompted as Locked, not as Travel, so the client's check let the player
+  through in combat; the server then moved it back ("there is no way there"). The client now
+  asks whether the reference teleports.
+- A god's game showed COMBAT: the server still tells a god the hits it takes, though it holds no
+  combat for it. The client leaves those out as well.
+
+**Checked before the build**: clippy of `nvf-net`, `nvf-play` and `nvforever` with
+`-D warnings`. No test suite was run on the merge (the owner's standing word).
+
+**Live check** (`--release`; the server on a copy of the owner's server.toml, two windowed
+clients over the agent bridge). The merge's build first, then 7c4b4f8c1 for the combat again:
+
+- **26.223, combat: pass.** A radroach's bite: the red "COMBAT 30" box counts down at the top
+  right; a death ends it. E on the saloon's door in combat: refused, "in combat for 29 s more"
+  (7c4b4f8c1); the same door 30 s after the last hit: through. With godmode the bites draw no box.
+  Before the fix the client went through and the server moved it back, so the server's half held.
+- **26.220, an NPC back from a respawn: pass.** Easy Pete killed (`run EasyPeteRef.Kill`), his
+  outfit and hat taken, `respawn now EasyPeteRef`: both games logged `came back: the server's
+  view of its body is dropped here` and `dressed as in the host's game`, and he stood dressed.
+- **26.221, loot and barter: pass.** Take All on Pete's body at once after opening: no "taken by
+  another player"; a buy and a sell at Chet's: the server made both trades, no "bought by
+  another player". Neither client logged such a line in the whole run.
+- **26.222, the pull back: no false one seen** in about 15 minutes of walking, admin trips and
+  doors; the only pull back was the server's refusal of the door in combat, as meant.
+- **Ten netbots for 60 s** beside the client: all joined, the server at 28 to 30 frames a second.
+
+**Not checked**: two players at one container (the real "taken by another player" once); a
+travel point and a bank terminal in combat; a lag spike's moves under 26.222's new numbers.
