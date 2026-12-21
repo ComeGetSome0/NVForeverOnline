@@ -13086,3 +13086,30 @@ with nothing marked (26.218: no marker for these quests).
 
 **Not checked**: the farm's entry in the list, the Russian words on the page, two players with
 quests at once.
+
+### 26.220 NPCs that come back after a respawn are dressed again (2026-12-21, claude/project-thread-qhz97t)
+
+The owner's report (2026-12-21): NPCs came back from a respawn naked, though their
+clothes were listed when they were looted. [hypothesis, read in the code, not reproduced
+live]
+
+**Cause.** A player's game keeps the server's contents of each container and body near it
+(§26.65, `Stashes::server_view`) and every half second puts them in its world in place of
+its own roll (`client::stash::mirror`). The server tells only bodies (dead placed actors,
+`glance_server`), so once a looted NPC came back the view of its looted body never changed
+again: the living actor's inventory was held to the emptied body's, and what it wore went
+(`held_as` keeps a worn stack only as far as the server's counts go). Killed again, its new
+body was told and the loot listed its clothes. A second, smaller gap: the host's Look that
+came with the respawn could be overwritten by this game's own roll when the actor was made
+anew here (`Game::came_back_on_host`), and the server does not send an unchanged Look again.
+
+**Fix.** Client: `respawned_npcs` drops the server's view of the body (its pages, its
+mirror) for each actor that came back, and dresses the actor made anew by the host's last
+Look heard while it was alive (`Repl::alive_worn`, kept from each Look not heard as a
+body's; `World::wear_as`). Server: `glance_server` forgets as told a body that lives
+again, so its next body is told again even with the same contents. No protocol change.
+
+**Live check (batch):** kill a placed NPC near two players, loot its clothes, bring it back
+(`respawn now <ref>`), see it dressed on both games, as the server's `players`/loot lists
+it; kill it again, open it: its contents as the server's. Log: `came back: the server's
+view of its body is dropped here`, `dressed as in the host's game`.
