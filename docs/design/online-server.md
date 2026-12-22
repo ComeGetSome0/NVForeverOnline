@@ -13686,3 +13686,78 @@ merchants and for loot; and goods for every merchant, meant for multiplayer. Dat
   roll goes up by tier (`cache`: 147, 468, 1113, 2309, 2947 caps). **Not checked**: in the game.
 - **Live check for the batch**: `vendors` lists 44 rules with merchants in each; Chet, the Vendortron
   and Gloria Van Graff show their tier's goods; no `is no form of this load order` in the log.
+
+### 26.236 Batch 33: out of a warehouse by its door, goods by tier (2026-12-22, online/batch-33)
+
+`online/p1-server` a81d26d88 with the branches of PRs 35 and 36 merged (26.234, 26.235), and
+three fixes. **Protocol 211 and schema 16 unchanged.** The build is 5cb53bff3.
+
+**Fixed in the batch**, each its own commit:
+
+- **0ae938363**: the head of `vendors.toml` says again what each key does and names the window's
+  commands (26.235 had cut it). Comments only.
+- **eaf515cd8**: a dead player's bag, swept with the warehouse as the server restarted, stayed for
+  good in the game of a client that lived through the restart [observed]. A guest's shadow is
+  empty after a restart, so a created thing gone meanwhile looked like one it never saw and was not
+  told of. What the guest's own digest names is sent now (`replication.rs`, `gone_unseen`).
+- **5cb53bff3**: a plugin made anew moves its FormIDs, and the kept world put the old references'
+  states on the new ones. With the first OnlineWarehouse.esp's world, warehouse 2's enemies came in
+  a cell that is none now, and the job could not be done [observed]. At the restore a placed
+  reference whose kept base is not its placed one, or whose kept cell is no cell of the load order, is
+  as placed again (`World::drop_moved_states`), with a line `snapshot: N placed references are not
+  the ones it kept`. On that world: 28, all of OnlineWarehouse.esp. Not caught: a state whose old and
+  new reference have the same base and a cell that still exists. A script's SetBaseForm on a placed
+  reference is undone by a restart too.
+
+**Checked before the live check**: clippy of `nvf-lua`, `nvforever` and `fnv-sim` with `-D warnings`
+(`manual_range_contains` allowed); `nvf-lua`'s tests (26) and `fnv-sim`'s `placed_hot` (4, one new).
+No other suite was run (the owner's standing word).
+
+**Live check** (`--release`; the server on a copy of the owner's server.toml with this batch's files,
+its own port and database, the tiers' levels lowered; two windowed clients over the agent bridge).
+The first part ran on the build before the two code fixes, marked (1):
+
+- **26.234, doors: pass.** Before clearing (1): the window; Stay changes nothing, Leave takes the
+  player back to the board, the job lost, no pay. After clearing: out at once, paid once, by each of
+  MPWare01Exit01, 02 (1), 03 and MPWare02Exit01.
+- **26.234, nothing left lying: pass.** A drop, the enemies' weapons, bodies and a dead player's bag were
+  gone for the next taker on the client; a Stimpak outside stayed. Over a server restart the bag
+  failed on (1) and passes on the build.
+- **26.234, leaving: pass** (1). `/farm leave` as before. Of a party of two one left by the door
+  before clearing: it was out, the other's job went on and was paid.
+- **An old world: pass.** The world of batch 32, kept with the old plugin: warehouse 2's five
+  enemies stood in it, it was cleared and left by its door.
+- **26.235, rules: pass.** `vendors`: 44 rules, 86 merchants, none empty, nothing "is no form of this
+  load order". `restock all`: 86 restocked, every merchant's caps within its rule.
+- **26.235, goods: pass.** Chet, the Vendortron, Gloria Van Graff, Doc Mitchell and James Garret show
+  their tier's goods beside their own; one thing bought and one sold at each.
+- **Ten netbots for 62 s** beside both clients: 12 on the server, 30 frames a second, 12.4 ms of
+  work a frame (most 14.7).
+- **The owner's folder**: a copy of the test build's server folder starts with the new files; so
+  does it with the netcup pack installed on it and the new plugin.
+
+**Not checked**: a trade with a merchant under `[default]` or `[scripted]`: they restock, but Sarah
+Weintraub offered no trade line to the test, and the Lucky 38's and the Sink's terminals were not
+visited. Doctor Usanagi offered no trade line, Samuel slept and Roller was hostile. Tiers above Easy.
+
+**Seen, not changed**:
+
+- **A bought ammunition box is lost.** Its script (OnAdd, then GameMode) gives the player the
+  rounds and removes the box; the server takes the removal and not the rounds, so the player has paid
+  for nothing (68 caps for "Ammo Box, Electron Charge Pack, Bulk") [observed]. Older than this batch: an
+  item a client's script gives is taken back (25, "Harvests asked of the server"). The game's own
+  goods of many merchants hold such boxes.
+- **Goods a merchant cannot sell do not show** (its AI data's services): the armour of `[van-graffs]`
+  [observed]; from the data also cells and armour of `[gibson]`, `shop-repair` of `[188-store]`,
+  Samuel's Stimpaks, Michelle's drinks and the chems of `[motor-runner]`. The travelling merchants take
+  theirs from their class and were not worked out.
+- `restock all` takes in `[scripted]` too: the Sink's terminal was made empty, as its plugin has it.
+- An actor asleep in bed is where its bed is for the clients and elsewhere for the server: Chet at
+  04:30 could not be spoken to ("781 units away, more than 600").
+- Loose things made before a run are sent to each guest again every 9 s or so ("its own change");
+  as much in batch 32's logs.
+- A lone player who dies in a warehouse loses its bag, caps too: the place is swept (26.234).
+- The other party member is told nothing when one leaves by the door; the log calls it `failed_dead`.
+- The agent bridge names the warehouses' enemies by Editor ID (`LvlRaider1GunVar`); the screen was not
+  looked at.
+- `MPFarm.esp` still has no `MPFarm02Enter`, `MPFarm02Exit` or `MPFarm02Loot` (26.233).
