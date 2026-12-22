@@ -13961,3 +13961,41 @@ its own port and database; two windowed clients over the agent bridge):
 - With `off`, a guard who works at night may have sleep as its 10:00 package and then sleeps all day
   [hypothesis: from the log's packages, no guard was watched for a day].
 - The repeated collision lines that are left (57 to 68 in 45 s) are dropped things' (FF04.., FF05..).
+
+### 26.242 The warehouses' loot, reworked, with a pool of its own for Deadly (2026-12-22, claude/project-thread-d7um7x)
+
+The owner, 2026-12-22: rework all the loot of the warehouses (26.231), a pool for the Deadly
+difficulty, more kinds of weapons and armour in each, `picks` 1-5 for weapons, 3-5 for ammunition,
+1-2 for armour and 2-5 for medicine. Data only: `economy/loot.toml` and `scripts/quests/package.toml`.
+
+- **Four presets a kind**, `ware-<ammo|meds|weapons|armor|parts>-1..4`, for Easy, Medium, Hard and
+  Deadly. Deadly had Hard's until now; the fourth name in each `loot` of `package.toml` is now its own.
+- **`picks` are the owner's**, a container. Crafting parts, which the owner did not name, keep theirs
+  (2-3, 2-4, 3-5) and get 4-6 for Deadly [design].
+- **What is in them** (kinds, before and now): weapons 8, 10, 10 and now 29, 31, 34, 35; armour 8, 6,
+  8 and now 21, 15, 15, 14; ammunition 7, 8, 8 and now 11, 19, 25, 25; medicine 7, 9, 8 and now 11, 16,
+  15, 16; parts 8, 10, 10 and now 11, 17, 19, 22 (reloading powder and primers, repair kits, seldom a
+  weapon mod). Weapons and armour follow the item tiers (26.235): 1 is mostly tier 1, 2 tiers 2 and 3,
+  3 tiers 3 and 4, 4 tiers 4 and 5. Still no named, quest or faction items.
+- **What a whole place is worth**, in the items' own values, the middle of 3000 rolls of 14 containers
+  (reckoned from the data; before in brackets): weapons 5,450 (792), 27,300 (5,260), 83,400 (18,190),
+  166,000; armour 2,300 (1,093), 9,600 (4,735), 37,800 (18,697), 77,300; ammunition 2,600 (1,443),
+  5,000 (3,351), 8,200 (6,554), 13,300; medicine 1,800 (846), 2,500 (1,937), 4,200 (3,873), 7,300; parts
+  250, 660, 2,700, 8,500. Most of the weapons' rise is `picks` 1-5 where it was 0-1: some 42 weapons a
+  place. If that is too much for the economy, `picks` is the first thing to turn down.
+- Power armour is only in Hard (seldom) and Deadly: a T-45d suit in about every second Deadly armour
+  warehouse, a T-51b in one of five or six.
+
+**The two files go together**: with the new `package.toml` and an old `loot.toml` a Deadly warehouse is
+not filled ("no loot preset" in the log) and its containers stay as they were.
+
+**Checked**: both files read by the server's own parser (loot) and as TOML; every preset the board names
+is there; every Editor ID is an item of FalloutNV.esm a player can hold; every weapon's ammunition is in
+the ammunition preset of its difficulty (the Rechargers make their own). No code changed, so no clippy.
+Not run in the game.
+
+**Live check** (for the batch):
+
+- a Deadly warehouse of each kind: the log says `filled from [ware-<kind>-4]`, the containers hold it;
+- a weapon warehouse: 1 to 5 different kinds a container; armour 1 to 2; ammunition 3 to 5; medicine 2 to 5;
+- no `is no form of this load order` in the log for a `ware-` preset.

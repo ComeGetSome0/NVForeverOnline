@@ -293,13 +293,14 @@ limit = 1800
 rest = 60
 party = 4
 offline = 300
-# What it holds: the loot preset (server/economy/loot.toml) of each difficulty.
+# What it holds: the loot preset (server/economy/loot.toml) of each difficulty, easy to deadly.
+# A preset missing there leaves the containers as they are, so the two files go together.
 kinds = [
-  { name = "Ammunition", name_ru = "Склад с боеприпасами", loot = ["ware-ammo-1", "ware-ammo-2", "ware-ammo-3", "ware-ammo-3"] },
-  { name = "Medicine", name_ru = "Склад с медикаментами", loot = ["ware-meds-1", "ware-meds-2", "ware-meds-3", "ware-meds-3"] },
-  { name = "Weapons", name_ru = "Оружейный склад", loot = ["ware-weapons-1", "ware-weapons-2", "ware-weapons-3", "ware-weapons-3"] },
-  { name = "Armour", name_ru = "Склад с бронёй", loot = ["ware-armor-1", "ware-armor-2", "ware-armor-3", "ware-armor-3"] },
-  { name = "Crafting parts", name_ru = "Склад с крафт-ресурсами", loot = ["ware-parts-1", "ware-parts-2", "ware-parts-3", "ware-parts-3"] },
+  { name = "Ammunition", name_ru = "Склад с боеприпасами", loot = ["ware-ammo-1", "ware-ammo-2", "ware-ammo-3", "ware-ammo-4"] },
+  { name = "Medicine", name_ru = "Склад с медикаментами", loot = ["ware-meds-1", "ware-meds-2", "ware-meds-3", "ware-meds-4"] },
+  { name = "Weapons", name_ru = "Оружейный склад", loot = ["ware-weapons-1", "ware-weapons-2", "ware-weapons-3", "ware-weapons-4"] },
+  { name = "Armour", name_ru = "Склад с бронёй", loot = ["ware-armor-1", "ware-armor-2", "ware-armor-3", "ware-armor-4"] },
+  { name = "Crafting parts", name_ru = "Склад с крафт-ресурсами", loot = ["ware-parts-1", "ware-parts-2", "ware-parts-3", "ware-parts-4"] },
 ]
 # The difficulties: `level` opens one; one of `packs` is drawn, each of one side, so that
 # they do not fight each other. The game has no armed enemies above level 17 that attack on
