@@ -99,6 +99,10 @@ pub struct Stashes {
     /// last of them the view coming has (its serial, that move's).
     pub(crate) in_flight: Vec<(u32, u32, i32)>,
     pub(crate) view_upto: Option<(u32, u32)>,
+    /// The client: the merchant's view (its units and pages) heard while this player's own
+    /// barter waited for its answer (§26.226): taken once the answer settled the trade, so
+    /// the goods bought are still in the merchant's list when the trade moves them.
+    pub(crate) barter_held: Vec<(SessionId, repl::Stash)>,
     pub(crate) pages: BTreeMap<u16, Vec<(u32, i32)>>,
     pub(crate) page_serial: Option<u32>,
     /// The client: the open menu lists the server's contents already (its own game's roll

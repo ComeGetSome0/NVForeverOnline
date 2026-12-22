@@ -13281,3 +13281,28 @@ things as meant.
 **Live check for the batch**: a character with a row of a form that is no item (or the
 owner's Pavel): dies, the body holds everything but that row, the client's inventory is
 empty but the kit; the server log has the new warning and no `did not go to its body`.
+
+### 26.226 Goods bought come at once, not with the server's whole inventory seconds later (2026-12-21, claude/project-thread-8sxnu5-trade)
+
+The owner, 2026-12-21 after batch 30: what he buys still comes into his inventory 5-7 s after
+the trade. The netcup server's log of that evening [observed]: every barter ("Pavel traded
+with Vendortron ... bought 2") is followed 7-10 s later by "holdings: Pavel's items part from
+the server's twice in a row: the server's are sent", for both players and every trade. The
+inventory checksum comes every 5 s and two that part are answered with the whole inventory,
+so the client did not hold the goods for at least those 5 s.
+
+Cause: the merchant's view that the trade changed (`Stashes::touched`) and the trade's answer
+(`Trade::Done`) wait for the same write and come together; the client took the view first
+(the day's client log: "bought by another player" 15 ms before "the server made the trade",
+§26.221). The view put the merchant's goods as the server has them after the trade, so the
+goods bought were no longer in the merchant's container when the answer settled the trade
+(`nvf_play::menu::model::settle`): `World::transfer_at` moves what is there and moved none,
+without an error. The player paid, the goods came only with the server's inventory
+(`CharSync`), and what it sold stood twice in the merchant's list until the next view.
+
+Fix (client only, no protocol change): while the player's own barter waits for its answer
+(`OnlineTrade::barter_waiting`), the open merchant's `Seen`, `Units` and `View` messages are
+held (`Stashes::barter_held`) and taken in the first frame after the answer settled the
+trade (or its refusal). Clippy only; live check in its batch: buy and sell at Chet and at
+Vendortron, the goods in the inventory at once, no "part from the server's" line after it in
+the server's log.

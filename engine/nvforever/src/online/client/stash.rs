@@ -20,7 +20,15 @@ pub fn share_containers_client(
 ) {
     let chars = &mut *chars;
     let online_state = &mut *online_state;
-    let heard = std::mem::take(&mut online_state.repl.stash_in);
+    let mut heard = std::mem::take(&mut online_state.repl.stash_in);
+    // A merchant's view held while this player's barter waited (§26.226): taken now that
+    // the answer settled it, before what came since.
+    if !online_state.stash.barter_held.is_empty() && !trade.as_deref().is_some_and(|t| t.barter_waiting()) {
+        let mut held = std::mem::take(&mut online_state.stash.barter_held);
+        info!("stash: the merchant's view held for this player's barter taken ({} messages)", held.len());
+        held.append(&mut heard);
+        heard = held;
+    }
     let Some(link) = online_state.link.as_ref() else {
         online_state.stash = Stashes::default();
         if let Some(t) = trade.as_deref_mut().filter(|t| !t.held.is_empty()) {
@@ -144,6 +152,7 @@ pub fn share_containers_client(
         st.viewed = false;
         st.in_flight.clear();
         st.view_upto = None;
+        st.barter_held.clear();
         if let Some(c) = open {
             st.known = counts(&sim.world, c);
             st.known_units = crate::online::stash::units(&sim.world, c);
@@ -160,7 +169,16 @@ pub fn share_containers_client(
         }
     }
     let mut redraw = false;
-    for (_, m) in heard {
+    // This player's own barter waits for its answer (§26.226): the merchant's view that
+    // comes first already lacks the goods bought; put on the list now, the trade's answer
+    // would find nothing to move and the player would get them only with the server's
+    // whole inventory, seconds later. Held until the answer settled the trade.
+    let own_barter = st.barter.is_some() && trade.as_deref().is_some_and(|t| t.barter_waiting());
+    for (from, m) in heard {
+        if own_barter && matches!(&m, Stash::Seen { container, .. } | Stash::Units { container, .. } | Stash::View { container, .. } if Some(*container) == st.open) {
+            st.barter_held.push((from, m));
+            continue;
+        }
         match m {
             // Which of this player's own moves the view coming has (§26.221).
             Stash::Seen { container, serial, upto } if Some(container) == st.open => st.view_upto = Some((serial, upto)),
@@ -204,9 +222,7 @@ pub fn share_containers_client(
                 for (f, d) in &own {
                     *seen.entry(*f).or_default() += d;
                 }
-                // A barter of this player's own still waiting for its answer: the goods it
-                // bought leave the list with the answer, not another player's buy.
-                let own_barter = st.barter.is_some() && trade.as_deref().is_some_and(|t| t.barter_waiting());
+
                 // A restock: told once, not as every good another player bought.
                 let restock = st.restocked.remove(&container);
                 if restock && st.viewed {
