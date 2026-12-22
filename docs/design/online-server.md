@@ -13386,8 +13386,7 @@ aid opened the barter); a client over 86 frames a second at a table.
 
 ### 26.229 Loot in the game's own containers comes back (2026-12-22, claude/project-thread-b7t4w5)
 
-Owner's report (2026-12-22): "the loot in the vanilla containers does not respawn". (Number
-provisional: other open branches use 26.229 too.)
+Owner's report (2026-12-22): "the loot in the vanilla containers does not respawn".
 
 - **Cause** [observed: counted in the owner's FalloutNV.esm]: only a container whose base
   has the Respawns flag got a clock (§26.28), as in the original. Of 6,906 placed containers
@@ -13419,8 +13418,6 @@ provisional: other open branches use 26.229 too.)
   container keeps its things; `respawn` lists the clocks.
 
 ### 26.230 A vendor keeps its trade beside a server's quest; restocks outlive a restart (2026-12-22, claude/project-thread-dbz2gg)
-
-(Provisional number: the batch renumbers it.)
 
 **Reported** (a player, through the owner): Chet's goods are gone, and it is as if his
 dialogue opens twice and the trade is with a Chet that is not the real one.
@@ -13479,8 +13476,7 @@ Nothing was built or played.
 
 The owner's ask (2026-12-22): one board; taking any quest holds the whole board for an hour;
 one quest at a time; a courier, a warehouse to clear, meat, a hide, a rare item. For the
-warehouse the owner chose a copy of a cell of the game in a plugin of ours. (The number is
-provisional: batch 31 takes 26.225 to 26.228.)
+warehouse the owner chose a copy of a cell of the game in a plugin of ours.
 
 **The rules** (`scripts/quests/board.luau`, `[config.notice]`):
 
