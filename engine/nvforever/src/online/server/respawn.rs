@@ -245,6 +245,33 @@ pub(in crate::online) fn reset_cell(chars: &crate::online::ServerCharacters, gam
     n
 }
 
+/// What was made at run time and lies in `cells` goes (a script's `nvf.world.reset_cell`,
+/// §26.234): every loose item, whoever dropped it (a player, the dead, a mine laid), the
+/// dead, and the bags of dead players with what is in them. `players`: the players'
+/// stand-ins, which stay. The rows the database keeps of them go too. How many went.
+pub(in crate::online) fn sweep_cell(chars: &crate::online::ServerCharacters, game: &mut fnv_game::Game<'_>, cells: &std::collections::BTreeSet<FormId>, players: &std::collections::BTreeSet<FormId>) -> usize {
+    let there: Vec<(FormId, FormId)> = game.world.created().filter(|(_, s)| !s.deleted() && !s.shot && s.cell.is_some_and(|c| cells.contains(&c))).map(|(id, s)| (id, s.base)).collect();
+    let mut loose = Vec::new();
+    let mut n = 0;
+    for (id, base) in there {
+        let item = game.world.forms.item(base).is_some();
+        let holder = base == crate::online::life::BODY || (!players.contains(&id) && game.is_dead(id));
+        if !(item || holder) || game.world.set_deleted(id, true).is_err() {
+            continue;
+        }
+        n += 1;
+        if item {
+            loose.push(id.0);
+        } else if let Some(store) = chars.characters.store() {
+            store.forget_items(nvf_store::OWNER_CONTAINER, &crate::online::server::stash::owner(id.0));
+        }
+    }
+    if let Some(store) = chars.characters.store().filter(|_| !loose.is_empty()) {
+        store.set_loose(Vec::new(), loose, false);
+    }
+    n
+}
+
 /// Each frame on a server (module notes).
 pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>, chars: Res<crate::online::ServerCharacters>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, (mut last, mut looked): (Local<f32>, Local<super::revisions::Seen>)) {
     let chars = &*chars;

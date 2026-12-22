@@ -133,7 +133,7 @@ once a second (`nil` for a tag that holds nothing, or whose spawn the server has
 yet); a `kill`'s victim carries its `tag`; `nvf.world.despawn("wave1")` takes them all from
 the world, alive or dead. `nvf.world.reset_cell("MPFarm01")` brings back, now, everything of
 that cell with a respawn clock running: emptied containers, taken items, the dead placed
-there. A worldspace's Editor ID resets every cell of its grid.
+there; and takes away what was left lying there: dropped items, bodies, dead players' bags. A worldspace's Editor ID resets every cell of its grid.
 
 **Where things are** `nvf.world.where("TrudyRef")`: a placed reference as it stands now
 (`name`, `cell`, `cell_name`, `interior`, `pos`, and `there`: in the world, enabled and not
@@ -292,7 +292,7 @@ What a taken job asks and pays stays as it was when the hour turns. `/board free
 (admins) ends a player's wait, `/board show <player>` reads it. A warehouse needs a place in a
 plugin: an interior cell nobody else can walk into, a marker to come in at (`enter`),
 markers for the enemies (`spawns`), a navmesh, and containers whose Editor IDs begin with
-`loot`. With no exit marker each taker comes out where it stood. Every kind of loot uses the
+`loot`; `doors` are terminals with a door's model that lead out. With no exit marker each taker comes out where it stood. Every kind of loot uses the
 same places; more places are more parties at once. While none of them is in a plugin the
 board says that no warehouse is open.
 
