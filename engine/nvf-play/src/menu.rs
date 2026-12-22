@@ -493,13 +493,16 @@ pub(crate) fn open_menus(
             let stock = merchant_stock(script.as_deref_mut(), &mut sim, merchant);
             let skill = barter_skill(script.as_deref_mut(), &mut sim);
             info!("menu: barter with {merchant}: stock in {stock}, Barter skill {skill}");
-            let sells = vendor_sells(script.as_deref_mut(), &mut sim, merchant);
+            // An online server's merchant shows all it holds (keys aside): the server gives it its
+            // goods, whatever its services say (online-server.md §26.237) [owner 2026-12-22].
+            let served = online.as_deref().is_some_and(|o| o.on);
+            let sells = if served { None } else { vendor_sells(script.as_deref_mut(), &mut sim, merchant) };
             let barter_hidden = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.barter_hidden_for(merchant)).unwrap_or_default();
             // An online server's player: the merchant's goods are what the server holds,
             // which come a moment after (nvforever `online::stash`, online-server.md
             // §26.35); until then its container lists nothing of this game's own roll. A
             // merchant whose goods are on itself keeps what it wears.
-            if online.as_deref().is_some_and(|o| o.on) {
+            if served {
                 if let Ok(inv) = sim.world.inventory_mut(stock) {
                     let mut kept = fnv_sim::Inventory::new();
                     for (f, e, n) in inv.groups().filter(|g| stock == merchant && (g.1.equipped || g.1.live)) {

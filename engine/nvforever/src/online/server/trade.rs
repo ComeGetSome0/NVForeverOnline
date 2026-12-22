@@ -7,8 +7,8 @@
 //!   its game until the answer: `Done` makes it there as the menu would have, `Refused`
 //!   moves nothing and the menu says why.
 //! - **The server** makes a barter only when the player's actor stands within
-//!   `fnv_game::remote_talk::REACH` of the merchant, the merchant's goods are in the
-//!   container the server's own world gives it (`nvf_play::menu::merchant_stock`), that
+//!   reach of the merchant or of its terminal (`fnv_game::Game::merchant_in_reach`,
+//!   §26.237), the merchant's goods are in the container the server's own world gives it (`nvf_play::menu::merchant_stock`), that
 //!   container still holds what is bought and the caps it pays, and the caps paid are
 //!   within [`most_paid`]. A barter is one operation (`server::ops`, stage 4): each side's
 //!   lines made whole first (a form named twice is one total), the goods and caps checked
@@ -291,9 +291,9 @@ pub(super) fn refused_in_words(why: &Refusal<Holder>, stock: Option<FormId>) -> 
 pub(super) fn open(chars: &crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, script: Option<&mut nvf_play::script::ScriptState>, id: nvf_net::sessions::SessionId, actor: Option<FormId>, merchant: u32) -> Result<(u32, [f32; 2]), String> {
     let actor = actor.ok_or("no body for the player here yet")?;
     let script = script.ok_or("the server is not ready")?;
-    script.rt.as_ref().ok_or("the server is not ready")?;
-    // The reach read from the server's world itself (stage 5, `in_reach_of`).
-    fnv_game::online_fns::in_reach_of(&sim.world, actor, FormId(merchant)).map_err(|e| format!("out of reach: {e}"))?;
+    let rt = script.rt.as_ref().ok_or("the server is not ready")?;
+    // The reach read from the server's world itself (stage 5).
+    rt.game.merchant_in_reach(&sim.world, actor, FormId(merchant)).map_err(|e| format!("out of reach: {e}"))?;
     let stock = nvf_play::menu::merchant_stock(Some(&mut *script), sim, FormId(merchant));
     sim.world.get(stock).map_err(|e| format!("{e:?}"))?;
     let rt = script.rt.as_mut().ok_or("the server is not ready")?;
@@ -316,8 +316,8 @@ pub(super) fn barter(online_state: &mut OnlineState, chars: &mut crate::online::
     let (sell, buy) = (sell.as_slice(), buy.as_slice());
     let Some(actor) = actor else { return refuse("No body for you here yet") };
     let Some(script) = script else { return refuse("The server is not ready") };
-    // The reach read from the server's world itself (stage 5, `in_reach_of`).
-    let reach = script.rt.as_ref().map(|_| fnv_game::online_fns::in_reach_of(&sim.world, actor, FormId(merchant)));
+    // The reach read from the server's world itself (stage 5).
+    let reach = script.rt.as_ref().map(|rt| rt.game.merchant_in_reach(&sim.world, actor, FormId(merchant)));
     if let Some(Err(why)) = reach {
         info!("trade: {who} out of reach of {merchant:#010X}: {why}");
         return refuse("Too far away to trade");

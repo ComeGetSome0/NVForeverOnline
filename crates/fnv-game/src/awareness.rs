@@ -961,6 +961,11 @@ impl Game<'_> {
             1 => relation == 1,
             _ => false,
         };
+        // An online server's merchants trade with every player (`crate::online::traders`)
+        // [owner 2026-12-22].
+        if hostile && other == FormId::PLAYER_REF && self.keeps_the_peace(actor) {
+            return Some(Hostile::No);
+        }
         Some(Hostile::of(hostile, Hostile::Aggression { aggression, relation }))
     }
 

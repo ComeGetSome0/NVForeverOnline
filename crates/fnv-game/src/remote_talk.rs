@@ -22,6 +22,8 @@
 //!   is a masters' trading line, is said here too: such a menu is this player's screen, and
 //!   the server has none. Picking one leaves the server's conversation and goes on in this
 //!   game ([`Game::choose_here`]), as with a vendor the server has no lines for.
+//!   A merchant without such a line, one of the server's own plugins too, gets the entry of
+//!   `crate::online::traders`.
 //! - **One conversation at a time**: a view that comes while this game runs another
 //!   conversation is not shown, and the server is told the player left.
 //! - **Server**: the engine runs each player's request with that player as the subject
@@ -173,6 +175,10 @@ impl Game<'_> {
         if c.topic_list || c.lines <= 1 {
             let mut own = self.own_services(c.actor);
             own.retain(|o| !rows.iter().any(|(_, r)| r.topic == o.topic || r.info == o.info));
+            // A merchant's own entry only where no other line trades (`crate::online::traders`).
+            own.retain(|o| o.info != crate::online::traders::TRADE_LINE);
+            let listed: Vec<Choice> = rows.iter().map(|(_, r)| r.clone()).chain(own.iter().cloned()).collect();
+            own.extend(self.merchant_trade_choice(c.actor, &listed));
             if !own.is_empty() {
                 tracing::info!("remote talk: {} trading lines of {} listed beside the server's", own.len(), data.name(c.actor));
             }
@@ -236,6 +242,8 @@ impl Game<'_> {
         if let TalkOut::Start(actor) = what {
             match crate::nvse_showoff5::distance_between(self, player, actor) {
                 Some(d) if d <= REACH => {}
+                // A merchant from as far as it trades (`crate::online::traders`).
+                Some(d) if d <= crate::online::traders::MERCHANT_REACH && self.online_merchant(actor) => {}
                 Some(d) => return Err(format!("{} is {d:.0} units away, more than {REACH}", self.data.name(actor))),
                 None => {
                     let at = |r: FormId| self.world.peek(r).map(|s| (s.cell, s.pos)).or_else(|| self.world.placed.get(r).map(|p| (p.cell, p.pos)));

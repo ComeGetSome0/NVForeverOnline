@@ -1061,7 +1061,7 @@ fn server_repair(k: &mut Kept, rt: &mut nvf_play::script::Runtime, sim: &mut nvf
         }
         intent::REPAIR_VENDOR => {
             let vendor = FormId(form);
-            fnv_game::online_fns::in_reach_of(&sim.world, actor, vendor).map_err(|e| format!("vendor {form:#010X} out of reach: {e}"))?;
+            rt.game.merchant_in_reach(&sim.world, actor, vendor).map_err(|e| format!("vendor {form:#010X} out of reach: {e}"))?;
             let skill = nvf_play::script::with_world(rt, sim, |rt| fnv_game::functions::actor_value_capped(&mut rt.game, vendor, fnv_game::actor_values::REPAIR) as f32);
             let settings = repair::RepairSettings::from_settings(|n| forms.setting_f32(n));
             let caps = sim.world.item_count(actor, repair::CAPS).unwrap_or(0);

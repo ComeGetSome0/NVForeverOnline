@@ -13761,3 +13761,63 @@ visited. Doctor Usanagi offered no trade line, Samuel slept and Roller was hosti
 - The agent bridge names the warehouses' enemies by Editor ID (`LvlRaider1GunVar`); the screen was not
   looked at.
 - `MPFarm.esp` still has no `MPFarm02Enter`, `MPFarm02Exit` or `MPFarm02Loot` (26.233).
+
+### 26.237 Every merchant trades (2026-12-22, claude/project-thread-d7um7x)
+
+Owner, 2026-12-22: "not all merchants trade, and all of them should. Some were part of quests, so
+their line for trading is gone; some cannot be spoken to at all, such as the Khans' merchants."
+
+**Found** `[observed: the ten masters read with this repository's loaders, each of the 86 merchants
+asked by `fnv-game` as a server's player]`: 45 offered their trade, 41 did not.
+
+- **The line waits for a quest.** A line that opens the barter menu, or the greeting that leads to it,
+  asks for a stage or a variable of a quest the server does not run (Cliff Briscoe, Johnson Nash,
+  Alexander, Doctor Usanagi, Quartermaster Bardon and most others). With no other line the player
+  was not even offered Talk (the Great Khans' armourer).
+- **The line opens nothing.** The Khans' armourer and Jack say "Take a look." and open the menu only
+  from a good enough reputation with the Khans; their scripts have no branch for the rest.
+- **The merchant is not there.** Trudy, Tom Dooley and Mister Holdout start disabled. Scripts bring
+  Trudy and Holdout; none that brings Dooley was found.
+- **The merchant is an enemy.** Roller (Scorpions), Torres and Schuler (Brotherhood) attack a player
+  by faction.
+- **The goods do not show**: those outside the merchant's services (26.236).
+- **The merchant stands elsewhere.** The Lucky 38's vendor is in a cell of containers and a terminal
+  opens its menu, so the server's check of the distance refused it `[code]`.
+
+**Now** (`fnv_game::online::traders`; no protocol or schema change):
+
+- A merchant with goods always has a trade entry: where no line listed opens the barter menu itself,
+  the data's own "I'd like to see your wares." of the travelling merchants is added. Its words are in the
+  game's language; a merchant of another voice says it without sound. The server's own plugins'
+  merchants get it too, beside the server's lines (26.230).
+- A trading line whose script leaves the menu shut opens it at the plain price. `[design]` A reputation
+  too low for trade therefore no longer stops one.
+- A merchant with goods does not attack a player for its faction's sake, on the server and in the
+  player's game. A grudge (it was hit), a crime or a script's fight stays. Its comrades are as before.
+- The barter menu of a server's player shows everything the merchant holds, keys aside: the server
+  says what it sells. Single player keeps the services.
+- `vendors.toml` has a new key, `present = 'yes'`: a merchant that starts disabled is put in the world,
+  looked at each minute. Set for `[bars]` (Trudy), `[freeside-street]` and `[holdout]`. An older server
+  refuses a file with this key, so the file goes with this build.
+- A merchant may be traded with (and its vendor's repair used) from 1200 units instead of 600, which
+  also covers one asleep whose place differs on the server (26.236), or from beside the terminal or
+  intercom that trades for it.
+
+**Checked**: the same 86 merchants through the new code: the barter menu opens for 73; the Sink's
+computer lists its trade through its console, and the Lucky 38's terminal is in reach of its vendor.
+The other 12: six are Caravan players with only the caps they bet (No-bark, Isaac, Ringo, Jake Erwin,
+Crocker, Little Buster), and six are not in the world at the start: the two merchants near Nipton and the
+prospector near Primm come with their encounters, whose scripts wait for them to be disabled;
+Malcolm Holmes with his; the third Nellis cook and a Sierra Madre bartender were left. `fnv-game`'s
+`online_guest_dialogue` tests (16, one new). Clippy of
+`fnv-game`, `nvf-play` and `nvforever` (the older `manual_range_contains` lints allowed). The new
+`vendors.toml` read by the server's own parser. **Not checked**: in the game.
+
+**For the batch's live check**:
+
+- The Khans' armourer and Jack: Talk, the trade entry, goods, one thing bought and one sold.
+- Cliff Briscoe, Doctor Usanagi, Sarah Weintraub: the entry beside their other lines; it opens the menu.
+- Trudy, Tom Dooley and Mister Holdout stand in their places for both clients, also after a restart.
+- Roller lets the player come near and trades; hit, he fights.
+- Gloria Van Graff shows her armour.
+- The Lucky 38's terminal opens its vendor's goods.

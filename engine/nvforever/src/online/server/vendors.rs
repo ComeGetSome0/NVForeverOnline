@@ -23,6 +23,9 @@
 //! - `buy`, `sell`: multipliers on the game's prices (by the player's Barter skill, the
 //!   game's settings): what the player pays and what it is paid (1: as the game has them).
 //!   Selling never fetches more than buying costs (`online::trade`).
+//! - `present`: `yes` puts a merchant that starts disabled in the world (§26.237): the game's
+//!   scripts bring it with a quest or a scene the server does not run. `no` (the default) leaves
+//!   it to them. Looked at once a minute, so one a script takes away comes back.
 //!
 //! The next restock of each merchant is kept in the database by the wall clock
 //! ([`META_NEXT`], §26.230): a server stopped and started again restocks when it was due, at
@@ -77,6 +80,8 @@ fn unix_now() -> u64 {
 
 /// Seconds between the rounds.
 const EVERY: f32 = 1.0;
+/// Seconds between looks at the merchants that are to be present.
+const LOOK_EVERY: f64 = 60.0;
 
 /// One rule of the file.
 #[derive(Clone, Debug, PartialEq)]
@@ -90,11 +95,13 @@ pub struct Rule {
     pub restock: f32,
     pub buy: f32,
     pub sell: f32,
+    /// A merchant that starts disabled stands in the world.
+    pub present: bool,
 }
 
 impl Rule {
     fn new(name: &str) -> Rule {
-        Rule { name: name.to_string(), merchants: Vec::new(), goods: Vec::new(), keep: true, caps: None, restock: 0.0, buy: 1.0, sell: 1.0 }
+        Rule { name: name.to_string(), merchants: Vec::new(), goods: Vec::new(), keep: true, caps: None, restock: 0.0, buy: 1.0, sell: 1.0, present: false }
     }
 
     /// The `[default]` block: for every merchant no other rule names.
@@ -110,6 +117,14 @@ impl Rule {
 
 fn list(v: &str) -> Vec<String> {
     v.split(',').map(str::trim).filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+fn yes_or_no(key: &str, v: &str) -> Result<bool, String> {
+    match v.to_ascii_lowercase().as_str() {
+        "yes" | "on" | "true" | "1" => Ok(true),
+        "no" | "off" | "false" | "0" => Ok(false),
+        _ => Err(format!("{key} is yes or no, not {v:?}")),
+    }
 }
 
 fn mult(v: &str) -> Result<f32, String> {
@@ -136,13 +151,8 @@ pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
                 _ => {
                     let value = val.one(key).map_err(at)?.trim();
                     match key.as_str() {
-                        "keep" => {
-                            r.keep = match value.to_ascii_lowercase().as_str() {
-                                "yes" | "on" | "true" | "1" => true,
-                                "no" | "off" | "false" | "0" => false,
-                                _ => return Err(at(format!("keep is yes or no, not {value:?}"))),
-                            }
-                        }
+                        "keep" => r.keep = yes_or_no(key, value).map_err(at)?,
+                        "present" => r.present = yes_or_no(key, value).map_err(at)?,
                         "caps" => r.caps = if value.is_empty() { None } else { Some(super::loot::Span::parse(value).ok_or_else(|| at(format!("caps is a number or a-b, not {value:?}")))?) },
                         "restock" => r.restock = value.parse::<f32>().ok().filter(|m| m.is_finite() && (*m == 0.0 || (0.5..=60.0 * 24.0 * 30.0).contains(m))).ok_or_else(|| at(format!("restock is real minutes (0: the game's own, else 0.5 or more), not {value:?}")))?,
                         "buy" => r.buy = mult(value).map_err(at)?,
@@ -238,6 +248,8 @@ struct Kept {
 pub struct Vendors {
     last: f32,
     kept: Option<Vec<Kept>>,
+    /// When the merchants that are to be present are looked at next (the server's clock).
+    look: f64,
     rng: Option<super::loot::Rng>,
 }
 
@@ -272,6 +284,14 @@ pub(in crate::online) fn vendors_server(time: Res<Time>, mut online_state: ResMu
     let asked: Vec<String> = ASKED.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default();
     let rng = st.rng.get_or_insert_with(super::loot::Rng::new);
     let Some(kept) = st.kept.as_mut() else { return };
+    if found || clock >= st.look {
+        st.look = clock + LOOK_EVERY;
+        for m in kept.iter().filter(|k| rules[k.rule].present).map(|k| k.merchant) {
+            if nvf_play::script::with_world(rt, sim, |rt| rt.game.bring_merchant(m)) {
+                info!("vendor: {} was not in the world (disabled): put there", sim.ref_name(None, m.0).unwrap_or("?"));
+            }
+        }
+    }
     let mut done = 0;
     for k in kept.iter_mut() {
         let rule = &rules[k.rule];
@@ -420,13 +440,13 @@ mod tests {
 
     #[test]
     fn a_vendors_file_reads_its_rules() {
-        let r = parse("[default]\nrestock = 60\nbuy = 1.1 # dearer\n[chet]\nmerchant = ['GSChetREF', '0010C0A1']\nkeep = 'no'\ncaps = '300-600'\nsell = 0.8\n").unwrap();
+        let r = parse("[default]\nrestock = 60\nbuy = 1.1 # dearer\n[chet]\nmerchant = ['GSChetREF', '0010C0A1']\nkeep = 'no'\ncaps = '300-600'\nsell = 0.8\npresent = 'yes'\n").unwrap();
         assert_eq!(r.len(), 2);
         assert!(r[0].is_default() && !r[0].fills());
         assert_eq!((r[0].restock, r[0].buy, r[0].sell), (60.0, 1.1, 1.0));
         assert_eq!(r[1].merchants, vec!["GSChetREF".to_string(), "0010C0A1".to_string()]);
         assert_eq!((r[1].keep, r[1].caps, r[1].sell), (false, Some(super::super::loot::Span(300, 600)), 0.8));
-        assert!(r[1].fills());
+        assert!(r[1].fills() && r[1].present && !r[0].present);
     }
 
     /// The next restock outlives a restart: as it was due, at once when it passed, never
@@ -452,6 +472,7 @@ mod tests {
         assert!(parse("[a]\nrestock = 5\n").is_err());
         assert!(parse("[default]\nmerchant = 'x'\n").is_err());
         assert!(parse("[a]\nmerchant = 'x'\nkeep = 'maybe'\n").is_err());
+        assert!(parse("[a]\nmerchant = 'x'\npresent = 'maybe'\n").is_err());
         assert!(parse("[a]\nmerchant = 'x'\nbuy = -1\n").is_err());
         assert!(parse("[a]\nmerchant = 'x'\nrestock = 0.1\n").is_err());
         assert!(parse("[a]\nmerchant = 'x'\ngoods = 'no-such-preset'\n").is_err());

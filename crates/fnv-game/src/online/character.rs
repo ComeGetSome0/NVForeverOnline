@@ -579,6 +579,12 @@ impl Game<'_> {
         let lines = self.guest_lines();
         let leaves = |c: &crate::dialogue::Choice| Some(c.topic) == goodbye || data.infos.get(&c.info).is_some_and(|d| only_takes_leave(data, d));
         out.retain(|c| lines.contains(&c.info) || leaves(c));
+        // An online server's merchant always trades (`crate::online::traders`): its entry goes
+        // before the way out.
+        if let Some(trade) = self.merchant_trade_choice(actor, &out) {
+            let at = out.iter().position(leaves).unwrap_or(out.len());
+            out.insert(at, trade);
+        }
         if let Some(bye) = goodbye.filter(|_| !out.iter().any(leaves)) {
             out.extend(self.offer_topic(actor, bye));
         }

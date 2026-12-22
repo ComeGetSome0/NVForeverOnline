@@ -658,3 +658,90 @@ fn a_guest_leaves_by_the_cashiers_own_goodbye() {
     pick(&mut g, I_OWN_BYE);
     assert!(g.dialogue.is_none(), "{:X?}", offered(&g));
 }
+
+/// The travelling merchants' line that any merchant falls back on
+/// (`fnv_game::online::traders::TRADE_LINE`), and what a merchant needs beside it.
+const I_TRADE: u32 = 0x0016_3CA6;
+const T_TRADE: u32 = 0x0016_3C9A;
+const SHOW_BARTER_MENU: u16 = 0x1173;
+const STOCK: u32 = 0x710;
+const STOCK_REF: u32 = 0x310;
+const CAPS_BOX: u32 = 0x711;
+const CAPS_BOX_REF: u32 = 0x311;
+const PLAYER_OF_CARDS_REF: u32 = 0x321;
+const FOES: u32 = 0x940;
+const PLAYERS: u32 = 0x941;
+
+/// A merchant with goods and no line of its own, its faction an enemy of the player's, and a
+/// card player whose container holds caps alone.
+fn fixture_of_a_silent_merchant() -> Fixture {
+    let line = |id: u32, flags: u8, text: &str, end: Vec<Subrecord>, only: bool| {
+        let trdt = [u32b(0), u32b(50), vec![0; 4], vec![1, 0, 0, 0], u32b(0), vec![0; 4]].concat();
+        let mut s = vec![sub(b"DATA", vec![0, 0, flags, 0]), sub(b"QSTI", u32b(QC)), sub(b"TRDT", trdt), sub(b"NAM1", z(text)), sub(b"NAM2", z("")), sub(b"NAM3", z(""))];
+        s.extend(result(&[]));
+        s.push(sub(b"NEXT", vec![]));
+        s.extend(end);
+        // The travelling merchants' line is another's.
+        s.extend(only.then(|| sub(b"ANAM", u32b(0x7))));
+        record(b"INFO", 0, id, &s)
+    };
+    let barter = unit(0, &st(SHOW_BARTER_MENU, &le16(0)), &[], &[]);
+    let quest = record(b"QUST", 0, QC, &[sub(b"EDID", z("QTown")), sub(b"DATA", [vec![1u8, 50, 0, 0], 0f32.to_le_bytes().to_vec()].concat())]);
+    let dial = [
+        topic(GREETING, "GREETING", topic_type::TOPIC, 0, Vec::new()),
+        topic(GOODBYE, "GOODBYE", topic_type::CONVERSATION, 0, line(I_BYE, 1, "Bye", result(&[]), false)),
+        topic(T_TRADE, "I'd like to see your wares.", topic_type::TOPIC, 2, line(I_TRADE, 1, "Sure. Here's what I've got.", barter, true)),
+    ]
+    .concat();
+    let aidt = |aggression: u8| [vec![aggression, 0, 50, 50, 0, 0, 0, 0], u32b(0), vec![0; 8]].concat();
+    let snam = |f: u32| sub(b"SNAM", [u32b(f), vec![0; 4]].concat());
+    let npc = [
+        record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player")), snam(PLAYERS)]),
+        record(b"NPC_", 0, CASHIER, &[sub(b"EDID", z("Merchant")), snam(FOES), sub(b"AIDT", aidt(1))]),
+    ]
+    .concat();
+    let foes = [sub(b"EDID", z("Foes")), sub(b"XNAM", [u32b(PLAYERS), u32b(0), u32b(1)].concat())];
+    let fact = [record(b"FACT", 0, FOES, &foes), record(b"FACT", 0, PLAYERS, &[sub(b"EDID", z("Players"))])].concat();
+    let holds = |id: u32, item: u32| record(b"CONT", 0, id, &[sub(b"CNTO", [u32b(item), 5i32.to_le_bytes().to_vec()].concat()), sub(b"DATA", vec![0; 5])]);
+    let actor = |id: u32, stock: u32| record(b"ACHR", 0, id, &[sub(b"NAME", u32b(CASHIER)), sub(b"XMRC", u32b(stock)), sub(b"DATA", vec![0; 24])]);
+    let chest = |id: u32, base: u32| record(b"REFR", 0, id, &[sub(b"NAME", u32b(base)), sub(b"DATA", vec![0; 24])]);
+    let placed = [actor(CASHIER_REF, STOCK_REF), actor(PLAYER_OF_CARDS_REF, CAPS_BOX_REF), chest(STOCK_REF, STOCK), chest(CAPS_BOX_REF, CAPS_BOX)].concat();
+    let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("Shop"))]);
+    let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 8, &placed));
+    let misc = |id: u32, edid: &str| record(b"MISC", 0, id, &[sub(b"EDID", z(edid)), sub(b"DATA", [1i32.to_le_bytes(), 0f32.to_le_bytes()].concat())]);
+    fixture_of(
+        [
+            tes4(),
+            top(b"MISC", &[misc(0xF, "Caps001"), misc(CASH, "Wares")].concat()),
+            top(b"FACT", &fact),
+            top(b"CONT", &[holds(STOCK, CASH), holds(CAPS_BOX, 0xF)].concat()),
+            top(b"NPC_", &npc),
+            top(b"QUST", &quest),
+            top(b"DIAL", &dial),
+            top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
+        ]
+        .concat(),
+    )
+}
+
+/// Every merchant trades with an online server's player (§26.237): one with no line of its own
+/// lists the travelling merchants', which opens its barter menu, and it does not attack the
+/// player its faction dislikes. A card player with caps alone does not; offline nothing changes.
+#[test]
+fn a_merchant_without_a_line_trades_with_a_servers_player() {
+    let f = fixture_of_a_silent_merchant();
+    let (merchant, cards) = (FormId(CASHIER_REF), FormId(PLAYER_OF_CARDS_REF));
+    let mut g = game(&f, true);
+    assert!(!g.guest_can_talk(merchant));
+    assert!(g.would_attack(merchant, FormId::PLAYER_REF), "an enemy by faction elsewhere");
+    g.online_services = true;
+    g.story_plugins = vec![0];
+    assert!(!g.guest_can_talk(cards));
+    assert!(g.would_attack(cards, FormId::PLAYER_REF));
+    assert!(g.guest_can_talk(merchant));
+    assert!(!g.would_attack(merchant, FormId::PLAYER_REF));
+    g.start_dialogue(merchant, None).unwrap();
+    assert_eq!(offered(&g), vec![I_TRADE, I_BYE]);
+    pick(&mut g, I_TRADE);
+    assert_eq!(g.barter_requests.iter().map(|r| (r.merchant, r.discount)).collect::<Vec<_>>(), vec![(merchant, 0)]);
+}

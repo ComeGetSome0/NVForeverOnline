@@ -874,7 +874,9 @@ impl<'a> Game<'a> {
                 self.talk_held_quests.extend(named);
             }
             self.emit(EventKind::ResultScript { unit: data.unit(u).key(), on: Some(actor) });
+            let barters = self.barter_requests.len();
             self.run_info_result(actor, u, def.quest);
+            self.trade_after_line(actor, u, barters);
         }
     }
 
