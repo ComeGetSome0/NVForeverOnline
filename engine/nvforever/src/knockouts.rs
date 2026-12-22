@@ -159,6 +159,9 @@ fn show_knockouts(
     let now = time.elapsed_secs();
     for (e, r, rig, lo, mut t, gt, ko, dying, corpse, dressed) in &mut actors {
         let id = fnv_sim::FormId(r.0);
+        // The physics world its body may fall in: none for one in another player's interior
+        // or worldspace on an online server (`Residents::in_other_space`).
+        let own = residents.as_deref().zip(phys.as_deref()).is_none_or(|(res, p)| !res.in_other_space(r.0, p));
         // Lying knocked out; a knockout already getting up waits for its clip here.
         let down = rt.game.knockout(id).is_some_and(|k| k.lying());
         let Some(mut ko) = ko else {
@@ -171,7 +174,7 @@ fn show_knockouts(
             if let Some(v) = shove {
                 info!("knockout: {:08X} thrown at ({:.0}, {:.0}, {:.0}) units/s", r.0, v[0], v[1], v[2]);
             }
-            let (dying, body, how) = fall(data.as_deref(), &mut ragdolls, phys.as_deref(), actor_world.as_deref(), (r, rig, lo, dressed, gt), &mut t, shove);
+            let (dying, body, how) = fall(data.as_deref(), &mut ragdolls, phys.as_deref().filter(|_| own), actor_world.as_deref(), (r, rig, lo, dressed, gt), &mut t, shove);
             info!("knockout: {:08X} falls ({how})", r.0);
             shows.fell += 1;
             shows.ragdolls += usize::from(how == "ragdoll");
@@ -195,7 +198,7 @@ fn show_knockouts(
                 // falls again from where it is, as a fresh death in `deaths.rs` does.
                 let templates = crate::ragdoll::worn_templates(actor_world.as_deref(), dressed.map_or(&[][..], |d| &d.worn));
                 let body = data.as_deref().and_then(|d| ragdolls.corpse(d, rig, &templates));
-                let falls = body.is_some() && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
+                let falls = body.is_some() && own && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
                 let clip = lo.filter(|lo| !falls && !lo.set.death.is_empty()).map(|lo| lo.set.death[(r.0 as usize) % lo.set.death.len()].clone());
                 if clip.is_none() && !falls {
                     t.rotate_local_x(-std::f32::consts::FRAC_PI_2);

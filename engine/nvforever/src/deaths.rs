@@ -82,7 +82,7 @@ fn show_hits_and_deaths(
     mut ragdolls: ResMut<Ragdolls>,
     mut actors: Query<Living, Without<Dying>>,
     world: Option<Res<WorldData>>,
-    actor_world: Option<Res<crate::actors::ActorWorld>>,
+    (actor_world, residents): (Option<Res<crate::actors::ActorWorld>>, Option<Res<crate::residents::Residents>>),
 ) {
     let fresh: Vec<ActorHit> = hits.read().copied().collect();
     let forcing: Vec<ForcedHitReaction> = forced.read().copied().collect();
@@ -90,6 +90,10 @@ fn show_hits_and_deaths(
     let tuning = combat.map(|c| c.tuning.clone()).unwrap_or_default();
     for (e, r, rig, lo, flinch, mut t, gt, dressed) in &mut actors {
         let dead = is_dead(script.as_deref(), r.0);
+        if !dead && !ragdolls.fell_here.is_empty() {
+            // Alive (again): its next death is another one.
+            ragdolls.fell_here.remove(&r.0);
+        }
         if dead {
             let templates = crate::ragdoll::worn_templates(actor_world.as_deref(), dressed.map_or(&[][..], |d| &d.worn));
             let corpse = data.as_deref().and_then(|d| ragdolls.corpse(d, rig, &templates));
@@ -105,13 +109,16 @@ fn show_hits_and_deaths(
             // knocked down, so `knockouts.rs` did not take the push's shove. The body
             // falls as a ragdoll thrown with it, though no hit killed it (#2749).
             let shove = script.as_deref_mut().and_then(|s| s.rt.as_mut()).and_then(|rt| rt.game.take_shove(fnv_sim::FormId(r.0)));
-            // Killed in sight on loaded ground: the ragdoll takes the pose as it is.
-            let ready = phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
+            // Killed in sight on loaded ground: the ragdoll takes the pose as it is. Not in
+            // another player's interior or worldspace on an online server, where the played
+            // space's ground is not what is under it (online-server.md §26.242).
+            let elsewhere = phys.as_deref().zip(residents.as_deref()).is_some_and(|(p, res)| res.in_other_space(r.0, p));
+            let ready = !elsewhere && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
             let falls = (died_now || shove.is_some()) && corpse.is_some() && ready;
             // Killed in sight further off than the ground kept loaded round the player: it
             // stands as it died while the square under it loads, then falls there
             // (`ragdoll::hold_ground`) [design, owner 2026-12-19].
-            let waits = died_now && !ready && corpse.is_some() && phys.as_deref().is_some_and(crate::ragdoll::holds_ground);
+            let waits = died_now && !ready && !elsewhere && corpse.is_some() && phys.as_deref().is_some_and(crate::ragdoll::holds_ground);
             let mut corpse = corpse;
             if let Some(v) = shove {
                 if let Some(c) = corpse.as_mut().filter(|_| falls) {

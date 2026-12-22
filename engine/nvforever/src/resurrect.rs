@@ -107,7 +107,7 @@ fn show_resurrections(
                 }
             }
         }
-        ragdolls.rest.remove(&id);
+        ragdolls.forget(id);
         if let Some(p) = phys.as_deref_mut() {
             p.world.remove_ragdoll(id);
         }
