@@ -17,6 +17,13 @@
 //! - **A respawning container** (the Respawns flag, `World::container_respawns`) whose
 //!   contents a player changed goes back to its authored contents and lock
 //!   (`World::reset_container`).
+//! - **A container of authored loot without the flag** (the server's `containers = all`,
+//!   [`Game::refill_containers`]; online-server.md §26.228) gets its contents again too.
+//!   In FalloutNV.esm 109 of the 6,906 placed containers have the flag, most of them
+//!   merchants', and 5,492 are ordinary loot without it [observed: counted in the data], so
+//!   by the flag alone next to no loot comes back. [`Game::container_refills`] says which.
+//!   Only its contents: its lock has its own clock, and what scripts did to it (enabled,
+//!   disabled, moved) stays. Neither the cell reset nor merchants' restock takes part.
 //! - **An authored lock** (a door's or a container's, placed locked) that was opened is
 //!   locked again at its placed level (`World::relock_as_authored`).
 //!
@@ -114,12 +121,18 @@ pub struct Pending {
 pub enum Wait {
     /// Its encounter zone never resets.
     NeverResets,
+    /// The server keeps its cell as it is (a player's house).
+    KeptCell,
+    /// A container without the Respawns flag that holds a quest item now.
+    QuestItem,
 }
 
 impl Wait {
     pub fn word(self) -> &'static str {
         match self {
             Wait::NeverResets => "its zone never resets",
+            Wait::KeptCell => "its cell is kept as it is",
+            Wait::QuestItem => "a quest item is in it",
         }
     }
 }
@@ -294,6 +307,53 @@ impl Game<'_> {
         started
     }
 
+    /// Whether the placed container `r`, changed by a player, gets its contents again on its
+    /// own clock: its base has the Respawns flag, or with [`Game::refill_containers`] it is
+    /// ordinary loot [design]: its base carries something (an empty one is storage), none of
+    /// it a quest item nor a leveled list that may give one, it runs no script, and it is
+    /// neither a merchant's nor persistent (quests move and fill those by reference).
+    pub fn container_refills(&self, r: FormId) -> bool {
+        let Some(p) = self.world.placed.get(r).filter(|p| &p.sig == b"REFR") else { return false };
+        let base = self.world.peek(r).map_or(p.base, |s| s.base);
+        if self.world.container_respawns(base) {
+            return true;
+        }
+        if !self.refill_containers || self.world.forms.sig(base).as_ref() != Some(b"CONT") {
+            return false;
+        }
+        let entries = self.world.forms.entries(base).unwrap_or_default();
+        !entries.is_empty()
+            && !p.in_persistent_group
+            && !self.world.placed.is_merchant_container(r)
+            && self.ref_script(r).is_none()
+            && !entries.iter().any(|e| self.may_give_quest_item(e.item))
+    }
+
+    /// Whether `item` is a quest item, or a leveled list with one in it or in its lists.
+    fn may_give_quest_item(&self, item: FormId) -> bool {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut open = vec![item];
+        while let Some(i) = open.pop() {
+            if self.world.is_quest_item(i) {
+                return true;
+            }
+            if let Some(l) = self.world.forms.leveled(i).filter(|_| seen.insert(i)) {
+                open.extend(l.entries.iter().map(|e| e.item));
+            }
+        }
+        false
+    }
+
+    /// Whether container `r` comes back only by the server's `containers = all`, not by its
+    /// base's flag.
+    fn refills_without_flag(&self, r: FormId) -> bool {
+        self.world.peek(r).is_some_and(|s| !self.world.container_respawns(s.base)) && self.container_refills(r)
+    }
+
+    fn holds_quest_item(&self, r: FormId) -> bool {
+        self.world.peek(r).and_then(|s| s.inventory.as_ref()).is_some_and(|inv| inv.iter().any(|(f, n)| n > 0 && self.world.is_quest_item(f)))
+    }
+
     /// Every running clock with its hours, `hours` the time each kind runs.
     pub fn respawn_pending(&self, hours: RespawnHours) -> Vec<Pending> {
         let mut out = Vec::new();
@@ -327,9 +387,18 @@ impl Game<'_> {
     }
 
     /// Why `r`'s run-out clock does not reset it now, if anything stops it apart from
-    /// being seen (module notes). A cell outside every loaded area stops nothing.
-    pub fn respawn_waits(&self, r: FormId, _kind: ClockKind) -> Option<Wait> {
+    /// being seen (module notes). A cell outside every loaded area stops nothing. With
+    /// [`Game::refill_containers`] a zone that never resets does not hold a container back
+    /// (1,499 of FalloutNV.esm's loot containers stand in one [observed: counted]); a kept
+    /// cell does.
+    pub fn respawn_waits(&self, r: FormId, kind: ClockKind) -> Option<Wait> {
         let cell = self.world.placed.get(r).and_then(|p| p.cell).or_else(|| self.world.peek(r).and_then(|s| s.cell))?;
+        if kind == ClockKind::Opened && self.refill_containers {
+            if self.world.cell_kept(cell) {
+                return Some(Wait::KeptCell);
+            }
+            return (self.refills_without_flag(r) && self.holds_quest_item(r)).then_some(Wait::QuestItem);
+        }
         self.cell_never_resets(cell).then_some(Wait::NeverResets)
     }
 
@@ -362,6 +431,8 @@ impl Game<'_> {
                 }
                 ok
             }
+            // Without the flag its contents alone (module notes).
+            ClockKind::Opened if self.refills_without_flag(r) => !self.holds_quest_item(r) && self.world.reset_inventory(r).unwrap_or(false),
             ClockKind::Opened => self.world.reset_container(r),
             ClockKind::Unlocked => self.world.relock_as_authored(r),
             ClockKind::Taken => self.world.put_back_as_placed(r),

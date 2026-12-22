@@ -82,6 +82,8 @@ pub(in crate::online) fn server_setup(
     rt.game.calm_script_ticks = *CALM_SCRIPTS.get_or_init(|| nvf_play::online_aid("NVF_SERVER_CALM_SCRIPTS").and_then(|v| v.parse().ok()).unwrap_or(3));
     // Zones take their minimum level, or the first player's (`respawn`, §26.28).
     rt.game.zone_level_min = super::respawn::zone_level_min();
+    // Containers of loot come back without the Respawns flag too (`respawn`, §26.228).
+    rt.game.refill_containers = super::respawn::containers_all();
     // Nobody sits at the server to close a menu: a box that asks nothing is answered with
     // OK as it is shown, and any menu a script opens anyway (a box with buttons, the
     // tutorial, a level-up) is closed as CloseAllMenus closes it (a box's button 0). An

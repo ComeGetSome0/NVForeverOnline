@@ -165,6 +165,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("npc-damage", "--npc-damage", Kind::Value),
     ("npc-hours", "--respawn-npc-hours", Kind::Value),
     ("container-hours", "--respawn-container-hours", Kind::Value),
+    ("containers", "--respawn-containers", Kind::Value),
     ("lock-hours", "--respawn-lock-hours", Kind::Value),
     ("see-distance", "--respawn-see-distance", Kind::Value),
     ("zone-level", "--zone-level", Kind::Value),

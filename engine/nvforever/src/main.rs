@@ -912,6 +912,11 @@ struct Args {
     /// goes back to its contents, when no player sees it (iHoursToRespawnCell without).
     #[arg(long, requires = "server", value_parser = respawn_hours)]
     respawn_container_hours: Option<f64>,
+    /// Online server (§26.228): which containers a player changed go back to their contents:
+    /// every one of authored loot (all, the default), or only those whose plugin gives them
+    /// the Respawns flag, as the original (plugin).
+    #[arg(long, requires = "server", value_parser = ["all", "plugin"], default_value = "all")]
+    respawn_containers: String,
     /// Online server (§26.28): game hours after it was opened an authored lock is locked
     /// again, when no player sees it (iHoursToRespawnCell without).
     #[arg(long, requires = "server", value_parser = respawn_hours)]
@@ -1914,6 +1919,7 @@ fn main() -> AppExit {
         let respawn = online::respawn::Settings {
             npc_hours: args.respawn_npc_hours,
             container_hours: args.respawn_container_hours,
+            containers_all: args.respawn_containers == "all",
             lock_hours: args.respawn_lock_hours,
             see_distance: args.respawn_see_distance.max(0.0),
             zone_min: args.zone_level == "min",
@@ -1927,8 +1933,9 @@ fn main() -> AppExit {
         online::respawn::set_settings(respawn);
         let h = |v: Option<f64>| v.map_or_else(|| "the plugins'".to_string(), |h| format!("{h}"));
         eprintln!(
-            "server: world respawn per object: actors after {} h, containers after {} h, locks after {} h, unseen beyond {} units; zones at their {} level",
+            "server: world respawn per object: actors after {} h, containers ({}) after {} h, locks after {} h, unseen beyond {} units; zones at their {} level",
             h(respawn.npc_hours),
+            if respawn.containers_all { "all with loot" } else { "with the Respawns flag" },
             h(respawn.container_hours),
             h(respawn.lock_hours),
             respawn.see_distance,

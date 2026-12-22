@@ -417,3 +417,35 @@ fn set_container_respawns_reaches_cell_reset_reset_interior_and_merchant_restock
     assert_eq!(same_run.world.item_count(FormId(CONT_CHEST_RESPAWN), FormId(STASH)).unwrap(), 1, "same-run override must keep RespawnChest safe after load");
     assert_eq!(same_run.world.item_count(FormId(CONT_CHEST_SAFE), FormId(LOOT)).unwrap(), 1, "same-run override must keep SafeChest respawning after load");
 }
+
+/// An online server's `containers = all` (nvforever online-server.md §26.228): a container
+/// of loot without the Respawns flag gets its contents again on its own clock; by the flag
+/// alone, or a merchant's, it does not, and a kept cell holds it.
+#[test]
+fn a_loot_container_without_the_flag_refills_where_the_server_says_so() {
+    use fnv_game::object_respawn::{RespawnHours, Wait};
+    use fnv_sim::respawn_clocks::ClockKind::Opened;
+    let f = fixture();
+    let mut g = game(&f);
+    let chest = FormId(CONT_CHEST_SAFE);
+    g.new_game();
+    assert_eq!(g.world.item_count(chest, FormId(LOOT)).unwrap(), 1);
+    g.world.remove_item(chest, FormId(LOOT), 1).unwrap();
+    g.world.add_item(chest, FormId(STASH), 1).unwrap();
+    assert!(!g.container_refills(chest));
+    g.refill_containers = true;
+    assert!(g.container_refills(chest));
+    assert!(g.container_refills(FormId(CONT_CHEST_RESPAWN)));
+    assert!(!g.container_refills(FormId(MERCHANT_SAFE_BOX)), "a merchant's restocks by its own rule");
+
+    assert!(g.world.start_respawn_clock(chest, Opened));
+    g.world.advance_hours(73.0).unwrap();
+    assert!(g.respawn_pending(RespawnHours::all(72.0)).iter().any(|p| p.reference == chest && p.left <= 0.0));
+    assert_eq!(g.respawn_waits(chest, Opened), None);
+    g.world.set_kept_cells([FormId(CELL_CONT)]);
+    assert_eq!(g.respawn_waits(chest, Opened), Some(Wait::KeptCell));
+    assert!(g.respawn_object(chest, Opened).is_some());
+    assert_eq!(g.world.item_count(chest, FormId(LOOT)).unwrap(), 1);
+    assert_eq!(g.world.item_count(chest, FormId(STASH)).unwrap(), 0);
+    assert!(g.respawn_pending(RespawnHours::all(72.0)).is_empty());
+}
