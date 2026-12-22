@@ -26,12 +26,13 @@ fn until() -> std::sync::MutexGuard<'static, BTreeMap<SessionId, Instant>> {
     UNTIL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Player `s` was hurt now: in combat for the rule's seconds from now.
-pub(in crate::online) fn hurt(s: SessionId) {
+/// Player `s` was hurt, or struck someone, now (`why`, for the log): in combat for the
+/// rule's seconds from now.
+pub(in crate::online) fn engaged(s: SessionId, why: &str) {
     let now = Instant::now();
     let mut u = until();
     if u.get(&s).is_none_or(|t| *t <= now) {
-        info!("combat lock: {s} hurt: in combat for {:.0} s, no doors to other places", nvf_play::online::combat_lock::SECONDS);
+        info!("combat lock: {s} {why}: in combat for {:.0} s, no doors to other places", nvf_play::online::combat_lock::SECONDS);
     }
     u.insert(s, now + Duration::from_secs_f32(nvf_play::online::combat_lock::SECONDS));
     u.retain(|_, t| *t > now);

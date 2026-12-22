@@ -167,7 +167,7 @@ pub(in crate::online) fn travel_points_server(
         let actor = online_state.peers.stand_in(id);
         let known: Vec<u32> = points.iter().map(|p| p.reference).collect();
         let far = actor.is_none_or(|a| super::terminals::out_of_reach(&sim.world, a, from).is_some());
-        // In combat: hurt in the last 30 s (`combat_lock`, §26.223), not an NPC's hunt,
+        // In combat: hurt or struck in the last 10 s (`combat_lock`, §26.223), not an NPC's hunt,
         // which could last without end.
         let hunted = crate::online::server::combat_lock::fighting(id);
         if let Some(why) = refusal(&known, from, to, !chars.life.holds_dead(id), hunted, far) {

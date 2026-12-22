@@ -13864,3 +13864,30 @@ the clock); fnv-ai's tests. Not run: nvforever's tests, a live server; the sandb
 test of its own. **For the batch's live check**: `npc schedule off`, then `time` to
 23:00: Chet stays at his counter and trades; those asleep get up; `npc schedule on`: they go to
 bed; a restart with `npc-schedule = 'off'` in server.toml says so in the log's start lines.
+
+### 26.239 Combat: the attacker too, 10 seconds, a red crosshair for its badge (2026-12-22, claude/combat-attacker-1797969020)
+
+The owner, 2026-12-22, after 26.223: "the attacker must enter combat too, combat 10
+seconds; and the badge minimalist, just a red crosshair and the time". 
+
+- **10 seconds** instead of 30 (`nvf_play::online::combat_lock::SECONDS`, both sides).
+- **The attacker too**: a hit that took health holds the one who dealt it as well. On an
+  NPC: the server's hit credit to that player (`Progress::HitCredit`, sent only for a hit
+  the server let stand, its `dealt` over 0) starts the count on both sides, the server's
+  as it sends the credit, the player's game as it hears it. On a player: the hit the
+  server applies (the hit credit with `player` set, the same message) does the same. A
+  god's hits hold no combat, either way. The rest of 26.223 stands: doors to other places
+  refused on both sides, travel points and the bank's `no-combat` by the same rule, death,
+  a respawn or leaving the server ends it.
+- **The badge**: no red box and no word any more. At the HUD's top right (40 in, 30 down),
+  a red crosshair (a ring, four ticks from its edge inwards, a dot; 36 units) and the
+  whole seconds left beside it in red, both with a dark shadow. The lang files' "COMBAT"
+  goes (the door's corner line stays).
+
+No protocol or schema change. Log: `combat lock: hurt: ...` and `combat lock: struck: ...`
+(the server's: `combat lock: <session> hurt|struck: ...`).
+
+**Checked**: clippy of `nvf-play` and `nvforever` (`--release --all-targets -D warnings`).
+Batch check: shoot an NPC without being hit, see the crosshair and 10 count down, E on a
+load door refused; the same for a PvP shooter; a god's shots show nothing; the badge's
+look at 1080p and 4K.

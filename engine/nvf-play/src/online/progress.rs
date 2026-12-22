@@ -189,6 +189,11 @@ fn take_inbox(
                 info!("online: kill credit for {}: +{got} XP, karma {karma:+}{}", FormId(target), if killer { " (the kill)" } else { "" });
             }
             Shared::HitCredit { to, target, weapon, part, dealt, critical, crippled, player } if p.role == Role::Guest && id == 0 && p.my_id == Some(to) => {
+                // It struck and took health: in combat (`crate::online::combat_lock`,
+                // §26.239); not a god, as the server holds none for it.
+                if dealt > 0 && !crate::combat::god_mode() {
+                    crate::online::combat_lock::engaged("struck");
+                }
                 // Its number over what it struck: the damage the host's game dealt
                 // (`crate::combat_text`, online-server.md §26.67, §26.70).
                 if let Some(t) = combat_text.as_deref_mut() {
