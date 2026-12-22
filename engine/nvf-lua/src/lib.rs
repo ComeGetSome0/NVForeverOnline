@@ -152,6 +152,10 @@ pub(crate) struct Ctx {
     pub window_fns: BTreeMap<(u64, String), Function>,
     /// Terminals whose use it hears (`nvf.world.terminal`), as it named them.
     pub terminals: BTreeSet<String>,
+    /// The references it watches (`nvf.world.where`, `p:distance`) and the ways between two
+    /// it asked for (`nvf.world.way`), by name in lower case.
+    pub watched: BTreeSet<String>,
+    pub ways: BTreeSet<(String, String)>,
 }
 
 impl Ctx {
@@ -466,6 +470,8 @@ impl Host {
             windows: BTreeSet::new(),
             window_fns: BTreeMap::new(),
             terminals: BTreeSet::new(),
+            watched: BTreeSet::new(),
+            ways: BTreeSet::new(),
         });
         api::install(&lua).map_err(|e| e.to_string())?;
         lua.sandbox(true).map_err(|e| e.to_string())?;
@@ -979,6 +985,19 @@ impl Host {
             }
         }
         out
+    }
+
+    /// The references the packages watch, and the ways between two they asked for
+    /// ([`View::refs`], [`View::ways`]), by name in lower case.
+    pub fn watched(&self) -> (BTreeSet<String>, BTreeSet<(String, String)>) {
+        let (mut refs, mut ways) = (BTreeSet::new(), BTreeSet::new());
+        for p in self.packages.iter().filter(|p| p.off.is_none()) {
+            if let Some(c) = p.lua.app_data_ref::<Ctx>() {
+                refs.extend(c.watched.iter().cloned());
+                ways.extend(c.ways.iter().cloned());
+            }
+        }
+        (refs, ways)
     }
 
     /// The quest rules the packages made.

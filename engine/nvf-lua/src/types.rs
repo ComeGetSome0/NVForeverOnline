@@ -35,6 +35,8 @@ pub struct PlayerView {
     pub cell_id: u32,
     pub interior: bool,
     pub pos: [f32; 3],
+    /// The space its feet are measured in: the worldspace's id outside, the cell's inside.
+    pub space: u32,
     /// What it carries: Editor ID (or the form id as hex when it has none) and count.
     pub items: Vec<(String, i32)>,
     /// Its party's number (0: in none), whether it leads it, and the sessions of the
@@ -70,6 +72,28 @@ pub struct View {
     /// The spawns the packages tagged (`nvf.world.spawn`'s tag; [`crate::Host::spawns`]):
     /// by package and tag, how many of them live.
     pub tagged: BTreeMap<(String, String), u32>,
+    /// The placed references the packages watch (`nvf.world.where`, `p:distance`;
+    /// [`crate::Host::watched`]), by the name asked in lower case: `None` for a name that is
+    /// no placed reference. A name not in it has not been looked up yet.
+    pub refs: BTreeMap<String, Option<RefView>>,
+    /// The straight way between two watched references (`nvf.world.way`), by both names in
+    /// lower case: game units, `None` when no way leads there.
+    pub ways: BTreeMap<(String, String), Option<f32>>,
+}
+
+/// A placed reference as a script sees it ([`View::refs`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RefView {
+    /// Its name shown (its base's).
+    pub name: String,
+    /// Where it stands now, as [`PlayerView`] says a player's place.
+    pub cell: String,
+    pub cell_name: String,
+    pub interior: bool,
+    pub space: u32,
+    pub pos: [f32; 3],
+    /// It is in the world: enabled, not taken away, and not dead.
+    pub there: bool,
 }
 
 impl View {
@@ -312,6 +336,9 @@ pub enum Action {
     /// Everything of a cell (its Editor ID) with a respawn clock running is back as
     /// authored now: emptied containers, taken items, the dead placed there.
     ResetCell { cell: String },
+    /// Every placed container whose Editor ID begins with `containers` is emptied and given
+    /// a roll of the loot file's `preset` now.
+    Fill { containers: String, preset: String },
     /// XP and caps for a player, as an event's reward is given (the `xp_reward` hook asked).
     Reward { session: u64, xp: u32, caps: u32 },
     /// A reference locked (at `level`, 0 to 100) or unlocked.
@@ -346,7 +373,7 @@ impl Action {
             Action::Broadcast { .. } | Action::NotifyAll { .. } => "chat",
             Action::Kick { .. } | Action::Teleport { .. } | Action::RespawnRule { .. } | Action::Heal { .. } | Action::Kill { .. } | Action::SetAv { .. } => "players.write",
             Action::Give { .. } | Action::Take { .. } | Action::Equip { .. } | Action::Reward { .. } => "items",
-            Action::Spawn { .. } | Action::Despawn { .. } | Action::ResetCell { .. } | Action::Lock { .. } | Action::Unlock { .. } | Action::Respawn { .. } | Action::EventOpen { .. } | Action::EventClose { .. } => "world.write",
+            Action::Spawn { .. } | Action::Despawn { .. } | Action::ResetCell { .. } | Action::Fill { .. } | Action::Lock { .. } | Action::Unlock { .. } | Action::Respawn { .. } | Action::EventOpen { .. } | Action::EventClose { .. } => "world.write",
             Action::Run { .. } => "world.console",
             Action::QuestStart { .. } | Action::QuestStage { .. } | Action::QuestParticipant { .. } => "quests",
         })

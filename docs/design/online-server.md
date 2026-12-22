@@ -13255,3 +13255,50 @@ clients over the agent bridge). The merge's build first, then 7c4b4f8c1 for the 
 
 **Not checked**: two players at one container (the real "taken by another player" once); a
 travel point and a bank terminal in combat; a lag spike's moves under 26.222's new numbers.
+
+### 26.229 The notice board: courier, warehouse, meat, hide, rare item (2026-12-22, claude/project-thread-16e9wj)
+
+The owner's ask (2026-12-22): one board; taking any quest holds the whole board for an hour;
+one quest at a time; a courier, a warehouse to clear, meat, a hide, a rare item. For the
+warehouse the owner chose a copy of a cell of the game in a plugin of ours. (The number is
+provisional: batch 31 takes 26.225 to 26.228.)
+
+**The rules** (`scripts/quests/board.luau`, `[config.notice]`):
+
+- The hold is a kept timer of the character (26.204), the job a character's variable
+  (26.202): both outlive a leave and a restart. Finished, lost or given up, the hour runs on.
+- **Courier**: the board offers one order a difficulty (from level 1, 8 and 16), drawn by the
+  character and the hour, so that opening it again draws nothing else. The pay grows with the
+  way. The parcel is an ordinary item and falls with the rest at death; it is taken over, and
+  paid, as its bearer comes within 250 units of the NPC. A dead or absent NPC gets no orders.
+- **Warehouse**: the kind (ammunition, medicine, weapons, armour, crafting parts) is the
+  player's choice, the difficulty opens at levels 1, 8, 16 and 25. The run is farm.luau's
+  (26.205, 26.209): one party a place, enemies by packs, a time limit, `/farm leave`. Paid as
+  the last enemy dies; everyone comes out where they stood. Party members taken along get the
+  same hour's hold.
+- **Meat, hide, rare item**: one row of each an hour, the same for every player at any level,
+  each row once before any comes again; a taken job keeps what it asked.
+- The ten jobs the board had (26.208) are off it; they live on as the test's own manifest
+  (`engine/nvf-lua/src/jobs-board.toml`). The Danger Ranch keeps its button and its own rules.
+
+**The engine** (Lua API, `scripts/README.md`): `nvf.world.where(ref)`, `nvf.world.way(a, b)`,
+`p:distance(ref)`, `nvf.world.fill(containers, preset)`; a teleport's spot may name a
+worldspace. The way is straight, or straight to the load door that starts the way when the
+NPC is in another space (`DoorGraph::first_door`): coordinates of two worlds are never
+subtracted. Answers come a second after a reference is first asked about.
+
+**The plugin** (`tools/online/make_warehouse.py` writes `OnlineWarehouse.esp` from the
+owner's FalloutNV.esm; it is game data and is not committed): each place is a copy of an
+interior cell under new FormIDs, with its navmesh, without actors, scripted things, loose
+items, locks, owners and encounter zones; its load doors are flagged Inaccessible. Added: the
+entry marker (where the original's load door leads), ten enemy markers spread over the floor
+that can be walked to from it, names for up to 14 containers; and the courier's parcel.
+
+**From the data** [observed: FalloutNV.esm, 2026-12-22]: hides are left by coyotes, dogs and
+three kinds of gecko only; no armed enemy above level 17 attacks on sight, so the last
+difficulty is more of the Enclave's (level 13 to 17); lakelurk meat is rare (about a tenth of
+them), so one piece is asked. Pay, times, levels, amounts and loot grades are defaults
+[design].
+
+No protocol change, no schema change. The live `package.toml` and `loot.toml` of a server
+that edited its own need the new sections by hand.

@@ -59,7 +59,7 @@ warns.
 | `chat` | `nvf.chat.broadcast`, `nvf.chat.notify_all` |
 | `players.write` | `kick`, `teleport`, `heal`, `kill`, `set_av` |
 | `items` | `give`, `take`, `equip`, `reward` |
-| `world.write` | `nvf.world.spawn`, `despawn`, `reset_cell`, `lock`, `unlock`, `respawn`, `nvf.events.open`, `close` |
+| `world.write` | `nvf.world.spawn`, `despawn`, `reset_cell`, `fill`, `lock`, `unlock`, `respawn`, `nvf.events.open`, `close` |
 | `world.console` | `nvf.world.run`: any console line on the server's game |
 | `quests` | `nvf.quests.rule`, `start`, `stage`, `participant` |
 | `hooks` | `nvf.hook` |
@@ -134,6 +134,17 @@ yet); a `kill`'s victim carries its `tag`; `nvf.world.despawn("wave1")` takes th
 the world, alive or dead. `nvf.world.reset_cell("MPFarm01")` brings back, now, everything of
 that cell with a respawn clock running: emptied containers, taken items, the dead placed
 there. A worldspace's Editor ID resets every cell of its grid.
+
+**Where things are** `nvf.world.where("TrudyRef")`: a placed reference as it stands now
+(`name`, `cell`, `cell_name`, `interior`, `pos`, and `there`: in the world, enabled and not
+dead); `nil` until the server has looked it up, about a second after the first ask, `false`
+for a name that is no placed reference. `nvf.world.way(a, b)`: game units straight from one to
+the other, or to the load door that starts the way there; `false` when no way leads there.
+`p:distance("TrudyRef")`: the player's distance to it, `nil` when they are in different places.
+256 names a package.
+
+**Loot** `nvf.world.fill("MPWare01Loot", "ware-ammo-1")`: every placed container whose Editor ID
+begins so is emptied and given a roll of that preset of the loot file, now.
 
 **Quests** `nvf.quests.rule(edid, {cooldown = seconds, per = "player"|"server",
 min_players = n, message = "... {time}"})`: the server's game holds a start of that quest to
@@ -259,13 +270,43 @@ from the server. A quest of your own is one more row and two topics of your plug
 `[config.boards.<key>]` (`terminal`: a placed terminal's Editor ID, `name`: the window's
 title; `topic`: a topic of an NPC's dialogue that opens the same window, so an NPC can be
 the board); the terminal's use opens a window with that board's jobs, each with what it asks,
-what it pays and its state for the reader, and the buttons Take, Turn in and Drop. The shipped board is
-the reference MPJobBoardGS of the owner's MPJobBoard.esp. With `jobs_command = true` (off as
-shipped), `/jobs` opens every board's jobs anywhere, for a server with no board placed. The shipped jobs are repeatable (a cooldown of 1 to
-3 hours): hides of coyotes, golden and fire geckos, poison glands of radscorpions and
-cazadores, ant meat, night stalker blood, broc flowers, xander roots and bighorner meat. A `kill` job can name its creatures by their shown names (`names = ["Giant Mantis",
-...]`), so every base of the creature counts; `item_name` and `target_name` are the words
-the board shows for an Editor ID; `name_ru` and the like are used with `lang = "ru"`.
+what it pays and its state for the reader, and the buttons Take, Turn in and Drop. With `jobs_command =
+true` (off as shipped), `/jobs` opens every board's jobs anywhere, for a server with no board
+placed. No such board is shipped: the owner's is the notice board below. A `kill` job can name
+its creatures by their shown names (`names = ["Giant Mantis", ...]`), so every base of the
+creature counts; `item_name` and `target_name` are the words the board shows for an Editor ID;
+`name_ru` and the like are used with `lang = "ru"`.
+
+**The notice board** (`board.luau`, `[config.notice]`) is one terminal with five kinds of
+work. A player has one of them at a time, and taking any holds the whole board for that
+player for `cooldown` seconds (an hour), finished, lost or given up alike.
+
+| Line | What it is |
+|---|---|
+| Courier | a parcel for an NPC of `recipients`, by a time. An order a difficulty (`courier`: its level, how far, how fast, its pay and more for each km), drawn by the character and the hour. The parcel is an item: it falls with the rest when its bearer dies. Handed over by coming within `reach` of the NPC, and paid there |
+| Warehouse | a kind (`kinds`) and a difficulty (`tiers`): the taker and its party beside it are moved into a free one of `places`, among the tier's enemies, its containers filled from the kind's loot preset of that tier; paid as the last enemy dies |
+| Meat, Hide | `count` of a creature's `item`; one row an hour (`rotate`), the same for every player |
+| Rare item | the same, of `rare` |
+
+What a taken job asks and pays stays as it was when the hour turns. `/board free <player>`
+(admins) ends a player's wait, `/board show <player>` reads it. A warehouse needs a place in a
+plugin: an interior cell nobody else can walk into, a marker to come in at (`enter`),
+markers for the enemies (`spawns`), a navmesh, and containers whose Editor IDs begin with
+`loot`. With no exit marker each taker comes out where it stood. Every kind of loot uses the
+same places; more places are more parties at once. While none of them is in a plugin the
+board says that no warehouse is open.
+
+The shipped places are those of `OnlineWarehouse.esp`, which each server's owner makes from
+their own game: closed copies of interior cells with those markers and containers, and the
+courier's parcel (`MPParcel`; without the plugin the plain item `parcel_else` is used).
+
+```
+python tools/online/make_warehouse.py <Data> --list warehouse storage
+python tools/online/make_warehouse.py <Data> <folder> --place MPWare01=FreesideVanGraffWarehouse --place MPWare02=1ENeonSignFactory
+```
+
+Put it in the server's NVForever home `mods` folder. It is made of the game's data: do not
+hand it out with NVForever.
 
 **A farm** is a closed cell one player or one party clears of animals, busy for everyone
 else meanwhile (the server has no instances: it is one cell, taken in turn):

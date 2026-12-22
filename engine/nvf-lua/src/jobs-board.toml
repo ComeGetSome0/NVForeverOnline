@@ -1,0 +1,157 @@
+# A job board of rows (quest.luau's `boards`), for the tests: the ten jobs the package
+# shipped until the notice board took their place (online-server.md 26.229).
+
+[config.boards.jobs]
+terminal = "MPJobBoardGS"
+topic = ""
+name = "Job board"
+name_ru = "Доска заданий"
+
+# The jobs of the boards (26.208): taken and turned in at the board. `board`: the board that lists the job; `names`: a cull counts anything
+# whose shown name is one of them; `item_name`, `target_name`: the board's words for an
+# Editor ID. The Editor IDs and shown names are FalloutNV.esm's [observed: `fnvtool esm
+# inventory FalloutNV.esm`, 2026-12-19].
+[[config.quests]]
+id = "coyote_hides"
+board = "jobs"
+name = "Coyote hides"
+name_ru = "Шкуры койотов"
+kind = "fetch"
+item = "NVCoyoteHide"
+item_name = "hide"
+count = 8
+caps = 120
+xp = 80
+cooldown = 3600
+
+[[config.quests]]
+id = "golden_gecko_hides"
+board = "jobs"
+name = "Golden gecko hides"
+name_ru = "Шкуры золотых гекко"
+kind = "fetch"
+item = "GeckoGoldenHide"
+item_name = "hide"
+count = 5
+level = 6
+caps = 250
+xp = 200
+cooldown = 7200
+
+[[config.quests]]
+id = "fire_gecko_hides"
+board = "jobs"
+name = "Fire gecko hides"
+name_ru = "Шкуры огненных гекко"
+kind = "fetch"
+item = "GeckoFireHide"
+item_name = "hide"
+count = 5
+level = 12
+caps = 400
+xp = 350
+cooldown = 7200
+
+[[config.quests]]
+id = "scorpion_glands"
+board = "jobs"
+name = "Radscorpion glands"
+name_ru = "Железы радскорпионов"
+kind = "fetch"
+item = "RadscorpionPoisonGland"
+item_name = "gland"
+count = 6
+level = 4
+caps = 180
+xp = 150
+items = [["Stimpak", 1]]
+cooldown = 7200
+
+[[config.quests]]
+id = "cazador_glands"
+board = "jobs"
+name = "Cazador glands"
+name_ru = "Железы касадоров"
+kind = "fetch"
+item = "CazadorPoisonGland"
+item_name = "gland"
+count = 5
+level = 14
+caps = 450
+xp = 400
+items = [["Stimpak", 2]]
+cooldown = 10800
+
+# These two counted kills before (hence their ids, kept so that a character's taken jobs go
+# on): the owner wants every quest paid for what is brought (2026-12-20).
+[[config.quests]]
+id = "ant_cull"
+board = "jobs"
+name = "Ant meat"
+name_ru = "Мясо муравьёв"
+kind = "fetch"
+item = "AntMeat"
+item_name = "piece"
+count = 8
+level = 5
+caps = 200
+xp = 220
+cooldown = 7200
+
+[[config.quests]]
+id = "night_stalker_cull"
+board = "jobs"
+name = "Night stalker blood"
+name_ru = "Кровь ночных охотников"
+kind = "fetch"
+item = "NightStalkerBlood"
+item_name = "vial"
+count = 4
+level = 12
+caps = 350
+xp = 380
+cooldown = 7200
+
+# Supplies for the town.
+[[config.quests]]
+id = "broc_flowers"
+board = "jobs"
+name = "Broc flowers"
+name_ru = "Цветы брока"
+kind = "fetch"
+item = "BrocFlower"
+item_name = "flower"
+count = 10
+caps = 60
+xp = 60
+items = [["Stimpak", 2]]
+cooldown = 3600
+
+[[config.quests]]
+id = "xander_roots"
+board = "jobs"
+name = "Xander roots"
+name_ru = "Корни ксандера"
+kind = "fetch"
+item = "XanderRoot"
+item_name = "root"
+count = 10
+caps = 60
+xp = 60
+items = [["Stimpak", 2]]
+cooldown = 3600
+
+[[config.quests]]
+id = "bighorner_meat"
+board = "jobs"
+name = "Bighorner meat"
+name_ru = "Мясо толсторога"
+kind = "fetch"
+item = "BigHornerMeat"
+item_name = "piece"
+count = 6
+level = 3
+caps = 140
+xp = 100
+cooldown = 3600
+

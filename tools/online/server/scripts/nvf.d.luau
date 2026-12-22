@@ -42,6 +42,9 @@ export type Player = {
 	party_vars: (self: Player) -> Vars?,
 	inventory: (self: Player) -> { [string]: number }?,
 	count: (self: Player, item: string) -> number?,
+	-- Game units to a placed reference: nil when it is in another place, not in the world,
+	-- or not looked up yet (as `nvf.world.where`).
+	distance: (self: Player, reference: string) -> number?,
 	tell: (self: Player, text: string) -> number?,
 	notify: (self: Player, text: string) -> number?,
 	kick: (self: Player, why: string?) -> number?,
@@ -68,6 +71,10 @@ export type JournalQuest = {
 	objectives: { string | { text: string, done: boolean? } }?,
 }
 
+-- `there`: in the world, enabled and not dead.
+export type Whereabouts = { name: string, cell: string, cell_name: string, interior: boolean, there: boolean, pos: Pos }
+
+-- `cell`: a cell's Editor ID, or a worldspace's for a spot outdoors.
 export type Spot = { cell: string, x: number, y: number, z: number, yaw: number? }
 export type Place = Player | string | Spot
 export type RespawnRule = { at: Place | { Place }, wait: number?, keep: boolean? }
@@ -116,6 +123,15 @@ declare nvf: {
 		alive: (tag: string) -> number?,
 		-- A cell's Editor ID, or a worldspace's (every cell of it).
 		reset_cell: (cell: string) -> number,
+		-- A placed reference as it stands now: nil until the server has looked it up (about a
+		-- second after the first ask), false for a name that is no placed reference.
+		where: (reference: string) -> (Whereabouts | boolean)?,
+		-- Straight from one placed reference to another, or to the load door that starts the
+		-- way there: nil until looked up, false when no way leads there.
+		way: (from: string, to: string) -> (number | boolean)?,
+		-- Every placed container whose Editor ID begins so is emptied and given a roll of
+		-- the loot file's preset.
+		fill: (containers: string, preset: string) -> number,
 		lock: (reference: string, level: number?) -> number,
 		unlock: (reference: string) -> number,
 		respawn: (reference: string) -> number,
