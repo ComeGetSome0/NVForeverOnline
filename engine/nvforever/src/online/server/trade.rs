@@ -240,7 +240,15 @@ pub fn trades_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<cr
                             link.send_to(id, repl::pack_trade(&Trade::Prices { merchant, stock: own, buy, sell }));
                         }
                     }
-                    Err(why) => info!("trade: {who} opened barter with {merchant:#010X}: nothing sent ({why})"),
+                    Err(why) => {
+                        warn!("trade: {who} opened barter with {merchant:#010X}: nothing sent ({why})");
+                        // The menu waits for goods that will not come: the player is told
+                        // (§26.228).
+                        if let Some(link) = online_state.link.as_ref() {
+                            let l = online_state.langs.get(&id).map_or(super::server::lang::ENGLISH, String::as_str);
+                            link.send_to(id, repl::pack_notice(&super::server::lang::text(l, "trade.no-goods", &[])));
+                        }
+                    }
                 }
                 continue;
             }

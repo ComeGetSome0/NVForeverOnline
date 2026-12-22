@@ -194,6 +194,9 @@ restored = "Shown again: {count} of the house's own things."
 no-ap = "Not used: not enough Action Points ({cost} needed, {had} left)."
 cooldown = "Not used: wait {seconds} s more before the next healing item."
 
+[trade]
+no-goods = "This merchant's goods cannot be shown: the server has the merchant elsewhere, or is not ready. Close the menu, step away and try again."
+
 [update]
 soon-min = "Server update: the server restarts in {n} min. Wait for it, you will be let back in."
 soon-sec = "Server update: the server restarts in {n} s. Wait for it, you will be let back in."

@@ -183,7 +183,11 @@ fn fixture() -> Fixture {
 }
 
 fn fixture_of(bytes: Vec<u8>) -> Fixture {
-    let plugins = vec![Plugin::parse(&bytes, "Casino.esm".into()).unwrap()];
+    fixture_of_all(&[("Casino.esm", bytes)])
+}
+
+fn fixture_of_all(files: &[(&str, Vec<u8>)]) -> Fixture {
+    let plugins: Vec<Plugin> = files.iter().map(|(name, bytes)| Plugin::parse(bytes, (*name).into()).unwrap()).collect();
     let lo = LoadOrder::new(&plugins).unwrap();
     let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
@@ -384,6 +388,103 @@ fn a_servers_conversation_is_run_there_and_shown_here() {
         server.tick();
     }
     assert!(server.talk_view(me).is_none());
+}
+
+const DAILY_QUEST: u32 = 0x0100_0800;
+const I_DAILY_HELLO: u32 = 0x0100_0810;
+const T_DAILY: u32 = 0x0100_0811;
+const I_DAILY: u32 = 0x0100_0812;
+
+/// The casino, and a server's plugin that gives its cashier a daily: a greeting of its own
+/// quest that comes first and lists the daily alone (as OnlineDailySample.esp's to Chet).
+fn fixture_with_a_daily() -> Fixture {
+    let line = |id: u32, text: &str, choices: &[u32]| {
+        let trdt = [u32b(0), u32b(50), vec![0; 4], vec![1, 0, 0, 0], u32b(0), vec![0; 4]].concat();
+        let mut s = vec![sub(b"DATA", vec![0; 4]), sub(b"QSTI", u32b(DAILY_QUEST)), sub(b"TRDT", trdt), sub(b"NAM1", z(text)), sub(b"NAM2", z("")), sub(b"NAM3", z(""))];
+        s.extend(choices.iter().map(|t| sub(b"TCLT", u32b(*t))));
+        s.push(sub(b"ANAM", u32b(CASHIER)));
+        record(b"INFO", 0, id, &s)
+    };
+    let hedr = [1.34f32.to_le_bytes(), 0i32.to_le_bytes(), 0x900u32.to_le_bytes()].concat();
+    let quest = record(b"QUST", 0, DAILY_QUEST, &[sub(b"EDID", z("TestDaily")), sub(b"DATA", [vec![1u8, 100, 0, 0], 0f32.to_le_bytes().to_vec()].concat())]);
+    let dial = [
+        topic(GREETING, "GREETING", topic_type::TOPIC, 0, line(I_DAILY_HELLO, "Looking for work?", &[T_DAILY])),
+        topic(T_DAILY, "TestDailyAsk", topic_type::TOPIC, 0, line(I_DAILY, "Ten coyotes", &[])),
+    ]
+    .concat();
+    let daily = [record(b"TES4", 0, 0, &[sub(b"HEDR", hedr), sub(b"MAST", z("Casino.esm")), sub(b"DATA", vec![0; 8])]), top(b"QUST", &quest), top(b"DIAL", &dial)].concat();
+    fixture_of_all(&[("Casino.esm", plugin_bytes()), ("Daily.esp", daily)])
+}
+
+/// A server's daily at a master's vendor (§26.228): the server's conversation lists the
+/// daily alone; the client lists the vendor's own trade beside it, says that in its own
+/// game, and still sends the daily to the server by the server's index.
+#[test]
+fn a_vendors_trade_stands_beside_a_servers_daily() {
+    use fnv_game::remote_talk::TalkOut;
+    let f = fixture_with_a_daily();
+    let cashier = FormId(CASHIER_REF);
+    let mut server = game(&f, false);
+    server.online_server = true;
+    let me = server.world.place(FormId(CASHIER), Some(FormId(CELL)), [100.0, 0.0, 0.0], [0.0; 3], 1).unwrap();
+    server.online_actors.insert(me, "Me".into());
+    let mut client = game(&f, true);
+    client.online_services = true;
+    client.story_plugins = vec![0];
+    assert!(client.talks_on_server(cashier));
+    client.start_dialogue(cashier, None).unwrap();
+    assert_eq!(client.take_remote_talk(), vec![TalkOut::Start(cashier)]);
+    server.run_remote_talk(me, TalkOut::Start(cashier)).unwrap();
+    for _ in 0..20_000 {
+        if server.talk_view(me).is_some_and(|c| !c.choices.is_empty()) {
+            break;
+        }
+        server.tick();
+    }
+    let view = server.talk_view(me).unwrap();
+    let served: Vec<u32> = view.choices.iter().map(|c| c.info.0).collect();
+    assert_eq!(served, vec![I_DAILY, I_BYE]);
+    client.apply_remote_talk(Some(view.clone()));
+    let shown = offered(&client);
+    assert_eq!((shown.first(), shown.last()), (Some(&I_DAILY), Some(&I_BYE)), "{shown:X?}");
+    assert!(shown.contains(&I_CASH_IN) && shown.contains(&I_MENU), "{shown:X?}");
+    assert!(!shown.contains(&I_STORY) && !shown.contains(&I_FREE), "{shown:X?}");
+    // The view again: the same list, no new screen.
+    let serial = client.dialogue_serial;
+    client.apply_remote_talk(Some(view.clone()));
+    assert_eq!((offered(&client), client.dialogue_serial), (shown.clone(), serial));
+    // Goodbye, last here, is the server's second.
+    client.choose(shown.len() - 1).unwrap();
+    assert_eq!(client.take_remote_talk(), vec![TalkOut::Choose(1)]);
+    // The trade: the server's conversation is left, the line is said here.
+    client.apply_remote_talk(Some(view.clone()));
+    let i = offered(&client).iter().position(|&c| c == I_MENU).unwrap();
+    client.choose(i).unwrap();
+    assert_eq!(client.take_remote_talk(), vec![TalkOut::Leave]);
+    assert!(!client.remote_talk);
+    // A view still on its way does not come over it.
+    client.apply_remote_talk(Some(view.clone()));
+    assert!(!client.remote_talk && client.dialogue.is_some());
+    listen(&mut client);
+    assert!(offered(&client).contains(&I_BUY), "{:X?}", offered(&client));
+    assert!(client.take_remote_talk().is_empty());
+}
+
+/// A server's view that comes while the client runs a conversation of its own is not shown
+/// over it, and the server is told once.
+#[test]
+fn a_servers_view_does_not_replace_a_conversation_here() {
+    use fnv_game::remote_talk::TalkOut;
+    let f = fixture();
+    let mut client = game(&f, true);
+    client.start_dialogue(FormId(CASHIER_REF), None).unwrap();
+    let here = client.dialogue.clone();
+    let mut view = here.clone().unwrap();
+    view.lines = 7;
+    client.apply_remote_talk(Some(view.clone()));
+    client.apply_remote_talk(Some(view));
+    assert_eq!(client.dialogue, here);
+    assert_eq!(client.take_remote_talk(), vec![TalkOut::Leave]);
 }
 
 /// The exchange is the guest's own: its game runs the cashier's script on its player.

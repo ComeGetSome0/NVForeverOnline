@@ -1982,6 +1982,9 @@ pub struct Game<'a> {
     /// A client of an online server left its server conversation: views still on the way
     /// are not shown, until the server's end or a new talk (`crate::remote_talk`).
     pub remote_talk_left: bool,
+    /// A client: the list shown for the server's view of its conversation, with the lines
+    /// said here (`crate::remote_talk`).
+    pub remote_talk_list: Option<crate::remote_talk::ShownList>,
     /// Story online is on (docs/design/online-server.md §19): the original game's story
     /// shared by 2-4 players (joint progression, story holds, story gear). True in online play
     /// and alone; nvforever turns it off on an online server and its clients.
@@ -3108,6 +3111,7 @@ impl<'a> Game<'a> {
             remote_talk_out: Vec::new(),
             remote_talk_all: false,
             remote_talk_left: false,
+            remote_talk_list: None,
             online_effects: None,
             online_cells: BTreeSet::new(),
             own_cells: BTreeSet::new(),

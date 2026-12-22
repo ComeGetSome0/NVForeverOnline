@@ -151,7 +151,11 @@ fn take_inbox(
                 };
                 // A view after this player left: nothing to show.
                 if conv.is_some() || rt.game.remote_talk {
-                    rt.game.apply_remote_talk(conv);
+                    // With the world: the actor's own trading lines are looked up for the list.
+                    match sim.as_deref_mut() {
+                        Some(sim) => crate::script::with_world(rt, sim, |rt| rt.game.apply_remote_talk(conv)),
+                        None => rt.game.apply_remote_talk(conv),
+                    }
                 }
             }
             Shared::OnlineReward { to, quest, xp, caps, item, count } if p.role == Role::Guest && id == 0 && p.my_id == Some(to) => {

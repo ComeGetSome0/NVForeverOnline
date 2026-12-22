@@ -864,6 +864,11 @@ fn open_store(k: &mut Kept) {
                 Ok(n) => info!("characters: {n} built references read"),
                 Err(e) => error!("characters: the built references could not be read: {e} (what was built is not kept as built this run)"),
             }
+            // The merchants' next restocks (§26.228), before `vendors` finds the merchants.
+            match super::server::vendors::load(&s) {
+                Ok(n) => info!("characters: {n} merchants' next restocks read"),
+                Err(e) => error!("characters: the merchants' next restocks could not be read: {e} (each restocks a whole time from now)"),
+            }
             // The players' houses: who owns which, its guests, the lost and founds (§26.104).
             match super::server::housing::Rows::read(&s) {
                 Ok(rows) => {
