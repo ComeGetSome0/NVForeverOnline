@@ -3621,11 +3621,12 @@ pub(crate) fn player_weapon_perk(script: Option<&mut ScriptState>, sim: &mut Sim
 }
 
 /// [`player_weapon_perk`] for any owner: the player, or a teammate with the teammate
-/// perks (`fnv_game::Game::held_perks`); others hold none.
+/// perks, or an online player's stand-in with its character's (`Game::stand_in_perks`,
+/// online-server.md §26.245) (`fnv_game::Game::held_perks`); others hold none.
 pub(crate) fn owner_weapon_perk(script: Option<&mut ScriptState>, sim: &mut SimState, owner: FormId, point: u8, weapon: FormId, v: f32) -> (f32, Vec<String>) {
     use damage::PerkHooks;
     let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return (v, Vec::new()) };
-    if owner != FormId::PLAYER_REF && !rt.game.is_teammate(owner) {
+    if owner != FormId::PLAYER_REF && !rt.game.is_teammate(owner) && !rt.game.stand_in_perks.contains_key(&owner) {
         return (v, Vec::new());
     }
     let ops = with_world(rt, sim, |rt| entry_ops(&mut rt.game, owner, &[point], &[Some(weapon)], None));
@@ -4912,6 +4913,16 @@ fn remote_dismember_check(c: &Combat, parts: &ActorParts, sim: &SimState, by: Fo
     dismember_check(hit.target, Some(u8::try_from(part).ok()?), w, r, Some(by), point, dir)
 }
 
+/// The way along the ground from `from` to `to`, for a relayed hit's knockdown: the hit's
+/// own direction is not in the message [design]. Zero (straight up, by the knockdown's
+/// lift) when either's place is not known or they stand in one spot.
+fn way_between(sim: &SimState, from: FormId, to: FormId) -> V3 {
+    let at = |r: FormId| sim.world.peek(r).map(|s| s.pos).or_else(|| sim.world.placed.get(r).map(|p| p.pos));
+    let Some((a, b)) = at(from).zip(at(to)) else { return [0.0; 3] };
+    let way = [b[0] - a[0], b[1] - a[1], 0.0];
+    if vec::len(way) > 1.0 { vec::normalize(way) } else { [0.0; 3] }
+}
+
 /// Hits from another game ([`RemoteHit`]: an online guest's on this host's actors), applied
 /// as this game's own are.
 fn remote_hits(
@@ -4994,6 +5005,14 @@ fn remote_hits(
             info!("combat: {by}'s hit (another game's) on {} carries {}", hit.target, names.join(", "));
         }
         let r = apply_hit(script.as_deref_mut(), &mut sim, hit.target, dealt, info, &mut stats, &mut feedback, None, &mut messages, &items, false, crit);
+        // The Knockdown Chance perks of the player whose hit it is (And Stay Back a pellet,
+        // Super Slam, Elijah's Last Words), as this game's own hits roll them: its game
+        // relays the hit and rolls nothing, so online nobody was ever knocked down by one
+        // (§26.245). Not a blast's, nor on a player (its hit comes back immune).
+        if let (Some(c), Some(weapon), true) = (combat.as_deref_mut(), hit.weapon, hit.location >= 0 && hit.target != FormId::PLAYER_REF && r.as_ref().is_some_and(|r| !r.died && !r.corpse && !r.immune)) {
+            let dir = way_between(&sim, by, hit.target);
+            perk_knockdown(c, script.as_deref_mut(), &mut sim, by, weapon, hit.target, dir);
+        }
         // A kill, or a hit on a corpse, may dismember the part it landed on, as this game's
         // own hits do: before, another player's hit rolled nothing anywhere, so online no
         // part ever went (§26.210).

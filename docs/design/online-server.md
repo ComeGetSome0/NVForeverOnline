@@ -14092,3 +14092,50 @@ without it for a player with none (Vault 34's overseer door 0012CC9B; one in pla
 Vault 21); one to be picked brings the lockpick screen, and once picked opens for the second player;
 the bunker's door shut reads "Inaccessible" and E does nothing, `event open bunker` lets both in and
 `event close bunker` shuts it; a house's door shows its panel and lets only its owner in.
+
+### 26.245 And Stay Back knocks down online, and a player's perks count on its stand-in again (2026-12-23, claude/project-thread-ndi4ru)
+
+No protocol, database or save change; the server only (its clients need no new build for it).
+
+**What was wrong** (the owner: "And Stay Back does not work") [observed in the code], two things:
+
+- **Nobody rolled the knockdown.** The Knockdown Chance perks (And Stay Back, Super Slam, Elijah's
+  Last Words; docs/spec-notes/perk-entry-points.md §11.1) are rolled after a hit of the game's own
+  (`combat::perk_knockdown`). A player's game relays its hits on NPCs and applies nothing
+  (`hit_actor` returns none), so it rolled nothing; the server applies them in
+  `combat::remote_hits`, which had no such roll.
+- **The server saw no perks on a stand-in.** §26.74 gave each player's stand-in its character's
+  perks (`Game::stand_in_perks`, counted by `Game::held_perks`). The parent's speed-up of
+  `Game::entry_point_entries` merged in §26.126 reads the perks itself before `held_perks` and did
+  not know of them: every perk entry asked of a stand-in came back empty. So since batch 11
+  Toughness, Stonewall, Hit the Deck, Sub-Dermal Armor and Dream Crusher have done nothing online
+  either.
+
+**What it is now**: `entry_point_entries` takes a stand-in's perks as `held_perks` does, and
+`remote_hits` rolls the Knockdown Chance perks of the player whose hit it is, once a hit that does
+not kill (so once a pellet, each is relayed on its own), with the perk's own conditions asked of
+the stand-in (And Stay Back: its equipped weapon is one of the shotguns' list). The body is thrown
+away from the player along the ground, as offline; the message has no direction of the hit, so
+it is the way from the stand-in to the target [design]. NPCs flagged No Knockdowns refuse it, as
+offline. The other players and the shooter see the fall and the getting up by the state that
+already carries them (`npc_flag::KNOCKED`).
+
+Also changed by it: a player with Toughness and its like takes less damage than in the builds since
+batch 11, as §26.74 meant.
+
+**Not changed**: a player's hit never knocks another player down [design: offline no perk knocks the
+player down either; at 10 % a pellet a shotgun would keep a player on the ground]. A relayed blast
+still knocks nobody down (26.9), and a gun's bash and the unarmed special moves (Legion Assault,
+Ranger Takedown) are still not told to the server; a shotgun's bash that hits rolls And Stay Back as
+a shot would [hypothesis: read in the code, not tried].
+
+Checked: clippy of `fnv-game`, `nvf-play` and `nvforever` with `-D warnings`; `fnv-game`'s
+`perk_combat` tests (12 pass, one new: a stand-in has its character's perk entries). No build, no live
+check (the batch's). For the live check: a client with a Hunting
+Shotgun and `perk <player> And Stay Back` on the server's console, shooting an NPC that lives
+through it (raise `npc-health`): the server's log has `combat: Knockdown Chance 0.10 (…): rolled …
+stays up` once a pellet and `… knocks … down` about one in ten; the client's has `is knocked down in
+the host's world: down here too` and `gets up in the host's world`; both clients see it fall and get
+up, and where it stands after is looked at (each client drops the body where it stood, the server
+throws it). No roll with a rifle or without the perk. Super Slam with a Super Sledge the same (0.30).
+An NPC's hit on a player with Toughness: `the target's perks: Toughness`.

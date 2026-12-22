@@ -508,10 +508,13 @@ impl Game<'_> {
         } else {
             let own_empty = self.extra.get(&actor).is_none_or(|x| x.perks.is_empty());
             let teammate = !self.player.teammate_perks.is_empty() && self.is_teammate(actor);
-            if own_empty && !teammate {
+            // An online player's stand-in holds its character's perks beside its own
+            // (`Game::stand_in_perks`, online-server.md §26.74, §26.245).
+            let stand_in = self.stand_in_perks.get(&actor).is_some_and(|p| !p.is_empty());
+            if own_empty && !teammate && !stand_in {
                 return Vec::new();
             }
-            if !teammate {
+            if !teammate && !stand_in {
                 if let Some(x) = self.extra.get(&actor) {
                     for (&perk, &rank) in &x.perks {
                         if has_point(perk, rank) {
