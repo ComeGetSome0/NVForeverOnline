@@ -13383,3 +13383,37 @@ aid opened the barter); a client over 86 frames a second at a table.
 - `NewVegasAdditions.esm` is in the owner's plugin list and not on this machine: left out with a
   warning, so every later plugin's forms are one index lower than on a server that has it. A list
   that differs like this between runs is how a row becomes a stray one [hypothesis].
+
+### 26.229 Loot in the game's own containers comes back (2026-12-22, claude/project-thread-b7t4w5)
+
+Owner's report (2026-12-22): "the loot in the vanilla containers does not respawn". (Number
+provisional: other open branches use 26.229 too.)
+
+- **Cause** [observed: counted in the owner's FalloutNV.esm]: only a container whose base
+  has the Respawns flag got a clock (§26.28), as in the original. Of 6,906 placed containers
+  109 have it, most of them merchants'. Of the rest 1,186 are empty by design, 119 are
+  merchants', quests', scripted or persistent, and **5,492 are ordinary loot** (crates,
+  toolboxes, desks, first aid kits): emptied once, empty for good. The trail caches came
+  back because the world loot (§26.161) sets the flag for its own. 1,499 of the 5,492 also
+  stand in zones that never reset, which §26.197 still honoured.
+- **Change**: `[respawn]` `containers = 'all'` (the default; `plugin` is the old rule).
+  `Game::container_refills` says which: a placed container with the flag, or one whose base
+  carries something, runs no script, is neither a merchant's nor persistent, and whose
+  contents and leveled lists name no quest item. Its clock (`container-hours`, 72 game hours)
+  starts at a player's first take or put; when it runs out the contents are rolled again,
+  with players beside it or not, in a never-resetting zone too. A player's house (a kept
+  cell) is left alone, and one that holds a quest item then waits.
+- Without the flag only the contents are made again (`World::reset_inventory`): the lock has
+  its own clock, and what scripts did to the reference stays.
+- **Already emptied ones**: at the server's start each container the database keeps as
+  changed, that comes back and has no clock, starts one. That also heals a clock lost with a
+  server that fell before its next snapshot.
+- A player with the container open is sent the new contents at the reset.
+- **Known consequences**: what players put in such a container goes at the reset (empty ones,
+  banks and houses keep things); one-off finds lying in ordinary containers (skill books,
+  named weapons) can be taken again every `container-hours`.
+- Server only, no protocol or schema change. An older server.toml needs no new key.
+- **Checked**: clippy (`-D warnings`) of fnv-game, fnv-sim and nvforever. Not run live: for
+  the batch, empty Goodsprings' crate 0x0010B8CF, `time +73`: `back to its contents` in the
+  log and loot in it, also with its window open; a restart in between; a house's
+  container keeps its things; `respawn` lists the clocks.

@@ -15,6 +15,9 @@
 //! - **The clocks' hours**: server.toml's `[respawn]` (`npc-hours`, `container-hours`,
 //!   `lock-hours`), each the plugins' `iHoursToRespawnCell` (72 by default) when not
 //!   given. The server's `time +<hours>` (`admin`) moves the clock on for a check.
+//! - **Which containers** (`containers`, §26.229): `all` (the default), every container of
+//!   authored loot a player changed (`fnv_game::Game::container_refills`), whatever its
+//!   zone; `plugin`, only those whose base has the Respawns flag, as the original.
 //! - **What is kept**: a reset actor's or container's rows in the database (a body or a
 //!   container players changed, `stash`) are forgotten, so a restart does not put the old
 //!   contents back on the new ones.
@@ -55,6 +58,9 @@ pub const DEFAULT_SEE_DISTANCE: f32 = 4096.0;
 pub struct Settings {
     pub npc_hours: Option<f64>,
     pub container_hours: Option<f64>,
+    /// Containers of authored loot come back without the Respawns flag too
+    /// (`containers = all`, §26.229).
+    pub containers_all: bool,
     pub lock_hours: Option<f64>,
     pub see_distance: f32,
     /// Zones take their minimum level (`zone-level = min`).
@@ -83,6 +89,7 @@ impl Default for Settings {
         Settings {
             npc_hours: None,
             container_hours: None,
+            containers_all: true,
             lock_hours: None,
             see_distance: DEFAULT_SEE_DISTANCE,
             zone_min: true,
@@ -120,6 +127,11 @@ pub(in crate::online) fn see_distance() -> f32 {
 /// Whether zones take their minimum level on this server (`server_setup`).
 pub(in crate::online) fn zone_level_min() -> bool {
     settings().zone_min
+}
+
+/// Whether containers without the Respawns flag come back too (`server_setup`, §26.229).
+pub(in crate::online) fn containers_all() -> bool {
+    settings().containers_all
 }
 
 /// The hours each kind of clock runs: the settings', else the plugins' cell respawn delay.
@@ -234,7 +246,7 @@ pub(in crate::online) fn reset_cell(chars: &crate::online::ServerCharacters, gam
 }
 
 /// Each frame on a server (module notes).
-pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, online_state: Res<OnlineState>, chars: Res<crate::online::ServerCharacters>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, (mut last, mut looked): (Local<f32>, Local<super::revisions::Seen>)) {
+pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, mut online_state: ResMut<OnlineState>, chars: Res<crate::online::ServerCharacters>, mut sim: Option<ResMut<nvf_play::sim::SimState>>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, (mut last, mut looked): (Local<f32>, Local<super::revisions::Seen>)) {
     let chars = &*chars;
     let now = time.elapsed_secs();
     if now - *last < EVERY {
@@ -247,6 +259,7 @@ pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, online_state: Res<
     }
     let players = players(&online_state);
     let distance = settings().see_distance;
+    let mut refilled = Vec::new();
     nvf_play::script::with_world(rt, sim, |rt| {
         let game = &mut rt.game;
         let before = game.world.respawn_clocks().clone();
@@ -290,11 +303,24 @@ pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, online_state: Res<
                 continue;
             }
             match game.respawn_object(r, kind) {
-                Some(done) => after_reset(chars, game, &done, ""),
+                Some(done) => {
+                    after_reset(chars, game, &done, "");
+                    if kind == ClockKind::Opened {
+                        refilled.push(r);
+                    }
+                }
                 None => debug!("respawn: {r}'s {} clock stopped: nothing to reset", kind.word()),
             }
         }
     });
+    // A player who has it open sees the new contents, rolled now (a container made anew has
+    // none until something reads it), not the old ones it could no longer take (§26.229).
+    for r in refilled {
+        if online_state.stash.watchers.contains_key(&r.0) {
+            let _ = sim.world.get(r);
+            online_state.stash.touched(r.0, false);
+        }
+    }
     // Dropped items (module notes).
     let minutes = settings().dropped_minutes;
     let Ok(mut seen_at) = LITTER.lock() else { return };
@@ -331,6 +357,7 @@ mod tests {
         let s = Settings::default();
         assert_eq!((s.npc_hours, s.container_hours, s.lock_hours), (None, None, None));
         assert!(s.zone_min);
+        assert!(s.containers_all);
         assert_eq!(s.see_distance, DEFAULT_SEE_DISTANCE);
     }
 }

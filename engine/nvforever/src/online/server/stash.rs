@@ -97,6 +97,10 @@ pub fn share_containers_server(
         if let Some(mut kept) = chars.characters.take_kept_containers() {
             online_state.stash.kept_put = true;
             let mut put = 0;
+            // Set before the kept resets are made again below (`respawn`, §26.229).
+            if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+                rt.game.refill_containers = super::respawn::containers_all();
+            }
             // The world's facts after its snapshot first (§26.54): who died, what opened, what
             // was reset, and its clock, on the snapshot's world, before any row.
             if let Some((facts, days)) = chars.characters.take_kept_facts() {
@@ -204,6 +208,19 @@ pub fn share_containers_server(
                     put += 1;
                 } else if run_time {
                     orphans.push(name);
+                }
+            }
+            // One a player changed whose clock does not run (changed before §26.229, or its
+            // clock lost with the snapshot it was not in yet) starts it now, else it would
+            // stay as it was left for good.
+            if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+                let refs: Vec<FormId> = kept.iter().filter_map(|(n, _)| n.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok())).map(FormId).collect();
+                let started = nvf_play::script::with_world(rt, sim, |rt| {
+                    let game = &mut rt.game;
+                    refs.into_iter().filter(|&r| game.container_refills(r) && game.world.start_respawn_clock(r, fnv_sim::respawn_clocks::ClockKind::Opened)).count()
+                });
+                if started > 0 {
+                    info!("respawn: {started} containers players changed had no clock running: started now");
                 }
             }
             info!("stash: {put} of {} containers players changed are as the database keeps them", kept.len());
@@ -428,9 +445,10 @@ pub fn share_containers_server(
                 } else if done > 0 {
                     changed.insert(container);
                     st.moves += 1;
-                    // A placed container that respawns starts its clock (`respawn`, §26.28).
-                    let respawning = sim.world.placed.get(c).is_some_and(|p| &p.sig == b"REFR") && sim.world.peek(c).is_some_and(|s| sim.world.container_respawns(s.base));
-                    if respawning && sim.world.start_respawn_clock(c, fnv_sim::respawn_clocks::ClockKind::Opened) {
+                    // A placed container that comes back starts its clock (`respawn`, §26.28,
+                    // §26.229: without the Respawns flag too).
+                    let started = script.as_deref_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| nvf_play::script::with_world(rt, sim, |rt| rt.game.container_refills(c) && rt.game.world.start_respawn_clock(c, fnv_sim::respawn_clocks::ClockKind::Opened)));
+                    if started {
                         info!("respawn: {} {c} was changed: its clock starts", sim.ref_name(None, container).unwrap_or("?"));
                     }
                     // Out of what another owns: a theft by the game's rules (§26.20). An

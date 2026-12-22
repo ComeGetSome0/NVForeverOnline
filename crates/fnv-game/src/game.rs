@@ -2070,6 +2070,10 @@ pub struct Game<'a> {
     /// minimum level, not the level of the player whose area loaded it (`crate::zones`,
     /// nvforever online-server.md §26.28) [design]. Not saved.
     pub zone_level_min: bool,
+    /// An online server's choice (its `[respawn]` `containers`): a container of authored loot
+    /// comes back whether or not its plugin gave its base the Respawns flag
+    /// (`crate::object_respawn`, [`Game::container_refills`]) [design]. Not saved.
+    pub refill_containers: bool,
     /// Zone levels set and leveled actors fixed, not yet taken (`crate::zones`).
     pub(crate) level_news: Vec<crate::zones::LevelNews>,
     /// Actors ResurrectActor brought back since the engine last took them
@@ -3133,6 +3137,7 @@ impl<'a> Game<'a> {
             turned: BTreeSet::new(),
             cell_resets: Vec::new(),
             zone_level_min: false,
+            refill_containers: false,
             level_news: Vec::new(),
             resurrections: Vec::new(),
             appearance_changes: Vec::new(),
