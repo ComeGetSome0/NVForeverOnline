@@ -1070,8 +1070,10 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
             let mut consider = |rf: FormId, changes: &mut Vec<Change>, force: bool| {
                 let Some(values) = world_values(world, rf) else { return };
                 // Made and taken away before this guest was ever sent it (§26.50): nothing to
-                // make there. Not a shared item: a guest's own drop has its number.
-                if gone_unseen(rf, shadow.of(rf.0).next().is_some(), &values) {
+                // make there. Not a shared item: a guest's own drop has its number. Nor one it is
+                // known to hold (`forced`, its digest): after this server's restart its shadow is
+                // empty, and a bag gone meanwhile stayed in its game for good (§26.236).
+                if !force && gone_unseen(rf, shadow.of(rf.0).next().is_some(), &values) {
                     return;
                 }
                 for v in values {
