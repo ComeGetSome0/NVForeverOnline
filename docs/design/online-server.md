@@ -13505,9 +13505,9 @@ subtracted. Answers come a second after a reference is first asked about.
 **The plugin** (`tools/online/make_warehouse.py` writes `OnlineWarehouse.esp` from the
 owner's FalloutNV.esm; it is game data and is not committed): each place is a copy of an
 interior cell under new FormIDs, with its navmesh, without actors, triggers, traps, loose
-items, locks, owners and encounter zones; its load doors are flagged Inaccessible.
+items, locks, owners and encounter zones; its load doors lead nowhere (since 26.234 they are the way out).
 What only did something there (workbenches, terminals, containers past the 14) stays as
-scenery with the same model, and a load door with a script becomes a door without one (the
+scenery with the same model, and a load door with a script became a door without one (the
 first build left a hole in the sign factory's wall and lamps in the air [observed]). Added: the
 entry marker (where the original's load door leads), ten enemy markers spread over the floor
 that can be walked to from it, names for up to 14 containers; and the courier's parcel.
@@ -13631,3 +13631,28 @@ loot files of this batch, its own port and database; two windowed clients over t
 - Leaving a warehouse with enemies alive closes the job as lost for the whole party with the words
   for "everyone fell".
 - A warehouse tier asks the level the game shows: level-ups not yet spent do not count.
+
+### 26.234 Out of a warehouse by its door, and nothing left lying in it (2026-12-22, claude/project-thread-16e9wj)
+
+The owner, after batch 32: how does one get out (the way was `/farm leave` alone); it should be
+the door; and such places must be cleared wholly, what lies on the floor too. (The number is
+provisional.)
+
+- **The door**: `make_warehouse.py` makes each load door of the copied cell a terminal with that
+  door's model (`<cell>Exit01`..., prompt "Leave"), so E on it reaches the server the way the
+  board's own terminal does and a player's game needs nothing new. farm.luau's `doors` lists
+  them: cleared, the player is out at once; not cleared, a window asks first, since leaving
+  loses the job for that player. Somebody inside who is no taker is let out too. `/farm leave`
+  stays. An `OnlineWarehouse.esp` made before this has no such doors: it must be made again.
+- **The cell's reset** (`nvf.world.reset_cell`, `respawn::sweep_cell`) also takes away what was
+  made at run time and lies there: loose items whoever dropped them (the enemies' weapons, the
+  players' things, laid mines), bodies, and dead players' bags with what is in them; their rows
+  in the database too. Players' stand-ins stay. It runs as a run ends and again as the next one
+  is taken, before its enemies come, so that a restart or an admin's visit leaves nothing. The
+  Danger Ranch's reset does the same.
+- So what a player who died inside had on it is gone when the run ends, unless a party member
+  took it out: nobody could come back for it before either, the place being closed.
+
+No protocol change, no schema change. **Checked**: nvf-lua's tests, clippy of `nvf-lua` and
+`nvforever`. Batch check: E on the door before and after clearing; a dropped item, an enemy's
+weapon and a bag inside are gone for the next taker.

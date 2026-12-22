@@ -43,12 +43,16 @@
 --   `pay_now = true`    the reward is paid as it is cleared, not at a board;
 --   `loot = "MPWare01Loot"`  its containers (the beginning of their Editor IDs), filled as it
 --                       is taken from the loot preset `M.take`'s `opts.preset` names;
+--   `doors = { "MPWare01Exit01" }`  terminals inside (shaped as doors) whose use takes the
+--                       player out; asked first while the place is not cleared;
 --   `exit` left out     each taker comes out where it stood when it took the place.
 -- `M.take(p, id, { tier = 2, preset = "..." })` takes it at a tier of the taker's choice.
 
 local M = {}
 
 local farms = {}
+-- The doors that lead out of a place, by their Editor ID in small letters.
+local doors = {}
 local order = {}
 -- The runs under way, by farm: tag, members (character ids), names, out (those who died
 -- or left by command), tier, started, deadline, cleared, seen, away.
@@ -89,15 +93,19 @@ local WORDS = {
 		nothing_owed = "Nobody owes you a farm's reward",
 		paid = "Reward for %s: %d caps, %d XP",
 		ware_closed = "This warehouse is closed: someone else is clearing it",
-		ware_taken = "%s: kill all %d inside, you have %s. /farm leave takes you out.",
-		ware_cleared = "%s is cleared: %d caps, %d XP. Take the loot; /farm leave takes you out.",
+		ware_taken = "%s: kill all %d inside, you have %s. The door (or /farm leave) takes you out.",
+		ware_cleared = "%s is cleared: %d caps, %d XP. Take the loot and leave by the door.",
 		ware_failed_time = "%s: time is up, the job is lost",
 		ware_failed_dead = "%s: everyone fell, the job is lost",
 		ware_failed_away = "%s: nobody was there, the job is lost",
 		ware_failed_spawn = "%s: nobody was inside, called off",
 		ware_in_run = "You are clearing a place already",
 		ware_pip_clear = "Kill everyone in the warehouse (%d)",
-		ware_pip_back = "Take the loot and leave (/farm leave)",
+		ware_pip_back = "Take the loot and leave by the door",
+		door_title = "Leave?",
+		door_text = "It is not cleared yet. If you leave now, the job is lost to you.",
+		door_go = "Leave",
+		door_stay = "Stay",
 		help = "farm (the farms) | leave (admins: take <id> | reset <id>)",
 		reset = "%s: reset",
 		pip_clear = "Clear the farm of its animals (%d)",
@@ -138,15 +146,19 @@ local WORDS = {
 		nothing_owed = "Награды за ферму для тебя нет",
 		paid = "Награда за %s: %d крышек, %d XP",
 		ware_closed = "Этот склад закрыт: его сейчас зачищают другие",
-		ware_taken = "%s: убей всех внутри (%d), времени %s. /farm leave выводит наружу.",
-		ware_cleared = "%s: зачищено, %d крышек, %d XP. Забирай лут; /farm leave выводит наружу.",
+		ware_taken = "%s: убей всех внутри (%d), времени %s. Выход через дверь (или /farm leave).",
+		ware_cleared = "%s: зачищено, %d крышек, %d XP. Забирай лут и выходи через дверь.",
 		ware_failed_time = "%s: время вышло, задание провалено",
 		ware_failed_dead = "%s: все погибли, задание провалено",
 		ware_failed_away = "%s: внутри никого не было, задание провалено",
 		ware_failed_spawn = "%s: внутри никого не оказалось, отменено",
 		ware_in_run = "Ты уже зачищаешь другое место",
 		ware_pip_clear = "Убить всех на складе (%d)",
-		ware_pip_back = "Забрать лут и выйти (/farm leave)",
+		ware_pip_back = "Забрать лут и выйти через дверь",
+		door_title = "Выйти?",
+		door_text = "Ещё не зачищено. Если выйдешь сейчас, задание для тебя провалено.",
+		door_go = "Выйти",
+		door_stay = "Остаться",
 		help = "farm (фермы) | leave (админы: take <id> | reset <id>)",
 		reset = "%s: сброшена",
 		pip_clear = "Зачистить ферму от животных (%d)",
@@ -376,6 +388,8 @@ function M.take(p, id, opts)
 	run.started = now
 	run.deadline = now + def.limit
 	-- One pack a run: kinds that are enemies would kill each other before the taker comes.
+	-- What the last ones left lying is not this run's (a restart, an admin's visit).
+	nvf.world.reset_cell(def.cell or def.world)
 	local pack = if tier.packs then tier.packs[math.random(1, #tier.packs)] else tier.forms
 	for i = 1, n do
 		local form = pack[math.random(1, #pack)]
@@ -428,6 +442,34 @@ function M.leave(p)
 	end
 	p:notify(say("out", def.name))
 	return true
+end
+
+-- A door of the place used from inside: out, asked first where that loses the job.
+function M.door(p, id)
+	local def, run = farms[id], runs[id]
+	if not inside(def, p) then
+		return
+	end
+	local mine = run_of(p.character_id)
+	if mine ~= id then
+		-- No taker of this run (an admin looking round, one the run has left behind).
+		put_out(def, p)
+	elseif run.cleared then
+		M.leave(p)
+	else
+		p:window({
+			id = "farm_door",
+			title = W.door_title,
+			text = W.door_text,
+			list = {},
+			buttons = { { id = "leave", label = W.door_go }, { id = "stay", label = W.door_stay } },
+			on = function(q, button, _selected, _input)
+				if button == "leave" and run_of(q.character_id) == id then
+					M.leave(q)
+				end
+			end,
+		})
+	end
 end
 
 local function everyone_out(run)
@@ -646,6 +688,10 @@ function M.define(def)
 	if def.board and def.board ~= "" then
 		nvf.world.terminal(def.board)
 	end
+	for _, door in def.doors or {} do
+		nvf.world.terminal(door)
+		doors[string.lower(door)] = id
+	end
 	if def.offer and def.offer ~= "" then
 		nvf.dialogue.gate(def.offer, function(p, _npc)
 			return (M.can_take(p, id))
@@ -698,6 +744,11 @@ function M.start()
 
 	nvf.on("activate", function(p, reference)
 		if shared[string.lower(reference)] then
+			return
+		end
+		local door = doors[string.lower(reference)]
+		if door ~= nil then
+			M.door(p, door)
 			return
 		end
 		local ids = {}

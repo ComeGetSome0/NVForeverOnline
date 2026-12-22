@@ -1042,8 +1042,13 @@ fn act(
                 Some(s) if s == *b"WRLD" => sim.world.placed.world_grid.get(&c).map(|g| g.values().copied().collect()).unwrap_or_default(),
                 _ => return Err(format!("{cell:?} is no cell and no worldspace")),
             };
-            let n = nvf_play::script::with_world(rt, sim, |rt| crate::online::respawn::reset_cell(chars, &mut rt.game, &cells, "a script's cell reset"));
-            info!("lua[{package}]: {cell} reset ({} cells): {n} objects back as authored", cells.len());
+            let players: std::collections::BTreeSet<FormId> = online_state.peers.stand_ins(sessions).into_values().filter_map(|(a, _)| a).collect();
+            let (n, gone) = nvf_play::script::with_world(rt, sim, |rt| {
+                // The litter first: a body that has a clock is not reset only to go.
+                let gone = crate::online::respawn::sweep_cell(chars, &mut rt.game, &cells, &players);
+                (crate::online::respawn::reset_cell(chars, &mut rt.game, &cells, "a script's cell reset"), gone)
+            });
+            info!("lua[{package}]: {cell} reset ({} cells): {n} objects back as authored, {gone} left lying taken away", cells.len());
         }
         Action::Fill { containers, preset } => {
             let p = super::loot::preset(preset).ok_or_else(|| format!("no loot preset {preset:?} (server.toml's loot file)"))?;

@@ -924,7 +924,7 @@ tiers = [
   { level = 1, name = "Easy", packs = [["GangerA"]], animals = { min = 4, max = 4 }, caps = 100, xp = 150 },
   { level = 8, name = "Hard", packs = [["RaiderA"]], animals = { min = 6, max = 6 }, caps = 300, xp = 450 },
 ]
-places = [{ id = "ware1", name = "Warehouse", cell = "MPWare01", enter = "MPWare01Enter", spawns = ["MPWare01Spawn01", "MPWare01Spawn02"], loot = "MPWare01Loot" }]
+places = [{ id = "ware1", name = "Warehouse", cell = "MPWare01", enter = "MPWare01Enter", spawns = ["MPWare01Spawn01", "MPWare01Spawn02"], loot = "MPWare01Loot", doors = ["MPWare01Exit01"] }]
 "#;
 
 /// A board in play: the host, the view and the clock.
@@ -940,7 +940,7 @@ impl Board {
         std::fs::write(dir.join("quests/package.toml"), NOTICE).unwrap();
         let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
         assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
-        assert_eq!(h.terminals(), vec![("MPBoard".to_string(), "quests".to_string())]);
+        assert_eq!(h.terminals(), vec![("MPBoard".to_string(), "quests".to_string()), ("MPWare01Exit01".to_string(), "quests".to_string())]);
         let mut v = one_player();
         v.players[0].character = "Ann-1".into();
         v.players[0].cell = "Mojave -17,0".into();
@@ -1111,13 +1111,25 @@ fn a_warehouse_is_cleared_for_its_loot() {
     b.v.players[0].space = 9;
     b.step(3.0);
     let (text, _) = b.open(&ann);
-    assert!(text.contains("/farm leave"), "{text}");
+    assert!(text.contains("its door takes you out"), "{text}");
     assert_eq!(notices(&b.press(&ann, "board", "take", Some(3))), ["You have a job already: finish it or give it up"]);
+    // What lay there before goes first; the enemies are of this run.
+    let at = |f: &dyn Fn(&Action) -> bool| a.iter().position(f).unwrap();
+    assert!(at(&|x| matches!(x, Action::ResetCell { cell } if cell == "MPWare01")) < at(&|x| matches!(x, Action::Spawn { .. })));
+    // The door before it is cleared asks first; "Stay" changes nothing.
+    let door = |b: &mut Board| {
+        b.h.emit(Event::Activate { who: ann.clone(), package: "quests".into(), reference: "MPWare01Exit01".into() });
+        b.step(0.1)
+    };
+    let shut = door(&mut b);
+    assert!(matches!(shut.as_slice(), [Action::Window { window, .. }] if window.id == "farm_door"), "{shut:?}");
+    let stay = b.press(&ann, "farm_door", "stay", None);
+    assert!(!stay.iter().any(|x| matches!(x, Action::Teleport { .. })), "{stay:?}");
     b.v.tagged.insert(("quests".into(), tags[0].clone()), 0);
     let a = b.step(3.0);
     assert!(a.contains(&Action::Reward { session: 7, xp: 450, caps: 300 }), "{a:?}");
-    b.h.emit(Event::Command { who: Some(ann.clone()), package: "quests".into(), name: "farm".into(), args: vec!["leave".into()], line: "leave".into() });
-    let a = b.step(0.1);
+    // Cleared: the door takes the player out at once.
+    let a = door(&mut b);
     assert!(a.contains(&Action::Teleport { session: 7, to: Target::Spot { cell: "Mojave".into(), pos: [10.0, 20.0, 30.0], yaw: 0.0 } }), "{a:?}");
     b.v.players[0].cell = "Mojave -17,0".into();
     let a = b.step(3.0);

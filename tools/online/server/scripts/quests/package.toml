@@ -286,7 +286,7 @@ rare = [
 # Warehouses: closed places a player, or a party standing with it, is moved into. The places
 # are OnlineWarehouse.esp's, which the server's owner makes of the game's own cells
 # (tools/online/make_warehouse.py); a place whose `enter` is in no loaded plugin is left out,
-# and with none the board says that no warehouse is open. Seconds: `limit` to clear it,
+# and with none the board says that no warehouse is open. `doors` lead out. Seconds: `limit` to clear it,
 # `rest` before a place is free again, `offline` with no taker inside before it is lost.
 [config.notice.warehouse]
 limit = 1800
@@ -311,6 +311,6 @@ tiers = [
   { level = 25, name = "Deadly", name_ru = "Смертельно", packs = [["Enclave3GunHM", "Enclave3GunHM", "Enclave4OfficerHM", "Enclave4OfficerHF", "Enclave2FlamerHM"]], animals = { min = 9, max = 12 }, caps = 1200, xp = 1500 },
 ]
 places = [
-  { id = "ware1", name = "Warehouse", name_ru = "Склад", cell = "MPWare01", enter = "MPWare01Enter", spawns = ["MPWare01Spawn01", "MPWare01Spawn02", "MPWare01Spawn03", "MPWare01Spawn04", "MPWare01Spawn05", "MPWare01Spawn06", "MPWare01Spawn07", "MPWare01Spawn08", "MPWare01Spawn09", "MPWare01Spawn10"], loot = "MPWare01Loot" },
-  { id = "ware2", name = "Warehouse", name_ru = "Склад", cell = "MPWare02", enter = "MPWare02Enter", spawns = ["MPWare02Spawn01", "MPWare02Spawn02", "MPWare02Spawn03", "MPWare02Spawn04", "MPWare02Spawn05", "MPWare02Spawn06", "MPWare02Spawn07", "MPWare02Spawn08", "MPWare02Spawn09", "MPWare02Spawn10"], loot = "MPWare02Loot" },
+  { id = "ware1", name = "Warehouse", name_ru = "Склад", cell = "MPWare01", enter = "MPWare01Enter", spawns = ["MPWare01Spawn01", "MPWare01Spawn02", "MPWare01Spawn03", "MPWare01Spawn04", "MPWare01Spawn05", "MPWare01Spawn06", "MPWare01Spawn07", "MPWare01Spawn08", "MPWare01Spawn09", "MPWare01Spawn10"], loot = "MPWare01Loot", doors = ["MPWare01Exit01", "MPWare01Exit02", "MPWare01Exit03"] },
+  { id = "ware2", name = "Warehouse", name_ru = "Склад", cell = "MPWare02", enter = "MPWare02Enter", spawns = ["MPWare02Spawn01", "MPWare02Spawn02", "MPWare02Spawn03", "MPWare02Spawn04", "MPWare02Spawn05", "MPWare02Spawn06", "MPWare02Spawn07", "MPWare02Spawn08", "MPWare02Spawn09", "MPWare02Spawn10"], loot = "MPWare02Loot", doors = ["MPWare02Exit01"] },
 ]

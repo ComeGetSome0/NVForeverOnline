@@ -121,7 +121,8 @@ declare nvf: {
 		spawn: (form: string, count: number?, at: Place, tag: string?) -> number,
 		despawn: (tag: string) -> number,
 		alive: (tag: string) -> number?,
-		-- A cell's Editor ID, or a worldspace's (every cell of it).
+		-- A cell's Editor ID, or a worldspace's (every cell of it): as authored again, and
+		-- what was left lying there (dropped items, bodies, dead players' bags) gone.
 		reset_cell: (cell: string) -> number,
 		-- A placed reference as it stands now: nil until the server has looked it up (about a
 		-- second after the first ask), false for a name that is no placed reference.

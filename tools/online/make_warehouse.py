@@ -9,14 +9,15 @@ navmesh under this plugin's own FormIDs and adds what the board looks for by nam
 - `<cell>Enter`: where the takers are put, the spot the original's load door leads to;
 - `<cell>Spawn01`...: where the enemies appear, spread over the floor that can be walked to
   from there, away from the entrance;
+- `<cell>Exit01`...: its load doors, now terminals with the door's model, whose use the
+  server hears (`nvf.world.terminal`) and takes the player out;
 - `<cell>Loot01`...: its containers, which the server fills with the chosen kind's preset.
 
 Left out: every actor, everything initially disabled, loose items, triggers, traps, locks,
 owners and encounter zones. Furniture that did something (a workbench, a terminal, a
 container past `--containers`) stays as plain scenery with the same model, so nothing that
-stood on it hangs in the air. Load doors stay as shut doors that lead nowhere
-(the reference's "Inaccessible" flag, docs/spec-notes/cells-refs.md section 2), so there is
-no way in or out but the board's. The original cell is not touched: another player may be
+stood on it hangs in the air. Load doors lead nowhere by themselves, so there
+is no way in or out but the board's. The original cell is not touched: another player may be
 in it on its own quests.
 
 The plugin also has the courier's parcel, `MPParcel`: an item of its own, so that nothing a
@@ -53,7 +54,6 @@ COMPRESSED = 0x00040000
 DELETED = 0x20
 DISABLED = 0x800
 PERSISTENT = 0x400
-INACCESSIBLE = 0x100  # on a door's reference
 # FormIDs below this are the engine's own markers (portals, rooms, travel); of them only the
 # invisible collision box is part of a cell's shape (docs/spec-notes/physics.md section 4.1).
 ENGINE_FORMS = 0x800
@@ -72,6 +72,8 @@ MODEL_SUBS = {b"OBND", b"MODL", b"MODT", b"MODS"}
 LOOK_SUBS = {b"OBND", b"MODL", b"MODT", b"MODS", b"ICON", b"MICO", b"YNAM", b"ZNAM"}
 PARCEL_DATA = struct.pack("<if", 0, 3.0)
 PARCEL_NAME = {"en": "Parcel", "ru": "Посылка"}
+EXIT_NAME = {"en": "Exit", "ru": "Выход"}
+EXIT_PROMPT = {"en": "Leave", "ru": "Выйти"}
 # Units a spawn marker keeps from the edge of the floor, and the smallest way from the entrance.
 EDGE = 48.0
 AWAY = 700.0
@@ -284,20 +286,22 @@ def disabled(ref) -> bool:
 
 
 class Doubles:
-    """This plugin's own bases: scenery with a master's model, a load door without its script."""
+    """This plugin's own bases: scenery with a master's model, a load door as a terminal."""
 
-    def __init__(self, mint):
-        self.mint, self.ids, self.records = mint, {}, defaultdict(list)
+    def __init__(self, mint, exit_name: bytes):
+        self.mint, self.exit_name, self.ids, self.records = mint, exit_name, {}, defaultdict(list)
 
     def of(self, base, sig: bytes) -> int:
         key = (base.fid, sig)
         if key not in self.ids:
             self.ids[key] = fid = self.mint()
             name = (b"EDID", f"MPWareCopy{len(self.ids):03}\0".encode())
-            if sig == b"DOOR":
-                subs = [name] + [x for x in base.subs if x[0] not in (b"EDID", b"SCRI")]
-            else:
-                subs = [name] + [x for x in base.subs if x[0] in MODEL_SUBS]
+            look = [x for x in base.subs if x[0] in MODEL_SUBS]
+            subs = [name] + look
+            if sig == b"TERM":
+                # No lines of its own; DNAM: very easy, flag Unlocked (docs/spec-notes/hacking.md).
+                bounds = [x for x in look if x[0] == b"OBND"]
+                subs = [name] + bounds + [(b"FULL", self.exit_name + b"\0")] + [x for x in look if x[0] != b"OBND"] + [(b"DESC", b"\0"), (b"DNAM", bytes([0, 2, 0, 0]))]
             self.records[sig].append(record(sig, fid, subs, base.flags & ~(COMPRESSED | PERSISTENT), base.tail))
         return self.ids[key]
 
@@ -320,7 +324,7 @@ def spaced(refs: list, count: int) -> set:
     return out
 
 
-def place(m: Master, src: Rec, edid: str, name: bytes, mint, spawns: int, most: int, marks, doubles: Doubles):
+def place(m: Master, src: Rec, edid: str, name: bytes, mint, spawns: int, most: int, marks, doubles: Doubles, leave: bytes):
     """The copied cell as an interior sub-block's body: its records and groups, and a report."""
     cell = mint()
     persistent, temporary = [], []
@@ -348,7 +352,7 @@ def place(m: Master, src: Rec, edid: str, name: bytes, mint, spawns: int, most: 
     for i, s in enumerate(spots, 1):
         mark(f"Spawn{i:02}", marker, s)
     left_out = defaultdict(int)
-    boxes = as_scenery = 0
+    boxes = as_scenery = exits = 0
     usable = [r for r in refs if r.sig == b"REFR" and (b := m.base(r)[1]) is not None and b.sig == b"CONT" and not scripted(b) and not disabled(r)]
     chosen = spaced(usable, most)
     for r in refs:
@@ -360,16 +364,16 @@ def place(m: Master, src: Rec, edid: str, name: bytes, mint, spawns: int, most: 
         if disabled(r):
             left_out["disabled"] += 1
             continue
-        flags, out, first, own = r.flags & ~(COMPRESSED | PERSISTENT), temporary, [], fid
+        flags, out, first, last, own = r.flags & ~(COMPRESSED | PERSISTENT), temporary, [], [], fid
         if fid != COLLISION_MARKER:
             if fid < ENGINE_FORMS or base is None or r.get(b"XPRM") is not None:
                 left_out[base.sig.decode() if base else "marker"] += 1
                 continue
             if r.fid in m.teleports and base.sig == b"DOOR":
-                # It fills a hole in the wall whatever its script did.
-                flags |= INACCESSIBLE
-                if scripted(base):
-                    own = doubles.of(base, b"DOOR")
+                exits += 1
+                own = doubles.of(base, b"TERM")
+                first, last = [(b"EDID", f"{edid}Exit{exits:02}\0".encode())], [(b"XATO", leave + b"\0")]
+                flags, out = flags | PERSISTENT, persistent
             elif r.fid in chosen:
                 boxes += 1
                 first = [(b"EDID", f"{edid}Loot{boxes:02}\0".encode())]
@@ -380,7 +384,7 @@ def place(m: Master, src: Rec, edid: str, name: bytes, mint, spawns: int, most: 
                     continue
                 own = doubles.of(base, b"STAT")
                 as_scenery += 1
-        subs = first + [(s, struct.pack("<I", own) if s == b"NAME" else d) for s, d in r.subs if s in REFR_SUBS]
+        subs = first + [(s, struct.pack("<I", own) if s == b"NAME" else d) for s, d in r.subs if s in REFR_SUBS and s != b"DATA"] + last + [(b"DATA", r.get(b"DATA"))]
         out.append(record(b"REFR", mint(), subs, flags, r.tail))
     ids = {r.fid: mint() for r in navs}
     for r in navs:
@@ -400,7 +404,7 @@ def place(m: Master, src: Rec, edid: str, name: bytes, mint, spawns: int, most: 
     body = head + group(cell, 6, group(cell, 8, b"".join(persistent)) + group(cell, 9, b"".join(temporary)))
     count = 1 + len(persistent) + len(temporary) + 3
     report = {
-        "cell": edid, "from": src.text(b"EDID"), "refs": len(persistent) + len(temporary) - len(navs), "loot": boxes, "as scenery": as_scenery, "spawns": len(spots),
+        "cell": edid, "from": src.text(b"EDID"), "refs": len(persistent) + len(temporary) - len(navs), "exits": exits, "loot": boxes, "as scenery": as_scenery, "spawns": len(spots),
         "floor": f"{reached} of {len(floor.tris)} triangles, {longest:.0f} units to the farthest", "left out": dict(sorted(left_out.items())),
     }
     return cell, body, count, report
@@ -427,11 +431,11 @@ def plugin(m: Master, places: list, name: str, spawns: int, most: int, lang: str
     before = [x for x in look if x[0] == b"OBND"]
     subs = [(b"EDID", PARCEL.encode() + b"\0")] + before + [(b"FULL", PARCEL_NAME[lang].encode(page) + b"\0")] + [x for x in look if x[0] != b"OBND"] + [(b"DATA", PARCEL_DATA)]
     parcel = top(b"MISC", record(b"MISC", mint(), subs))
-    doubles = Doubles(mint)
+    doubles = Doubles(mint, EXIT_NAME[lang].encode(page))
     blocks, total, reports = defaultdict(lambda: defaultdict(bytes)), 0, []
     for i, (edid, source) in enumerate(places, 1):
         words = name if len(places) == 1 else f"{name} {i}"
-        cell, body, count, report = place(m, m.cell_named(source), edid, words.encode(page), mint, spawns, most, marks, doubles)
+        cell, body, count, report = place(m, m.cell_named(source), edid, words.encode(page), mint, spawns, most, marks, doubles, EXIT_PROMPT[lang].encode(page))
         n = cell & 0xFFFFFF
         blocks[n % 10][n // 10 % 10] += body
         total += count
