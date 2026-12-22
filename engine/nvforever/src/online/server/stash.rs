@@ -101,6 +101,16 @@ pub fn share_containers_server(
             if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
                 rt.game.refill_containers = super::respawn::containers_all();
             }
+            // Before the facts, which are newer: a plugin made anew with other FormIDs left
+            // its old references' states on its new ones (§26.236).
+            if super::snapshot::restored() {
+                if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+                    let moved = nvf_play::script::with_world(rt, sim, |rt| rt.game.world.drop_moved_states());
+                    if !moved.is_empty() {
+                        info!("snapshot: {} placed references are not the ones it kept (a plugin changed since): as placed again, {} to {}", moved.len(), moved[0], moved[moved.len() - 1]);
+                    }
+                }
+            }
             // The world's facts after its snapshot first (§26.54): who died, what opened, what
             // was reset, and its clock, on the snapshot's world, before any row.
             if let Some((facts, days)) = chars.characters.take_kept_facts() {

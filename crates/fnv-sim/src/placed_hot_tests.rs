@@ -145,3 +145,31 @@ fn warmed_hot_cache_tracks_parent_slot_moves_across_remove_and_reinsert() {
     assert!(world.is_enabled(leaf).unwrap());
     assert!(world.present(leaf));
 }
+
+#[test]
+fn a_state_kept_for_another_reference_is_dropped() {
+    let [cell, other_cell, gone_cell] = [0x200, 0x201, 0x202].map(FormId);
+    let [stays, moved, stale_cell, stale_base] = [1, 2, 3, 4].map(FormId);
+    let mut refs = RefTable::default();
+    for id in [stays, moved, stale_cell, stale_base] {
+        refs.refs.insert(id, placement(id, 0, None));
+    }
+    let mut forms = FormStore::default();
+    forms.sigs.insert(FormId(0x100), *b"MISC");
+    forms.sigs.insert(FormId(0x101), *b"MISC");
+    forms.sigs.insert(cell, *b"CELL");
+    forms.sigs.insert(other_cell, *b"CELL");
+    // Its number is another record's now.
+    forms.sigs.insert(gone_cell, *b"STAT");
+    let mut world = World::new(&forms, &refs, SimConfig::default());
+    world.get(stays).unwrap().pos = [5.0; 3];
+    world.get(moved).unwrap().cell = Some(other_cell);
+    world.get(stale_cell).unwrap().cell = Some(gone_cell);
+    world.get(stale_base).unwrap().base = FormId(0x101);
+    assert_eq!(world.drop_moved_states(), [stale_cell, stale_base]);
+    assert_eq!(world.get(stays).unwrap().pos, [5.0; 3]);
+    assert_eq!(world.get(moved).unwrap().cell, Some(other_cell));
+    assert_eq!(world.get(stale_cell).unwrap().cell, Some(cell));
+    assert_eq!(world.get(stale_base).unwrap().base, FormId(0x100));
+    assert!(world.drop_moved_states().is_empty());
+}

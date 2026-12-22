@@ -2641,6 +2641,29 @@ impl<'a> World<'a> {
         true
     }
 
+    /// The placed references whose kept state is another reference's are as placed again:
+    /// the plugin was made anew since the world was saved and its FormIDs moved (an online
+    /// server's own plugin, nvforever online-server.md §26.236). Known by a base that is no
+    /// longer the placed one, or a cell that is no cell of this load order. Returns them.
+    pub fn drop_moved_states(&mut self) -> Vec<FormId> {
+        let forms = self.forms;
+        let moved: Vec<FormId> = self
+            .refs
+            .iter()
+            .filter(|(id, s)| {
+                let Some(p) = self.placed.get(**id) else { return false };
+                s.base != p.base || (s.cell != p.cell && s.cell.is_some_and(|c| forms.sig(c).as_ref() != Some(b"CELL")))
+            })
+            .map(|(&id, _)| id)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        for &id in &moved {
+            self.make_anew(id);
+        }
+        moved
+    }
+
     /// `id`'s state is dropped: it is as placed again.
     fn make_anew(&mut self, id: FormId) {
         if let Some(t) = self.touched.as_mut() {
