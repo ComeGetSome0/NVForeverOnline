@@ -13891,3 +13891,26 @@ No protocol or schema change. Log: `combat lock: hurt: ...` and `combat lock: st
 Batch check: shoot an NPC without being hit, see the crosshair and 10 count down, E on a
 load door refused; the same for a PvP shooter; a god's shots show nothing; the badge's
 look at 1080p and 4K.
+
+### 26.240 No tumbleweeds online (2026-12-22, claude/project-thread-m1tlwp)
+
+No protocol, database or save change; the server and the players'
+games both.
+
+**What was wrong** [observed: the owner's client log of 2026-12-22, build 5cb53bff3]: around
+Goodsprings the server's tumbleweeds never came to rest. It sent the place of six or seven of them
+(00178A61, 62, 67, 7D, 7E, 80, 81) about 15 times a second each, and the player's game built the
+collision of each again every time ("built again where a script moved it": 20,280 lines of 38,272 in 12
+minutes). What it cost in frame time was not measured.
+
+**What it is now** (the owner's word: cut them): online there are none. Every placed reference whose
+base's Editor ID starts with `Tumbleweed` (`TumbleweedNV`, `TumbleweedRanch01`; wind.md §1) is disabled on
+the server and in each player's game (`online/tumbleweeds.rs`), also after a world is restored from
+its snapshot, which has them enabled. One with an enable parent keeps its own flag. A game that leaves
+its server gets them back; offline play is as it was. Other bodies the wind moves (Caesar's throne)
+are left alone.
+
+Checked: clippy of nvforever. No build, no tests, no live check (the batch's). For the live check, at
+Goodsprings: no tumbleweed to be seen or bumped into; `online: N placed tumbleweeds are taken out of
+the world` once in the server's log and once in the client's; no `collision of 0x00178A..` lines
+over and over; `replication perf` names no 00178A.. as most corrected.

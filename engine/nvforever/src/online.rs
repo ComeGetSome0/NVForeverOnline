@@ -154,6 +154,7 @@ mod content_http;
 mod zip;
 mod wagers;
 mod terminals;
+mod tumbleweeds;
 mod replication;
 mod leave;
 pub mod predict;
@@ -253,6 +254,9 @@ pub(crate) fn add_shared(app: &mut App) {
         .add_systems(Update, replication::replicate.in_set(OnlineSet::Replicate))
         .add_systems(Update, (downed, revive::bodies, progress, knockdown_falls, replication::hud).chain().in_set(OnlineSet::Progress))
         .add_systems(Update, peer_emotes.after(social_mates))
+        // No tumbleweeds online (`tumbleweeds`, §26.240): on the server and in each player's
+        // game, after the server's changes of this frame.
+        .add_systems(Update, tumbleweeds::no_tumbleweeds.after(replication::replicate))
         .add_systems(Last, characters::send_on_leaving.before(leave::host_ends))
         .add_message::<PuppetShot>()
         .add_systems(Update, (stand_ins, draw, peer_lights, pipboy_share, swimmers).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test));
