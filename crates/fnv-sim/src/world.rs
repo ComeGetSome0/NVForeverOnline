@@ -93,6 +93,10 @@ pub const PLAYER_DROP_RINGS: usize = 3;
 pub const PLAYER_DROP_CLEAR: f32 = 20.0;
 /// A lock's level that only its key opens (XLOC 255, "Requires Key").
 pub const KEY_ONLY_LEVEL: u8 = 255;
+/// A door an online server holds shut ([`World::seal`]): nothing opens it, neither a key
+/// nor a rule that opens locks for anyone, until the server unlocks it [design: a level no
+/// placed lock has; the game's own six are 0, 25, 50, 75, 100 and 255, simulation.md §5].
+pub const SEALED_LEVEL: u8 = 254;
 
 /// Where [`World::drop_groups`] puts the new references.
 #[derive(Debug, Clone, Copy)]
@@ -152,6 +156,14 @@ pub struct LockState {
     pub level: u8,
     pub key: Option<FormId>,
     pub locked: bool,
+}
+
+impl LockState {
+    /// The key that opens it: none for a door a server holds shut ([`World::seal`]),
+    /// whatever key its placement names.
+    pub fn usable_key(&self) -> Option<FormId> {
+        self.key.filter(|_| self.level != SEALED_LEVEL)
+    }
 }
 
 /// A reference's run-time state.
@@ -700,6 +712,8 @@ pub struct World<'a> {
     /// online-server.md §9.6): doors', and containers' too; not saved.
     unlocked_doors: bool,
     unlocked_containers: bool,
+    /// Doors only a key opens ([`KEY_ONLY_LEVEL`]) open for anyone; not saved.
+    unlocked_key_doors: bool,
     /// Doors the player passes though their locks are shut (an online server lets this
     /// player into a house, nvforever online-server.md §26.104); not saved.
     granted_doors: std::collections::BTreeSet<FormId>,
@@ -821,6 +835,7 @@ impl<'a> World<'a> {
             player_equips_broken: false,
             player_ignores_keys: false,
             unlocked_doors: false,
+            unlocked_key_doors: false,
             granted_doors: std::collections::BTreeSet::new(),
             kept_cells: std::collections::BTreeSet::new(),
             unlocked_containers: false,
@@ -1004,10 +1019,18 @@ impl<'a> World<'a> {
         self.player_ignores_keys = on;
     }
 
-    /// Whether every door's lock, and every container's, opens when activated, as if
-    /// unlocked ([`World::activate`]; an online server's choice) [design].
+    /// Whether every door's lock that can be picked, and every container's, opens when
+    /// activated, as if unlocked ([`World::activate`]; an online server's choice) [design].
+    /// Those only a key opens are [`World::set_key_doors_open`]'s.
     pub fn set_unlocked(&mut self, doors: bool, containers: bool) {
         (self.unlocked_doors, self.unlocked_containers) = (doors, containers);
+    }
+
+    /// Whether the doors only a key opens ([`KEY_ONLY_LEVEL`], whether the lock names its
+    /// key or not) open when activated, as if unlocked ([`World::activate`]; an online
+    /// server's choice) [design]. A sealed one ([`World::seal`]) stays shut.
+    pub fn set_key_doors_open(&mut self, on: bool) {
+        self.unlocked_key_doors = on;
     }
 
     /// The doors the player passes though their locks are shut ([`World::activate`]: the
@@ -1038,11 +1061,17 @@ impl<'a> World<'a> {
         self.kept_cells.contains(&cell)
     }
 
-    /// Whether a lock of `level` on a door (`door`) or a container opens for anyone by
-    /// [`World::set_unlocked`]: every lock of that kind but a key-only one
-    /// ([`KEY_ONLY_LEVEL`]), as [`World::activate`] opens it.
+    /// Whether a lock of `level` on a door (`door`) or a container opens for anyone, as
+    /// [`World::activate`] opens it: one that can be picked by [`World::set_unlocked`], a
+    /// door's key-only one ([`KEY_ONLY_LEVEL`]) by [`World::set_key_doors_open`], a
+    /// container's key-only one and a sealed one ([`SEALED_LEVEL`]) never.
     pub fn opens_for_anyone(&self, door: bool, level: u8) -> bool {
-        (if door { self.unlocked_doors } else { self.unlocked_containers }) && level != KEY_ONLY_LEVEL
+        match (level, door) {
+            (SEALED_LEVEL, _) | (KEY_ONLY_LEVEL, false) => false,
+            (KEY_ONLY_LEVEL, true) => self.unlocked_key_doors,
+            (_, true) => self.unlocked_doors,
+            (_, false) => self.unlocked_containers,
+        }
     }
 
     pub fn power_armor_training(&self) -> bool {
@@ -2770,6 +2799,16 @@ impl<'a> World<'a> {
         Ok(())
     }
 
+    /// Door `id` held shut by an online server ([`SEALED_LEVEL`]): a lock of its own that
+    /// no key and no rule opens, until [`World::unlock`] [design].
+    pub fn seal(&mut self, id: FormId) -> Result<(), SimError> {
+        self.lock(id, Some(SEALED_LEVEL))?;
+        if let Some(l) = &mut self.get(id)?.lock {
+            l.key = None;
+        }
+        Ok(())
+    }
+
     pub fn unlock(&mut self, id: FormId) -> Result<(), SimError> {
         // Unlocking through either side changes the one source lock [hypothesis,
         // #2538: capture run15b_a checked refusal and reads, not unlocking].
@@ -3198,20 +3237,16 @@ impl<'a> World<'a> {
         if matches!(base.data, BaseData::Door(_) | BaseData::Container(_)) {
             if let Some(l) = self.lock_of(target).filter(|l| l.locked) {
                 let skip_key = actor == FormId::PLAYER_REF && self.player_ignores_keys;
-                let open_to_all = match &base.data {
-                    BaseData::Door(_) => self.unlocked_doors,
-                    _ => self.unlocked_containers,
-                };
-                match l.key.filter(|&k| !skip_key && self.inventory(actor).is_ok_and(|inv| inv.count(k) > 0)) {
+                let open_to_all = self.opens_for_anyone(matches!(base.data, BaseData::Door(_)), l.level);
+                match l.usable_key().filter(|&k| !skip_key && self.inventory(actor).is_ok_and(|inv| inv.count(k) > 0)) {
                     Some(k) => {
                         self.unlock(target)?;
                         unlocked_with = Some(k);
                     }
-                    // Opens for anyone (an online server's choice): as if it was not locked,
-                    // but for a lock only its key opens (level 255: an online server's
-                    // sealed event door, nvforever online-server.md §26.32; the server's
-                    // own check refuses those without the key as well) [design].
-                    None if open_to_all && l.level != KEY_ONLY_LEVEL => self.unlock(target)?,
+                    // Opens for anyone (an online server's choice): as if it was not locked.
+                    // A door the server holds shut never does (`World::seal`, nvforever
+                    // online-server.md §26.32; its own check refuses it as well) [design].
+                    None if open_to_all => self.unlock(target)?,
                     // The player is let through by an online server's word (its house,
                     // §26.104): the lock stays shut for everyone else [design].
                     None if actor == FormId::PLAYER_REF && self.granted_doors.contains(&target) => {}

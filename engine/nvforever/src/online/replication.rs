@@ -920,7 +920,7 @@ fn host_inbox(online_state: &mut OnlineState, talk: Talk<'_>, vet: &mut crate::o
 /// player's area holds.
 fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerReplication, sessions: &nvf_net::sessions::Sessions, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, aw: Option<&ActorWorld>, now: f32) {
     // Which locks open for anyone, as the rules say (kept over a world loaded anew).
-    sim.world.set_unlocked(online_state.unlocked & repl::UNLOCK_DOORS != 0, online_state.unlocked & repl::UNLOCK_CONTAINERS != 0);
+    super::set_unlocked(&mut sim.world, online_state.unlocked);
     let Some(link) = online_state.link.as_ref() else { return };
     let r = &mut online_state.repl;
     let h = &mut srepl.stream;
@@ -1295,7 +1295,7 @@ fn snapshot_lag(floor: &mut Option<i64>, here_ms: u32, host_ms: u32) -> f32 {
 #[allow(clippy::too_many_arguments)]
 fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Talk<'_>, pres: &mut crate::online::ClientPresentation, crepl: &mut crate::online::ClientReplication, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, mut residents: Option<&mut Residents>, (loc, player, phys): (Option<&Location>, Option<&Player>, Option<&nvf_play::phys::PhysState>), now: f32) -> Vec<u32> {
     // Which locks open for anyone, as the rules say (kept over a world loaded anew).
-    sim.world.set_unlocked(online_state.unlocked & repl::UNLOCK_DOORS != 0, online_state.unlocked & repl::UNLOCK_CONTAINERS != 0);
+    super::set_unlocked(&mut sim.world, online_state.unlocked);
     // The houses' doors the server lets this player through (§26.104); none without a server.
     if !online_state.server_heard() && !online_state.house_doors.is_empty() {
         online_state.house_doors.clear();

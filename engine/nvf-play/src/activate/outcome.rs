@@ -51,7 +51,8 @@ pub enum Action {
     /// plain one and E does nothing (issue #2536; `Targeted::prompted`).
     Hostile,
     /// A door whose reference is flagged Inaccessible (header bit 8): it shows its name
-    /// with "Inaccessible" and E does nothing (docs/spec-notes/cells-refs.md §2).
+    /// with "Inaccessible" and E does nothing (docs/spec-notes/cells-refs.md §2). A door an
+    /// online server holds shut too (`fnv_sim::World::seal`).
     Inaccessible,
     /// Another player in online play (the fork): E opens the interaction wheel
     /// (`crate::online::social`), not the world's activation.

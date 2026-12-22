@@ -1011,9 +1011,10 @@ struct Args {
     /// test, P8: driven by the test aids; nothing is drawn, nothing can be seen).
     #[arg(long, requires = "play")]
     headless: bool,
-    /// Online server: which locks open for anyone, without a key or a lockpick: `doors`
-    /// (the default), `all` (containers too) or `none`.
-    #[arg(long, requires = "server", value_parser = ["doors", "all", "none"], default_value = "doors")]
+    /// Online server: which locks open for anyone: `keys` (the default: the doors only a
+    /// key opens, without it; the others are picked as in the game), `doors` (every door,
+    /// without a lockpick too), `all` (containers to be picked too) or `none`.
+    #[arg(long, requires = "server", value_parser = ["keys", "doors", "all", "none"], default_value = "keys")]
     unlock: String,
     /// Online server: a settings file of its options, `key = value` a line (online-server.md
     /// §26, `server_config.rs`; the template: tools/online/server/server.toml); the command line's

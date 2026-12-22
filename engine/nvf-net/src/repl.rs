@@ -2042,9 +2042,11 @@ pub fn unpack_faction(item: &[u8]) -> Option<Faction> {
     r.0.is_empty().then_some(m)
 }
 
-/// [`Effect::Rules`]'s `unlocked`: doors' locks open for anyone; containers' too.
+/// [`Effect::Rules`]'s `unlocked`: which locks open for anyone: the doors' that can be
+/// picked; the containers' too; the doors' only a key opens.
 pub const UNLOCK_DOORS: u8 = 1;
 pub const UNLOCK_CONTAINERS: u8 = 2;
+pub const UNLOCK_KEY_DOORS: u8 = 4;
 
 /// The longest notice (bytes).
 pub const NOTICE_MAX: usize = 200;
@@ -2075,8 +2077,8 @@ pub enum Effect {
     Music { music: u32 },
     /// The session's rules the host set in the lobby: whether players can hurt each
     /// other (item 122), and which locks open for anyone (an online server's `--unlock`:
-    /// [`UNLOCK_DOORS`], [`UNLOCK_CONTAINERS`]). Sent when they change and when a guest's
-    /// stream starts.
+    /// [`UNLOCK_DOORS`], [`UNLOCK_CONTAINERS`], [`UNLOCK_KEY_DOORS`]). Sent when
+    /// they change and when a guest's stream starts.
     Rules { friendly_fire: bool, unlocked: u8 },
     /// An online server to one player (online-server.md §26.25): the server's Hardcore
     /// mode, which that player's game plays by whatever its own setting, and whether that

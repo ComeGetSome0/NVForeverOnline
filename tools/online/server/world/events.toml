@@ -32,8 +32,9 @@
 #   first = 0
 #   open = 30
 #
-# A dungeon door: shut (a lock only a key opens, with no key) until it opens; while open
-# anyone passes; the door inside always lets players out.
+# A dungeon door: shut (no key and no lockpick opens it, players see it as inaccessible,
+# whatever server.toml's `unlock` says) until it opens; while open anyone passes; the door
+# inside always lets players out.
 #
 #   door        the door outside (left out: an event without a door): an Editor ID, a load-order FormID, or plugin.esp:<the
 #               door's FormID in the plugin> for a door with no Editor ID

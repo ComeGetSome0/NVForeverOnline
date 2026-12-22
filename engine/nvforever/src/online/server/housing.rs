@@ -25,7 +25,7 @@
 //! (`property_access`) and what happened to it (`property_log`); `nvf_store`, schema 14.
 //! All of it is read at the server's start and held here; each change is written at once.
 //!
-//! **The door** outside is shut by a lock only a key opens (level 255, no key), as an
+//! **The door** outside is shut by the server's seal (`fnv_sim::World::seal`), as an
 //! event's dungeon (`events`, §26.32); the door inside gets a lock of its own, open, so
 //! the way out is never shut. No key is an item: the server tells each player which of
 //! those doors it lets it through (`repl::House::Doors`; the player's game passes such a
@@ -482,11 +482,11 @@ fn find(game: &fnv_game::Game<'_>, def: &Def) -> Result<Found, String> {
     Ok(Found { doors, inner, spots, cell, title, out })
 }
 
-/// The doors outside shut by a lock only a key opens, the doors inside each a lock of its
+/// The doors outside sealed (`fnv_sim::World::seal`), the doors inside each a lock of its
 /// own, open; their respawn clocks do not run (module notes). Whether a lock was set.
 fn shut(world: &mut fnv_sim::World<'_>, f: &Found) -> bool {
     use fnv_sim::respawn_clocks::ClockKind;
-    use fnv_sim::world::{LockState, KEY_ONLY_LEVEL};
+    use fnv_sim::world::SEALED_LEVEL;
     let mut set = false;
     for &d in &f.inner {
         if world.peek(d).and_then(|s| s.lock).is_none_or(|l| l.locked) {
@@ -498,11 +498,8 @@ fn shut(world: &mut fnv_sim::World<'_>, f: &Found) -> bool {
         world.stop_respawn_clock(d, ClockKind::Unlocked);
     }
     for &d in &f.doors {
-        if world.peek(d).and_then(|s| s.lock).is_none_or(|l| !l.locked || l.level != KEY_ONLY_LEVEL || l.key.is_some()) {
-            if let Ok(s) = world.get(d) {
-                s.lock = Some(LockState { level: KEY_ONLY_LEVEL, key: None, locked: true });
-            }
-            let _ = world.lock(d, Some(KEY_ONLY_LEVEL));
+        if world.peek(d).and_then(|s| s.lock).is_none_or(|l| !l.locked || l.level != SEALED_LEVEL || l.key.is_some()) {
+            let _ = world.seal(d);
             set = true;
         }
         world.stop_respawn_clock(d, ClockKind::Unlocked);

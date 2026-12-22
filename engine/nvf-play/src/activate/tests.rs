@@ -553,6 +553,15 @@ fn load_door_lock_prompt_uses_partner_level_and_key() {
     sim.world.get(FormId(DOOR_DEST)).unwrap().lock.as_mut().unwrap().key = Some(FormId(KEY));
     sim.world.add_item(FormId::PLAYER_REF, FormId(KEY), 1).unwrap();
     assert_eq!(describe(&sim, index(), DOOR_REF).unwrap().1, Action::Unlock);
+    // Held shut by an online server: no key is asked for, the carried one is not used.
+    sim.world.lock(FormId(DOOR_DEST), Some(fnv_sim::world::SEALED_LEVEL)).unwrap();
+    sim.world.set_key_doors_open(true);
+    assert_eq!(describe(&sim, index(), DOOR_REF).unwrap().1, Action::Inaccessible);
+    // One only a key opens, where the server's rules open those: prompted as a way.
+    sim.world.lock(FormId(DOOR_DEST), Some(255)).unwrap();
+    assert!(matches!(describe(&sim, index(), DOOR_REF).unwrap().1, Action::Travel { .. }));
+    sim.world.set_key_doors_open(false);
+    assert_eq!(describe(&sim, index(), DOOR_REF).unwrap().1, Action::Unlock);
     sim.world.unlock(FormId(DOOR_REF)).unwrap();
     assert!(matches!(describe(&sim, index(), DOOR_REF).unwrap().1, Action::Travel { .. }));
 }

@@ -13961,3 +13961,49 @@ its own port and database; two windowed clients over the agent bridge):
 - With `off`, a guard who works at night may have sleep as its 10:00 package and then sleeps all day
   [hypothesis: from the log's packages, no guard was watched for a day].
 - The repeated collision lines that are left (57 to 68 in 45 s) are dropped things' (FF04.., FF05..).
+
+### 26.242 Doors only a key opens open for anyone; a door the server holds shut does not (2026-12-22, claude/project-thread-kgexxy)
+
+The owner, 2026-12-22: the doors that can be picked opened by themselves and those on a key did
+not; all doors on a key must open, those to be picked must be picked, and the event's bunker must
+not open without its event ("there is an inaccessible door in the game, perhaps through that?").
+
+**What was wrong**: `unlock = 'doors'` (24.1) opened every door lock but level 255, the one only a
+key opens. That one was left shut because the event's bunker (26.32) and the houses (26.104) are
+shut by the same level.
+
+**What it is now**:
+
+- **`unlock = 'keys'`**, the new default (`--unlock`, the template server.toml): the doors only a key
+  opens (level 255) open for anyone and are prompted as open ones; a door with another level is picked
+  as in the game, or opened with its key. `doors` is every door, `all` the containers to be picked too,
+  `none` nothing. A container only a key opens stays shut under all of them.
+- **A lock that names no key counts as one**: the player is shown the same "Requires Key". FalloutNV.esm
+  has 89 doors of level 255: 40 name a key (21 lead elsewhere, 19 open in place), 49 name none (15
+  and 34), among them Vault 34's overseer door, the way to REPCONN's top floor, Nellis's main gate and
+  the beasts' cages at the Thorn [observed: the owner's FalloutNV.esm, 2026-12-22; the add-ons were
+  not counted].
+- **The seal** (`fnv_sim::World::seal`): what the server itself holds shut has a level of its own, 254,
+  which no placed lock has. No key, no lockpick and no `unlock` rule opens it, on the server
+  (`checks`) or in a player's game, which shows such a door as it shows the game's own inaccessible
+  ones: its name, "Inaccessible", and E does nothing. The events' doors and the houses' are sealed; a
+  house's panel stands over the prompt as before. An administrator's `run <ref>.Lock 254` seals any
+  other door and `run <ref>.Unlock` opens it.
+
+Not changed: the 85 references the game's data flags inaccessible; a door whose own script refuses the
+player (the Strip's gate) still asks what its script asks; the respawn clock locks an opened door
+again, which then opens again.
+
+Protocol 211 and schema 16 unchanged: the rule is a new bit of `Effect::Rules`. A game of the build
+before does not know it: it shows key doors locked, and sealed ones locked.
+
+**The owner's server.toml says `unlock = 'doors'`: it must be made `'keys'`**, else every door to be
+picked opens by itself too.
+
+Checked: clippy (`-D warnings`) of fnv-sim, nvf-net, nvf-play and nvforever; fnv-sim's `synthetic`
+tests (99, one of them new). Not run: nvf-play's test of the prompt (extended here), a build, a live
+server. For the batch's live check, with `unlock = 'keys'`: a door on a key opens
+without it for a player with none (Vault 34's overseer door 0012CC9B; one in place, 0011DD5F in
+Vault 21); one to be picked brings the lockpick screen, and once picked opens for the second player;
+the bunker's door shut reads "Inaccessible" and E does nothing, `event open bunker` lets both in and
+`event close bunker` shuts it; a house's door shows its panel and lets only its owner in.

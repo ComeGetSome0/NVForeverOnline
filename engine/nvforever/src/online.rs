@@ -348,26 +348,33 @@ const GUN_HEIGHT: f32 = 100.0;
 const CLOCK_SLACK: f32 = 0.05;
 /// Env var (a test aid): `1` starts a session with Friendly Fire on.
 pub const FRIENDLY_FIRE_ENV: &str = "NVF_ONLINE_FRIENDLY_FIRE";
-/// An online server's `--unlock` (main): `doors`, `all` or `none`.
+/// An online server's `--unlock` (main): `keys`, `doors`, `all` or `none`.
 pub const UNLOCK_ENV: &str = "NVF_ONLINE_UNLOCK";
 
 /// [`UNLOCK_ENV`] read: which locks open for anyone (none unless set).
 fn unlocked_of_env() -> u8 {
+    use nvf_net::repl::{UNLOCK_CONTAINERS, UNLOCK_DOORS, UNLOCK_KEY_DOORS};
     match std::env::var(UNLOCK_ENV).as_deref() {
-        Ok("doors") => nvf_net::repl::UNLOCK_DOORS,
-        Ok("all") => nvf_net::repl::UNLOCK_DOORS | nvf_net::repl::UNLOCK_CONTAINERS,
+        Ok("keys") => UNLOCK_KEY_DOORS,
+        Ok("doors") => UNLOCK_KEY_DOORS | UNLOCK_DOORS,
+        Ok("all") => UNLOCK_KEY_DOORS | UNLOCK_DOORS | UNLOCK_CONTAINERS,
         _ => 0,
     }
 }
 
+/// The rules `unlocked` ([`OnlineState::unlocked`]) put on a world, both roles.
+fn set_unlocked(world: &mut fnv_sim::World<'_>, unlocked: u8) {
+    use nvf_net::repl::{UNLOCK_CONTAINERS, UNLOCK_DOORS, UNLOCK_KEY_DOORS};
+    world.set_unlocked(unlocked & UNLOCK_DOORS != 0, unlocked & UNLOCK_CONTAINERS != 0);
+    world.set_key_doors_open(unlocked & UNLOCK_KEY_DOORS != 0);
+}
+
 /// The words for [`OnlineState::unlocked`] in the log.
-fn unlocked_name(u: u8) -> &'static str {
-    match (u & nvf_net::repl::UNLOCK_DOORS != 0, u & nvf_net::repl::UNLOCK_CONTAINERS != 0) {
-        (false, false) => "none",
-        (true, false) => "doors",
-        (false, true) => "containers",
-        (true, true) => "doors and containers",
-    }
+fn unlocked_name(u: u8) -> String {
+    use nvf_net::repl::{UNLOCK_CONTAINERS, UNLOCK_DOORS, UNLOCK_KEY_DOORS};
+    let kinds = [(UNLOCK_KEY_DOORS, "doors only a key opens"), (UNLOCK_DOORS, "doors to be picked"), (UNLOCK_CONTAINERS, "containers")];
+    let on: Vec<&str> = kinds.into_iter().filter(|(bit, _)| u & bit != 0).map(|(_, name)| name).collect();
+    if on.is_empty() { "none".into() } else { on.join(", ") }
 }
 /// A puppet holds its aim this long after an attack, aimed or not (seconds).
 const AIM_AFTER_ATTACK: f32 = 1.5;
@@ -866,8 +873,8 @@ pub(crate) struct OnlineState {
     /// (`replication`); off, players' hits on each other (and their companions') are
     /// dropped by the host, which passes every such hit on.
     pub(crate) friendly_fire: bool,
-    /// Which locks open for anyone (`nvf_net::repl::UNLOCK_DOORS`, `UNLOCK_CONTAINERS`;
-    /// an online server's `--unlock`, the host's rules on a guest).
+    /// Which locks open for anyone (`nvf_net::repl::UNLOCK_DOORS`, `UNLOCK_CONTAINERS`,
+    /// `UNLOCK_KEY_DOORS`; an online server's `--unlock`, the host's rules on a guest).
     pub(crate) unlocked: u8,
     /// A player's game: the doors the server lets this player through though their locks
     /// are shut (`nvf_net::repl::House::Doors`: a house it may come into, §26.104).

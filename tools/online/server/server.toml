@@ -85,8 +85,10 @@ voice = 'on'
 # How far away a player's voice is heard at most, in game units (100 to 16000; 2500 by
 # default, about 35 m); only in the same place (outside, or the same interior).
 voice-range = 2500
-# Locks that open for anyone without a key or a lockpick: doors, all (containers too) or none.
-unlock = 'doors'
+# Locks that open for anyone: keys (the doors only a key opens, without it; the others are
+# picked as in the game), doors (every door, without a lockpick too), all (containers to be
+# picked too) or none. An event's door and a house's stay shut whatever this says.
+unlock = 'keys'
 # Which quests run: own (none of the official ones but keep-quests) or all.
 server-quests = 'own'
 keep-quests = 'quests/keep-quests.toml'
