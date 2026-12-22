@@ -47,10 +47,12 @@ const LIGHT_STEP: u32 = 0x713;
 const SPLASH: u32 = 0x714;
 const HEAVE: u32 = 0x715;
 const TRAVEL: u32 = 0x716;
+const STAY_BACK: u32 = 0x717;
 
 const P: FormId = FormId::PLAYER_REF;
 const GET_IS_ID: u16 = 72;
 const IS_IN_LIST: u16 = 372;
+const IS_WEAPON_IN_LIST: u16 = 0x18F;
 const GET_VATS_VALUE: u16 = 0x198;
 const EQ: u8 = 0x00;
 
@@ -107,6 +109,9 @@ fn entry(point: u8, function: u8, value: f32, conds: Vec<(u8, Subrecord)>) -> En
 
 fn plugin_bytes() -> Vec<u8> {
     let perks = [
+        // And Stay Back: Knockdown Chance set to 0.1 while the owner has a weapon of a
+        // list equipped (the owner's tab).
+        perk(STAY_BACK, "StayBack", 1, vec![entry(perks::KNOCKDOWN_CHANCE, perks::SET_VALUE, 0.1, vec![(0, ctda(1.0, IS_WEAPON_IN_LIST, REVOLVERS))])]),
         // Cowboy: weapon damage × 1.25 with a weapon of a list (tab 1).
         perk(COWBOY, "Cowboy", 1, vec![entry(perks::CALCULATE_WEAPON_DAMAGE, perks::MULTIPLY_VALUE, 1.25, vec![(1, ctda(1.0, IS_IN_LIST, REVOLVERS))])]),
         // A target-tab perk (as Lady Killer's GetIsSex): × 1.1 against one NPC (tab 2).
@@ -426,6 +431,28 @@ fn mine_blast_throw_and_speed_perks() {
     assert!((at(&mut g, perks::MODIFY_RUN_SPEED, 1.0) - 1.5).abs() < 1e-6, "the set number counts");
     // Another actor's mine chance is its own (no perks).
     assert_eq!(g.entry_point(FormId(NPC_REF), perks::CALCULATE_MINE_EXPLODE_CHANCE, 1.0).0, 1.0);
+}
+
+/// An online player's stand-in (`Game::stand_in_perks`, online-server.md §26.74, §26.243)
+/// has its character's perk entries: And Stay Back's knockdown chance with a weapon of its
+/// list equipped, Toughness's DT; none without the perks, and none once they are gone.
+#[test]
+fn a_stand_in_has_its_characters_perk_entries() {
+    let f = fixture();
+    let mut g = game(&f);
+    let r = FormId(NPC_REF);
+    let knock = |g: &mut Game| g.entry_point_with(r, perks::KNOCKDOWN_CHANCE, &[Some(FormId(REVOLVER))], 0.0).0;
+    let dt = |g: &mut Game| g.entry_point(r, perks::MODIFY_DAMAGE_THRESHOLD_DEFENDER, 0.0).0;
+    g.world.add_item(r, FormId(REVOLVER), 1).unwrap();
+    g.world.equip(r, FormId(REVOLVER)).unwrap();
+    assert_eq!((knock(&mut g), dt(&mut g)), (0.0, 0.0), "no perks");
+    g.stand_in_perks.insert(r, [(FormId(STAY_BACK), 1), (FormId(TOUGHNESS), 2)].into_iter().collect());
+    assert!((knock(&mut g) - 0.1).abs() < 1e-6, "a listed weapon in its hands: {}", knock(&mut g));
+    assert_eq!(dt(&mut g), 6.0, "its character's rank");
+    g.world.unequip(r, FormId(REVOLVER)).unwrap();
+    assert_eq!(knock(&mut g), 0.0, "the weapon put away");
+    g.stand_in_perks.clear();
+    assert_eq!(dt(&mut g), 0.0, "the player gone");
 }
 
 /// JIP's SetNthPerkEntryValue1 changes the value the entry point applies, as Enhanced
