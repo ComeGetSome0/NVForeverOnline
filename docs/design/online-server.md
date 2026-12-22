@@ -13328,3 +13328,58 @@ that is a client change for the replication work, not this one.
 
 **Batch check**: a few minutes at the slots and the wheel, no `table game: too often` in the
 server's log, the bets and wins right.
+
+### 26.228 Batch 31: a death's things go whatever the rows, goods bought at once, the tables' messages (2026-12-22, online/batch-31)
+
+`online/p1-server` 6ee237c2d with three branches merged: `claude/project-thread-n8lby2` (26.225,
+PR 29), `claude/project-thread-8sxnu5-trade` (26.226, PR 28; its note was 26.225 on its branch)
+and `claude/project-thread-3iltx4` (26.227, PR 30). **Protocol 211 and schema 16 unchanged.** The
+build is the merge itself, 098054df2: no fault had to be fixed in the batch.
+
+**Checked before the live check**: clippy of `nvf-net`, `nvf-play` and `nvforever` with
+`-D warnings`. The gate's tests were **not run**: the release test binary was still building
+after 25 minutes and was stopped, so `a_spinning_tables_views_and_bets_are_all_taken` has never
+run here. No other test suite was run (the owner's standing word).
+
+**Live check** (`--release`; the server on a copy of the owner's server.toml, with four more
+plugins, its own port and a test admin; no `[gate]` row active; two windowed clients over the
+agent bridge):
+
+- **26.225, a death with a stray row: pass.** The row 0x18000AE2 was put in the test character's
+  items (no plugin of that index in this load order). A deathclaw killed it: `carries 1 row(s)
+  that are no item of this load order (0x18000AE2): they stay with it, the rest goes to its
+  body`, then `its body is 0xFF04D004, 11 stacks in it`. The database and the bag's window have
+  the same 11 stacks; the player has the start kit and the stray row; no refusal in the log.
+- **A normal death: pass.** Nine stacks (2101 caps among them) in the body, the player has the
+  start kit, no warning.
+- **26.226, trade: pass.** Chet: a .357 barrel for 354 caps (462 -> 108, his 608 -> 962), 0.16 s
+  from the ask to the trade made in the client. Vendortron: a barrel sold, a .357 Magnum
+  Revolver bought for the difference of 7 caps (2108 -> 2101), in the inventory 0.27 s after
+  Accept, his list with the barrel at once. Seven trades in all: `the merchant's view held for this
+  player's barter taken (3 messages)` after those looked at, the server's database the same as the
+  client's, no "bought by another player", no "part from the server's" for the trader.
+- **26.227, the tables: pass.** 27 spins at the slots and 17 at the roulette in Gomorrah, the
+  last minute at 82 to 86 and 60 frames a second (twice the old row's 30): no `too often` in the
+  server's log. Chips against the server's own lines: 400 given + 1826 won = 2226; the
+  roulette's player +155, and 155 in its stakes and pays.
+- **Ten netbots for 60 s** beside both clients at the tables: 10 of 10 joined, the server at
+  29 to 30 frames a second, 13 to 17 ms of work a frame.
+
+**Not checked**: the fallback that moves a refused death's stacks one by one (nothing refused the
+move); a trade the server refuses while the view is held; a merchant opened by its talk (the test
+aid opened the barter); a client over 86 frames a second at a table.
+
+**Seen, not changed**:
+
+- **A stray row makes the server send the whole inventory every 10 s after a death.** The
+  client's game empties its inventory when it dies and cannot take the stray form back, the
+  server still counts it, so every second checksum parts: 107 lines `Tester1's items part from
+  the server's twice in a row` from the death to its next join (the join gives the row back, and
+  the lines stop). Nothing is lost by it. One cause of that line without a trade; whether the
+  owner's server has another is not known. Leaving forms that are no item out of both sums, or
+  taking the row off the character, would end it.
+- `tp <player> x y z` with outdoor coordinates does nothing for a player indoors: `tp` to a cell
+  there first.
+- `NewVegasAdditions.esm` is in the owner's plugin list and not on this machine: left out with a
+  warning, so every later plugin's forms are one index lower than on a server that has it. A list
+  that differs like this between runs is how a row becomes a stray one [hypothesis].
