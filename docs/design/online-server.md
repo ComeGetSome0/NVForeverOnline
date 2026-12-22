@@ -13289,8 +13289,11 @@ subtracted. Answers come a second after a reference is first asked about.
 
 **The plugin** (`tools/online/make_warehouse.py` writes `OnlineWarehouse.esp` from the
 owner's FalloutNV.esm; it is game data and is not committed): each place is a copy of an
-interior cell under new FormIDs, with its navmesh, without actors, scripted things, loose
-items, locks, owners and encounter zones; its load doors are flagged Inaccessible. Added: the
+interior cell under new FormIDs, with its navmesh, without actors, triggers, traps, loose
+items, locks, owners and encounter zones; its load doors are flagged Inaccessible.
+What only did something there (workbenches, terminals, containers past the 14) stays as
+scenery with the same model, and a load door with a script becomes a door without one (the
+first build left a hole in the sign factory's wall and lamps in the air [observed]). Added: the
 entry marker (where the original's load door leads), ten enemy markers spread over the floor
 that can be walked to from it, names for up to 14 containers; and the courier's parcel.
 
