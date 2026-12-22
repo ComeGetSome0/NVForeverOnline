@@ -7,30 +7,348 @@
 # One [name] block a rule, `key = value` lines:
 #   merchant  who it is for: a placed merchant (Editor ID, FormID or plugin.esp:<FormID>),
 #             an NPC base (every merchant of it) or the merchant container; a list for several.
-#             [default] names none: it is for every merchant no other rule names.
-#   goods     loot presets (the loot file, server.toml's loot), a list rolled in at each restock.
-#   keep      yes (the default): the presets go beside the game's own goods, rolled anew;
-#             no: the presets are the only goods.
-#   caps      the caps after each restock: a number or a-b (none: as the game gives).
-#   restock   real minutes between restocks (0, the default: the game's own, twice a game
-#             week). A rule with goods or caps also restocks when the server starts.
-#   buy       multiplier on what players pay (1: the game's price by their Barter skill).
-#   sell      multiplier on what players are paid (never more than buying costs).
-#
-# Commands in the server window: `vendors` (the rules and the next restock),
-# `restock <rule>|all` (now).
+#             # The rules below give every merchant of the game goods by tier (section 26.235): the presets
+# `shop-...` of the loot file, beside the game's own goods (`keep`), in stocks meant for many
+# players at once. Tiers, caps and minutes are defaults to tune [design]. Both files go
+# together: a rule naming a preset the loot file lacks stops the server's start.
 
+# Everyone no other rule names: caravan players with nothing but caps, the Vault 21 gift shop,
+# the water pump's guard, Malcolm Holmes, Dead Money's vendors (they trade in chips).
 [default]
 restock = 120
 buy = 1
 sell = 1
 
-# An example: Chet in Goodsprings sells more ammunition and medicine, holds 300 to 600 caps
-# and restocks every 30 minutes; he pays a little less than other merchants.
-# [chet]
-# merchant = 'GSChet'
-# goods = ['vendor-ammo', 'vendor-meds']
-# keep = 'yes'
-# caps = 300-600
-# restock = 30
-# sell = 0.9
+# --- Tier 1: the first towns.
+
+# Chet, the general store.
+[goodsprings]
+merchant = 'GSChet'
+goods = ['shop-guns-t1', 'shop-ammo-t1', 'shop-cells-t1', 'shop-explosives-t1', 'shop-melee-t1', 'shop-armor-t1', 'shop-meds-t1']
+caps = '600-900'
+restock = 60
+
+# Doc Mitchell.
+[goodsprings-doc]
+merchant = 'DocMitchell'
+goods = ['shop-meds-t1']
+caps = '200-400'
+restock = 60
+
+# Johnson Nash, Mojave Express.
+[primm]
+merchant = 'PrimmJohnsonNash'
+goods = ['shop-guns-t1', 'shop-energy-t1', 'shop-ammo-t1', 'shop-cells-t1', 'shop-explosives-t1', 'shop-melee-t1', 'shop-armor-t1', 'shop-repair']
+caps = '600-900'
+restock = 60
+
+# The prospectors' den near Primm.
+[primm-prospector]
+merchant = 'NVProspectorMerchantPrimmDen'
+goods = ['shop-guns-t1', 'shop-ammo-t1', 'shop-armor-t1', 'shop-melee-t1']
+caps = '400-700'
+restock = 90
+
+# Carter, NCRCF.
+[ncrcf]
+merchant = 'NCRCFCarter'
+goods = ['shop-guns-t1', 'shop-explosives-t1', 'shop-ammo-t1', 'shop-chems']
+caps = '400-700'
+restock = 90
+
+# --- Tier 2: along the road.
+
+# Lacey, the Mojave Outpost.
+[outpost]
+merchant = 'vMOLacey'
+goods = ['shop-guns-t2', 'shop-ammo-t2', 'shop-ammo-t1', 'shop-explosives-t2', 'shop-melee-t2', 'shop-armor-t2', 'shop-meds-t1']
+caps = '1000-1500'
+restock = 60
+
+# The outpost's travelling merchant.
+[outpost-trader]
+merchant = 'VSpawnSpecialMerchantMaleGroup01Post188'
+goods = ['shop-ammo-t2', 'shop-armor-t2', 'shop-meds-t2', 'shop-food']
+caps = '800-1200'
+restock = 90
+
+# The travelling merchants near Nipton.
+[road-traders]
+merchant = ['VSpawnSpecialMerchantFemaleGroup02WB', 'VSpawnSpecialMerchantMaleGroup01WB']
+goods = ['shop-guns-t2', 'shop-ammo-t2', 'shop-meds-t2', 'shop-armor-t2']
+caps = '800-1200'
+restock = 90
+
+# Cliff Briscoe, the Dino Bite.
+[novac]
+merchant = 'CliffBriscoe'
+goods = ['shop-guns-t2', 'shop-energy-t2', 'shop-ammo-t2', 'shop-cells-t2', 'shop-melee-t2', 'shop-repair']
+caps = '1000-1500'
+restock = 60
+
+# Doctor Straus.
+[novac-doctor]
+merchant = 'AdaStraus'
+goods = ['shop-meds-t2']
+caps = '500-800'
+restock = 60
+
+# Old Lady Gibson, the scrapyard.
+[gibson]
+merchant = 'OldLadyGibson'
+goods = ['shop-repair', 'shop-cells-t2', 'shop-armor-t2']
+caps = '800-1200'
+restock = 60
+
+# Samuel and Michelle, the 188: one stock, so one rule.
+[188-store]
+merchant = ['188Samuel', '188Michelle']
+goods = ['shop-meds-t2', 'shop-food', 'shop-bar', 'shop-repair']
+caps = '800-1200'
+restock = 60
+
+# Tom Dooley, Freeside.
+[freeside-street]
+merchant = 'VFSTomDooley'
+goods = ['shop-guns-t2', 'shop-ammo-t2', 'shop-melee-t2']
+caps = '1000-1500'
+restock = 90
+
+# Miguel's pawn shop.
+[westside-pawn]
+merchant = 'WestsideMiguel'
+goods = ['shop-guns-t2', 'shop-energy-t2', 'shop-ammo-t2', 'shop-cells-t2', 'shop-armor-t2', 'shop-melee-t2']
+caps = '1000-1500'
+restock = 60
+
+# Blake, the Crimson Caravan: the widest stock.
+[crimson-caravan]
+merchant = 'CrimsonCaravanBlake'
+goods = ['shop-guns-t2', 'shop-energy-t2', 'shop-ammo-t3', 'shop-ammo-t2', 'shop-cells-t2', 'shop-armor-t2', 'shop-meds-t2', 'shop-repair']
+caps = '2000-3000'
+restock = 60
+
+# Lieutenant Markland.
+[bitter-springs]
+merchant = 'VBSLieutenantMarkland'
+goods = ['shop-meds-t2']
+caps = '400-700'
+restock = 60
+
+# Julie Farkas, the Followers.
+[mormon-fort]
+merchant = 'VFSJulieFarkas'
+goods = ['shop-meds-t2']
+caps = '800-1200'
+restock = 45
+
+# Motor-Runner, Vault 3.
+[motor-runner]
+merchant = 'V03MotorRunner'
+goods = ['shop-guns-t2', 'shop-melee-t3', 'shop-chems']
+caps = '1000-1500'
+restock = 120
+
+# --- Tier 3: camps and the city.
+
+# The NCR arms merchant, the 188.
+[188-ncr]
+merchant = '188NCRMerchant'
+goods = ['shop-guns-t3', 'shop-ammo-t3', 'shop-explosives-t2', 'shop-armor-t3']
+caps = '2000-3000'
+restock = 90
+
+# Novac's travelling merchant.
+[novac-trader]
+merchant = 'VSpawnSpecialMerchantFemaleGroup01Novac'
+goods = ['shop-guns-t3', 'shop-energy-t3', 'shop-ammo-t3', 'shop-cells-t3', 'shop-meds-t3']
+caps = '1500-2500'
+restock = 90
+
+# North Vegas Square's travelling merchant.
+[north-vegas-trader]
+merchant = 'VSpawnSpecialMerchantFemaleGroup01NV02'
+goods = ['shop-ammo-t3', 'shop-armor-t3', 'shop-meds-t3', 'shop-food']
+caps = '1500-2500'
+restock = 90
+
+# Mick, Freeside.
+[mick]
+merchant = 'VFSMick'
+goods = ['shop-guns-t3', 'shop-ammo-t3', 'shop-explosives-t3', 'shop-melee-t3', 'shop-armor-t3']
+caps = '2000-3000'
+restock = 90
+
+# Ralph, Freeside.
+[ralph]
+merchant = 'VFSRalph'
+goods = ['shop-repair', 'shop-food']
+caps = '1000-1500'
+restock = 60
+
+# Quartermaster Mayes, Camp Forlorn Hope.
+[forlorn-hope]
+merchant = 'VCFHCarlMayes'
+goods = ['shop-guns-t3', 'shop-ammo-t3', 'shop-explosives-t3', 'shop-armor-t2', 'shop-meds-t2']
+caps = '1500-2500'
+restock = 90
+
+# The Great Khans' armorer.
+[khans]
+merchant = 'VRRCGreatKhanaArmoryHF'
+goods = ['shop-guns-t3', 'shop-ammo-t3', 'shop-explosives-t3', 'shop-melee-t3']
+caps = '2000-3000'
+restock = 90
+
+# Dale Barton, the Fort.
+[the-fort]
+merchant = 'FortDaleBarton'
+goods = ['shop-melee-t4', 'shop-melee-t3', 'shop-guns-t3', 'shop-ammo-t3', 'shop-meds-t2']
+caps = '2000-3000'
+restock = 90
+
+# The Boomers' munitions manager.
+[nellis]
+merchant = 'BoomerMessCM'
+goods = ['shop-explosives-t4', 'shop-explosives-t3', 'shop-ammo-t3']
+caps = '2500-3500'
+restock = 90
+
+# Doctors Rotson and Sawbones, Argyll, Calamity.
+[city-doctors]
+merchant = ['VESDoctorRotson', '2CDocSawbones', 'NellisArgyll', 'JacobstownCalamity']
+goods = ['shop-meds-t3']
+caps = '800-1200'
+restock = 60
+
+# --- Tier 4 and 5: the best of the Mojave, scarce and slow to come back.
+
+# Alexander, the Gun Runners at the 188.
+[188-gun-runner]
+merchant = '188Alexander'
+goods = ['shop-guns-t4', 'shop-ammo-t4']
+caps = '3000-4500'
+restock = 120
+
+# The Vendortron: the best guns.
+[gun-runners]
+merchant = 'GunRunnerProtectron'
+goods = ['shop-guns-t5', 'shop-guns-t4', 'shop-guns-t3', 'shop-ammo-t5', 'shop-ammo-t4', 'shop-ammo-t3', 'shop-explosives-t4', 'shop-armor-t4', 'shop-repair']
+caps = '6000-9000'
+restock = 120
+
+# Gloria Van Graff: the best energy weapons.
+[van-graffs]
+merchant = 'VFSGloriaVanGraff'
+goods = ['shop-energy-t5', 'shop-energy-t4', 'shop-energy-t3', 'shop-cells-t5', 'shop-cells-t4', 'shop-cells-t3', 'shop-armor-t4']
+caps = '6000-9000'
+restock = 120
+
+# Knight Torres: the one seller of power armour.
+[brotherhood]
+merchant = 'HVTorres'
+goods = ['shop-energy-t5', 'shop-guns-t5', 'shop-melee-t5', 'shop-explosives-t5', 'shop-cells-t5', 'shop-ammo-t5', 'shop-armor-t5']
+caps = '4000-6000'
+restock = 180
+
+# Senior Scribe Schuler.
+[brotherhood-doctor]
+merchant = 'LindaSchuler'
+goods = ['shop-meds-t4']
+caps = '1000-1500'
+restock = 90
+
+# Quartermaster Bardon.
+[hoover-dam]
+merchant = 'VHDQuartermasterBardon'
+goods = ['shop-guns-t4', 'shop-ammo-t4', 'shop-explosives-t4', 'shop-armor-t4', 'shop-meds-t3']
+caps = '3000-4500'
+restock = 120
+
+# Doctor Usanagi: the best medicine.
+[clinic]
+merchant = 'DoctorUsanagi'
+goods = ['shop-meds-t5', 'shop-meds-t4']
+caps = '2000-3000'
+restock = 90
+
+# --- Food, drink, chems and the rest.
+
+# Cooks and food stalls.
+[food]
+merchant = [
+  'GnGLupe',
+  'GnGFitz',
+  'VFSGenaro',
+  'WestsideEttienne',
+  'CorporalFarber',
+  'VStreetStationMerchant01',
+  'BoomerCook1M',
+  'BoomerCook2M',
+  'BoomerCook3M',
+  'VMS18WhiteGloveFoodVendor',
+]
+goods = ['shop-food']
+caps = '300-600'
+restock = 45
+
+# Saloons and bars (Trudy and Ike, the Garrets share a stock).
+[bars]
+merchant = [
+  'GSTrudy',
+  'BCIke',
+  'QJJasWilkins',
+  'KlamathBob',
+  'VFSJamesGarret',
+  'VFSFrancineGarret',
+  'vGOMBartenderRandom',
+  'vTopsBartender01',
+  'vTopsBartender03',
+  'VMS18WhiteGloveBartender',
+]
+goods = ['shop-bar', 'shop-food']
+caps = '600-1000'
+restock = 45
+
+# Roller, Jack, Dixon.
+[chem-dealers]
+merchant = ['ScorpionsGangRoller', 'VRRCJack', 'VFSHighTimesDealer']
+goods = ['shop-chems']
+caps = '600-1000'
+restock = 60
+
+# Mister Holdout, the Strip.
+[holdout]
+merchant = 'VStreetMrHoldout'
+goods = ['shop-holdout', 'shop-ammo-t1']
+caps = '1500-2500'
+restock = 90
+
+# --- Add-ons.
+
+# Honest Hearts: Joshua Graham.
+[zion-joshua]
+merchant = 'NVDLC02Joshua'
+goods = ['shop-goodies-dlc2', 'shop-guns-t3', 'shop-ammo-t3']
+caps = '1500-2500'
+restock = 90
+
+# Honest Hearts: Daniel.
+[zion-daniel]
+merchant = 'NVDLC02Daniel'
+goods = ['shop-meds-t3']
+caps = '800-1200'
+restock = 60
+
+# Lonesome Road: the Commissary.
+[divide]
+merchant = 'NVDLC04Merchant'
+goods = ['shop-goodies-dlc4', 'shop-guns-t5', 'shop-ammo-t5', 'shop-cells-t5', 'shop-meds-t5']
+caps = '5000-8000'
+restock = 120
+
+# Left to the game: their goods are a script's or are not goods to restock (the Lucky 38
+# suite's upgrades; the Sink's terminal, whose container its plugin leaves empty).
+[scripted]
+merchant = ['vl38SuiteVendor', 'NVDLC03SinkMainComputerTalker']
+restock = 0

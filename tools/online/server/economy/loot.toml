@@ -367,3 +367,1034 @@ items = [
   'PrimerSmallRifle 20-50 50%',
   'PrimerShotshell 20-50 40%',
 ]
+
+# Item tiers (section 26.235): the base game's weapons, armour, ammunition and medicine in five
+# tiers, for loot (`<kind>-t<1..5>`, `cache-t<1..5>`) and for merchants (`shop-<kind>-t<1..5>`,
+# used by vendors.toml). Editor IDs, prices, skills and DT are FalloutNV.esm's [observed: read
+# from the data, 2026-12-22]; which tier, how many and how likely are defaults to tune [design].
+#
+#   tier  weapon's skill  body armour's DT       for characters of about level
+#   1     0               to 6                   1-7
+#   2     25              6-12                   8-14
+#   3     50              15-16                  15-21
+#   4     75              17-20                  22-29
+#   5     100             20 and power armour    30 and up
+#
+# A tier's ammunition fires every weapon of the tier (a Recharger makes its own). Left out on
+# purpose: named (unique)
+# weapons and armour, quest items, and faction armour (it changes who shoots at its wearer).
+# Power armour needs its training to be worn. Only the base game's items: no add-on needed.
+
+# Loot: one weapon, one piece of armour, one or two kinds of ammunition, one to three kinds of
+# medicine, for a container each.
+
+[weapons-t1]
+picks = '1'
+items = [
+  'WeapNV9mmPistol 1',
+  'WeapNV357Revolver 1',
+  'WeapNVVarmintRifle 1',
+  'WeapNVSilenced22Pistol 1 60%',
+  'WeapNVSingleShotgun 1',
+  'WeapLaserPistol 1 60%',
+  'WeapPlasmaPistol 1 60%',
+  'WeapNVRechargerRifle 1 60%',
+  'WeapNVDynamite 2-4 50%',
+  'WeapNVMinePowderCharge 1-3 50%',
+  'WeapKnife 1 40%',
+  'WeapPoliceBaton 1 40%',
+  'WeapTireIron 1 40%',
+  'WeapShovel 1 20%',
+  'WeapNVStraightRazor 1 20%',
+  'WeapNVBoxingTape 1 20%',
+]
+
+[weapons-t2]
+picks = '1'
+items = [
+  'WeapNVServiceRifle 1',
+  'WeapNVCaravanShotgun 1',
+  'Weap10mmPistol 1',
+  'WeapNVCowboyRepeater 1',
+  'WeapNV9mmSubmachineGun 1',
+  'WeapLaserRifle 1 60%',
+  'WeapPlasmaRifle 1 36%',
+  'WeapNVIncinerator 1 24%',
+  'WeapGrenadeFrag 1-3 50%',
+  'WeapMineFrag 1-2 50%',
+  'WeapNVGrenadeRifle 1 15%',
+  'WeapNVMachete 1 40%',
+  'WeapBaseballBat 1 40%',
+  'WeapNVHatchet 1 40%',
+  'WeapBrassKnuckles 1 40%',
+  'WeapBladedGauntlet 1 28%',
+  'WeapNVThrowingSpear 2-4 24%',
+]
+
+[weapons-t3]
+picks = '1'
+items = [
+  'WeapHuntingRifle 1',
+  'WeapNVLeverActionShotgun 1',
+  'WeapShotgunSawedOff 1',
+  'WeapNV44Revolver 1',
+  'Weap10mmSubmachineGun 1',
+  'WeapNVSilenced22SMG 1 60%',
+  'WeapNVLaserRCW 1 60%',
+  'WeapNVPlasmaDefender 1 42%',
+  'WeapNVRechargerPistol 1 60%',
+  'WeapNVMultiPlasRifle 1 36%',
+  'WeapFlamer 1 36%',
+  'WeapGrenadePulse 1-3 50%',
+  'WeapMinePulse 1-2 50%',
+  'WeapNVGrenadeIncendiary 1-3 50%',
+  'WeapNVC4PlasticExplosive 1-2 30%',
+  'WeapNVTimeBomb 1 15%',
+  'WeapKnifeCombat 1 40%',
+  'WeapSledgehammer 1 40%',
+  'WeapSpikedKnuckles 1 40%',
+  'WeapPowerFist 1 28%',
+  'WeapRipper 1 24%',
+  'WeapNVRebarClub 1 24%',
+  'WeapNVBumperSword 1 20%',
+]
+
+[weapons-t4]
+picks = '1'
+items = [
+  'WeapSniperRifle 1 70%',
+  'WeapNVTrailCarbine 1',
+  'WeapNVAssaultCarbine 1 70%',
+  'WeapNVHuntingShotgun 1',
+  'WeapNVHuntingRevolver 1',
+  'WeapNV127mmPistol 1 70%',
+  'WeapNVTriBeamLaserRifle 1 60%',
+  'WeapNVGaussRifle 1 30%',
+  'WeapGrenadePlasma 1-3 50%',
+  'WeapMinePlasma 1-2 50%',
+  'WeapNVGrenadeLauncher 1 15%',
+  'WeapMissileLauncher 1 15%',
+  'WeapNVFireaxe 1 40%',
+  'WeapShishkebab 1 28%',
+  'WeapNVChainsaw 1 28%',
+  'WeapNVMantisGauntlet 1 24%',
+  'WeapNVZapGlove 1 16%',
+]
+
+[weapons-t5]
+picks = '1'
+items = [
+  'WeapNVAntiMaterielRifle 1 50%',
+  'WeapNVBrushGun 1',
+  'WeapNVMarksmanCarbine 1 70%',
+  'WeapNVRiotShotgun 1 70%',
+  'WeapNVLightMachineGun 1 70%',
+  'WeapNV127mmSubmachineGun 1 70%',
+  'WeapMinigun 1 50%',
+  'WeapGatlingLaser 1 60%',
+  'WeapNVPlasmaCaster 1 42%',
+  'WeapTeslaCannon 1 30%',
+  'WeapHeavyIncinerator 1 42%',
+  'WeapNVGrenadeMachinegun 1 50%',
+  'WeapFatman 1 20%',
+  'WeapSuperSledge 1 40%',
+  'WeapThermicLance 1 28%',
+  'WeapNVBallisticFist 1 24%',
+  'WeapNVDisplacerGlove 1 24%',
+  'WeapDeathclawGauntlet 1 24%',
+]
+
+[armor-t1]
+picks = '1'
+items = [
+  'ArmorLeather 1',
+  'ArmorRaider01 1 60%',
+  'ArmorRaider02 1 60%',
+  'ArmorRaider03 1 60%',
+  'ArmorRaider04 1 60%',
+  'OutfitWastelandHat01 1 60%',
+  'HatConstruction 1 50%',
+  'ArmorRaider03Helmet 1 40%',
+]
+
+[armor-t2]
+picks = '1'
+items = [
+  'ArmorLeatherReinforced 1',
+  'ArmorMetal 1',
+  'ArmorMetalHelmet 1',
+  'ArmorReconHelmet 1 70%',
+  'ArmorRadiationSuitAdvanced 1 30%',
+]
+
+[armor-t3]
+picks = '1'
+items = [
+  'ArmorMetalReinforced 1',
+  'ArmorCombat 1 60%',
+  'ArmorMetalHelmetReinforced 1',
+  'ArmorCombatHelmet 1',
+]
+
+[armor-t4]
+picks = '1'
+items = [
+  'ArmorCombatReinforced 1',
+  'ArmorRecon 1',
+  'ArmorCombatHelmetReinforced 1',
+  'ArmorCombatReinforcedMark2 1 30%',
+  'ArmorCombatHelmetReinforcedmark2 1 40%',
+]
+
+[armor-t5]
+picks = '1'
+items = [
+  'ArmorCombatReinforcedMark2 1',
+  'ArmorCombatHelmetReinforcedmark2 1',
+  'ArmorPowerT45d 1 40%',
+  'ArmorPowerT45dHelmet 1 50%',
+  'ArmorPowerT51b 1 12%',
+  'ArmorPowerT51bHelmet 1 15%',
+]
+
+[ammo-t1]
+picks = '1-2'
+items = [
+  'Ammo9mm 15-40',
+  'Ammo357Magnum 10-24',
+  'Ammo22LR 30-80',
+  'Ammo556mmSurplus 10-30 60%',
+  'Ammo20Ga 8-16',
+  'AmmoSmallEnergyCell 15-40 60%',
+]
+
+[ammo-t2]
+picks = '1-2'
+items = [
+  'Ammo556mm 20-50',
+  'Ammo10mm 20-40',
+  'Ammo9mmHollowPoint 15-30 60%',
+  'Ammo357MagnumHollowPoint 10-24 60%',
+  'Ammo20GaSlug 8-16 60%',
+  'AmmoSmallEnergyCell 30-60 60%',
+  'AmmoMicroFusionCell 15-30 60%',
+  'AmmoFlamerFuel 30-60 30%',
+  'Ammo40mmGrenade 2-4 30%',
+]
+
+[ammo-t3]
+picks = '1-2'
+items = [
+  'Ammo308 10-24',
+  'Ammo44magnum 12-24',
+  'Ammo12Ga 12-24',
+  'Ammo20Ga 12-24',
+  'Ammo10mmHollowPoint 15-30 60%',
+  'Ammo22LRHollowPoint 30-60 50%',
+  'Ammo556mmHollowPoint 15-30 50%',
+  'AmmoElectronChargePack 40-80 60%',
+  'AmmoMicroFusionCell 30-60 60%',
+  'AmmoSmallEnergyCellOverCharge 20-40 60%',
+  'AmmoFlamerFuel 40-100 36%',
+  'Ammo40mmGrenade 3-6 40%',
+  'Ammo40mmGrenadeIncendiary 1-3 20%',
+]
+
+[ammo-t4]
+picks = '1-2'
+items = [
+  'Ammo308ArmorPiercing 8-20',
+  'Ammo4570 10-20 70%',
+  'Ammo556mmArmorPiercing 20-40',
+  'Ammo127mm 12-24',
+  'Ammo5mm 40-100',
+  'Ammo12GaSlug 10-20',
+  'Ammo44MagnumHollowPoint 12-24 60%',
+  'AmmoMicroFusionCellOverCharge 20-50 60%',
+  'AmmoSmallEnergyCellMaxCharge 20-50 36%',
+  'AmmoElectronChargePackOverCharge 40-80 60%',
+  'Ammo40mmGrenadeIncendiary 2-5 30%',
+  'AmmoMissile 1-2 30%',
+]
+
+[ammo-t5]
+picks = '1-2'
+items = [
+  'Ammo50MG 8-16',
+  'Ammo4570 15-30',
+  'Ammo5mmArmorPiercing 40-100',
+  'Ammo127mmHollowPoint 15-30',
+  'Ammo556mmArmorPiercing 40-80',
+  'Ammo12GaMagnum 12-24',
+  'Ammo50MGArmorPiercing 4-10 40%',
+  'AmmoElectronChargePackMaxCharge 60-140 60%',
+  'AmmoMicroFusionCellMaxCharge 30-60 60%',
+  'AmmoFlamerFuel 80-160 36%',
+  'Ammo25mmGrenadeHighExplosive 6-14 40%',
+  'AmmoMissileHighExplosive 1-2 25%',
+  'AmmoFatMans 1 8%',
+]
+
+[meds-t1]
+picks = '1-3'
+items = [
+  'Stimpak 1-2',
+  'NVHealingPowder 1-3',
+  'NVAntivenom 1 40%',
+  'RadAway 1 40%',
+  'RadX 1 40%',
+  'Jet 1 25%',
+]
+
+[meds-t2]
+picks = '1-3'
+items = [
+  'Stimpak 1-3',
+  'RadAway 1-2 70%',
+  'RadX 1-2 70%',
+  'Morphine 1 50%',
+  'Buffout 1 40%',
+  'Psycho 1 40%',
+  'Mentats 1 40%',
+  'NVDoctorBag 1 25%',
+]
+
+[meds-t3]
+picks = '1-3'
+items = [
+  'Stimpak 2-4',
+  'NVDoctorBag 1 70%',
+  'Morphine 1-2 60%',
+  'RadAway 1-3 60%',
+  'NVFixer 1 40%',
+  'NVCateye 1 30%',
+  'NVReboundChem 1 30%',
+  'NVSteadyChem 1 30%',
+  'NVSuperStimpak 1 25%',
+]
+
+[meds-t4]
+picks = '1-3'
+items = [
+  'Stimpak 3-6',
+  'NVSuperStimpak 1-2',
+  'NVDoctorBag 1-2 70%',
+  'NVHydra 1 50%',
+  'Morphine 2-3 50%',
+  'NVTurbo 1 35%',
+  'Slasher 1 35%',
+  'StealthBoy 1 20%',
+]
+
+[meds-t5]
+picks = '1-3'
+items = [
+  'NVSuperStimpak 2-4',
+  'NVDoctorBag 1-3 80%',
+  'NVHydra 1-2 80%',
+  'StealthBoy 1-2 40%',
+  'NVTurbo 1-2 50%',
+  'MS05NukaColaQtm 1-2 40%',
+  'PartyTimeMentats 1-2 30%',
+]
+
+# Loot: a bit of everything in one container (a container takes one preset only): mostly caps,
+# ammunition and medicine, now and then a weapon or armour of the tier.
+
+[cache-t1]
+picks = '2-4'
+items = [
+  'Caps001 10-40 60%',
+  'Ammo9mm 15-40 21%',
+  'Ammo357Magnum 10-24 21%',
+  'Ammo22LR 30-80 21%',
+  'Ammo556mmSurplus 10-30 13%',
+  'Ammo20Ga 8-16 21%',
+  'AmmoSmallEnergyCell 15-40 13%',
+  'Stimpak 1-2 23%',
+  'NVHealingPowder 1-3 23%',
+  'NVAntivenom 1 9%',
+  'RadAway 1 9%',
+  'RadX 1 9%',
+  'Jet 1 6%',
+  'WeapNV9mmPistol 1 4%',
+  'WeapNV357Revolver 1 4%',
+  'WeapNVVarmintRifle 1 4%',
+  'WeapNVSilenced22Pistol 1 2%',
+  'WeapNVSingleShotgun 1 4%',
+  'WeapLaserPistol 1 2%',
+  'WeapPlasmaPistol 1 2%',
+  'WeapNVRechargerRifle 1 2%',
+  'ArmorLeather 1 3%',
+  'ArmorRaider01 1 2%',
+  'ArmorRaider02 1 2%',
+  'ArmorRaider03 1 2%',
+  'ArmorRaider04 1 2%',
+  'OutfitWastelandHat01 1 2%',
+  'HatConstruction 1 2%',
+  'ArmorRaider03Helmet 1 1%',
+]
+
+[cache-t2]
+picks = '2-4'
+items = [
+  'Caps001 25-80 60%',
+  'Ammo556mm 20-50 21%',
+  'Ammo10mm 20-40 21%',
+  'Ammo9mmHollowPoint 15-30 12%',
+  'Ammo357MagnumHollowPoint 10-24 12%',
+  'Ammo20GaSlug 8-16 12%',
+  'AmmoSmallEnergyCell 30-60 12%',
+  'AmmoMicroFusionCell 15-30 12%',
+  'AmmoFlamerFuel 30-60 6%',
+  'Stimpak 1-3 18%',
+  'RadAway 1-2 13%',
+  'RadX 1-2 13%',
+  'Morphine 1 9%',
+  'Buffout 1 7%',
+  'Psycho 1 7%',
+  'Mentats 1 7%',
+  'NVDoctorBag 1 5%',
+  'WeapNVServiceRifle 1 4%',
+  'WeapNVCaravanShotgun 1 4%',
+  'Weap10mmPistol 1 4%',
+  'WeapNVCowboyRepeater 1 4%',
+  'WeapNV9mmSubmachineGun 1 4%',
+  'WeapLaserRifle 1 2%',
+  'WeapPlasmaRifle 1 1%',
+  'WeapNVIncinerator 1 1%',
+  'ArmorLeatherReinforced 1 4%',
+  'ArmorMetal 1 4%',
+  'ArmorMetalHelmet 1 4%',
+  'ArmorReconHelmet 1 3%',
+  'ArmorRadiationSuitAdvanced 1 1%',
+]
+
+[cache-t3]
+picks = '2-4'
+items = [
+  'Caps001 50-150 60%',
+  'Ammo308 10-24 14%',
+  'Ammo44magnum 12-24 14%',
+  'Ammo12Ga 12-24 14%',
+  'Ammo20Ga 12-24 14%',
+  'Ammo10mmHollowPoint 15-30 9%',
+  'Ammo22LRHollowPoint 30-60 7%',
+  'Ammo556mmHollowPoint 15-30 7%',
+  'AmmoElectronChargePack 40-80 9%',
+  'AmmoMicroFusionCell 30-60 9%',
+  'AmmoSmallEnergyCellOverCharge 20-40 9%',
+  'AmmoFlamerFuel 40-100 5%',
+  'Stimpak 2-4 18%',
+  'NVDoctorBag 1 13%',
+  'Morphine 1-2 11%',
+  'RadAway 1-3 11%',
+  'NVFixer 1 7%',
+  'NVCateye 1 5%',
+  'NVReboundChem 1 5%',
+  'NVSteadyChem 1 5%',
+  'NVSuperStimpak 1 4%',
+  'WeapHuntingRifle 1 3%',
+  'WeapNVLeverActionShotgun 1 3%',
+  'WeapShotgunSawedOff 1 3%',
+  'WeapNV44Revolver 1 3%',
+  'Weap10mmSubmachineGun 1 3%',
+  'WeapNVSilenced22SMG 1 2%',
+  'WeapNVLaserRCW 1 2%',
+  'WeapNVPlasmaDefender 1 1%',
+  'WeapNVRechargerPistol 1 2%',
+  'WeapNVMultiPlasRifle 1 1%',
+  'WeapFlamer 1 1%',
+  'ArmorMetalReinforced 1 4%',
+  'ArmorCombat 1 2%',
+  'ArmorMetalHelmetReinforced 1 4%',
+  'ArmorCombatHelmet 1 4%',
+]
+
+[cache-t4]
+picks = '2-4'
+items = [
+  'Caps001 100-300 60%',
+  'Ammo308ArmorPiercing 8-20 14%',
+  'Ammo4570 10-20 10%',
+  'Ammo556mmArmorPiercing 20-40 14%',
+  'Ammo127mm 12-24 14%',
+  'Ammo5mm 40-100 14%',
+  'Ammo12GaSlug 10-20 14%',
+  'Ammo44MagnumHollowPoint 12-24 8%',
+  'AmmoMicroFusionCellOverCharge 20-50 8%',
+  'AmmoSmallEnergyCellMaxCharge 20-50 5%',
+  'AmmoElectronChargePackOverCharge 40-80 8%',
+  'Stimpak 3-6 17%',
+  'NVSuperStimpak 1-2 17%',
+  'NVDoctorBag 1-2 12%',
+  'NVHydra 1 9%',
+  'Morphine 2-3 9%',
+  'NVTurbo 1 6%',
+  'Slasher 1 6%',
+  'StealthBoy 1 3%',
+  'WeapSniperRifle 1 3%',
+  'WeapNVTrailCarbine 1 4%',
+  'WeapNVAssaultCarbine 1 3%',
+  'WeapNVHuntingShotgun 1 4%',
+  'WeapNVHuntingRevolver 1 4%',
+  'WeapNV127mmPistol 1 3%',
+  'WeapNVTriBeamLaserRifle 1 2%',
+  'WeapNVGaussRifle 1 1%',
+  'ArmorCombatReinforced 1 4%',
+  'ArmorRecon 1 4%',
+  'ArmorCombatHelmetReinforced 1 4%',
+  'ArmorCombatReinforcedMark2 1 1%',
+  'ArmorCombatHelmetReinforcedmark2 1 2%',
+]
+
+[cache-t5]
+picks = '2-4'
+items = [
+  'Caps001 200-600 60%',
+  'Ammo50MG 8-16 14%',
+  'Ammo4570 15-30 14%',
+  'Ammo5mmArmorPiercing 40-100 14%',
+  'Ammo127mmHollowPoint 15-30 14%',
+  'Ammo556mmArmorPiercing 40-80 14%',
+  'Ammo12GaMagnum 12-24 14%',
+  'Ammo50MGArmorPiercing 4-10 6%',
+  'AmmoElectronChargePackMaxCharge 60-140 8%',
+  'AmmoMicroFusionCellMaxCharge 30-60 8%',
+  'AmmoFlamerFuel 80-160 5%',
+  'NVSuperStimpak 2-4 19%',
+  'NVDoctorBag 1-3 15%',
+  'NVHydra 1-2 15%',
+  'StealthBoy 1-2 8%',
+  'NVTurbo 1-2 10%',
+  'MS05NukaColaQtm 1-2 8%',
+  'PartyTimeMentats 1-2 6%',
+  'WeapNVAntiMaterielRifle 1 2%',
+  'WeapNVBrushGun 1 4%',
+  'WeapNVMarksmanCarbine 1 3%',
+  'WeapNVRiotShotgun 1 3%',
+  'WeapNVLightMachineGun 1 3%',
+  'WeapNV127mmSubmachineGun 1 3%',
+  'WeapMinigun 1 2%',
+  'WeapGatlingLaser 1 2%',
+  'WeapNVPlasmaCaster 1 2%',
+  'WeapTeslaCannon 1 1%',
+  'WeapHeavyIncinerator 1 2%',
+  'ArmorCombatReinforcedMark2 1 5%',
+  'ArmorCombatHelmetReinforcedmark2 1 5%',
+  'ArmorPowerT45d 1 2%',
+  'ArmorPowerT45dHelmet 1 2%',
+  'ArmorPowerT51b 1 1%',
+  'ArmorPowerT51bHelmet 1 1%',
+]
+
+# Merchants' goods by kind and tier (vendors.toml's `goods`): several of each, for a stock all
+# players share. A weapon's chance is a weight among the tier's; how many kinds come is `picks`.
+
+[shop-guns-t1]
+picks = '3-4'
+items = [
+  'WeapNV9mmPistol 1-2',
+  'WeapNV357Revolver 1-2',
+  'WeapNVVarmintRifle 1-2',
+  'WeapNVSilenced22Pistol 1-2 60%',
+  'WeapNVSingleShotgun 1-2',
+]
+
+[shop-guns-t2]
+picks = '3-4'
+items = [
+  'WeapNVServiceRifle 1-2',
+  'WeapNVCaravanShotgun 1-2',
+  'Weap10mmPistol 1-2',
+  'WeapNVCowboyRepeater 1-2',
+  'WeapNV9mmSubmachineGun 1-2',
+]
+
+[shop-guns-t3]
+picks = '2-4'
+items = [
+  'WeapHuntingRifle 1',
+  'WeapNVLeverActionShotgun 1',
+  'WeapShotgunSawedOff 1',
+  'WeapNV44Revolver 1',
+  'Weap10mmSubmachineGun 1',
+  'WeapNVSilenced22SMG 1 60%',
+]
+
+[shop-guns-t4]
+picks = '2-3'
+items = [
+  'WeapSniperRifle 1 70%',
+  'WeapNVTrailCarbine 1',
+  'WeapNVAssaultCarbine 1 70%',
+  'WeapNVHuntingShotgun 1',
+  'WeapNVHuntingRevolver 1',
+  'WeapNV127mmPistol 1 70%',
+]
+
+[shop-guns-t5]
+picks = '1-2'
+items = [
+  'WeapNVAntiMaterielRifle 1 50%',
+  'WeapNVBrushGun 1',
+  'WeapNVMarksmanCarbine 1 70%',
+  'WeapNVRiotShotgun 1 70%',
+  'WeapNVLightMachineGun 1 70%',
+  'WeapNV127mmSubmachineGun 1 70%',
+  'WeapMinigun 1 50%',
+]
+
+[shop-energy-t1]
+picks = '2-3'
+items = [
+  'WeapLaserPistol 1-2',
+  'WeapPlasmaPistol 1-2',
+  'WeapNVRechargerRifle 1-2',
+]
+
+[shop-energy-t2]
+picks = '1-3'
+items = [
+  'WeapLaserRifle 1-2',
+  'WeapPlasmaRifle 1-2 60%',
+  'WeapNVIncinerator 1-2 40%',
+]
+
+[shop-energy-t3]
+picks = '2-3'
+items = [
+  'WeapNVLaserRCW 1',
+  'WeapNVPlasmaDefender 1 70%',
+  'WeapNVRechargerPistol 1',
+  'WeapNVMultiPlasRifle 1 60%',
+  'WeapFlamer 1 60%',
+]
+
+[shop-energy-t4]
+picks = '1-2'
+items = [
+  'WeapNVTriBeamLaserRifle 1',
+  'WeapNVGaussRifle 1 50%',
+]
+
+[shop-energy-t5]
+picks = '1'
+items = [
+  'WeapGatlingLaser 1',
+  'WeapNVPlasmaCaster 1 70%',
+  'WeapTeslaCannon 1 50%',
+  'WeapHeavyIncinerator 1 70%',
+]
+
+[shop-explosives-t1]
+picks = '2'
+items = [
+  'WeapNVDynamite 6-12',
+  'WeapNVMinePowderCharge 3-9',
+]
+
+[shop-explosives-t2]
+picks = '2-4'
+items = [
+  'WeapGrenadeFrag 3-9',
+  'WeapMineFrag 3-6',
+  'WeapNVGrenadeRifle 1 30%',
+  'Ammo40mmGrenade 5-10 60%',
+]
+
+[shop-explosives-t3]
+picks = '3-5'
+items = [
+  'WeapGrenadePulse 3-9',
+  'WeapMinePulse 3-6',
+  'WeapNVGrenadeIncendiary 3-9',
+  'WeapNVC4PlasticExplosive 3-6 60%',
+  'WeapNVTimeBomb 3 30%',
+  'Ammo40mmGrenade 8-15 80%',
+  'Ammo40mmGrenadeIncendiary 2-8 40%',
+]
+
+[shop-explosives-t4]
+picks = '2-4'
+items = [
+  'WeapGrenadePlasma 3-9',
+  'WeapMinePlasma 3-6',
+  'WeapNVGrenadeLauncher 1 30%',
+  'WeapMissileLauncher 1 30%',
+  'Ammo40mmGrenadeIncendiary 5-12 60%',
+  'AmmoMissile 2-5 60%',
+]
+
+[shop-explosives-t5]
+picks = '2-3'
+items = [
+  'WeapNVGrenadeMachinegun 1',
+  'WeapFatman 1 40%',
+  'Ammo25mmGrenadeHighExplosive 15-35 80%',
+  'AmmoMissileHighExplosive 2-5 50%',
+  'AmmoFatMans 2 16%',
+]
+
+[shop-melee-t1]
+picks = '2-4'
+items = [
+  'WeapKnife 1',
+  'WeapPoliceBaton 1',
+  'WeapTireIron 1',
+  'WeapShovel 1 50%',
+  'WeapNVStraightRazor 1 50%',
+  'WeapNVBoxingTape 1 50%',
+]
+
+[shop-melee-t2]
+picks = '2-4'
+items = [
+  'WeapNVMachete 1',
+  'WeapBaseballBat 1',
+  'WeapNVHatchet 1',
+  'WeapBrassKnuckles 1',
+  'WeapBladedGauntlet 1 70%',
+  'WeapNVThrowingSpear 2-4 60%',
+]
+
+[shop-melee-t3]
+picks = '2-4'
+items = [
+  'WeapKnifeCombat 1',
+  'WeapSledgehammer 1',
+  'WeapSpikedKnuckles 1',
+  'WeapPowerFist 1 70%',
+  'WeapRipper 1 60%',
+  'WeapNVRebarClub 1 60%',
+  'WeapNVBumperSword 1 50%',
+]
+
+[shop-melee-t4]
+picks = '1-3'
+items = [
+  'WeapNVFireaxe 1',
+  'WeapShishkebab 1 70%',
+  'WeapNVChainsaw 1 70%',
+  'WeapNVMantisGauntlet 1 60%',
+  'WeapNVZapGlove 1 40%',
+]
+
+[shop-melee-t5]
+picks = '1-2'
+items = [
+  'WeapSuperSledge 1',
+  'WeapThermicLance 1 70%',
+  'WeapNVBallisticFist 1 60%',
+  'WeapNVDisplacerGlove 1 60%',
+  'WeapDeathclawGauntlet 1 60%',
+]
+
+[shop-ammo-t1]
+picks = '4-5'
+items = [
+  'Ammo9mm 60-160',
+  'Ammo357Magnum 40-96',
+  'Ammo22LR 120-320',
+  'Ammo556mmSurplus 40-120 60%',
+  'Ammo20Ga 32-64',
+]
+
+[shop-ammo-t2]
+picks = '4-5'
+items = [
+  'Ammo556mm 80-200',
+  'Ammo10mm 80-160',
+  'Ammo9mmHollowPoint 60-120 60%',
+  'Ammo357MagnumHollowPoint 40-96 60%',
+  'Ammo20GaSlug 32-64 60%',
+]
+
+[shop-ammo-t3]
+picks = '4-6'
+items = [
+  'Ammo308 40-96',
+  'Ammo44magnum 48-96',
+  'Ammo12Ga 48-96',
+  'Ammo20Ga 48-96',
+  'Ammo10mmHollowPoint 60-120 60%',
+  'Ammo22LRHollowPoint 120-240 50%',
+  'Ammo556mmHollowPoint 60-120 50%',
+]
+
+[shop-ammo-t4]
+picks = '4-6'
+items = [
+  'Ammo308ArmorPiercing 24-60',
+  'Ammo4570 30-60 70%',
+  'Ammo556mmArmorPiercing 60-120',
+  'Ammo127mm 36-72',
+  'Ammo5mm 120-300',
+  'Ammo12GaSlug 30-60',
+  'Ammo44MagnumHollowPoint 36-72 60%',
+]
+
+[shop-ammo-t5]
+picks = '4-6'
+items = [
+  'Ammo50MG 24-48',
+  'Ammo4570 45-90',
+  'Ammo5mmArmorPiercing 120-300',
+  'Ammo127mmHollowPoint 45-90',
+  'Ammo556mmArmorPiercing 120-240',
+  'Ammo12GaMagnum 36-72',
+  'Ammo50MGArmorPiercing 12-30 40%',
+]
+
+[shop-cells-t1]
+items = [
+  'AmmoSmallEnergyCell 60-160',
+]
+
+[shop-cells-t2]
+picks = '2-3'
+items = [
+  'AmmoSmallEnergyCell 120-240',
+  'AmmoMicroFusionCell 60-120',
+  'AmmoFlamerFuel 120-240 50%',
+]
+
+[shop-cells-t3]
+picks = '3-4'
+items = [
+  'AmmoElectronChargePack 160-320',
+  'AmmoMicroFusionCell 120-240',
+  'AmmoSmallEnergyCellOverCharge 80-160',
+  'AmmoFlamerFuel 160-400 60%',
+]
+
+[shop-cells-t4]
+picks = '2-3'
+items = [
+  'AmmoMicroFusionCellOverCharge 60-150',
+  'AmmoSmallEnergyCellMaxCharge 60-150 60%',
+  'AmmoElectronChargePackOverCharge 120-240',
+]
+
+[shop-cells-t5]
+picks = '2-3'
+items = [
+  'AmmoElectronChargePackMaxCharge 180-420',
+  'AmmoMicroFusionCellMaxCharge 90-180',
+  'AmmoFlamerFuel 240-480 60%',
+]
+
+[shop-armor-t1]
+picks = '2-4'
+items = [
+  'ArmorLeather 1',
+  'ArmorRaider01 1 60%',
+  'ArmorRaider02 1 60%',
+  'ArmorRaider03 1 60%',
+  'ArmorRaider04 1 60%',
+  'OutfitWastelandHat01 1 60%',
+  'HatConstruction 1 50%',
+  'ArmorRaider03Helmet 1 40%',
+]
+
+[shop-armor-t2]
+picks = '2-4'
+items = [
+  'ArmorLeatherReinforced 1',
+  'ArmorMetal 1',
+  'ArmorMetalHelmet 1',
+  'ArmorReconHelmet 1 70%',
+  'ArmorRadiationSuitAdvanced 1 30%',
+]
+
+[shop-armor-t3]
+picks = '2-3'
+items = [
+  'ArmorMetalReinforced 1',
+  'ArmorCombat 1 60%',
+  'ArmorMetalHelmetReinforced 1',
+  'ArmorCombatHelmet 1',
+]
+
+[shop-armor-t4]
+picks = '1-3'
+items = [
+  'ArmorCombatReinforced 1',
+  'ArmorRecon 1',
+  'ArmorCombatHelmetReinforced 1',
+  'ArmorCombatReinforcedMark2 1 30%',
+  'ArmorCombatHelmetReinforcedmark2 1 40%',
+]
+
+[shop-armor-t5]
+picks = '1-2'
+items = [
+  'ArmorCombatReinforcedMark2 1',
+  'ArmorCombatHelmetReinforcedmark2 1',
+  'ArmorPowerT45d 1 40%',
+  'ArmorPowerT45dHelmet 1 50%',
+  'ArmorPowerT51b 1 12%',
+  'ArmorPowerT51bHelmet 1 15%',
+]
+
+[shop-meds-t1]
+picks = '4-6'
+items = [
+  'Stimpak 3-6',
+  'NVHealingPowder 3-9',
+  'NVAntivenom 3 40%',
+  'RadAway 3 40%',
+  'RadX 3 40%',
+  'Jet 3 25%',
+]
+
+[shop-meds-t2]
+picks = '4-6'
+items = [
+  'Stimpak 3-9',
+  'RadAway 3-6 70%',
+  'RadX 3-6 70%',
+  'Morphine 3 50%',
+  'Buffout 3 40%',
+  'Psycho 3 40%',
+  'Mentats 3 40%',
+  'NVDoctorBag 3 25%',
+]
+
+[shop-meds-t3]
+picks = '5-7'
+items = [
+  'Stimpak 6-12',
+  'NVDoctorBag 3 70%',
+  'Morphine 3-6 60%',
+  'RadAway 3-9 60%',
+  'NVFixer 3 40%',
+  'NVCateye 3 30%',
+  'NVReboundChem 3 30%',
+  'NVSteadyChem 3 30%',
+  'NVSuperStimpak 3 25%',
+]
+
+[shop-meds-t4]
+picks = '4-6'
+items = [
+  'Stimpak 9-18',
+  'NVSuperStimpak 3-6',
+  'NVDoctorBag 3-6 70%',
+  'NVHydra 3 50%',
+  'Morphine 6-9 50%',
+  'NVTurbo 3 35%',
+  'Slasher 3 35%',
+  'StealthBoy 1 20%',
+]
+
+[shop-meds-t5]
+picks = '3-5'
+items = [
+  'NVSuperStimpak 6-12',
+  'NVDoctorBag 3-9 80%',
+  'NVHydra 3-6 80%',
+  'StealthBoy 1-2 40%',
+  'NVTurbo 3-6 50%',
+  'MS05NukaColaQtm 3-6 40%',
+  'PartyTimeMentats 3-6 30%',
+]
+
+# Merchants' other goods: a dealer's chems, food and water, a bar, repairs, a holdout seller.
+
+[shop-chems]
+picks = '4-6'
+items = [
+  'Jet 3-8',
+  'Buffout 2-5',
+  'Mentats 2-5',
+  'Psycho 2-5',
+  'Morphine 2-4 80%',
+  'NVTurbo 1-2 40%',
+  'NVFixer 1-3 60%',
+  'NVReboundChem 1-3 40%',
+  'NVSteadyChem 1-3 40%',
+  'Slasher 1-2 30%',
+]
+
+[shop-food]
+picks = '5-8'
+items = [
+  'WaterPurified 6-15',
+  'BrahminSteak 3-8',
+  'NVGeckoSteak 3-8',
+  'BighornerSteak 2-6',
+  'NVFreshMaize 4-10',
+  'Potato 4-10',
+  'Mutfruit2 4-10',
+  'PorkNBeans 3-8',
+  'InstaMash 3-8',
+  'TrailMix 1-3 50%',
+  'CaravanLunch 1-3 50%',
+  'DesertSalad 2-4 50%',
+]
+
+[shop-bar]
+picks = '5-7'
+items = [
+  'Beer 6-15',
+  'Whiskey 4-10',
+  'Vodka 4-10',
+  'Scotch 3-8',
+  'Wine 3-8',
+  'SSBottleFull 6-15',
+  'NukaCola 4-10',
+  'WaterPurified 4-10',
+  'Absinthe 1-4 50%',
+  'NVAtomicCocktail 1-3 40%',
+]
+
+[shop-repair]
+picks = '4-6'
+items = [
+  'NVRepairKit 2-5',
+  'SpareParts 6-15',
+  'ScrapElectronics 4-10',
+  'DuctTape 4-10',
+  'WonderGlue 4-10',
+  'SensorModule 1-3 60%',
+  'Conductor 1-3 60%',
+  'FissionBattery 1-2 50%',
+  'PilotLight 1-3 40%',
+]
+
+[shop-holdout]
+picks = '3-5'
+items = [
+  'WeapNVSilenced22Pistol 1',
+  'WeapSwitchBlade 1',
+  'WeapNVStraightRazor 1',
+  'WeapBrassKnuckles 1',
+  'WeapKnife 1',
+  'WeapNV357Revolver 1 70%',
+  'WeapNVSilenced22SMG 1 40%',
+  'WeapKnifeCombat 1 50%',
+]
+
+# Lonesome Road's items, for that add-on's own merchant only.
+[shop-goodies-dlc4]
+picks = '3-5'
+items = [
+  'NVDLC04AutoInjectStimpak 2-5',
+  'NVDLC04AutoInjectSuperStimpak 1-3 60%',
+  'AmmoNVDLC04Nails 80-200',
+  'AmmoNVDLC04Rocket 4-10 60%',
+  'NVDLC04MRE 3-8',
+]
+
+# Honest Hearts' items, for that add-on's own merchants only.
+[shop-goodies-dlc2]
+picks = '3-5'
+items = [
+  'NVDLC02Ammo45Auto 60-150',
+  'NVDLC02Weap45AutoPistol 1 50%',
+  'NVDLC02HealingPoultice 2-5',
+  'NVDLC02Daturana 2-4 50%',
+  'NVDLC02WeapWarClub 1 60%',
+  'NVDLC02WeapTomahawk 3-8',
+]

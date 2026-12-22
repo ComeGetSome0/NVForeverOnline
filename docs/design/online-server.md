@@ -13635,8 +13635,7 @@ loot files of this batch, its own port and database; two windowed clients over t
 ### 26.234 Out of a warehouse by its door, and nothing left lying in it (2026-12-22, claude/project-thread-16e9wj)
 
 The owner, after batch 32: how does one get out (the way was `/farm leave` alone); it should be
-the door; and such places must be cleared wholly, what lies on the floor too. (The number is
-provisional.)
+the door; and such places must be cleared wholly, what lies on the floor too.
 
 - **The door**: `make_warehouse.py` makes each load door of the copied cell a terminal with that
   door's model (`<cell>Exit01`..., prompt "Leave"), so E on it reaches the server the way the
@@ -13656,3 +13655,34 @@ provisional.)
 No protocol change, no schema change. **Checked**: nvf-lua's tests, clippy of `nvf-lua` and
 `nvforever`. Batch check: E on the door before and after clearing; a dropped item, an enemy's
 weapon and a bag inside are gone for the next taker.
+
+### 26.235 Item tiers and goods for every merchant (2026-12-22, claude/project-thread-d7um7x)
+
+Owner, 2026-12-22: presets by tier for weapons, armour, ammunition and medicine, to be used for
+merchants and for loot; and goods for every merchant, meant for multiplayer. Data files only
+(`economy/loot.toml`, `economy/vendors.toml`): no code, protocol or schema change.
+
+- **Five tiers** `[design]`, by what the data itself grades `[observed: FalloutNV.esm's WEAP, ARMO,
+  AMMO and ALCH records, read with this repository's loaders, 2026-12-22]`: a weapon's required
+  skill (0, 25, 50, 75, 100), body armour's DT (to 6, 6-12, 15-16, 17-20, 20 and power armour); a
+  tier's ammunition fires each of its weapons (Rechargers make their own); medicine by strength.
+- **Loot**: `weapons-t1..5`, `armor-t1..5`, `ammo-t1..5`, `meds-t1..5` (a roll for one container) and
+  `cache-t1..5` (some of everything, as a container takes one preset only). None names a container:
+  add `containers = ['<Editor ID beginning>']` (§26.161), or name the preset in `events.toml`.
+- **Merchants**: `shop-guns`, `-energy`, `-explosives`, `-melee`, `-ammo`, `-cells`, `-armor`, `-meds`,
+  each `-t1..5`, and `shop-chems`, `-food`, `-bar`, `-repair`, `-holdout`. 42 rules cover the merchants
+  that sell goods, by NPC base, beside the game's own goods (`keep`): tier 1 in Goodsprings and
+  Primm, 2 along the road, 3 in the camps and Freeside, 4 and 5 at the Gun Runners, the Van Graffs,
+  the Brotherhood and Hoover Dam. Restocks take 45 to 180 minutes, longer for the higher tiers.
+  Merchants with one container share one rule: two would undo each other's restock.
+- **Left alone**: those with only caps for Caravan, the gift shop, the water pump, Malcolm Holmes and
+  Dead Money's vendors stay under `[default]`. `[scripted]` (`restock = 0`) takes the Lucky 38's
+  upgrades and the Sink's terminal off the server's clock: a restock makes the container as its
+  plugin has it, and the Sink's is empty there `[observed]`, so a script must fill it `[hypothesis]`.
+- **Left out of the tiers**: named weapons and armour, quest items, faction armour, add-on items
+  (only `shop-goodies-dlc2` and `-dlc4`, for those add-ons' own merchants).
+- **Checked**: both files read by the server's own parsers (96 presets, 44 rules); every item exists
+  and is playable, every merchant is one, no shared container has two rules; the mean value of a
+  roll goes up by tier (`cache`: 147, 468, 1113, 2309, 2947 caps). **Not checked**: in the game.
+- **Live check for the batch**: `vendors` lists 44 rules with merchants in each; Chet, the Vendortron
+  and Gloria Van Graff show their tier's goods; no `is no form of this load order` in the log.
