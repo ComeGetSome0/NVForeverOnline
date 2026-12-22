@@ -502,21 +502,22 @@ fn a_topic_s_gate_and_its_listener() {
     assert_eq!(acts, vec![Action::Tell { session: 7, text: "thanks from Buster".into() }]);
 }
 
-/// The shipped `quests` package (turned on in a copy) with its own rows: its files.
+/// The shipped `quests` package (turned on in a copy) with its own rows, a job board of
+/// rows (`jobs-board.toml`) at the terminal of its notice board, which is off here.
 fn quests_package(test: &str) -> PathBuf {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/server/scripts/quests");
     let dir = std::env::temp_dir().join(format!("nvf-lua-test-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let p = dir.join("quests");
     std::fs::create_dir_all(&p).unwrap();
-    for f in ["main.luau", "quest.luau", "farm.luau"] {
+    for f in ["main.luau", "quest.luau", "farm.luau", "board.luau"] {
         std::fs::copy(from.join(f), p.join(f)).unwrap();
     }
     let manifest = std::fs::read_to_string(from.join("package.toml")).unwrap();
     assert!(manifest.contains("enabled = false"), "the shipped package is off until its plugin is on the server");
     // The shipped quests are all paid for what is brought; two quests of kills, for their kind.
     let hunt = "\n[[config.quests]]\nid = \"test_hunt\"\nname = \"Coyote hunt\"\nkind = \"kill\"\nmatch = [\"coyote\"]\ncount = 6\nparty = true\nlevel = 2\noffer = \"MPTestHuntOffer\"\ndone = \"MPTestHuntDone\"\ncaps = 70\nxp = 120\ncooldown = 1800\n\n[[config.quests]]\nid = \"test_cull\"\nboard = \"jobs\"\nname = \"Ant cull\"\nkind = \"kill\"\nnames = [\"Giant Worker Ant\", \"Fire Ant Soldier\"]\ntarget_name = \"Giant Ant\"\ncount = 10\nlevel = 5\ncaps = 200\nxp = 220\ncooldown = 7200\n";
-    std::fs::write(p.join("package.toml"), manifest.replace("enabled = false", "enabled = true") + hunt).unwrap();
+    std::fs::write(p.join("package.toml"), manifest.replace("enabled = false", "enabled = true").replace("[config.notice]\nterminal = \"MPJobBoardGS\"", "[config.notice]\nterminal = \"\"") + "\n" + include_str!("jobs-board.toml") + hunt).unwrap();
     dir
 }
 
@@ -886,4 +887,303 @@ fn the_board_s_repeatable_jobs() {
     assert_eq!(list[0], "Coyote hides: 8 x hide (120 caps, 80 XP)");
     let log = h.take_log();
     assert!(!log.iter().any(|l| l.warn), "{log:?}");
+}
+
+/// The notice board's rules (board.luau) on a small board of the test's own: the manifest
+/// put in place of the shipped one.
+const NOTICE: &str = r#"
+enabled = true
+permissions = ["items", "quests", "world.write", "players.write"]
+[config]
+lang = "en"
+[config.notice]
+terminal = "MPBoard"
+cooldown = 3600
+parcel = "Parcel"
+reach = 250
+units_per_km = 70000
+recipients = [
+  { ref = "NearRef", name = "Near", place = "Town" },
+  { ref = "FarRef", name = "Far", place = "Camp" },
+  { ref = "GoneRef", name = "Gone", place = "Camp" },
+]
+courier = [
+  { level = 1, name = "Easy", from = 0, to = 35000, grace = 120, pace = 100, caps = 50, caps_km = 100, xp = 40, xp_km = 100 },
+  { level = 8, name = "Hard", from = 35000, grace = 60, pace = 200, caps = 100, caps_km = 200, xp = 80, xp_km = 200 },
+]
+meat = [{ item = "MeatA", name = "gecko meat", count = 3, caps = 60, xp = 50 }, { item = "MeatB", name = "claw meat", count = 2, caps = 600, xp = 500 }, { item = "MeatC", name = "ant meat", count = 5, caps = 90, xp = 70 }]
+hide = [{ item = "HideA", name = "gecko hide", count = 4, caps = 80, xp = 60 }]
+rare = [{ item = "RareA", name = "Stealth Boy", caps = 300, xp = 200 }]
+[config.notice.warehouse]
+limit = 1200
+rest = 60
+party = 4
+offline = 300
+kinds = [{ name = "Ammunition", loot = ["ware-ammo-1", "ware-ammo-2"] }, { name = "Medicine", loot = ["ware-meds-1", "ware-meds-2"] }]
+tiers = [
+  { level = 1, name = "Easy", packs = [["GangerA"]], animals = { min = 4, max = 4 }, caps = 100, xp = 150 },
+  { level = 8, name = "Hard", packs = [["RaiderA"]], animals = { min = 6, max = 6 }, caps = 300, xp = 450 },
+]
+places = [{ id = "ware1", name = "Warehouse", cell = "MPWare01", enter = "MPWare01Enter", spawns = ["MPWare01Spawn01", "MPWare01Spawn02"], loot = "MPWare01Loot" }]
+"#;
+
+/// A board in play: the host, the view and the clock.
+struct Board {
+    h: Host,
+    v: View,
+    t: f64,
+}
+
+impl Board {
+    fn new(test: &str) -> Board {
+        let dir = quests_package(test);
+        std::fs::write(dir.join("quests/package.toml"), NOTICE).unwrap();
+        let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+        assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+        assert_eq!(h.terminals(), vec![("MPBoard".to_string(), "quests".to_string())]);
+        let mut v = one_player();
+        v.players[0].character = "Ann-1".into();
+        v.players[0].cell = "Mojave -17,0".into();
+        v.players[0].space = 1;
+        v.players[0].pos = [10.0, 20.0, 30.0];
+        let at = |name: &str, space: u32, there: bool| Some(RefView { name: name.into(), cell: format!("Cell{space}"), space, there, pos: [1000.0, 0.0, 0.0], ..Default::default() });
+        v.refs.insert("nearref".into(), at("Near", 5, true));
+        v.refs.insert("farref".into(), at("Far", 6, true));
+        v.refs.insert("goneref".into(), at("Gone", 7, false));
+        v.refs.insert("mpware01enter".into(), at("", 9, true));
+        for (r, d) in [("nearref", 14_000.0), ("farref", 140_000.0), ("goneref", 7_000.0)] {
+            v.ways.insert(("mpboard".into(), r.into()), Some(d));
+        }
+        let mut b = Board { h, v, t: 0.0 };
+        b.step(2.0);
+        b
+    }
+    fn step(&mut self, secs: f64) -> Vec<Action> {
+        self.t += secs;
+        self.h.set_view(self.v.clone());
+        self.h.tick(clock(self.t), 8.0);
+        acts(&mut self.h)
+    }
+    /// The board used: its window's words and lines.
+    fn open(&mut self, w: &Who) -> (String, Vec<String>) {
+        self.h.emit(Event::Activate { who: w.clone(), package: "quests".into(), reference: "MPBoard".into() });
+        let a = self.step(0.1);
+        let shown = a.iter().find_map(|a| match a {
+            Action::Window { window, .. } if window.id == "board" => Some((window.text.clone(), window.list.clone())),
+            _ => None,
+        });
+        shown.unwrap_or_else(|| panic!("{a:?} {:?}", self.h.take_log()))
+    }
+    fn press(&mut self, w: &Who, window: &str, button: &str, line: Option<u32>) -> Vec<Action> {
+        self.h.emit(Event::Ui { who: w.clone(), package: "quests".into(), window: window.into(), button: button.into(), selected: line, input: None });
+        self.step(0.1)
+    }
+    fn hold(&mut self, item: &str, n: i32) {
+        let items = &mut self.v.players[0].items;
+        items.retain(|i| i.0 != item);
+        items.push((item.into(), n));
+    }
+}
+
+fn notices(a: &[Action]) -> Vec<String> {
+    a.iter().filter_map(|a| match a { Action::Notify { text, .. } => Some(text.clone()), _ => None }).collect()
+}
+
+/// One job at a time, and taking any holds the whole board for an hour, finished or given
+/// up alike; the creature asked for is the same for everyone in an hour and another in the
+/// next, and a job taken keeps what it asked.
+#[test]
+fn the_notice_board_gives_one_job_an_hour() {
+    let mut b = Board::new("notice");
+    let ann = who(7, "Ann");
+    let (text, list) = b.open(&ann);
+    assert!(text.contains("1 h 0 min"), "{text}");
+    assert_eq!(list.len(), 5);
+    assert_eq!(list[..2], ["Courier: a parcel, by a time", "Clear a warehouse"]);
+    assert_eq!(list[3..], ["Hide: 4 x gecko hide (80 caps, 60 XP)", "Rare item: 1 x Stealth Boy (300 caps, 200 XP)"]);
+    let rows = [("gecko meat", "MeatA", 3, 60, 50), ("claw meat", "MeatB", 2, 600, 500), ("ant meat", "MeatC", 5, 90, 70)];
+    let asked = |list: &[String]| *rows.iter().find(|r| list[2].contains(r.0)).unwrap();
+    let (name, item, count, caps, xp) = asked(&list);
+    // Nothing to turn in; a line must be picked.
+    assert_eq!(notices(&b.press(&ann, "board", "finish", None)), ["You have no job to turn in"]);
+    assert_eq!(notices(&b.press(&ann, "board", "take", None)), ["Pick a line first"]);
+    assert_eq!(notices(&b.press(&ann, "board", "take", Some(2))), [format!("Job taken: Meat: {name}")]);
+    // Every other line is shut while it lasts.
+    for line in [0, 1, 2, 3, 4] {
+        assert_eq!(notices(&b.press(&ann, "board", "take", Some(line))), ["You have a job already: finish it or give it up"]);
+    }
+    // The hours turn: the board asks for another creature each, the job stays as it was.
+    let mut last = list[2].clone();
+    for _ in 0..7 {
+        b.step(3600.0);
+        let (text, now) = b.open(&ann);
+        assert_ne!(now[2], last);
+        assert!(text.contains(&format!("Bring {count} x {name} (0 of {count})")), "{text}");
+        last = now[2].clone();
+    }
+    assert!(notices(&b.press(&ann, "board", "finish", None))[0].starts_with("Not enough yet"));
+    b.hold(item, count);
+    assert!(notices(&b.step(2.0)).iter().any(|n| n.ends_with("turn it in at the notice board")));
+    let a = b.press(&ann, "board", "finish", None);
+    assert!(a.contains(&Action::Take { session: 7, item: item.into(), count, why: "board: meat".into() }), "{a:?}");
+    assert!(a.contains(&Action::Reward { session: 7, xp, caps }), "{a:?}");
+    // The hour ran out long ago: another at once; given up, the board stays shut its hour.
+    assert_eq!(notices(&b.press(&ann, "board", "take", Some(4))), ["Job taken: Rare item: Stealth Boy"]);
+    assert_eq!(notices(&b.press(&ann, "board", "drop", None)), ["Job given up: Rare item: Stealth Boy"]);
+    assert_eq!(notices(&b.press(&ann, "board", "take", Some(3))), ["The board has work for you again in 1 h 0 min"]);
+    b.step(3601.0);
+    b.step(1.0);
+    assert_eq!(notices(&b.press(&ann, "board", "take", Some(3))), ["Job taken: Hide: gecko hide"]);
+    let log = b.h.take_log();
+    assert!(!log.iter().any(|l| l.warn), "{log:?}");
+}
+
+/// The courier: an order a difficulty by the way to its NPC, the hard one from its level
+/// on; the farther pays more; handed over by coming up to the NPC with the parcel; lost with
+/// it, and failed when its time is over.
+#[test]
+fn the_courier_brings_a_parcel_in_time() {
+    let mut b = Board::new("courier");
+    let ann = who(7, "Ann");
+    let lines = |b: &mut Board| {
+        let a = b.press(&ann, "board", "take", Some(0));
+        a.iter().find_map(|a| match a { Action::Window { window, .. } if window.id == "board_courier" => Some(window.list.clone()), _ => None }).unwrap_or_else(|| panic!("{a:?}"))
+    };
+    b.open(&ann);
+    // The one who is not there is never the order's.
+    assert_eq!(lines(&mut b), ["Easy: Near, Town, 0.2 km, 5 min, 70 caps", "[level 8] Hard"]);
+    assert_eq!(notices(&b.press(&ann, "board_courier", "take", Some(1))), ["You need level 8"]);
+    b.v.players[0].level = 8;
+    b.open(&ann);
+    assert_eq!(lines(&mut b)[1], "Hard: Far, Camp, 2.0 km, 13 min, 500 caps");
+    let a = b.press(&ann, "board_courier", "take", Some(1));
+    assert!(a.contains(&Action::Give { session: 7, item: "Parcel".into(), count: 1, why: "board: a parcel for FarRef".into() }), "{a:?}");
+    b.hold("Parcel", 1);
+    assert!(b.step(2.0).is_empty());
+    // She dies: it lies with her things; she fetches it, and comes up to the NPC.
+    b.hold("Parcel", 0);
+    assert_eq!(notices(&b.step(2.0)), ["You do not have the parcel: if you died it is with your things"]);
+    b.v.players[0].space = 6;
+    b.v.players[0].pos = [900.0, 0.0, 0.0];
+    assert!(b.step(2.0).is_empty(), "no parcel, no pay");
+    b.hold("Parcel", 1);
+    let a = b.step(2.0);
+    assert!(a.contains(&Action::Take { session: 7, item: "Parcel".into(), count: 1, why: "board: a parcel for FarRef".into() }) && a.contains(&Action::Reward { session: 7, xp: 480, caps: 500 }), "{a:?}");
+    b.hold("Parcel", 0);
+    assert!(b.step(2.0).is_empty(), "paid once");
+    // The next one is late: the parcel is taken back, nothing is paid.
+    b.step(3600.0);
+    b.step(1.0);
+    b.open(&ann);
+    lines(&mut b);
+    b.press(&ann, "board_courier", "take", Some(0));
+    b.hold("Parcel", 1);
+    b.step(2.0);
+    assert_eq!(notices(&b.step(245.0)), ["53 s left for the parcel to Near"]);
+    let a = b.step(60.0);
+    assert_eq!(a, vec![Action::Take { session: 7, item: "Parcel".into(), count: 1, why: "board: the parcel is taken back".into() }, Action::Notify { session: 7, text: "Too late: the parcel for Near is not wanted any more".into() }]);
+    let log = b.h.take_log();
+    assert!(log.iter().all(|l| !l.warn), "{log:?}");
+}
+
+/// A warehouse: its kind and difficulty chosen, the taker is moved in among the
+/// difficulty's enemies and that kind's loot, is paid as it is cleared and comes out where it
+/// stood; no other of the board's jobs may be taken meanwhile, nor for the hour.
+#[test]
+fn a_warehouse_is_cleared_for_its_loot() {
+    let mut b = Board::new("ware");
+    let ann = who(7, "Ann");
+    b.v.players[0].level = 9;
+    b.open(&ann);
+    b.press(&ann, "board", "take", Some(1));
+    let a = b.press(&ann, "board_ware", "choose", Some(1));
+    let Some(Action::Window { window, .. }) = a.first() else { panic!("{a:?}") };
+    assert_eq!((window.title.as_str(), window.list.clone()), ("Medicine", vec!["Easy: 4-4 enemies, 100 caps, 150 XP".to_string(), "Hard: 6-6 enemies, 300 caps, 450 XP".to_string()]));
+    let a = b.press(&ann, "board_ware_tier", "take", Some(1));
+    assert!(a.contains(&Action::Fill { containers: "MPWare01Loot".into(), preset: "ware-meds-2".into() }), "{a:?}");
+    assert!(a.contains(&Action::Teleport { session: 7, to: Target::Reference("MPWare01Enter".into()) }));
+    let tags: Vec<String> = a.iter().filter_map(|x| match x { Action::Spawn { form, tag: Some(t), .. } if form == "RaiderA" => Some(t.clone()), _ => None }).collect();
+    assert_eq!(tags.len(), 6, "{a:?}");
+    let refs: Vec<u32> = (0..6).map(|i| 0xFF00_0100 + i).collect();
+    b.h.spawned("quests", &tags[0], &refs);
+    b.v.tagged.insert(("quests".into(), tags[0].clone()), 6);
+    b.v.players[0].cell = "MPWare01".into();
+    b.v.players[0].space = 9;
+    b.step(3.0);
+    let (text, _) = b.open(&ann);
+    assert!(text.contains("/farm leave"), "{text}");
+    assert_eq!(notices(&b.press(&ann, "board", "take", Some(3))), ["You have a job already: finish it or give it up"]);
+    b.v.tagged.insert(("quests".into(), tags[0].clone()), 0);
+    let a = b.step(3.0);
+    assert!(a.contains(&Action::Reward { session: 7, xp: 450, caps: 300 }), "{a:?}");
+    b.h.emit(Event::Command { who: Some(ann.clone()), package: "quests".into(), name: "farm".into(), args: vec!["leave".into()], line: "leave".into() });
+    let a = b.step(0.1);
+    assert!(a.contains(&Action::Teleport { session: 7, to: Target::Spot { cell: "Mojave".into(), pos: [10.0, 20.0, 30.0], yaw: 0.0 } }), "{a:?}");
+    b.v.players[0].cell = "Mojave -17,0".into();
+    let a = b.step(3.0);
+    assert!(a.contains(&Action::Despawn { tag: tags[0].clone() }) && a.contains(&Action::ResetCell { cell: "MPWare01".into() }), "{a:?}");
+    assert!(notices(&b.press(&ann, "board", "take", Some(3)))[0].starts_with("The board has work for you again in "));
+    // Without the plugin's place the line says so and gives nothing.
+    b.v.refs.insert("mpware01enter".into(), None);
+    b.step(3700.0);
+    b.step(1.0);
+    assert_eq!(b.open(&ann).1[1], "Clear a warehouse: none open yet");
+    assert_eq!(notices(&b.press(&ann, "board", "take", Some(1))), ["Clear a warehouse: none open yet"]);
+    let log = b.h.take_log();
+    assert!(!log.iter().any(|l| l.warn), "{log:?}");
+}
+
+/// The board as shipped: its section loads in both languages, every form it names of a
+/// warehouse's loot is a preset of the shipped loot file, and every line fits the window
+/// (about 62 letters), at whatever hour, for each recipient at its farthest.
+#[test]
+fn the_shipped_notice_board_fits_its_window() {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/server");
+    let manifest = std::fs::read_to_string(from.join("scripts/quests/package.toml")).unwrap();
+    let presets = std::fs::read_to_string(from.join("economy/loot.toml")).unwrap();
+    let table: toml::Table = manifest.parse().unwrap();
+    let notice = &table["config"]["notice"];
+    for kind in notice["warehouse"]["kinds"].as_array().unwrap() {
+        for preset in kind["loot"].as_array().unwrap() {
+            assert!(presets.contains(&format!("\n[{}]\n", preset.as_str().unwrap())), "{preset}");
+        }
+    }
+    for lang in ["en", "ru"] {
+        let dir = quests_package(&format!("shipped-{lang}"));
+        std::fs::write(dir.join("quests/package.toml"), manifest.replace("enabled = false", "enabled = true").replace("terminal = \"MPJobBoardGS\"", "terminal = \"MPBoard\"").replace("lang = \"en\"", &format!("lang = \"{lang}\""))).unwrap();
+        let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+        assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+        let mut b = Board { h, v: one_player(), t: 0.0 };
+        b.v.players[0].character = "Ann-1".into();
+        b.v.players[0].level = 50;
+        b.v.refs.insert("mpware01enter".into(), Some(RefView { there: true, ..Default::default() }));
+        for to in notice["recipients"].as_array().unwrap() {
+            let r = to["ref"].as_str().unwrap().to_lowercase();
+            b.v.refs.insert(r.clone(), Some(RefView { there: true, ..Default::default() }));
+        }
+        b.step(1.0);
+        let ann = who(7, "Ann");
+        let mut wide: Vec<String> = Vec::new();
+        for to in notice["recipients"].as_array().unwrap() {
+            // One recipient at a time, in the last difficulty's range.
+            b.v.ways.clear();
+            b.v.ways.insert(("mpboard".into(), to["ref"].as_str().unwrap().to_lowercase()), Some(180_000.0));
+            b.step(3600.0);
+            wide.extend(b.open(&ann).1);
+            let a = b.press(&ann, "board", "take", Some(0));
+            let Some(Action::Window { window, .. }) = a.first() else { panic!("{a:?}") };
+            assert!(window.list[2].contains("2.6"), "{:?}", window.list);
+            wide.extend(window.list.clone());
+        }
+        b.open(&ann);
+        for (id, button, line) in [("board", "take", 1), ("board_ware", "choose", 0)] {
+            let a = b.press(&ann, id, button, Some(line));
+            let Some(Action::Window { window, .. }) = a.first() else { panic!("{a:?}") };
+            wide.extend(window.list.clone());
+        }
+        wide.retain(|l| l.chars().count() > 62);
+        wide.sort();
+        wide.dedup();
+        assert!(wide.is_empty(), "{lang}: {wide:#?}");
+    }
 }

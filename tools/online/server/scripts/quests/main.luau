@@ -6,6 +6,7 @@
 
 local quest = require("quest")
 local farm = require("farm")
+local board = require("board")
 local cfg = nvf.config
 
 for _, row in cfg.quests or {} do
@@ -78,4 +79,8 @@ for _, b in cfg.boards or {} do
 	end
 end
 quest.boards(cfg.boards, cfg.jobs_command ~= false)
+-- The notice board (board.luau): its terminal is its own, not one of `boards`.
+if cfg.notice ~= nil and cfg.notice.terminal ~= nil and cfg.notice.terminal ~= "" then
+	board.start(cfg.notice)
+end
 farm.start()

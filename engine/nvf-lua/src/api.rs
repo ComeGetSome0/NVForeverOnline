@@ -184,6 +184,23 @@ pub(crate) fn player(lua: &Lua, w: &Who) -> mlua::Result<AnyUserData> {
     lua.create_userdata(PlayerRef { session: w.session, character: w.character.clone(), name: w.name.clone() })
 }
 
+/// Have the server look up a placed reference by name ([`crate::Host::watched`]): the name
+/// in lower case. 256 a package.
+fn watch(lua: &Lua, what: &str, name: &str) -> mlua::Result<String> {
+    let r = name.trim().to_lowercase();
+    if r.is_empty() || r.len() > 64 {
+        return Err(mlua::Error::runtime(format!("{what}: a placed reference's Editor ID")));
+    }
+    let mut c = ctx(lua)?;
+    if !c.watched.contains(&r) {
+        if c.watched.len() >= 256 {
+            return Err(mlua::Error::runtime(format!("{what}: 256 references at most")));
+        }
+        c.watched.insert(r.clone());
+    }
+    Ok(r)
+}
+
 fn player_of(lua: &Lua, p: &PlayerView) -> mlua::Result<AnyUserData> {
     lua.create_userdata(PlayerRef { session: p.session, character: p.character.clone(), name: p.name.clone() })
 }
@@ -336,6 +353,14 @@ impl UserData for PlayerRef {
             Ok(t)
         });
         methods.add_method("count", |lua, p, item: String| Ok(p.get(lua, |v| v.items.iter().filter(|(k, _)| k.eq_ignore_ascii_case(&item)).map(|(_, n)| *n).sum::<i32>())));
+        // How far the player stands from a placed reference (game units): nil when that is in
+        // another place, is not in the world, or has not been looked up yet.
+        methods.add_method("distance", |lua, p, r: String| {
+            let r = watch(lua, "p:distance", &r)?;
+            let v = view(lua);
+            let Some(Some(w)) = v.refs.get(&r) else { return Ok(None) };
+            Ok(p.get(lua, |v| (v.space, v.pos)).filter(|(space, _)| w.there && *space != 0 && *space == w.space).map(|(_, pos)| f64::from((0..3).map(|i| (pos[i] - w.pos[i]).powi(2)).sum::<f32>().sqrt())))
+        });
         methods.add_method("tell", |lua, p, t: String| {
             if !p.live(lua, "tell")? {
                 return Ok(None);
@@ -954,6 +979,60 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(None);
             }
             Ok(c.view.tagged.get(&(c.package.clone(), tag)).copied())
+        })?,
+    )?;
+    // A placed reference as it stands now: nil until the server has looked it up (about a
+    // second after it is first asked for), false for a name that is no placed reference.
+    world.set(
+        "where",
+        lua.create_function(|lua, r: String| {
+            let r = watch(lua, "nvf.world.where", &r)?;
+            let v = view(lua);
+            Ok(match v.refs.get(&r) {
+                None => Value::Nil,
+                Some(None) => Value::Boolean(false),
+                Some(Some(w)) => {
+                    let t = lua.create_table()?;
+                    t.set("name", w.name.clone())?;
+                    t.set("cell", w.cell.clone())?;
+                    t.set("cell_name", w.cell_name.clone())?;
+                    t.set("interior", w.interior)?;
+                    t.set("there", w.there)?;
+                    let pos = lua.create_table()?;
+                    for (k, x) in ["x", "y", "z"].iter().zip(w.pos) {
+                        pos.set(*k, x)?;
+                    }
+                    t.set("pos", pos)?;
+                    Value::Table(t)
+                }
+            })
+        })?,
+    )?;
+    // How far one placed reference is from another as the crow flies: to the load door that
+    // starts the way there when it is in another place. nil until looked up; false when no
+    // way leads there (or a name is no placed reference).
+    world.set(
+        "way",
+        lua.create_function(|lua, (from, to): (String, String)| {
+            let key = (watch(lua, "nvf.world.way", &from)?, watch(lua, "nvf.world.way", &to)?);
+            let found = view(lua).ways.get(&key).copied();
+            ctx(lua)?.ways.insert(key);
+            Ok(match found {
+                None => Value::Nil,
+                Some(None) => Value::Boolean(false),
+                Some(Some(d)) => Value::Number(f64::from(d)),
+            })
+        })?,
+    )?;
+    world.set(
+        "fill",
+        lua.create_function(|lua, (containers, preset): (String, String)| {
+            let (containers, preset) = (containers.trim().to_string(), preset.trim().to_string());
+            // A short beginning would name half the world's containers.
+            if !(6..=64).contains(&containers.len()) || preset.is_empty() || preset.len() > 64 {
+                return Err(mlua::Error::runtime("nvf.world.fill: the beginning of the containers' Editor IDs (6 letters at least) and a loot preset's name"));
+            }
+            act(lua, Action::Fill { containers, preset })
         })?,
     )?;
     world.set(

@@ -33,6 +33,18 @@
 -- limit, the animals' bodies go, the cell's containers and items are reset and the farm
 -- rests. It fails, with nothing owed, when the limit comes before it is cleared, when
 -- every taker has died, or when none of them has been inside for `offline` seconds.
+--
+-- Another module can run a closed place of its own on this (board.luau's warehouses):
+--   `hidden = true`     it is in no list of farms;
+--   `words = "ware"`    its words are the `ware_...` ones where there are any;
+--   `guard = f(p)`      asked in place of the farm's own cooldown and owed reward;
+--   `on_take = f(p)`    called for each taker as it is taken;
+--   `on_void = f(p)`    called for each when the run was called off for want of anyone inside;
+--   `pay_now = true`    the reward is paid as it is cleared, not at a board;
+--   `loot = "MPWare01Loot"`  its containers (the beginning of their Editor IDs), filled as it
+--                       is taken from the loot preset `M.take`'s `opts.preset` names;
+--   `exit` left out     each taker comes out where it stood when it took the place.
+-- `M.take(p, id, { tier = 2, preset = "..." })` takes it at a tier of the taker's choice.
 
 local M = {}
 
@@ -76,6 +88,16 @@ local WORDS = {
 		not_inside = "You are in no farm",
 		nothing_owed = "Nobody owes you a farm's reward",
 		paid = "Reward for %s: %d caps, %d XP",
+		ware_closed = "This warehouse is closed: someone else is clearing it",
+		ware_taken = "%s: kill all %d inside, you have %s. /farm leave takes you out.",
+		ware_cleared = "%s is cleared: %d caps, %d XP. Take the loot; /farm leave takes you out.",
+		ware_failed_time = "%s: time is up, the job is lost",
+		ware_failed_dead = "%s: everyone fell, the job is lost",
+		ware_failed_away = "%s: nobody was there, the job is lost",
+		ware_failed_spawn = "%s: nobody was inside, called off",
+		ware_in_run = "You are clearing a place already",
+		ware_pip_clear = "Kill everyone in the warehouse (%d)",
+		ware_pip_back = "Take the loot and leave (/farm leave)",
 		help = "farm (the farms) | leave (admins: take <id> | reset <id>)",
 		reset = "%s: reset",
 		pip_clear = "Clear the farm of its animals (%d)",
@@ -115,6 +137,16 @@ local WORDS = {
 		not_inside = "Ты не на ферме",
 		nothing_owed = "Награды за ферму для тебя нет",
 		paid = "Награда за %s: %d крышек, %d XP",
+		ware_closed = "Этот склад закрыт: его сейчас зачищают другие",
+		ware_taken = "%s: убей всех внутри (%d), времени %s. /farm leave выводит наружу.",
+		ware_cleared = "%s: зачищено, %d крышек, %d XP. Забирай лут; /farm leave выводит наружу.",
+		ware_failed_time = "%s: время вышло, задание провалено",
+		ware_failed_dead = "%s: все погибли, задание провалено",
+		ware_failed_away = "%s: внутри никого не было, задание провалено",
+		ware_failed_spawn = "%s: внутри никого не оказалось, отменено",
+		ware_in_run = "Ты уже зачищаешь другое место",
+		ware_pip_clear = "Убить всех на складе (%d)",
+		ware_pip_back = "Забрать лут и выйти (/farm leave)",
 		help = "farm (фермы) | leave (админы: take <id> | reset <id>)",
 		reset = "%s: сброшена",
 		pip_clear = "Зачистить ферму от животных (%d)",
@@ -126,6 +158,12 @@ local W = WORDS[nvf.config.lang or "en"] or WORDS.en
 
 local function say(key, ...)
 	return string.format(W[key] or key, ...)
+end
+
+-- The words of a place: its own kind's where there are any (`words`).
+local function say_of(def, key, ...)
+	local own = if def.words then def.words .. "_" .. key else key
+	return say(if W[own] then own else key, ...)
 end
 
 local function time_words(secs)
@@ -189,6 +227,31 @@ local function inside(def, p)
 	return p ~= nil and p.valid and p.ready and at(def, p.cell or "")
 end
 
+-- Put a player out: at the place's exit, or where it stood when it took the place.
+local BACK = "farm_back"
+local function put_out(def, p)
+	if def.exit ~= nil then
+		p:teleport(def.exit)
+		return
+	end
+	local back = p:vars()[BACK]
+	if type(back) == "table" and type(back.cell) == "string" then
+		p:teleport({ cell = back.cell, x = back.x, y = back.y, z = back.z })
+	elseif def.board_place ~= nil then
+		p:teleport(def.board_place)
+	else
+		nvf.warn("farm " .. def.id .. ": nowhere to put " .. p.name .. " out")
+	end
+end
+
+-- Where a player stands, as a place to come back to: its cell, or its worldspace.
+local function remember(p)
+	local pos = p.pos
+	if pos ~= nil and (p.cell or "") ~= "" then
+		p:vars()[BACK] = { cell = (string.gsub(p.cell, " %-?%d+,%-?%d+$", "")), x = pos.x, y = pos.y, z = pos.z }
+	end
+end
+
 -- The run's takers who play now: each as a player.
 local function members(run)
 	local out = {}
@@ -222,10 +285,13 @@ local function close(id, why)
 	end
 	for _, p in members(run) do
 		if why ~= nil and not run.out[p.character_id] then
-			p:notify(say(why, def.name))
+			p:notify(say_of(def, why, def.name))
+			if why == "failed_spawn" and def.on_void ~= nil then
+				def.on_void(p)
+			end
 		end
 		if inside(def, p) then
-			p:teleport(def.exit)
+			put_out(def, p)
 		end
 	end
 	nvf.world.despawn(run.tag)
@@ -254,7 +320,10 @@ function M.can_take(p, id)
 		return false, W.dead
 	end
 	if run_of(p.character_id) ~= nil then
-		return false, W.in_run
+		return false, say_of(def, "in_run")
+	end
+	if def.guard ~= nil then
+		return def.guard(p)
 	end
 	if p:vars().farm_due ~= nil then
 		return false, W.owed
@@ -266,7 +335,8 @@ function M.can_take(p, id)
 	return true
 end
 
-function M.take(p, id)
+function M.take(p, id, opts)
+	opts = opts or {}
 	local ok, why = M.can_take(p, id)
 	if not ok then
 		return false, why
@@ -297,7 +367,7 @@ function M.take(p, id)
 		table.insert(run.names, m.name)
 	end
 	local now = nvf.time.real()
-	local tier = tier_of(def, level)
+	local tier = def.tiers[opts.tier or 0] or tier_of(def, level)
 	local many = tier.animals or def.animals
 	local n = math.random(many.min, many.max)
 	run.tag = "farm:" .. id .. ":" .. math.floor(now)
@@ -314,9 +384,18 @@ function M.take(p, id)
 	runs[id] = run
 	-- Kept so that a restart in the middle knows what to take away.
 	nvf.store.set(run_key(id), { tag = run.tag })
+	if def.loot ~= nil and opts.preset ~= nil then
+		nvf.world.fill(def.loot, opts.preset)
+	end
 	for _, m in group do
+		if def.exit == nil then
+			remember(m)
+		end
+		if def.on_take ~= nil then
+			def.on_take(m)
+		end
 		m:teleport(def.enter)
-		m:notify(say("taken", def.name, n, time_words(def.limit)))
+		m:notify(say_of(def, "taken", def.name, n, time_words(def.limit)))
 	end
 	nvf.log("farm " .. id .. " taken by " .. table.concat(run.names, ", ") .. ": " .. n .. " animals of the level " .. tier.level .. " tier")
 	return true
@@ -345,7 +424,7 @@ function M.leave(p)
 	local def = farms[id]
 	run.out[p.character_id] = true
 	if inside(def, p) then
-		p:teleport(def.exit)
+		put_out(def, p)
 	end
 	p:notify(say("out", def.name))
 	return true
@@ -370,8 +449,12 @@ local function clear(id)
 			if def.cooldown > 0 then
 				p:timer(CD, def.cooldown)
 			end
-			p:vars().farm_due = { id = id, name = def.name, caps = run.tier.caps, xp = run.tier.xp }
-			p:notify(say("cleared", def.name, run.tier.caps, run.tier.xp))
+			if def.pay_now then
+				p:reward(run.tier.xp, run.tier.caps)
+			else
+				p:vars().farm_due = { id = id, name = def.name, caps = run.tier.caps, xp = run.tier.xp }
+			end
+			p:notify(say_of(def, "cleared", def.name, run.tier.caps, run.tier.xp))
 		end
 	end
 	nvf.log("farm " .. id .. " cleared by " .. table.concat(run.names, ", "))
@@ -421,15 +504,24 @@ local function look()
 	end
 end
 
+-- The place a player is clearing now: its id, and whether it is cleared already.
+function M.running(p)
+	local id, run = run_of(p.character_id)
+	if id == nil then
+		return nil
+	end
+	return id, run.cleared == true
+end
+
 -- The player's farm in its Pip-Boy's list (`quest.pipboy_part`, §26.218): the run it is in,
 -- or the reward it is owed.
 function M.pipboy(p)
 	local id, run = run_of(p.character_id)
 	if id ~= nil then
 		local def = farms[id]
-		local objectives = { { text = say("pip_clear", run.animals or 0), done = run.cleared == true } }
+		local objectives = { { text = say_of(def, "pip_clear", run.animals or 0), done = run.cleared == true } }
 		if run.cleared then
-			table.insert(objectives, { text = say("pip_back", run.tier.caps, run.tier.xp), done = false })
+			table.insert(objectives, { text = say_of(def, "pip_back", run.tier.caps, run.tier.xp), done = false })
 		end
 		return { { id = "farm:" .. id, name = def.name, state = "running", objectives = objectives } }
 	end
@@ -489,9 +581,8 @@ end
 function M.define(def)
 	assert(type(def.id) == "string" and #def.id >= 1 and #def.id <= 32, "farm.define: an id of 1 to 32 bytes")
 	assert(farms[def.id] == nil, "farm.define: " .. def.id .. " is defined twice")
-	for _, k in { "enter", "exit" } do
-		assert(type(def[k]) == "string" and def[k] ~= "", "farm.define: " .. def.id .. " names its " .. k)
-	end
+	assert(type(def.enter) == "string" and def.enter ~= "", "farm.define: " .. def.id .. " names its enter")
+	assert(def.hidden or (type(def.exit) == "string" and def.exit ~= ""), "farm.define: " .. def.id .. " names its exit")
 	if def.cell == "" then
 		def.cell = nil
 	end
@@ -633,8 +724,8 @@ function M.start()
 					end
 				end
 				if not taker and not p.is_admin then
-					p:teleport(def.exit)
-					p:notify(W.closed)
+					put_out(def, p)
+					p:notify(say_of(def, "closed"))
 				end
 				return
 			end
@@ -688,7 +779,13 @@ function M.start()
 				back(why)
 			end
 		else
-			M.board(p, order)
+			local ids = {}
+			for _, fid in order do
+				if not farms[fid].hidden then
+					table.insert(ids, fid)
+				end
+			end
+			M.board(p, ids)
 		end
 	end)
 end

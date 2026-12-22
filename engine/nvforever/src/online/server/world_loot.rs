@@ -122,15 +122,33 @@ pub(in crate::online) fn world_loot_server(time: Res<Time>, mut online_state: Re
         return;
     }
     let rng = st.rng.get_or_insert_with(super::loot::Rng::new);
+    let due: Vec<(FormId, &super::loot::Preset)> = due.into_iter().map(|(r, i)| (r, &presets[i])).collect();
+    fill(&mut online_state, &mut chars, &mut persist, sim, rt, &due, rng, "world loot");
+}
+
+/// Every placed container whose Editor ID begins with `start` is emptied and given a roll of
+/// `preset` now (a script's `nvf.world.fill`, package `who`); how many there are.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn fill_now(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, start: &str, preset: &super::loot::Preset, who: &str) -> usize {
+    let starts = [start.to_string()];
+    let due: Vec<(FormId, &super::loot::Preset)> = sim.world.placed.refs.iter().filter(|(_, p)| &p.sig == b"REFR" && p.edid.as_deref().is_some_and(|e| named(&starts, e)) && sim.forms.sig(p.base).as_ref() == Some(b"CONT")).map(|(r, _)| (*r, preset)).collect();
+    if !due.is_empty() {
+        fill(online_state, chars, persist, sim, rt, &due, &mut super::loot::Rng::new(), &format!("lua[{who}]"));
+    }
+    due.len()
+}
+
+/// Empty each container and give it a roll of its preset; each fill kept as one operation.
+#[allow(clippy::too_many_arguments)]
+fn fill(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, due: &[(FormId, &super::loot::Preset)], rng: &mut super::loot::Rng, who: &str) {
     let filled: Vec<FormId> = nvf_play::script::with_world(rt, sim, |rt| {
         let game = &mut rt.game;
         let mut filled = Vec::new();
-        for (r, i) in due {
-            let preset = &presets[i];
+        for &(r, preset) in due {
             let _ = game.world.remove_all_items(r);
-            let got = super::loot::give(game, r, preset, rng, "world loot");
+            let got = super::loot::give(game, r, preset, rng, who);
             let base = game.world.placed.get(r).map_or(r, |p| p.base);
-            info!("world loot: {} {r} ({}) from [{}]: {}", game.data.name(base), game.world.placed.get(r).and_then(|p| p.cell).map_or_else(|| "?".into(), |c| game.data.name(c)), preset.name, if got.is_empty() { "nothing this time".into() } else { got.join(", ") });
+            info!("{who}: {} {r} ({}) from [{}]: {}", game.data.name(base), game.world.placed.get(r).and_then(|p| p.cell).map_or_else(|| "?".into(), |c| game.data.name(c)), preset.name, if got.is_empty() { "nothing this time".into() } else { got.join(", ") });
             filled.push(r);
         }
         filled
@@ -138,11 +156,10 @@ pub(in crate::online) fn world_loot_server(time: Res<Time>, mut online_state: Re
     // Each fill kept as one operation, the container's rows as they are now (§26.45), and
     // a player who has it open sees it anew.
     use super::ops::{Command, Holder, Live};
-    let chars = &mut *chars;
     for r in filled {
         online_state.stash.touched(r.0, false);
         let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Default::default() };
-        persist.ops.keep(&mut live, Command::new("loot", "server", format!("{:#010X}: world loot", r.0), fnv_game::online::ops::Plan::new()).rows_of(Holder::Container(r)));
+        persist.ops.keep(&mut live, Command::new("loot", "server", format!("{:#010X}: {who}", r.0), fnv_game::online::ops::Plan::new()).rows_of(Holder::Container(r)));
     }
 }
 

@@ -161,3 +161,209 @@ items = [
   'RadAway 1-2 50%',
   'RadX 1-3 50%',
 ]
+
+# The notice board's warehouses (scripts/quests, `[config.notice.warehouse]`, section
+# 26.231): one preset a kind and grade, put into the place's containers (up to 14) when a
+# player takes it. No `containers` here: the board says which it fills with what. The Editor
+# IDs are FalloutNV.esm's [observed: read from the data, 2026-12-22]; amounts, chances and
+# grades are defaults to tune [design].
+
+[ware-ammo-1]
+picks = '1-3'
+items = [
+  'Ammo22LR 40-100',
+  'Ammo9mm 24-60',
+  'Ammo10mm 24-48',
+  'Ammo357Magnum 12-30',
+  'Ammo20Ga 10-24',
+  'Ammo556mm 20-40',
+  'AmmoSmallEnergyCell 20-40 60%',
+]
+
+[ware-ammo-2]
+picks = '2-3'
+items = [
+  'Ammo10mm 40-80',
+  'Ammo556mm 40-80',
+  'Ammo12Ga 16-36',
+  'Ammo44magnum 12-30',
+  'Ammo308 12-30 70%',
+  'AmmoSmallEnergyCell 40-80',
+  'AmmoMicroFusionCell 30-60 70%',
+  'Ammo40mmGrenade 2-4 25%',
+]
+
+[ware-ammo-3]
+picks = '2-4'
+items = [
+  'Ammo556mm 80-160',
+  'Ammo308 30-60',
+  'Ammo127mm 20-40',
+  'Ammo4570 20-40',
+  'Ammo50MG 8-20 60%',
+  'AmmoMicroFusionCell 60-120',
+  'Ammo40mmGrenade 4-8 50%',
+  'AmmoMissile 1-2 25%',
+]
+
+[ware-meds-1]
+picks = '1-2'
+items = [
+  'Stimpak 1-2',
+  'NVHealingPowder 1-3',
+  'NVAntivenom 1 40%',
+  'RadAway 1 50%',
+  'RadX 1 50%',
+  'Jet 1 30%',
+  'Buffout 1 30%',
+]
+
+[ware-meds-2]
+picks = '1-3'
+items = [
+  'Stimpak 2-3',
+  'NVDoctorBag 1 50%',
+  'RadAway 1-2 60%',
+  'RadX 1-2 60%',
+  'Morphine 1 50%',
+  'Psycho 1 40%',
+  'NVFixer 1 30%',
+  'NVHydra 1 25%',
+  'NVSuperStimpak 1 15%',
+]
+
+[ware-meds-3]
+picks = '2-3'
+items = [
+  'Stimpak 2-5',
+  'NVSuperStimpak 1-2 60%',
+  'NVDoctorBag 1 60%',
+  'NVHydra 1 50%',
+  'RadAway 2-3 60%',
+  'Morphine 1-2 60%',
+  'NVTurbo 1 30%',
+  'NVFixer 1 30%',
+]
+
+[ware-weapons-1]
+picks = '0-1'
+items = [
+  'WeapNV9mmPistol 1',
+  'WeapNV357Revolver 1',
+  'WeapNVVarmintRifle 1',
+  'WeapNVSingleShotgun 1',
+  'WeapLaserPistol 1 70%',
+  'WeapNVMachete 1',
+  'WeapNVDynamite 1-3',
+  'WeapGrenadeFrag 1-2 60%',
+]
+
+[ware-weapons-2]
+picks = '0-1'
+items = [
+  'WeapNVServiceRifle 1',
+  'WeapNVCaravanShotgun 1',
+  'Weap10mmPistol 1',
+  'WeapNVCowboyRepeater 1',
+  'WeapLaserRifle 1 70%',
+  'WeapNV9mmSubmachineGun 1 70%',
+  'WeapNVGrenadeRifle 1 40%',
+  'WeapNVLeverActionShotgun 1 25%',
+  'WeapHuntingRifle 1 25%',
+  'WeapGrenadeFrag 2-3',
+]
+
+[ware-weapons-3]
+picks = '0-1'
+items = [
+  'WeapPlasmaRifle 1',
+  'WeapNV44Revolver 1',
+  'WeapNVHuntingShotgun 1 50%',
+  'WeapNVTrailCarbine 1 50%',
+  'WeapNVAssaultCarbine 1 40%',
+  'WeapSniperRifle 1 35%',
+  'WeapNVRiotShotgun 1 20%',
+  'WeapNVLightMachineGun 1 15%',
+  'WeapNVBrushGun 1 15%',
+  'WeapGrenadeFrag 2-4',
+]
+
+[ware-armor-1]
+picks = '0-1'
+items = [
+  'ArmorLeather 1',
+  'ArmorRaider01 1',
+  'ArmorRaider02 1',
+  'ArmorRaider03 1',
+  'ArmorRaider04 1',
+  'ArmorReconHelmet 1 60%',
+  'HatConstruction 1 40%',
+  'ArmorMetalHelmet 1 40%',
+]
+
+[ware-armor-2]
+picks = '0-1'
+items = [
+  'ArmorLeather 1',
+  'ArmorLeatherReinforced 1',
+  'ArmorMetal 1 70%',
+  'ArmorMetalHelmetReinforced 1 60%',
+  'ArmorCombatHelmet 1 40%',
+  'ArmorRadiationSuitAdvanced 1 30%',
+]
+
+[ware-armor-3]
+picks = '0-1'
+items = [
+  'ArmorLeatherReinforced 1',
+  'ArmorMetalReinforced 1 60%',
+  'ArmorCombatHelmet 1',
+  'ArmorCombat 1 40%',
+  'ArmorRecon 1 20%',
+  'ArmorPowerT45dHelmet 1 15%',
+  'ArmorPowerT45d 1 6%',
+  'ArmorCombatReinforcedMark2 1 6%',
+]
+
+[ware-parts-1]
+picks = '2-3'
+items = [
+  'SpareParts 2-4',
+  'ScrapElectronics 1-3',
+  'DuctTape 1-2',
+  'WonderGlue 1-2',
+  'LeatherBelt 1-2',
+  'AbraxoCleaner 1-2',
+  'Turpentine 1-2',
+  'Lead 10-30 60%',
+]
+
+[ware-parts-2]
+picks = '2-4'
+items = [
+  'SpareParts 3-6',
+  'ScrapElectronics 2-4',
+  'DuctTape 1-3',
+  'WonderGlue 1-3',
+  'SensorModule 1',
+  'Conductor 1 60%',
+  'PilotLight 1',
+  'Lead 20-60',
+  'PowderPistol 20-60 60%',
+  'PrimerSmallPistol 10-30 50%',
+]
+
+[ware-parts-3]
+picks = '3-5'
+items = [
+  'SpareParts 4-8',
+  'ScrapElectronics 3-6',
+  'WonderGlue 2-4',
+  'SensorModule 1-2',
+  'Conductor 1-2',
+  'FissionBattery 1 60%',
+  'Lead 40-120',
+  'PowderRifle 40-120 60%',
+  'PrimerSmallRifle 20-50 50%',
+  'PrimerShotshell 20-50 40%',
+]

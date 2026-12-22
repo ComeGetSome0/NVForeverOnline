@@ -229,6 +229,9 @@ pub struct Scripts {
     windows: BTreeMap<(SessionId, String), String>,
     /// The terminals the packages named, as last resolved.
     terminals_named: Vec<(String, String)>,
+    /// The ways between two watched references, as first reckoned: both are placed, and
+    /// the doors between them are the data's.
+    ways: BTreeMap<(String, String), Option<f32>>,
 }
 
 impl Scripts {
@@ -276,10 +279,15 @@ fn form(game: &fnv_game::Game<'_>, name: &str) -> Option<FormId> {
 /// A player's place: its cell's Editor ID (outside: the cell's, else the worldspace's with
 /// the square), its name, its id, whether inside.
 fn place_of(sim: &nvf_play::sim::SimState, game: &fnv_game::Game<'_>, s: &nvf_net::net::PlayerState) -> (String, String, u32, bool) {
-    match s.place {
+    place_at(sim, game, s.place, s.feet)
+}
+
+/// [`place_of`], for any place and feet.
+fn place_at(sim: &nvf_play::sim::SimState, game: &fnv_game::Game<'_>, place: nvf_net::net::Place, feet: [f32; 3]) -> (String, String, u32, bool) {
+    match place {
         nvf_net::net::Place::Interior(c) => (edid(game, FormId(c)), game.data.name(FormId(c)), c, true),
         nvf_net::net::Place::Exterior(w) => {
-            let sq = fnv_world::cell_of(s.feet[0], s.feet[1]);
+            let sq = fnv_world::cell_of(feet[0], feet[1]);
             let cell = sim.world.placed.world_grid.get(&FormId(w)).and_then(|g| g.get(&sq)).copied();
             let named = cell.and_then(|c| game.data.edid_of.get(&c).cloned());
             let e = named.unwrap_or_else(|| format!("{} {},{}", edid(game, FormId(w)), sq.0, sq.1));
@@ -416,6 +424,7 @@ pub(in crate::online) fn scripts_server(
             let alive = refs.iter().filter(|r| sim.world.peek(FormId(**r)).is_some_and(|s| !s.deleted()) && !rt.game.is_dead(FormId(**r))).count();
             view.tagged.insert((package, tag), alive as u32);
         }
+        watched(host, &mut scripts.ways, sim, rt, &mut view);
         // Cells, levels and XP that changed since the last view.
         for p in &view.players {
             let s = session_of(p.session);
@@ -682,6 +691,10 @@ fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::onli
         };
         let (cell, cell_name, cell_id, interior) = p.samples.back().map(|(_, st)| place_of(sim, &rt.game, st)).unwrap_or_default();
         let pos = p.samples.back().map_or([0.0; 3], |(_, st)| st.feet);
+        let space = p.samples.back().map_or(0, |(_, st)| match st.place {
+            nvf_net::net::Place::Interior(c) => c,
+            nvf_net::net::Place::Exterior(w) => w,
+        });
         let items: Vec<(String, i32)> = match chars.characters.inventory_mut(&mut sim.world, s, p.actor) {
             Some(inv) => inv.iter().collect::<Vec<_>>().into_iter().map(|(f, n)| (edid(&rt.game, f), n)).collect(),
             None => Vec::new(),
@@ -704,6 +717,7 @@ fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::onli
             cell_id,
             interior,
             pos,
+            space,
             items,
             party: p.actor.and_then(|a| rt.game.party_of(a)).unwrap_or(0),
             party_leader: p.actor.is_some_and(|a| rt.game.party_leader(a) == Some(a)),
@@ -717,7 +731,48 @@ fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::onli
     }
     players.sort_by_key(|p| p.slot);
     let days = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_DAYS_PASSED).and_then(|(id, _)| sim.world.global(id).ok()).unwrap_or(0.0);
-    nvf_lua::View { players, events: crate::online::events::states().into_iter().map(|e| nvf_lua::EventView { name: e.name, open: e.status == crate::online::events::Status::Running, status: e.status.word(), count: e.count }).collect(), game_hour, game_days: f64::from(days), max_players: super::admin::max_players() as usize, tagged: BTreeMap::new() }
+    nvf_lua::View { players, events: crate::online::events::states().into_iter().map(|e| nvf_lua::EventView { name: e.name, open: e.status == crate::online::events::Status::Running, status: e.status.word(), count: e.count }).collect(), game_hour, game_days: f64::from(days), max_players: super::admin::max_players() as usize, tagged: BTreeMap::new(), ..Default::default() }
+}
+
+/// The references the packages watch (`nvf.world.where`, `p:distance`) and the ways they
+/// asked for (`nvf.world.way`), into the view.
+fn watched(host: &nvf_lua::Host, ways: &mut BTreeMap<(String, String), Option<f32>>, sim: &nvf_play::sim::SimState, rt: &nvf_play::script::Runtime, view: &mut nvf_lua::View) {
+    let (refs, asked) = host.watched();
+    for name in refs {
+        let seen = reference(rt, &name).ok().and_then(|r| {
+            let (space, pos) = super::checks::spot_of(&sim.world, r)?;
+            let space = space?;
+            let inside = sim.forms.sig(space) == Some(*b"CELL");
+            let place = if inside { nvf_net::net::Place::Interior(space.0) } else { nvf_net::net::Place::Exterior(space.0) };
+            let (cell, cell_name, _, interior) = place_at(sim, &rt.game, place, pos);
+            let base = sim.world.placed.get(r).map_or(FormId(0), |p| p.base);
+            let there = super::terminals::stands(&sim.world, r.0) && sim.world.is_enabled(r).unwrap_or(true) && !rt.game.is_dead(r);
+            Some(nvf_lua::RefView { name: rt.game.data.name(base).to_string(), cell, cell_name, interior, space: space.0, pos, there })
+        });
+        view.refs.insert(name, seen);
+    }
+    ways.retain(|k, _| asked.contains(k));
+    if asked.iter().any(|k| !ways.contains_key(k)) {
+        let graph = fnv_game::quest_targets::DoorGraph::build(sim.world.placed);
+        for k in asked {
+            let d = ways.entry(k.clone()).or_insert_with(|| way(&graph, sim, reference(rt, &k.0).ok()?, reference(rt, &k.1).ok()?));
+            view.ways.insert(k, *d);
+        }
+    } else {
+        view.ways = ways.clone();
+    }
+}
+
+/// How far placed reference `to` is from `from`, as they were placed: in one place, straight;
+/// else straight to the load door that starts the way there. A locked door counts as open
+/// (an NPC's own door is often locked at night [hypothesis]).
+fn way(graph: &fnv_game::quest_targets::DoorGraph, sim: &nvf_play::sim::SimState, from: FormId, to: FormId) -> Option<f32> {
+    use fnv_game::quest_targets::Place;
+    let placed = sim.world.placed;
+    let (a, b) = (placed.get(from)?, placed.get(to)?);
+    let (pa, pb) = (Place::of_cell(placed, a.cell?), Place::of_cell(placed, b.cell?));
+    let end = if pa == pb { b.pos } else { placed.get(graph.first_door(&sim.world, pa, pb, true)?)?.pos };
+    Some((0..3).map(|i| (a.pos[i] - end[i]).powi(2)).sum::<f32>().sqrt())
 }
 
 fn reply(t: impl AsRef<str>) {
@@ -809,6 +864,10 @@ fn spot_of(online_state: &OnlineState, rt: &nvf_play::script::Runtime, t: &Targe
         }
         Target::Spot { cell, pos, yaw } => {
             let c = form(&rt.game, cell).filter(|c| rt.game.data.edid_of.contains_key(c)).ok_or_else(|| format!("no cell {cell:?}"))?;
+            // A worldspace's own name: the spot is outdoors in it.
+            if rt.game.data.sig(c) == Some(*b"WRLD") {
+                return Ok((c.0, 0, *pos, *yaw));
+            }
             let placed = rt.game.world.placed;
             Ok(match placed.world_of(c) {
                 Some(w) => (w.0, 0, *pos, *yaw),
@@ -985,6 +1044,14 @@ fn act(
             };
             let n = nvf_play::script::with_world(rt, sim, |rt| crate::online::respawn::reset_cell(chars, &mut rt.game, &cells, "a script's cell reset"));
             info!("lua[{package}]: {cell} reset ({} cells): {n} objects back as authored", cells.len());
+        }
+        Action::Fill { containers, preset } => {
+            let p = super::loot::preset(preset).ok_or_else(|| format!("no loot preset {preset:?} (server.toml's loot file)"))?;
+            let n = super::world_loot::fill_now(online_state, chars, persist, sim, rt, containers, p, package);
+            if n == 0 {
+                return Err(format!("no placed container's Editor ID begins with {containers:?}"));
+            }
+            info!("lua[{package}]: {n} containers {containers}... filled from [{preset}]");
         }
         Action::Reward { session, xp, caps } => {
             let s = live(*session)?;

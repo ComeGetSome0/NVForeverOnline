@@ -665,6 +665,18 @@ function M.lines(p)
 			table.insert(out, say("row_wait", def.name, M.time_words(a)))
 		end
 	end
+	-- What other modules have under way (the notice board's quest, a farm's run).
+	for _, q in M.pipboy_others(p) do
+		if q.state == "running" then
+			local left = {}
+			for _, o in q.objectives or {} do
+				if not o.done then
+					table.insert(left, o.text)
+				end
+			end
+			table.insert(out, q.name .. ": " .. table.concat(left, "; "))
+		end
+	end
 	return out
 end
 
@@ -862,6 +874,16 @@ function M.pipboy_part(fn)
 	table.insert(pipboy_parts, fn)
 end
 
+function M.pipboy_others(p)
+	local out = {}
+	for _, part in pipboy_parts do
+		for _, q in part(p) or {} do
+			table.insert(out, q)
+		end
+	end
+	return out
+end
+
 function M.pipboy(p)
 	local out = {}
 	for _, id in order do
@@ -878,10 +900,8 @@ function M.pipboy(p)
 			table.insert(out, { id = id, name = def.name, text = text, state = "completed", objectives = { { text = goal_words(def), done = true } } })
 		end
 	end
-	for _, part in pipboy_parts do
-		for _, q in part(p) or {} do
-			table.insert(out, q)
-		end
+	for _, q in M.pipboy_others(p) do
+		table.insert(out, q)
 	end
 	return out
 end
