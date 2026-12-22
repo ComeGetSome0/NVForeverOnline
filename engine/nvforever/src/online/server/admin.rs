@@ -300,6 +300,7 @@ const HELP: &str = "commands:
   hide <player> [on|off]            an admin is invisible to the other players and to NPCs (without on/off: switch it)
   npc                               the NPCs' strength: health and damage multipliers
   npc health|damage <x>             change one now (0.1 to 10; 1: the game's own)
+  npc schedule on|off|<hour>        NPCs' daily routine: on, off (10:00 all day) or held at an hour
   restart                           keep the world, then start the server again (the players wait for it)
   stop                              end the server";
 
@@ -687,7 +688,11 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
         }
         "npc" if args.is_empty() => {
             let (health, damage) = crate::online::npc_strength();
-            reply(format!("NPCs' health x{health}, NPCs' damage to players x{damage} (npc health|damage <x> changes one)"));
+            reply(format!("NPCs' health x{health}, NPCs' damage to players x{damage} (npc health|damage <x> changes one); daily routine {} (npc schedule on|off|<hour>)", crate::online::npc_schedule_text()));
+        }
+        "npc" if args.len() == 2 && args[0].eq_ignore_ascii_case("schedule") => {
+            crate::online::set_npc_schedule(crate::online::parse_npc_schedule(args[1])?);
+            reply(format!("NPCs' daily routine {} (each takes it within some 10 s; server.toml's npc-schedule keeps it over a restart)", crate::online::npc_schedule_text()));
         }
         "npc" if args.len() == 2 => {
             let m = args[1].parse::<f64>().ok().filter(|m| m.is_finite()).ok_or("npc health|damage <x>: x is a number from 0.1 to 10")?;
@@ -695,7 +700,7 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             match args[0].to_ascii_lowercase().as_str() {
                 "health" => crate::online::set_npc_strength(Some(m), None),
                 "damage" => crate::online::set_npc_strength(None, Some(m)),
-                _ => return Err("npc health|damage <x>".into()),
+                _ => return Err("npc health|damage <x>, npc schedule on|off|<hour>".into()),
             }
             let (health, damage) = crate::online::npc_strength();
             reply(format!("NPCs' health x{health}, NPCs' damage to players x{damage} (from now on)"));

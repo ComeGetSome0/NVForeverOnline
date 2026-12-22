@@ -114,7 +114,8 @@ impl<'a> Game<'a> {
 
     /// The time schedules are checked against: GameHour and the calendar day (the
     /// weekday as GetDayOfWeek counts it). `None` when the load order has no time
-    /// globals; schedules are then not applied.
+    /// globals; schedules are then not applied. An online server without daily routines
+    /// has its own fixed hour here ([`Game::npc_hour`]); the day stays the calendar's.
     pub fn package_clock(&self) -> Option<Clock> {
         let c = self.world.calendar().ok()?;
         let (year, month, day) = (c.year as i64, (c.month as i64).clamp(0, 11), (c.day as i64).max(1));
@@ -127,7 +128,24 @@ impl<'a> Game<'a> {
             (m, fnv_sim::clock::days_in_month(if month == 0 { year - 1 } else { year }, m))
         };
         let yesterday = Day { day_of_week: ((dow + 6) % 7) as u8, month: ym as u8, day: yd as u8 };
-        Some(Clock { hour: (c.hour as f64).rem_euclid(24.0), today, yesterday })
+        let hour = self.npc_hour.unwrap_or(c.hour);
+        Some(Clock { hour: (hour as f64).rem_euclid(24.0), today, yesterday })
+    }
+
+    /// The hour a package's condition reads instead of GameHour (GetCurrentTime, or
+    /// GetGlobalValue GameHour): an online server's fixed one ([`Game::npc_hour`]).
+    /// `None` anywhere else: scripts, dialogue and quests see the clock as it is.
+    pub(crate) fn condition_hour(&self) -> Option<f32> {
+        self.npc_hour.filter(|_| self.in_package_conditions)
+    }
+
+    /// `def`'s conditions on `actor`, asked as a package's ([`Game::condition_hour`]).
+    fn package_conditions(&mut self, actor: FormId, package: FormId, def: &PackageDef) -> bool {
+        let target = self.package_target(actor, def);
+        let outer = std::mem::replace(&mut self.in_package_conditions, true);
+        let pass = self.conditions_pass(&def.conditions, Some(actor), target, &format!("PACK {package}"));
+        self.in_package_conditions = outer;
+        pass
     }
 
     /// A reference's linked reference, SetLinkedReference's first [observed: jip-n7;
@@ -196,8 +214,7 @@ impl<'a> Game<'a> {
                 return PackageCheck::OncePerDay;
             }
         }
-        let target = self.package_target(actor, def);
-        if self.conditions_pass(&def.conditions, Some(actor), target, &format!("PACK {package}")) {
+        if self.package_conditions(actor, package, def) {
             PackageCheck::Valid
         } else {
             PackageCheck::ConditionsFail
@@ -207,8 +224,7 @@ impl<'a> Game<'a> {
     /// Whether `package`'s own conditions pass for `actor`, regardless of its schedule.
     pub fn package_conditions_pass(&mut self, actor: FormId, package: FormId) -> bool {
         let Some(def) = self.package_def(&package) else { return false };
-        let target = self.package_target(actor, def);
-        self.conditions_pass(&def.conditions, Some(actor), target, &format!("PACK {package}"))
+        self.package_conditions(actor, package, def)
     }
 
     /// The package an actor runs when it evaluates its packages.

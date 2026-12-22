@@ -400,8 +400,12 @@ impl Sandbox {
         self.seatless_meals
     }
 
-    /// Whether the behaviour in hand is over.
+    /// Whether the behaviour in hand is over. A sleep or a meal is, once the server has no
+    /// daily routines ([`Game::npc_hour`]).
     pub fn due(&self, game: &Game) -> bool {
+        if game.npc_hour.is_some() && matches!(self.doing, Doing::Sleeping(_) | Doing::Eating(_)) {
+            return true;
+        }
         match self.until {
             Until::Time(t) => game.time >= t,
             Until::Day(d) => game.world.calendar().map_or(true, |c| c.days_passed >= d),
@@ -530,8 +534,11 @@ impl Sandbox {
             objects.iter().filter(|o| flags(o.0).is_some_and(|f| f & want != 0)).min_by(|a, b| dist(a.1, at.pos).total_cmp(&dist(b.1, at.pos))).copied()
         };
         let place = |pos: [f32; 3]| Some(Place { space: at.space, pos });
+        // An online server without daily routines (`npc_hour`): no bedtime and no meals, the
+        // day's other choices at any hour [design].
+        let routine = game.npc_hour.is_none();
         // Night: to bed, if there is one.
-        if self.allowed.sleeping {
+        if routine && self.allowed.sleeping {
             if let (Some(left), Some(bed)) = (Self::left(self.sleep.0, self.sleep.1, hour), nearest(furniture::SLEEP)) {
                 return Choice { doing: Doing::Sleeping(bed.0), target: place(bed.1), heading: None, until: Until::Day(days + left / 24.0) };
             }
@@ -542,7 +549,7 @@ impl Sandbox {
         // reported no EAT procedure under Sandbox packages that allow eating, ~240
         // actor-hours, observed: docs/spec-notes/npc-behaviour-compare.md §6a; until
         // 2026-11-11 a seatless meal held the actor standing to the window's end].
-        if self.allowed.eating {
+        if routine && self.allowed.eating {
             if let Some(left) = self.meals.iter().find_map(|&(start, hours)| Self::left(start, hours, hour)) {
                 if let Some(seat) = nearest(furniture::SIT).filter(|_| self.allowed.furniture) {
                     return Choice { doing: Doing::Eating(Some(seat.0)), target: place(seat.1), heading: None, until: Until::Day(days + left / 24.0) };

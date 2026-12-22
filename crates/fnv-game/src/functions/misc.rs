@@ -188,11 +188,18 @@ pub fn get_seconds_passed(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, S
 
 pub fn get_global_value(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let gl = a.form(0)?;
+    if let Some(h) = g.condition_hour().filter(|_| g.world.forms.global_by_edid(clock::GAME_HOUR).is_some_and(|(id, _)| id == gl)) {
+        return Ok(Value::Num(h as f64));
+    }
     Ok(Value::Num(g.world.global(gl).map_err(|e| e.to_string())? as f64))
 }
 
-/// The time of day in hours: the GameHour global.
+/// The time of day in hours: the GameHour global (a package's condition on an online server
+/// without daily routines: its fixed hour, [`Game::condition_hour`]).
 pub fn get_current_time(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    if let Some(h) = g.condition_hour() {
+        return Ok(Value::Num(h as f64));
+    }
     let (id, _) = g.world.forms.global_by_edid(clock::GAME_HOUR).ok_or("no GameHour global")?;
     Ok(Value::Num(g.world.global(id).map_err(|e| e.to_string())? as f64))
 }

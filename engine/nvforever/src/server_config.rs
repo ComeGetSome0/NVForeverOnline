@@ -163,6 +163,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("heal-cooldown-seconds", "--heal-cooldown-seconds", Kind::Value),
     ("npc-health", "--npc-health", Kind::Value),
     ("npc-damage", "--npc-damage", Kind::Value),
+    ("npc-schedule", "--npc-schedule", Kind::Value),
     ("npc-hours", "--respawn-npc-hours", Kind::Value),
     ("container-hours", "--respawn-container-hours", Kind::Value),
     ("containers", "--respawn-containers", Kind::Value),
@@ -478,6 +479,9 @@ mod tests {
         assert_eq!(got, ["--npc-health", "2"], "the command line's npc-damage wins");
         let template = opts(include_str!("../../../tools/online/server/server.toml"), Path::new("."), &line(&[])).unwrap();
         assert!(template.windows(2).any(|w| w == ["--npc-health", "1"]) && template.windows(2).any(|w| w == ["--npc-damage", "1"]), "the template names both at 1");
+        assert!(template.windows(2).any(|w| w == ["--npc-schedule", "on"]), "the template keeps the routine");
+        let hour = opts("npc-schedule = 22\n", Path::new("."), &line(&[])).unwrap();
+        assert_eq!(hour, ["--npc-schedule", "22"], "an hour may be a number");
     }
 
     #[test]

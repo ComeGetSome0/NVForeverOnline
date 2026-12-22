@@ -904,6 +904,11 @@ struct Args {
     /// (0.1 to 10; 1 by default; the original's Very Hard is about 2).
     #[arg(long, requires = "server", default_value_t = 1.0, value_parser = npc_strength)]
     npc_damage: f64,
+    /// Online server (§26.238): NPCs keep their daily routine (on, the default); off: they do
+    /// all day what they do at 10:00, nobody goes home, to bed or to eat; an hour 0 to 23:
+    /// the same at that hour.
+    #[arg(long, requires = "server", default_value = "on", value_parser = npc_schedule)]
+    npc_schedule: String,
     /// Online server (§26.28): game hours after its death an actor whose base has Respawn
     /// comes back, when no player sees it (the plugins' iHoursToRespawnCell, 72, without).
     #[arg(long, requires = "server", value_parser = respawn_hours)]
@@ -1563,6 +1568,11 @@ fn npc_strength(value: &str) -> Result<f64, String> {
     value.parse::<f64>().ok().filter(|m| m.is_finite()).map(online::npc_strength_clamp).ok_or_else(|| format!("{value:?}: a number from 0.1 to 10"))
 }
 
+/// `--npc-schedule`: on, off or an hour.
+fn npc_schedule(value: &str) -> Result<String, String> {
+    online::parse_npc_schedule(value).map(|_| value.to_string())
+}
+
 fn parse_smoothing(value: &str) -> Result<nvf_play::smooth_terrain::Smoothing, String> {
     nvf_play::smooth_terrain::Smoothing::parse(value).ok_or_else(|| format!("{value:?} is none of off, 2x2, 4x4, 4x4-near"))
 }
@@ -1916,6 +1926,9 @@ fn main() -> AppExit {
         eprintln!("server: an aid item from a quick slot costs {} AP; healing items wait {} s between uses", args.quick_use_ap, args.heal_cooldown_seconds);
         online::set_npc_strength(Some(args.npc_health), Some(args.npc_damage));
         eprintln!("server: NPCs' health x{}, NPCs' damage to players x{}", args.npc_health, args.npc_damage);
+        // Checked by its parser already.
+        online::set_npc_schedule(online::parse_npc_schedule(&args.npc_schedule).unwrap_or_default());
+        eprintln!("server: NPCs' daily routine {}", online::npc_schedule_text());
         let respawn = online::respawn::Settings {
             npc_hours: args.respawn_npc_hours,
             container_hours: args.respawn_container_hours,
