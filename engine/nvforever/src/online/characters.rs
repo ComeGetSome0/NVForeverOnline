@@ -78,6 +78,9 @@ const HEALTH_SLACK: f64 = 5.0;
 const GAIN_WINDOW: f32 = 2.0;
 /// How long after a use the gain it gives is taken (seconds) [design].
 const USE_GAIN_WINDOW: Duration = Duration::from_secs(10);
+/// The rounds spent for which a case may still be asked, at most (§26.230) [design: cases
+/// are asked about a second after their rounds; more than any magazine].
+const CASES_OWED_MOST: i32 = 500;
 /// The most one harvest gives [design].
 const GAIN_MAX: i32 = 10;
 /// How long after the server's fall damage the player's own hurts are put down to it
@@ -209,6 +212,9 @@ pub struct Kept {
     /// The server: item mods each player spent (put on a weapon not in hand), not yet
     /// told on a weapon's mods (`intent::MODS`, §26.37).
     mod_credit: std::collections::BTreeMap<(SessionId, u32), i32>,
+    /// The server: rounds each player spent (player, ammunition) for which the case its game
+    /// rolls may still be asked (`Progress::Gain`, §26.230).
+    cases_owed: std::collections::BTreeMap<(SessionId, u32), i32>,
     /// The server: the fall damage it took off each player's stand-in itself (§26.31),
     /// and when: the player's own hurts of its world within [`FALL_HURT_WINDOW`] are put
     /// down to it first and not taken again.
@@ -517,6 +523,7 @@ impl Kept {
         self.spent_in.retain(|(id, _, _)| other(id));
         self.advanced.retain(|(id, _), _| other(id));
         self.mod_credit.retain(|(id, _), _| other(id));
+        self.cases_owed.retain(|(id, _), _| other(id));
         self.fall_credit.remove(&slot);
         self.world_told.forget(slot);
         self.health_parted.remove(&slot);
@@ -1293,6 +1300,10 @@ fn server_holdings(
                     }
                     if kind == intent::SPENT && sig == Some(*b"AMMO") {
                         k.shots.entry(id).or_default().1 += i64::from(value);
+                        if taken.is_ok() {
+                            let owed = k.cases_owed.entry((id, form)).or_default();
+                            *owed = owed.saturating_add(value).clamp(0, CASES_OWED_MOST);
+                        }
                     }
                     if let Err(why) = taken {
                         warn!("holdings: {}'s intent {kind} of {form:#010X} ({value}) not taken: {why}", name(k, id));
@@ -1343,7 +1354,21 @@ fn server_holdings(
                 *seen = (*seen).max(serial);
                 let actor = actors.get(&id).and_then(|a| a.0);
                 let r = FormId(reference);
+                // A case its shots left (§26.230): the ammunition's own, one a round spent at
+                // most (its game rolls the chance).
+                let case = sim.forms.sig(r) == Some(*b"AMMO");
                 let check = (|| -> Result<(), String> {
+                    if case {
+                        if fnv_game::nvse::ammo_case(&rt.game, r) != Some(FormId(form)) {
+                            return Err(format!("a round of it leaves no {form:#010X}"));
+                        }
+                        let owed = k.cases_owed.entry((id, reference)).or_default();
+                        if !(1..=*owed).contains(&count) {
+                            return Err(format!("{count} cases for {owed} rounds spent"));
+                        }
+                        *owed -= count;
+                        return Ok(());
+                    }
                     if !(1..=GAIN_MAX).contains(&count) {
                         return Err(format!("{count} at once"));
                     }
@@ -1376,6 +1401,11 @@ fn server_holdings(
                 match check.and_then(|()| truth(&mut k.last, &mut sim.world, id, actor).ok_or_else(|| "no character known".to_string())) {
                     Ok(inv) => {
                         inv.add(FormId(form), count);
+                        if case {
+                            // As frequent as the shots: neither audited nor told at info.
+                            debug!("holdings: {who}'s shots of {r} left it {count} of {form:#010X}");
+                            continue;
+                        }
                         if sim.forms.sig(r) != Some(*b"ALCH") {
                             k.harvested.insert(reference, Instant::now());
                         }
@@ -1444,7 +1474,8 @@ fn server_holdings(
                 }
             }
         }
-        if net::inventory_sum(counts.iter().map(|(f, n)| (*f, *n))) == sum {
+        // A row that is no item of this load order is in neither side's sum (§26.230).
+        if super::holdings::sum_of(&counts, |f| sim.forms.item(FormId(f)).is_some()) == sum {
             k.parted.remove(&id);
             continue;
         }
@@ -1659,7 +1690,8 @@ fn server_progress(
 
 /// The client (module notes, `online::holdings`): the server's counts taken as they are, its
 /// own uses told, its checksum sent, and a test's forged item added.
-fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, heard: Vec<(SessionId, net::Progress)>, levelups: Vec<fnv_game::online::rules::LevelUpChoice>, out: &mut Vec<net::Progress>) {
+#[allow(clippy::too_many_arguments)]
+fn client_holdings(k: &mut Kept, me: Option<u8>, drops_on_their_way: bool, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, heard: Vec<(SessionId, net::Progress)>, levelups: Vec<fnv_game::online::rules::LevelUpChoice>, out: &mut Vec<net::Progress>) {
     let p = FormId::PLAYER_REF;
     for (_, what) in heard {
         let (items, whole, units) = match what {
@@ -1710,12 +1742,24 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
             }
             _ => continue,
         };
+        // The player's items moved since the checksum this answers (§26.230): the server's
+        // list is from before that and would put back what is on its way there. Not for a
+        // character sent whole, which the server changed or refused something of.
+        if whole && units.is_none() && k.tracker.outdated(sim.world.peek(p).and_then(|s| s.inventory.as_ref())) {
+            info!("holdings: the server's items ({} listed) are older than this player's last move: not taken, the next checksum tells", items.len());
+            continue;
+        }
         let changed = super::holdings::take_counts(&mut sim.world, p, &items, whole);
         // The units as the server holds them (§26.200): their condition and mods.
         if let (Some(told), Ok(inv)) = (units, sim.world.inventory_mut(p)) {
             *inv = super::stash::with_units(inv, &told);
         }
-        k.tracker.rebase(sim.world.peek(p).and_then(|s| s.inventory.as_ref()));
+        let inv = sim.world.peek(p).and_then(|s| s.inventory.as_ref());
+        if whole {
+            k.tracker.rebase(inv);
+        } else {
+            k.tracker.rebase_some(inv, items.keys().copied());
+        }
         info!("holdings: the server's {} taken ({} items listed): {} changed here {changed:?}", if whole { "items" } else { "counts" }, items.len(), changed.len());
     }
     let now = clock();
@@ -1807,6 +1851,11 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
     let data = rt.game.data;
     let inv = sim.world.peek(p).and_then(|s| s.inventory.as_ref());
     let forms = sim.forms;
+    // The cases its shots left (§26.230); those from before this server are dropped.
+    let mut cases = nvf_play::online::casings::take();
+    if !k.tracker.watching() {
+        cases.clear();
+    }
     k.tracker.observe(inv, now, |f, falls| {
         sources.iter().find(|(_, s)| fnv_game::online::character::script_adds_item(data, *s, FormId(f))).map(|(r, _)| *r).or_else(|| {
             // A use's gain: an ingestible used lately whose effects give it (an empty bottle).
@@ -1821,8 +1870,12 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, rt: &mut nvf_play::script::Runt
     for t in nvf_play::online::repairs::take() {
         k.tracker.repair(t, now);
     }
+    k.tracker.cases(cases, now);
     out.extend(k.tracker.take(now, |f| matches!(forms.sig(FormId(f)).as_ref(), Some(b"ALCH" | b"BOOK" | b"INGR"))));
-    out.extend(k.tracker.check(inv, now));
+    if drops_on_their_way {
+        k.tracker.moving(now);
+    }
+    out.extend(k.tracker.check(inv, now, |f| forms.item(FormId(f)).is_some()));
 }
 
 /// The health damage `r` has taken (its Health actor value's damage).
@@ -2171,7 +2224,7 @@ pub fn keep_characters(
         let k = &mut chars.characters;
         let (heard, syncs): (Vec<_>, Vec<_>) = heard.into_iter().partition(|(_, w)| matches!(w, net::Progress::CharacterPart { .. }));
         if let (true, Some(sim)) = (k.ready.is_some(), sim.as_deref_mut()) {
-            client_holdings(k, me, rt, sim, syncs, std::mem::take(&mut levelups), &mut out);
+            client_holdings(k, me, online_state.repl.drops_on_their_way(), rt, sim, syncs, std::mem::take(&mut levelups), &mut out);
         }
         for (_, what) in heard {
             let net::Progress::CharacterPart { to, serial, index, total, bytes } = what else { continue };

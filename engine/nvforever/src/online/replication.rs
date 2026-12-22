@@ -1807,6 +1807,14 @@ fn forge(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharac
     }
 }
 
+impl Repl {
+    /// The client: an item its player dropped has not come to rest, so the server does not
+    /// have the drop yet (`online::holdings`, §26.230).
+    pub(super) fn drops_on_their_way(&self) -> bool {
+        !self.drops_waiting.is_empty()
+    }
+}
+
 /// A guest: the host's answer about its drop or pickup.
 fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: Loose, moved: &mut Vec<u32>) {
     match l {

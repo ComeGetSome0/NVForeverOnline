@@ -14,7 +14,17 @@
 //!   reference whose script gives that item (a plant's harvest, an activator): that is
 //!   asked of the server (`net::Progress::Gain`), which checks the reference and gives it
 //!   on the stand-in. Every [`CHECK_EVERY`] seconds, with nothing held back, it
-//!   sends its inventory's checksum (`net::Progress::InvCheck`).
+//!   sends its inventory's checksum (`net::Progress::InvCheck`); not while its items move
+//!   ([`QUIET`], §26.230): an item dropped is off its player at once and off the stand-in
+//!   only once it lies still, and a checksum between the two parts for no fault. For the
+//!   same reason a whole inventory that comes after the player's items changed again is
+//!   not taken ([`Tracker::outdated`]); the next checksum asks anew.
+//! - **What a checksum counts**: the items both sides' load order knows ([`sum`]). A row
+//!   whose form is no item (kept under an earlier load order) stays on the character but
+//!   cannot be given to the player's game, so it would part every checksum (§26.230).
+//! - **Spent cases** (§26.230): the player's game rolls the case a shot leaves
+//!   (`nvf_play::online::casings`) and asks the server for it as a gain from the
+//!   ammunition ([`Tracker::cases`]), given for rounds the player spent and no others.
 //! - **The server** (`online::characters`) takes each intent on the stand-in when the
 //!   stand-in has the item ([`apply`]; a use by the game's rules, `Game::consume`), and
 //!   answers one it cannot take with the server's counts of that item
@@ -42,6 +52,13 @@ pub const GAIN_FALLS: f32 = 3.0;
 pub const LOOK_EVERY: f32 = 0.25;
 /// How often a client sends its inventory's checksum (seconds).
 pub const CHECK_EVERY: f32 = 5.0;
+/// How long the player's items lie still before their checksum goes (seconds) [design:
+/// the server has a move by then].
+pub const QUIET: f32 = 2.0;
+/// The longest a checksum waits for that (seconds) [design].
+pub const QUIET_MOST: f32 = 60.0;
+/// The most whole inventories in a row left untaken as outdated [design].
+const OUTDATED_MOST: u8 = 2;
 
 /// What a client holds of one item.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -78,9 +95,15 @@ pub fn counts(inv: Option<&Inventory>) -> BTreeMap<u32, i32> {
     out
 }
 
-/// An inventory's checksum (`net::inventory_sum`).
-pub fn sum(inv: Option<&Inventory>) -> u32 {
-    net::inventory_sum(counts(inv))
+/// An inventory's checksum (`net::inventory_sum`), of the forms that are items of this
+/// load order (`known`) alone (module notes).
+pub fn sum(inv: Option<&Inventory>, known: impl Fn(u32) -> bool) -> u32 {
+    sum_of(&counts(inv), known)
+}
+
+/// [`sum`] of counts by form.
+pub fn sum_of(counts: &BTreeMap<u32, i32>, known: impl Fn(u32) -> bool) -> u32 {
+    net::inventory_sum(counts.iter().map(|(f, n)| (*f, *n)).filter(|(f, _)| known(*f)))
 }
 
 /// The client's watch over its items (module notes).
@@ -102,6 +125,13 @@ pub struct Tracker {
     pub serial: u32,
     looked_at: Option<f32>,
     checked_at: Option<f32>,
+    /// When the player's items last moved ([`QUIET`]), their counts as last checked or
+    /// taken from the server, and the whole inventories left untaken since.
+    moved_at: Option<f32>,
+    /// Since when a checksum due waits for that ([`QUIET_MOST`]).
+    held_since: Option<f32>,
+    checked: Option<BTreeMap<u32, i32>>,
+    outdated: u8,
     /// Health (stage 2): as last seen, and the server's damage taken since (a hit whose
     /// armour step the server took), which is not the player's own hurt.
     health_last: Option<f64>,
@@ -187,8 +217,56 @@ impl Tracker {
     /// the player's.
     pub fn rebase(&mut self, inv: Option<&Inventory>) {
         self.last = Some(snapshot(inv));
+        self.checked = Some(counts(inv));
+        self.outdated = 0;
         self.pending.clear();
         self.excused.clear();
+        self.gains.clear();
+    }
+
+    /// The player's counts of `forms` alone are the server's word (some counts told). What
+    /// the player did with its other items is still to be told: before (§26.230) a count
+    /// of one item dropped every fall waiting, and rounds fired in the last second were
+    /// never told.
+    pub fn rebase_some(&mut self, inv: Option<&Inventory>, forms: impl IntoIterator<Item = u32>) {
+        let new = snapshot(inv);
+        for f in forms {
+            if let Some(last) = self.last.as_mut() {
+                match new.get(&f) {
+                    Some(h) => last.insert(f, *h),
+                    None => last.remove(&f),
+                };
+            }
+            self.pending.retain(|p| p.0 != f);
+            self.excused.retain(|e| e.0 != f);
+            self.gains.retain(|g| g.1 != f);
+        }
+    }
+
+    /// The player's items are on their way between the player's game and the server
+    /// ([`QUIET`]).
+    pub fn moving(&mut self, now: f32) {
+        self.moved_at = Some(now);
+    }
+
+    /// Whether a whole inventory of the server's, come now, is older than what the player
+    /// did since its last checksum (module notes): not to be taken.
+    pub fn outdated(&mut self, inv: Option<&Inventory>) -> bool {
+        let old = self.outdated < OUTDATED_MOST && self.checked.as_ref().is_some_and(|c| *c != counts(inv));
+        self.outdated = if old { self.outdated + 1 } else { 0 };
+        old
+    }
+
+    /// Whether the player's items were looked at before (else what was noted is from before
+    /// this server).
+    pub fn watching(&self) -> bool {
+        self.last.is_some()
+    }
+
+    /// The player's shots left it cases (the ammunition, its case, how many): asked of the
+    /// server, after the rounds are told.
+    pub fn cases(&mut self, given: Vec<(u32, u32, i32)>, now: f32) {
+        self.gains.extend(given.into_iter().map(|(ammo, case, n)| (ammo, case, n, now)));
     }
 
     /// The server's damage of `n` (a hit it took the armour step of) is coming: the fall
@@ -252,6 +330,9 @@ impl Tracker {
         }
         for f in forms {
             let (a, b) = (old.get(&f).copied().unwrap_or_default(), new.get(&f).copied().unwrap_or_default());
+            if b.count != a.count {
+                self.moved_at = Some(now);
+            }
             if b.count < a.count {
                 self.pending.push((f, a.count - b.count, now));
             } else if let Some(r) = (b.count > a.count).then(|| gain_from(f, &self.recent_falls)).flatten() {
@@ -318,20 +399,30 @@ impl Tracker {
         // A gain waits for the use it may follow to be told first (the server checks it).
         let (ready, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.gains).into_iter().partition(|g| now - g.3 >= HOLD + 0.25);
         self.gains = wait;
+        let mut asked: BTreeMap<(u32, u32), i32> = BTreeMap::new();
         for (reference, form, count, _) in ready {
+            *asked.entry((reference, form)).or_default() += count;
+        }
+        for ((reference, form), count) in asked {
             self.serial += 1;
             msgs.push(net::Progress::Gain { serial: self.serial, reference, form, count });
         }
         msgs
     }
 
-    /// The checksum to send now, if it is time and nothing is held back.
-    pub fn check(&mut self, inv: Option<&Inventory>, now: f32) -> Option<net::Progress> {
+    /// The checksum to send now, if it is time and nothing is held back or on its way;
+    /// `known` as for [`sum`].
+    pub fn check(&mut self, inv: Option<&Inventory>, now: f32, known: impl Fn(u32) -> bool) -> Option<net::Progress> {
         if self.checked_at.is_some_and(|t| now - t < CHECK_EVERY) || !self.pending.is_empty() || !self.out.is_empty() || !self.gains.is_empty() {
             return None;
         }
+        if self.moved_at.is_some_and(|t| now - t < QUIET) && now - *self.held_since.get_or_insert(now) < QUIET_MOST {
+            return None;
+        }
+        self.held_since = None;
         self.checked_at = Some(now);
-        Some(net::Progress::InvCheck { serial: self.serial, sum: sum(inv) })
+        self.checked = Some(counts(inv));
+        Some(net::Progress::InvCheck { serial: self.serial, sum: sum(inv, known) })
     }
 }
 
@@ -584,11 +675,12 @@ mod tests {
         // One stimpak went in a container.
         t.excuse(STIM, 1, 0.5);
         assert!(list(&t.take(0.6, |f| f == STIM)).is_empty(), "held");
-        assert!(t.check(Some(&inv(3, 88, Some(0.98))), 0.6).is_none(), "nothing checked while falls wait");
+        assert!(t.check(Some(&inv(3, 88, Some(0.98))), 0.6, |_| true).is_none(), "nothing checked while falls wait");
         let told = list(&t.take(1.1, |f| f == STIM));
         assert_eq!(told, vec![(intent::SPENT, AMMO, 12), (intent::USE, STIM, 1)]);
         assert_eq!(t.serial, 2);
-        assert!(matches!(t.check(Some(&inv(3, 88, Some(0.98))), 1.2), Some(net::Progress::InvCheck { serial: 2, .. })));
+        assert!(t.check(Some(&inv(3, 88, Some(0.98))), 1.2, |_| true).is_none(), "nor while the items moved lately");
+        assert!(matches!(t.check(Some(&inv(3, 88, Some(0.98))), 2.1, |_| true), Some(net::Progress::InvCheck { serial: 2, .. })));
     }
 
     /// A mod put on the gun in hand is told at once and paid on the stand-in with its item
@@ -656,7 +748,7 @@ mod tests {
         let mut t = Tracker::default();
         t.rebase(Some(&inv(1, 10, None)));
         t.observe(Some(&inv(3, 10, None)), 0.0, |f, _| (f == STIM).then_some(0x0010_2A3B));
-        assert!(t.check(Some(&inv(3, 10, None)), 0.0).is_none(), "no checksum before the gain is sent");
+        assert!(t.check(Some(&inv(3, 10, None)), 0.0, |_| true).is_none(), "no checksum before the gain is sent");
         assert!(t.take(0.5, |_| true).is_empty(), "a gain waits for a use before it");
         let msgs = t.take(1.5, |_| true);
         assert!(matches!(msgs.as_slice(), [net::Progress::Gain { serial: 1, reference: 0x0010_2A3B, form: STIM, count: 2 }]));
@@ -664,6 +756,58 @@ mod tests {
         t.observe(Some(&inv(2, 11, None)), 2.0, |f, falls| (f == AMMO).then(|| falls.iter().find(|(g, _)| *g == STIM).map(|(g, _)| *g)).flatten());
         let msgs = t.take(3.5, |_| true);
         assert!(msgs.iter().any(|m| matches!(m, net::Progress::Gain { reference: STIM, form: AMMO, count: 1, .. })), "{msgs:?}");
+    }
+
+    /// The server's count of one item leaves what the player did with the others to be told
+    /// (§26.230): the rounds fired just before a reward or a refusal came.
+    #[test]
+    fn a_count_told_keeps_the_other_falls() {
+        let mut t = Tracker::default();
+        t.rebase(Some(&inv(5, 100, None)));
+        t.observe(Some(&inv(4, 88, None)), 0.0, |_, _| None);
+        t.rebase_some(Some(&inv(9, 88, None)), [STIM]);
+        t.observe(Some(&inv(9, 88, None)), 0.25, |_, _| None);
+        assert_eq!(list(&t.take(1.1, |f| f == STIM)), vec![(intent::SPENT, AMMO, 12)]);
+    }
+
+    /// The cases the player's shots left are asked for once the rounds are told (§26.230),
+    /// those ready at once in one message; the case itself is no other gain.
+    #[test]
+    fn spent_cases_are_asked_after_their_rounds() {
+        const CASE: u32 = 0x0014_0AA7;
+        let with = |ammo: i32, cases: i32| {
+            let mut i = inv(0, ammo, None);
+            i.add(FormId(CASE), cases);
+            i
+        };
+        let mut t = Tracker::default();
+        t.rebase(Some(&with(30, 1)));
+        t.observe(Some(&with(27, 2)), 0.0, |_, _| None);
+        t.cases(vec![(AMMO, CASE, 1)], 0.0);
+        t.observe(Some(&with(25, 4)), 0.2, |_, _| None);
+        t.cases(vec![(AMMO, CASE, 2)], 0.2);
+        assert_eq!(list(&t.take(1.2, |_| false)), vec![(intent::SPENT, AMMO, 3), (intent::SPENT, AMMO, 2)]);
+        let msgs = t.take(1.5, |_| false);
+        assert!(matches!(msgs.as_slice(), [net::Progress::Gain { reference: AMMO, form: CASE, count: 3, .. }]), "{msgs:?}");
+    }
+
+    /// A row that is no item parts no checksum; a whole inventory older than the player's
+    /// last move is not taken, but not for ever (§26.230).
+    #[test]
+    fn a_stray_row_and_an_outdated_sync_part_nothing() {
+        const STRAY: u32 = 0x1800_0AE2;
+        let mut kept = inv(1, 10, None);
+        kept.add(FormId(STRAY), 1);
+        let known = |f: u32| f != STRAY;
+        assert_eq!(sum(Some(&kept), known), sum(Some(&inv(1, 10, None)), known));
+        assert_ne!(sum(Some(&kept), known), sum(Some(&inv(2, 10, None)), known));
+        let mut t = Tracker::default();
+        assert!(!t.outdated(Some(&inv(1, 10, None))), "the first is taken");
+        t.rebase(Some(&inv(1, 10, None)));
+        assert!(!t.outdated(Some(&inv(1, 10, None))));
+        assert!(t.outdated(Some(&inv(0, 10, None))), "one dropped since");
+        assert!(t.outdated(Some(&inv(0, 10, None))));
+        assert!(!t.outdated(Some(&inv(0, 10, None))), "the third in a row is taken");
     }
 
     /// A fall in health the server's own damage explains is not told; the rest is.

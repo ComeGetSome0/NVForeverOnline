@@ -13383,3 +13383,49 @@ aid opened the barter); a client over 86 frames a second at a table.
 - `NewVegasAdditions.esm` is in the owner's plugin list and not on this machine: left out with a
   warning, so every later plugin's forms are one index lower than on a server that has it. A list
   that differs like this between runs is how a row becomes a stray one [hypothesis].
+
+### 26.230 The player's items no longer part from the server's every 10-20 s (2026-12-22, claude/project-thread-p5sk9y)
+
+The owner, 2026-12-22: "Inventory расходится с server каждые 10-20 s даже без торговли", and the
+stray rows batch 31 saw (26.228). **What parted** [observed, the owner's client logs of
+2026-12-21, `holdings: the server's items taken ... changed here [...]`: the form and the count
+that each whole inventory changed]:
+
+- **Spent cases** (90 of the item changes, by far the most: 0x140AA4, 0x140AA5, 0x140AA7,
+  0x140ADE). The player's game rolls the case a shot leaves and adds it; the server was never
+  told, so after any shooting two checksums parted and the server's inventory took the cases
+  away again. Now the combat notes each case (`nvf_play::online::casings`), the client asks for
+  it as a gain from the ammunition (`Progress::Gain`, after the rounds are told) and the server
+  gives it on the stand-in: only the ammunition's own case (AMMO DAT2 Consumed Ammo), at most one
+  a round spent. The chance is still the client's roll.
+- **An inventory that changes nothing** (119 times): a row whose form is no item of the load
+  order (0x18000AE2). The server counted it, the player's game cannot be given it. Neither side's
+  checksum counts such rows now (`holdings::sum`). The row stays on the character: should its
+  plugin come back, so does the item.
+- **Caps of a quest's reward** (7 of 7 rewards): `take_online_reward` ran outside the played world
+  (`script::with_world`), so the caps and the item went into an empty one: "180 caps added" on the
+  screen, and the caps 5-10 s later with the whole inventory. Now in the world, as a script's
+  change already was.
+- **Things dropped** (six kinds of item came back into the inventory and went again 10 s later): a drop
+  is off the player at once and goes to the server only when it lies still; a checksum between
+  the two parted, and the whole inventory gave the things back. Now no checksum goes while a drop
+  has not come to rest or the items moved in the last 2 s (`holdings::QUIET`, at most 60 s), and
+  a whole inventory older than the player's last move is not taken (at most two in a row; the
+  needs that come with it are).
+- **Rounds never told** [in the code; single rounds of ammunition in the log fit it]: the server's
+  count of one item (`CharDelta`) dropped every fall waiting to be told, so what was fired in the
+  second before a reward or a refusal stayed on the server. Now only the items told are settled
+  (`Tracker::rebase_some`).
+
+The other parted inventories of those logs were the refused deaths and the goods bought, fixed
+by 26.225 and 26.226. **No protocol or schema change**; the server and the clients should be
+updated together (an old client still never tells its cases).
+
+Checked: clippy of `nvforever` and `nvf-play` with `-D warnings`. New unit tests in
+`server/holdings.rs` (a count told keeps the other falls; cases asked after their rounds; a
+stray row and an outdated inventory), not run (the owner's standing word).
+
+**Live check for the batch**: two or three magazines of 9 mm or 5.56 mm fired, wait 20 s: the cases
+stay, no "part from the server's twice in a row" in the server's log. A job board reward: the caps
+at once. Several things dropped quickly from the Pip-Boy down a slope: none comes back. A character
+with a stray row dies: no such line every 10 s after it.

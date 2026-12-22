@@ -157,7 +157,14 @@ fn take_inbox(
             Shared::OnlineReward { to, quest, xp, caps, item, count } if p.role == Role::Guest && id == 0 && p.my_id == Some(to) => {
                 let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { continue };
                 let r = fnv_game::online_fns::OnlineReward { player: FormId::PLAYER_REF, quest: FormId(quest), xp: f64::from(xp), caps: caps as i32, item: (item != 0 && count > 0).then_some((FormId(item), count as i32)) };
-                match rt.game.take_online_reward(&r) {
+                // In the played world, as a script's change: outside it the caps and the item
+                // went into the empty world the game holds between its turns and were lost
+                // until the server's whole inventory came (§26.230).
+                let taken = match sim.as_deref_mut() {
+                    Some(sim) => crate::script::with_world(rt, sim, |rt| rt.game.take_online_reward(&r)),
+                    None => Err("no simulation world".to_string()),
+                };
+                match taken {
                     Ok(got) => info!("online: the server's reward for {}: +{got} XP, {caps} caps{}", FormId(quest), if item != 0 { format!(", {count} x {}", FormId(item)) } else { String::new() }),
                     Err(e) => warn!("online: the server's reward for {}: {e}", FormId(quest)),
                 }

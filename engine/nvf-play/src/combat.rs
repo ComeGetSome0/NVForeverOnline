@@ -3658,6 +3658,8 @@ fn spent_ammo_item(rng: &mut SplitMix, stats: &mut CombatStats, script: Option<&
         return;
     }
     *stats.spent_given.entry(item.0).or_default() += 1;
+    // Online the server's copy of the player gets it too (`online::casings`).
+    crate::online::casings::given(ammo.0, item.0);
     info!(
         "combat: spent ammo item {item} from {} given to the player ({pct:.0} % chance{})",
         a.edid.as_deref().unwrap_or("?"),
