@@ -145,7 +145,8 @@ const PATROL: u8 = 13;
 const NEAR_EDITOR: (i32, u32) = (3, 0);
 const NEAR_LINKED: (i32, u32) = (6, 0);
 
-fn plugin_bytes() -> Vec<u8> {
+/// The test plugin; `cond`: the global the package P_COND asks to be 1.
+fn plugin_bytes(cond: u32) -> Vec<u8> {
     let globs = [
         glob(0x801, "GameYear", 2281.0),
         glob(0x802, "GameMonth", 9.0),
@@ -158,7 +159,7 @@ fn plugin_bytes() -> Vec<u8> {
     .concat();
     let p = |id, edid, flags, ty, location, hour, duration, dow, global| pack(&Pack { id, edid, flags, ty, location, hour, duration, dow, global });
     let packs = [
-        p(P_COND, "Conditional", 0, TRAVEL, NEAR_EDITOR, -1, 0, -1, Some(G_SWITCH)),
+        p(P_COND, "Conditional", 0, TRAVEL, NEAR_EDITOR, -1, 0, -1, Some(cond)),
         p(P_MORNING, "Morning8x4", 0, TRAVEL, NEAR_EDITOR, 8, 4, -1, None),
         p(P_NIGHT, "Night22x8", 0, SLEEP, NEAR_EDITOR, 22, 8, -1, None),
         p(P_DEFAULT, "Default", 0, SANDBOX, NEAR_EDITOR, -1, 0, -1, None),
@@ -225,7 +226,11 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let plugins = vec![Plugin::parse(&plugin_bytes(), "Packages.esm".into()).unwrap()];
+    fixture_with(G_SWITCH)
+}
+
+fn fixture_with(cond: u32) -> Fixture {
+    let plugins = vec![Plugin::parse(&plugin_bytes(cond), "Packages.esm".into()).unwrap()];
     let lo = LoadOrder::new(&plugins).unwrap();
     let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
@@ -281,6 +286,41 @@ fn the_first_package_in_its_window_whose_conditions_pass_runs() {
     // Each change is traced once.
     let chosen = g.events.iter().filter(|e| matches!(e.kind, EventKind::PackageChosen { actor, .. } if actor == a)).count();
     assert_eq!(chosen, 7);
+}
+
+/// An online server's `npc-schedule` (online-server.md §26.237).
+#[test]
+fn a_fixed_npc_hour_stands_for_the_clock_in_the_choice() {
+    let f = fixture();
+    let mut g = game(&f, None);
+    let a = id(REF_A);
+    g.npc_hour = Some(10.0);
+    for hour in [3.0, 9.0, 14.0, 23.0] {
+        set(&mut g, G_HOUR, hour);
+        assert_eq!(g.evaluate_package(a), Some(id(P_MORNING)), "at {hour}");
+    }
+    // The weekday is still the calendar's: the 19th is a Saturday, the 22nd a Tuesday.
+    assert_eq!(g.evaluate_package(id(REF_G)), Some(id(P_WEEKEND)));
+    set(&mut g, G_DAY, 22.0);
+    assert_eq!(g.evaluate_package(id(REF_G)), Some(id(P_DEFAULT)));
+    // Back to the clock: the night's.
+    g.npc_hour = None;
+    assert_eq!(g.evaluate_package(a), Some(id(P_NIGHT)));
+}
+
+/// A package's condition on the time reads the fixed hour; nothing else does.
+#[test]
+fn a_package_condition_on_the_time_reads_the_fixed_npc_hour() {
+    let f = fixture_with(G_HOUR);
+    let mut g = game(&f, None);
+    let a = id(REF_A);
+    set(&mut g, G_HOUR, 23.0);
+    // "GetGlobalValue GameHour == 1".
+    assert_eq!(g.check_package(a, id(P_COND)), PackageCheck::ConditionsFail);
+    g.npc_hour = Some(1.0);
+    assert_eq!(g.check_package(a, id(P_COND)), PackageCheck::Valid);
+    let conds = f.data.package_defs[&id(P_COND)].conditions.clone();
+    assert!(!g.conditions_pass(&conds, Some(a), None, "a topic"), "dialogue sees the clock");
 }
 
 #[test]

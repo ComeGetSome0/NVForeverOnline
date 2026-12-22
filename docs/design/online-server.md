@@ -13761,3 +13761,46 @@ visited. Doctor Usanagi offered no trade line, Samuel slept and Roller was hosti
 - The agent bridge names the warehouses' enemies by Editor ID (`LvlRaider1GunVar`); the screen was not
   looked at.
 - `MPFarm.esp` still has no `MPFarm02Enter`, `MPFarm02Exit` or `MPFarm02Loot` (26.233).
+
+### 26.237 NPCs without a daily routine, as the server chooses (2026-12-22, claude/project-thread-rkipee)
+
+The owner asked to try the online world without the NPCs' daily routine, as an option of the
+server. By the clock (timescale 30: a game day is 48 real minutes) merchants leave their
+counters, go home and lie in bed for a good part of a session.
+
+**The option.** `[world]` `npc-schedule` in server.toml (`--npc-schedule`): `'on'` (the default
+and with no key: as before), `'off'` or an hour 0 to 23. The console's `npc schedule on|off|<hour>`
+changes it while the server runs; `npc` alone shows it. The console's change is not kept over a
+restart, as `npc health` is not.
+
+**What off does** [design]. A package cannot simply lose its schedule: the first of the list
+would then always win, and that is often the night's bed. So the server's game chooses every
+actor's package as if it were always one hour (`Game::npc_hour`): 10:00 with `off`, after
+breakfast and before lunch, when merchants and workers are at their posts.
+
+- `Game::package_clock` gives that hour to the packages' schedules. The day of the week, the date
+  and the month stay the calendar's, so a weekend's package still runs at weekends.
+- A package's own condition on the time (GetCurrentTime, GetGlobalValue GameHour) reads that hour
+  too (`Game::condition_hour`), else a package held by a condition would keep its routine. Only
+  packages' conditions: scripts, quests and dialogue see the clock as it is.
+- A Sandbox package has a bedtime and meals of its own inside it (`fnv_ai::sandbox`): with a fixed
+  hour there are none, and a sleep or a meal under way ends. The rest of the sandbox (seats, idle
+  markers, wandering, talk) goes on.
+- GameHour itself is untouched: day and night, weather, respawn clocks, restocks.
+
+It takes effect at each actor's next periodic choice, within some 10 s, and they walk there.
+
+**What still moves**: packages with no starting hour but a duration (the Goodsprings geckos' chain
+of food and patrol), packages by quest stage, scripts that move or disable actors by the hour, and
+packages on weekdays. Who has only a night's package keeps the one it runs, or stands at its
+editor place, as in the original at 10:00.
+
+Server only: no protocol or schema change. An NPC no longer walking home and back also asks for
+fewer path searches; that was not measured.
+
+**Checked**: clippy (fnv-game, fnv-ai, nvforever); fnv-game's `package_choice` tests with two new
+ones (the fixed hour in the choice; a package's condition on the time, and a dialogue's still on
+the clock); fnv-ai's tests. Not run: nvforever's tests, a live server; the sandbox's part has no
+test of its own. **For the batch's live check**: `npc schedule off`, then `time` to
+23:00: Chet stays at his counter and trades; those asleep get up; `npc schedule on`: they go to
+bed; a restart with `npc-schedule = 'off'` in server.toml says so in the log's start lines.

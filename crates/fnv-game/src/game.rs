@@ -2077,6 +2077,15 @@ pub struct Game<'a> {
     /// comes back whether or not its plugin gave its base the Respawns flag
     /// (`crate::object_respawn`, [`Game::container_refills`]) [design]. Not saved.
     pub refill_containers: bool,
+    /// An online server's `npc-schedule` (online-server.md §26.237): the hour of the day
+    /// NPCs' packages are chosen by, whatever GameHour is, so that nobody keeps a daily
+    /// routine ([`Game::package_clock`]); a sandbox then has no bedtime and no meals
+    /// (`fnv_ai::sandbox`). `None`: the clock's own hour, as the original [design]. Not
+    /// saved.
+    pub npc_hour: Option<f32>,
+    /// A package's conditions are being evaluated: the time of day they ask for is
+    /// [`Game::npc_hour`] when that is set ([`Game::condition_hour`]).
+    pub(crate) in_package_conditions: bool,
     /// Zone levels set and leveled actors fixed, not yet taken (`crate::zones`).
     pub(crate) level_news: Vec<crate::zones::LevelNews>,
     /// Actors ResurrectActor brought back since the engine last took them
@@ -3142,6 +3151,8 @@ impl<'a> Game<'a> {
             cell_resets: Vec::new(),
             zone_level_min: false,
             refill_containers: false,
+            npc_hour: None,
+            in_package_conditions: false,
             level_news: Vec::new(),
             resurrections: Vec::new(),
             appearance_changes: Vec::new(),

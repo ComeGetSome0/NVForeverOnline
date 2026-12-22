@@ -702,6 +702,52 @@ fn sync_npc_strength(g: &mut fnv_game::Game) {
     }
 }
 
+/// An online server's `npc-schedule` (online-server.md §26.237): the hour its NPCs' packages
+/// are chosen by whatever the clock says, or [`NPC_ROUTINE`]. Set at start and by the
+/// `npc schedule` command, taken into the server's game each frame ([`sync_npc_schedule`]).
+static NPC_SCHEDULE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(NPC_ROUTINE);
+
+/// [`NPC_SCHEDULE`]: NPCs keep their daily routine, as the original.
+const NPC_ROUTINE: u8 = u8::MAX;
+
+/// The hour `npc-schedule = off` holds NPCs at: the working morning, after breakfast and
+/// before lunch [design].
+const NPC_SCHEDULE_OFF_HOUR: u8 = 10;
+
+/// `npc-schedule`'s value: `on` (`None`), `off` ([`NPC_SCHEDULE_OFF_HOUR`]) or an hour 0-23.
+pub fn parse_npc_schedule(value: &str) -> Result<Option<u8>, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" => Ok(None),
+        "off" | "false" => Ok(Some(NPC_SCHEDULE_OFF_HOUR)),
+        v => v.parse::<u8>().ok().filter(|h| *h < 24).map(Some).ok_or_else(|| format!("{value:?}: on, off or an hour from 0 to 23")),
+    }
+}
+
+/// Set the server's `npc-schedule`.
+pub fn set_npc_schedule(hour: Option<u8>) {
+    NPC_SCHEDULE.store(hour.unwrap_or(NPC_ROUTINE), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The server's `npc-schedule`: the hour NPCs are held at, `None` with their routine.
+pub fn npc_schedule() -> Option<u8> {
+    Some(NPC_SCHEDULE.load(std::sync::atomic::Ordering::Relaxed)).filter(|h| *h != NPC_ROUTINE)
+}
+
+/// [`npc_schedule`] in words, for the log and the console.
+pub fn npc_schedule_text() -> String {
+    npc_schedule().map_or_else(|| "on (NPCs follow the clock)".into(), |h| format!("off (NPCs do what they do at {h}:00 all day, nobody goes to bed or to eat)"))
+}
+
+/// The server's game takes the `npc-schedule` set; its NPCs choose by it at their next
+/// periodic choice. A change is logged.
+fn sync_npc_schedule(g: &mut fnv_game::Game) {
+    let hour = npc_schedule().map(f32::from);
+    if g.npc_hour != hour {
+        g.npc_hour = hour;
+        info!("npc schedule: {}", npc_schedule_text());
+    }
+}
+
 /// Note the server's TimeScale (main, at start).
 pub fn set_server_timescale(scale: f32) {
     let _ = SERVER_TIMESCALE.set(scale);
@@ -2898,6 +2944,7 @@ fn stand_ins(
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     if server() {
         sync_npc_strength(&mut rt.game);
+        sync_npc_schedule(&mut rt.game);
     }
     let online_state = &mut *online_state;
     let host = online_state.link.as_ref().is_some_and(|l| l.is_host());

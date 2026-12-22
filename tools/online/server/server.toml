@@ -137,6 +137,13 @@ heal-cooldown-seconds = 10
 # them while the server runs.
 npc-health = 1
 npc-damage = 1
+# NPCs' daily routine (docs/design/online-server.md 26.237). 'on': as the original, they work,
+# eat, go home and sleep by the clock. 'off': they do all day what they do at 10:00, so a
+# merchant stands at the counter at night too; nobody goes to bed or to eat. An hour (0 to
+# 23) instead of 'off' holds them at that hour. Day and night go on as they are; fights,
+# quests and scripts too. The console's npc schedule on|off|<hour> changes it while the
+# server runs.
+npc-schedule = 'on'
 
 [respawn]
 # The world comes back object by object (docs/design/online-server.md 26.28): each dead
