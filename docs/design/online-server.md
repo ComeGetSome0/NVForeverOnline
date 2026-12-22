@@ -13306,3 +13306,25 @@ held (`Stashes::barter_held`) and taken in the first frame after the answer sett
 trade (or its refusal). Clippy only; live check in its batch: buy and sell at Chet and at
 Vendortron, the goods in the inventory at once, no "part from the server's" line after it in
 the server's log.
+
+### 26.227 The gate takes a table game's messages at the player's frame rate (2026-12-22, claude/project-thread-3iltx4)
+
+Left open by batch 23 (26.184): at the slots and the roulette wheel the gate dropped an honest
+player's messages (`gate: player 4: 28 message(s) dropped (table game: too often)`, 81 lines in
+four minutes). **Cause** [observed in the code]: a table's view goes to the server at once when
+it changes (`Session::set_table`), and the views of the slots and the roulette carry the seconds
+the reels or the wheel have turned (`tables::publish`, `elapsed`), so while they turn there is
+one message a frame: 60 a second and more, against the row's 30. The player's actions at the
+table (a spin asked for with its bet) go by the same kind and so the same bucket: with the
+bucket empty a bet could be dropped too.
+
+**Fix** (server only, no protocol change): the row is `[300, 600]` (a second, at once), over a
+240 Hz screen's one a frame, and the sample in tools/online/server/server.toml says the same.
+What a message may do is unchanged: the server's own checks of the stakes and spins, and
+the size limit (`TABLE_MAX`). A server.toml that sets `table-game` itself keeps its own numbers.
+
+Not done: the view need not go each frame (the others could count the seconds themselves);
+that is a client change for the replication work, not this one.
+
+**Batch check**: a few minutes at the slots and the wheel, no `table game: too often` in the
+server's log, the bets and wins right.

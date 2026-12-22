@@ -136,7 +136,11 @@ const HIT: Rule = row("hit", Class::Action, 30.0, 60.0, net::HIT_MAX);
 const UNLOCK: Rule = row("unlock", Class::Action, 5.0, 10.0, 0);
 const DOOR: Rule = row("door", Class::Action, 10.0, 20.0, 0);
 const CAMPFIRE: Rule = row("campfire", Class::Action, 5.0, 10.0, 0);
-const TABLE: Rule = row("table game", Class::Action, 30.0, 60.0, net::TABLE_MAX);
+/// A table's view goes when it changes, and a spinning wheel's or reels' view (its time
+/// turned) changes each frame of the player's game: one a frame, whatever its frame rate
+/// [design: 300, over a 240 Hz screen's]. The bets go in the same bucket, so a row under
+/// the frame rate could drop one (§26.227).
+const TABLE: Rule = row("table game", Class::Action, 300.0, 600.0, net::TABLE_MAX);
 const ANIM: Rule = row("animation", Class::Action, 10.0, 20.0, net::ANIM_TEXT_MAX * 2 + 16);
 /// Progress: a character goes in many parts at once (its sheet, a sync).
 const PROGRESS: Rule = row("progress", Class::Action, 200.0, 400.0, 4096);
@@ -715,6 +719,26 @@ mod tests {
         let k = sessions.reserve(next, "Seven").unwrap();
         assert!(sessions.authenticated(&k, "Seven") && sessions.character_loaded(next, nvf_net::sessions::CharacterId::new("Seven", 7)));
         assert!(g.admit(&door(2), next, &sessions, later));
+    }
+
+    /// A wheel spinning in a game at 240 frames a second sends its view each frame, and the
+    /// bets with them: none is dropped (§26.227); a flood past it still is.
+    #[test]
+    fn a_spinning_tables_views_and_bets_are_all_taken() {
+        let mut g = Gate::default();
+        let t = Instant::now();
+        let (sessions, s) = table(Phase::CharacterLoaded);
+        let msg = |game| Event::Table { id: 2, table: 1, game, blob: vec![0; 40] };
+        for frame in 0..240 * 20u32 {
+            let now = t + Duration::from_secs_f64(f64::from(frame) / 240.0);
+            assert!(g.admit(&msg(1), s, &sessions, now), "the view of frame {frame}");
+            if frame % 240 == 0 {
+                assert!(g.admit(&msg(1 | net::TABLE_ACTION), s, &sessions, now), "the bet at frame {frame}");
+            }
+        }
+        let later = t + Duration::from_secs(60);
+        let taken = (0..5000).filter(|_| g.admit(&msg(1), s, &sessions, later)).count();
+        assert_eq!(taken, TABLE.burst as usize);
     }
 
     /// A payload over its kind's size is dropped, whoever sends it.

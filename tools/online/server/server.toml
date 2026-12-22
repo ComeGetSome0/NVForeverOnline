@@ -275,7 +275,7 @@ file = 'players/factions.toml'
 # unlock = [5, 10]
 # door = [10, 20]
 # campfire = [5, 10]
-# table-game = [30, 60]
+# table-game = [300, 600]
 # animation = [10, 20]
 # progress = [200, 400]
 
