@@ -88,7 +88,7 @@ fn caps(g: &mut Game) -> i32 {
 fn say(g: &mut Game, doctor: FormId, line: FormId) {
     let d = g.data.infos[&line].clone();
     for u in [d.begin, d.end].into_iter().flatten() {
-        g.run_info_result(doctor, u, d.quest);
+        g.run_info_result(doctor, line, u, d.quest);
     }
 }
 
@@ -115,6 +115,11 @@ fn a_guest_buys_a_doctors_heal_and_rad_removal_for_itself() {
     g.world.set_enabled(doctor, true).ok();
     eprintln!("the heal line's doctor: {} ({doctor})", l.data.name(speaker));
 
+    // On an online server (§26.242): what the server asks to have been paid, and what this
+    // player's game tells it.
+    assert_eq!((g.care_price(HEAL_LINE), g.care_price(RADS_LINE)), (75, 100));
+    g.online_services = true;
+
     // The guest: hurt, irradiated, with caps.
     console(&mut g, "AddItem", &["Caps001", "500"]);
     let full = console(&mut g, "GetAV", &["Health"]);
@@ -129,6 +134,8 @@ fn a_guest_buys_a_doctors_heal_and_rad_removal_for_itself() {
     say(&mut g, doctor, RADS_LINE);
     assert_eq!(caps(&mut g), caps0 - 100, "the guest paid 100 caps");
     assert_eq!(console(&mut g, "GetAV", &["RadiationRads"]), 0.0, "the guest's rads are gone");
+    let care = |line, stage| fnv_game::online::services::Care { doctor, line, stage: Some((VDOCTORS, stage)) };
+    assert_eq!(g.take_cares(), vec![care(RADS_LINE, 30)]);
 
     // The heal: the doctor's script heals the guest when its procedure ends.
     say(&mut g, doctor, HEAL_LINE);
@@ -143,6 +150,7 @@ fn a_guest_buys_a_doctors_heal_and_rad_removal_for_itself() {
     }
     let healed_at = healed_at.expect("the guest is healed");
     eprintln!("healed after {healed_at} frames");
+    assert_eq!(g.take_cares(), vec![care(HEAL_LINE, 10)]);
     assert!(healed_at > 60 * 5, "after the doctor's procedure, not at once: frame {healed_at}");
 
     // The doctor's script runs out.

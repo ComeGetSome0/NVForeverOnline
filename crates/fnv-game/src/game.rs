@@ -1890,6 +1890,10 @@ pub struct Game<'a> {
     /// An online guest's: inside a script of its own dialogue line or of a reference in
     /// [`Game::guest_own_refs`], whose changes to the player are the guest's own.
     pub guest_service: u32,
+    /// An online server's player's: the doctor and the line it last bought a care with, and
+    /// the cares given here, for the server to give too (`crate::online::services`).
+    pub(crate) care_line: Option<(FormId, FormId)>,
+    pub(crate) cares: Vec<crate::online::services::Care>,
     /// The doctors of the load order, found once (`crate::online::services`).
     pub(crate) doctor_services: std::sync::OnceLock<crate::online::services::Services>,
     /// An online session: nothing this player opens holds the world (owner, 2026-11-10:
@@ -3095,6 +3099,8 @@ impl<'a> Game<'a> {
             guest_own_quests: BTreeSet::new(),
             guest_own_refs: BTreeMap::new(),
             guest_service: 0,
+            care_line: None,
+            cares: Vec::new(),
             doctor_services: std::sync::OnceLock::new(),
             no_pause: false,
             online_talking: BTreeSet::new(),
@@ -3625,6 +3631,8 @@ impl<'a> Game<'a> {
                 }
             }
         }
+        // A doctor's care of an online server's player (`crate::online::services`).
+        self.note_care_stage(q, stage);
         true
     }
 
@@ -7299,7 +7307,7 @@ impl<'a> Game<'a> {
             // Said by its speaker, as a conversation runs it (an online guest's doctor,
             // `crate::online::services`).
             match speaker {
-                Some(sp) => self.run_info_result(sp, u, def.quest),
+                Some(sp) => self.run_info_result(sp, info, u, def.quest),
                 None => self.run_result(u, RunCtx { self_ref: speaker, action_ref: None, quest: def.quest }),
             }
         }

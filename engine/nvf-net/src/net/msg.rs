@@ -567,6 +567,13 @@ pub mod intent {
     /// makes the repair on the stand-in by its own rules (its character's skill, the
     /// parts or caps taken there); the player's game made its own already.
     pub const REPAIR: u8 = 10;
+    /// Who gave the [`CARE`] that follows (online-server.md §26.242): `form` the doctor's
+    /// reference, `value` the bits of the dialogue line (INFO) that bought it.
+    pub const CARE_BY: u8 = 11;
+    /// A doctor saw to the player in its own game: `form` the doctor quest and `value` its
+    /// stage that did, or 0 and 0 when the line's own script did. The server gives the
+    /// same care to the stand-in, once the line's caps are paid ([`SPENT`]).
+    pub const CARE: u8 = 12;
 }
 
 /// A [`intent::WEAR`]'s condition as a whole number: condition 0.0..=1.0 times this.
