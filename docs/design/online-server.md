@@ -13914,3 +13914,50 @@ Checked: clippy of nvforever. No build, no tests, no live check (the batch's). F
 Goodsprings: no tumbleweed to be seen or bumped into; `online: N placed tumbleweeds are taken out of
 the world` once in the server's log and once in the client's; no `collision of 0x00178A..` lines
 over and over; `replication perf` names no 00178A.. as most corrected.
+
+### 26.241 Batch 34: every merchant trades, NPCs without a routine, combat, no tumbleweeds (2026-12-22, online/batch-34)
+
+`online/p1-server` 933e6b5dc with the branches of PRs 37 to 40 merged (26.237 to 26.240), nothing
+else changed in the code. **Protocol 211 and schema 16 unchanged.** The build is 7b23ebcd4. Conflicts
+were in this file only (four notes numbered 26.237).
+
+**Checked before the live check**: clippy of `fnv-game`, `fnv-ai` (root workspace), `nvf-play` and
+`nvforever` with `-D warnings` (`manual_range_contains` allowed); `fnv-game`'s `package_choice` and
+`online_guest_dialogue` tests (39, all pass). No other suite was run (the owner's standing word).
+
+**Live check** (`--release`; the server on a copy of the owner's server.toml with this batch's files,
+its own port and database; two windowed clients over the agent bridge):
+
+- **26.237, trade: pass for 12**, one thing bought and one sold at each: the Khans' armourer, Jack,
+  Cliff Briscoe, Doctor Usanagi, Sarah Weintraub, Trudy, Tom Dooley, Mister Holdout, Gloria Van Graff
+  (her armour shows), Roller, Torres and Chet. Trudy, Dooley and Holdout stand in their places for both
+  clients after a restart too.
+- **26.237, does not pass**: Schuler, who walked about armed and took the paladins' side; the Lucky
+  38's terminal (both below).
+- **26.238: pass.** `npc schedule off` at 01:45: Chet went behind his counter within 16 s and traded;
+  Old Lady Gibson, asleep, was up in 12 s; `on` sent both back. A start with `npc-schedule = 'off'` in
+  server.toml says so, and Chet, at 02:04, traded.
+- **26.239: pass.** The one who hits an NPC or a player is held for 10 s, on both sides, and so is the
+  one hit; a load door is refused meanwhile and opens after; a god's hit that landed held nobody. The
+  badge was looked at in 1280x720, 1920x1080 and 3840x2160.
+- **26.240: pass.** `60 placed tumbleweeds are taken out of the world` once on the server and once in
+  each client; none within 9000 units at Goodsprings; no collision line of a 00178A.. in 45 s.
+- **Ten netbots for 62 s** beside both clients: 12 on the server, 30 frames a second, 16.7 ms
+  of work a frame (most 21.8). Batch 33 had 12.4 with its players elsewhere; in one place, with two
+  players and no bots, its build takes 15.9 ms and this one 16.3. The routine on or off makes no
+  difference (18.1, 18.0).
+
+**Seen, not changed**:
+
+- **A merchant takes its comrades' side** [observed]. The paladins at the Brotherhood's range attack a
+  player by faction, and Torres and Schuler help them; Roller helps his gang the same way. The owner,
+  2026-12-22: not a bug, leave it.
+- **The Lucky 38's suite terminal opens no trade** [observed]: its item asks for the barter menu while
+  the terminal's own screen is open, and the request is dropped ("a menu is already open"). What it
+  sells is the suite's furniture, placed by the goods' scripts. The owner, 2026-12-22: leave it, the
+  Lucky 38 will be reworked.
+- After `tp` of a player to the saloon's boarded back door (0010AEDC) the server pulled the player back
+  and forth between two places 462 units apart, every 6 s or so, until the next `tp`. Not looked into.
+- With `off`, a guard who works at night may have sleep as its 10:00 package and then sleeps all day
+  [hypothesis: from the log's packages, no guard was watched for a day].
+- The repeated collision lines that are left (57 to 68 in 45 s) are dropped things' (FF04.., FF05..).
