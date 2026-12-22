@@ -13999,3 +13999,50 @@ Not run in the game.
 - a Deadly warehouse of each kind: the log says `filled from [ware-<kind>-4]`, the containers hold it;
 - a weapon warehouse: 1 to 5 different kinds a container; armour 1 to 2; ammunition 3 to 5; medicine 2 to 5;
 - no `is no form of this load order` in the log for a `ware-` preset.
+
+### 26.243 A killed NPC's body stays where it fell (2026-12-22, claude/project-thread-l02fs6)
+
+The owner: killed NPCs are moved to where they spawned right after they are killed, the rats of
+trails.esp for certain.
+
+**What was wrong**
+- A client lets a killed NPC fall by itself, and some seconds later took over the pose in which the
+  server's own ragdoll of the same NPC had come to rest. The two fall differently, so the body jumped.
+  [observed: the owner's client logs of 2026-12-22, outdoors: 0.6 to 6 s after the client's body had come
+  to rest it was put 19, 39, 79, 94 and up to 398 units away, some while still falling.] The rule was
+  meant to spare a body that fell in sight (`Corpse::fell_here`), but nothing ever set that flag.
+- On the server, whether the ground under a body is loaded (`PhysState::ready_at`) was asked by
+  coordinates alone, of the server's own exterior. An interior's coordinates overlap the wasteland's:
+  goodspringstrail lies on squares (0..4, -2..-11). With a player on such a square, an NPC killed in the
+  interior was given a ragdoll there, measured against the wasteland's terrain, and its false resting
+  place went to every client. [hypothesis: read in the code; it fits the rats, but no log kept has a rat
+  the owner killed there, so it was not seen happening.]
+- A body drawn again while still falling (its clothes change as it dies) was put to rest in mid air
+  (`Ragdolls::falling` was kept but not read at the start) [hypothesis: read in the code].
+
+**What it is now**
+- `Ragdolls::fell_here`, by reference, is set when a ragdoll starts from the pose the NPC was killed or
+  knocked down in, and forgotten once it is alive again. While such a fall is there
+  (`Ragdolls::keeps_own_fall`), `corpses_in` leaves the body where it is and logs how far off the
+  server's lies ("it stays where it fell"). A body already dead when the client first draws it still takes
+  the server's pose.
+- `Residents::in_other_space`: an NPC in another player's interior or worldspace gets no ragdoll on the
+  server (`deaths.rs`, `knockouts.rs`, `ragdoll::start`), as was already so whenever no wasteland square
+  was loaded there. No false pose is sent.
+- A body taken away while falling falls on when it is drawn again.
+- Two players who both saw a kill may see the body in slightly different places [design]. Looting does not
+  depend on it: the server measures the reach from where the NPC stood as it died, as before.
+- Client and server both need the build. No protocol or schema change.
+
+**Checked**: clippy of `nvforever` (all targets) without warnings, but for the old
+`manual_range_contains` in `armwrestle_arm.rs`. Two unit tests were added in `ragdoll.rs`; they compile
+and were not run. Nothing was played.
+
+**For the batch's live check**
+- Kill rats in goodspringstrail while a second player stands in the wasteland on one of the squares
+  above; the bodies stay where they fell on both clients.
+- Kill NPCs outdoors, on a slope too: no jump in the 10 s after; the client's log has "it stays where it
+  fell" and no "laid down here in its pose" for that reference.
+- A second client that comes by later sees the body lying, and both can loot it.
+- After the NPC's respawn (`time +73`) it stands, and killed again it falls at the new place.
+- Kill one with armour on at close range: it does not freeze upright.

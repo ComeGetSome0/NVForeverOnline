@@ -66,7 +66,7 @@ fn show_resets(
         back.extend(r.respawned.iter().map(|a| a.0));
     }
     for id in &back {
-        ragdolls.rest.remove(id);
+        ragdolls.forget(*id);
         if let Some(p) = phys.as_deref_mut() {
             p.world.remove_ragdoll(*id);
         }

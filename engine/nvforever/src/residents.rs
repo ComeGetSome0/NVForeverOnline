@@ -1756,6 +1756,18 @@ impl Residents {
         Some((a.walker.space, a.walker.feet, a.walker.heading))
     }
 
+    /// Whether resident `id` is in another player's interior or worldspace on an online
+    /// server, whose collision has a space of its own (`PhysState::extra_interiors`,
+    /// `extra_worlds`): its place says nothing of the played space's cells
+    /// (`PhysState::ready_at`), whose coordinates overlap. Never on any other game.
+    pub(crate) fn in_other_space(&self, id: u32, phys: &PhysState) -> bool {
+        match self.walker_of(id) {
+            Some((Space::Interior(c), ..)) => phys.extra_interiors.contains_key(&c),
+            Some((Space::World(w), ..)) => phys.extra_worlds.contains_key(&w),
+            None => false,
+        }
+    }
+
     /// The residents present in interior `c`, drawn or to be drawn.
     pub fn present_in(&self, c: u32) -> impl Iterator<Item = u32> + '_ {
         self.core.list.iter().filter(move |r| r.joined && !r.failed && r.present && self.core.ai.agents.get(&r.actor).is_some_and(|a| a.walker.space == Space::Interior(c))).map(|r| r.actor.0)

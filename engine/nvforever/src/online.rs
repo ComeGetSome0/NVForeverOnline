@@ -1459,7 +1459,7 @@ impl Peer {
             if let Some(ph) = phys.as_deref_mut() {
                 ph.world.remove_ragdoll(r);
             }
-            if ragdolls.rest.remove(&r).is_some() | ragdolls.falling.remove(&r) {
+            if ragdolls.forget(r) {
                 info!("online: {}'s body {r:08X}: where it lay before is forgotten", self.name);
             }
         }

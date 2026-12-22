@@ -60,8 +60,11 @@ pub(super) fn dismember_in(mut online_state: ResMut<OnlineState>, mut script: Op
 
 /// A guest's: the host's bodies at rest, laid down here in the host's pose and at rest
 /// (`crate::ragdoll::start` puts a body back asleep in its stored pose). A body that died
-/// in sight here keeps its own fall; one drawn dead (the guest came by afterwards, or
-/// drew it again) is put in the host's pose at once [playtest 119 items 145 and 161].
+/// in sight here keeps its own fall (`Ragdolls::keeps_own_fall`), also when it is drawn
+/// again; one drawn dead (the guest came by afterwards) is put in the host's pose at once
+/// [playtest 119 items 145 and 161]. Until 2026-12-22 nothing said a body had fallen here,
+/// so every one was put where the host's had come to rest, some seconds after it died
+/// (online-server.md §26.243).
 pub(super) fn corpses_in(
     mut online_state: ResMut<OnlineState>,
     mut ragdolls: ResMut<crate::ragdoll::Ragdolls>,
@@ -72,11 +75,21 @@ pub(super) fn corpses_in(
         return;
     }
     let mut phys = phys;
+    let first = |p: &[Option<fnv_collide::Iso>]| p.iter().flatten().next().map(|i| i.translation);
     for (id, bones) in std::mem::take(&mut online_state.repl.poses_in) {
         let pose: Vec<Option<fnv_collide::Iso>> = bones.iter().map(|b| b.as_ref().map(iso_of_bone)).collect();
+        if ragdolls.keeps_own_fall(id, phys.as_deref()) {
+            let own = phys.as_deref().and_then(|p| p.world.ragdoll_nodes(id)).and_then(|n| n.iter().flatten().next().map(|b| b.translation)).or_else(|| ragdolls.rest.get(&id).and_then(|r| first(r)));
+            if let (Some(a), Some(b)) = (own, first(&pose)) {
+                let off = (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt();
+                info!("replication: the host's body {id:#010X} lies {off:.0} units from where it fell here: it stays where it fell");
+            }
+            continue;
+        }
         let drawn = corpses.iter_mut().find(|(rig, _)| rig.reference == id);
         if let Some((_, mut c)) = drawn {
-            if c.fell_here {
+            // Killed far off, waiting for the ground under it to fall here (`Corpse::far`).
+            if c.far.is_some() && !c.laid_out {
                 continue;
             }
             if c.body_bones().len() != pose.len() {
@@ -93,7 +106,7 @@ pub(super) fn corpses_in(
         if ragdolls.rest.get(&id) == Some(&pose) {
             continue;
         }
-        let at = pose.iter().flatten().next().map(|i| i.translation).unwrap_or_default();
+        let at = first(&pose).unwrap_or_default();
         info!("replication: the host's body {id:#010X} lies at rest at ({:.0}, {:.0}, {:.0}): laid down here in its pose", at[0], at[1], at[2]);
         ragdolls.rest.insert(id, pose);
         ragdolls.falling.remove(&id);

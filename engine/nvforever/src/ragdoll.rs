@@ -158,6 +158,11 @@ pub struct Ragdolls {
     /// 145: a guest's Freeside thugs, drawn again just after they died, were set at rest
     /// knelt upright, "after 0.0 s of physics"].
     pub falling: HashSet<u32>,
+    /// Actors whose ragdoll dropped them from the pose they were in here (killed or knocked
+    /// down in sight), until they are alive again: an online guest keeps that fall, not the
+    /// host's resting pose ([`Self::keeps_own_fall`]). By reference, not on the [`Corpse`]:
+    /// a body drawn again (its clothes changed as it died) is still the one that fell here.
+    pub fell_here: HashSet<u32>,
     pub started: usize,
     pub restored: usize,
     pub rested: usize,
@@ -347,7 +352,20 @@ impl Ragdolls {
         for (b, &n) in bones.iter().enumerate() {
             body_of[n] = Some(b);
         }
-        Some(Corpse { data: rag, bones, body_of, live: false, velocity: [0.0; 3], settled: false, lifts: 0, laid_out: false, ragdolled: false, calm: 0.0, since: Vec::new(), window: 0.0, awake: 0.0, woken: Woken::Fresh, settle: None, hits: 0, settle_contacts: None, fell_here: false, far: None })
+        Some(Corpse { data: rag, bones, body_of, live: false, velocity: [0.0; 3], settled: false, lifts: 0, laid_out: false, ragdolled: false, calm: 0.0, since: Vec::new(), window: 0.0, awake: 0.0, woken: Woken::Fresh, settle: None, hits: 0, settle_contacts: None, far: None })
+    }
+
+    /// Whether the body of `id` stays where it fell in this game, whatever pose the host's
+    /// came to rest in: it fell in sight here, and that fall is still there, in the physics
+    /// world or as the pose it came to rest in.
+    pub fn keeps_own_fall(&self, id: u32, phys: Option<&PhysState>) -> bool {
+        self.fell_here.contains(&id) && (self.rest.contains_key(&id) || phys.is_some_and(|p| p.world.has_ragdoll(id)))
+    }
+
+    /// Actor `id` is alive again (or its corpse was taken away): where and how its body lay
+    /// is forgotten. Whether anything was known.
+    pub fn forget(&mut self, id: u32) -> bool {
+        self.rest.remove(&id).is_some() | self.falling.remove(&id) | self.fell_here.remove(&id)
     }
 }
 
@@ -386,9 +404,6 @@ pub struct Corpse {
     body_of: Vec<Option<usize>>,
     /// The ragdoll is in the physics world.
     pub live: bool,
-    /// It died in sight here and its ragdoll took the pose as it was (`deaths.rs`): an online
-    /// guest keeps its own fall, not the host's resting pose (`online::replication`).
-    pub fell_here: bool,
     /// Killed where no ground was loaded: the seconds since, while the square under it is
     /// held for its ragdoll ([`hold_ground`]). `None` once it lies or the hold is over.
     pub far: Option<f32>,
@@ -660,6 +675,7 @@ fn start(
     mut pushes: MessageReader<ActorPush>,
     mut corpses: Query<Waiting>,
     globals: Query<&GlobalTransform>,
+    residents: Option<Res<crate::residents::Residents>>,
 ) {
     for (any, mut c, mut dying, limbs, vis, lo, mut t) in &mut corpses {
         // Placed actors only: the player's body (`death_cam.rs`) has no death pose here.
@@ -686,17 +702,19 @@ fn start(
         // A body is drawn its rest gap below its character's feet (`drawn_sink`), in the
         // ground's contact shell: its ragdoll starts at the character's height, clear of
         // that shell, or it never settles.
-        let lift = if stored.is_some() { 0.0 } else { phys.drawn_sink_of(rig.reference) };
+        let stored = stored.is_some();
+        let lift = if stored { 0.0 } else { phys.drawn_sink_of(rig.reference) };
         let nodes = nodes.map(|n| n.into_iter().map(|mut i| { i.translation[2] += lift; i }).collect::<Vec<_>>());
         let Some(nodes) = nodes.filter(|n| !n.is_empty()) else { continue };
-        if !phys.ready_at(nodes[0].translation) {
+        if !phys.ready_at(nodes[0].translation) || residents.as_deref().is_some_and(|r| r.in_other_space(rig.reference, &phys)) {
             continue;
         }
-        let (nodes, lifted) = out_of_terrain(&mut phys, rig.reference, &c, nodes, stored.is_some());
+        let (nodes, lifted) = out_of_terrain(&mut phys, rig.reference, &c, nodes, stored);
         let parts = body_parts(rig, &c, limbs);
         // A saved pose lifted out of the ground starts awake, to come down onto it: held at
-        // rest it would hover where it was lifted to.
-        let asleep = stored.is_some() && !lifted;
+        // rest it would hover where it was lifted to. One taken from a ragdoll that was
+        // still falling falls on from there ([`Ragdolls::falling`]).
+        let asleep = stored && !lifted && !ragdolls.falling.contains(&rig.reference);
         let velocity = std::mem::take(&mut c.velocity);
         let start = RagdollStart { form_id: rig.reference, ragdoll: &c.data, scale, nodes: &nodes, velocity, parts: &parts, asleep };
         // Bad ragdoll data that breaks the physics build (a panic, caught), or the test aid
@@ -728,6 +746,10 @@ fn start(
                 unbuilt_now(&mut ragdolls, &mut c, dying.as_deref_mut(), lo, &mut t, rig.reference, &why);
             }
             continue;
+        }
+        // From the pose it was in as it died or was knocked down, not one it was drawn dead in.
+        if !stored && !c.laid_out && !c.ragdolled {
+            ragdolls.fell_here.insert(rig.reference);
         }
         c.live = true;
         // Its sinking is logged again for this start (`note_sinking`).
@@ -1479,6 +1501,41 @@ mod tests {
         run_start(&mut world);
         assert!((up(&world, e) - Vec3::Z).length() < 1e-6, "not turned a second time");
         assert_eq!(world.resource::<Ragdolls>().unbuilt, 0);
+    }
+
+    #[test]
+    fn a_body_that_fell_here_keeps_its_fall_and_one_drawn_dead_does_not() {
+        // Killed in sight: its own fall stays, in the physics world and once it is a pose.
+        let (mut world, _) = killed(false, false, false);
+        run_start(&mut world);
+        let keeps = |w: &World| w.resource::<Ragdolls>().keeps_own_fall(KILLED, Some(w.resource::<PhysState>()));
+        assert!(keeps(&world));
+        world.resource_mut::<PhysState>().world.remove_ragdoll(KILLED);
+        assert!(!keeps(&world), "nothing of its fall is left");
+        world.resource_mut::<Ragdolls>().rest.insert(KILLED, vec![Some(Iso::IDENTITY)]);
+        assert!(keeps(&world));
+        // Alive again: its next body is another one.
+        assert!(world.resource_mut::<Ragdolls>().forget(KILLED) && !keeps(&world));
+        // Drawn dead (`deaths.rs` laid it out): the host's pose may take its place.
+        let (mut world, e) = killed(false, false, false);
+        world.get_mut::<Corpse>(e).unwrap().laid_out = true;
+        run_start(&mut world);
+        assert!(world.get::<Corpse>(e).unwrap().live && !keeps(&world));
+    }
+
+    #[test]
+    fn a_pose_kept_from_a_falling_ragdoll_falls_on_and_a_resting_one_rests() {
+        let up_there = Iso { translation: [0.0, 0.0, 90.0], ..Iso::IDENTITY };
+        for falling in [false, true] {
+            let (mut world, _) = killed(false, false, false);
+            let mut r = world.resource_mut::<Ragdolls>();
+            r.rest.insert(KILLED, vec![Some(up_there)]);
+            if falling {
+                r.falling.insert(KILLED);
+            }
+            run_start(&mut world);
+            assert_eq!(world.resource::<PhysState>().world.ragdoll_asleep(KILLED), !falling);
+        }
     }
 
     #[test]
