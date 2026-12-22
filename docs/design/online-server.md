@@ -13566,3 +13566,68 @@ stray row and an outdated inventory), not run (the owner's standing word).
 stay, no "part from the server's twice in a row" in the server's log. A job board reward: the caps
 at once. Several things dropped quickly from the Pip-Boy down a slope: none comes back. A character
 with a stray row dies: no such line every 10 s after it.
+
+### 26.233 Batch 32: loot comes back, a vendor beside a quest, the notice board, the items' sums (2026-12-22, online/batch-32)
+
+`online/p1-server` 8a9e5dce9 with the branches of PRs 31 to 34 merged (26.229 to 26.232), and one
+fix found by the live check. **Protocol 211 and schema 16 unchanged.** The build is 198a12ae6.
+
+**Fixed in the batch**: at a server's start `world_respawn` ran a second before the houses' first
+round had said which cells are kept as they are, so due containers of an owned house got their
+first contents back [observed: 0x001770AC and 0x001770AD in GSAbandonedShack, "waits: its cell is
+kept as it is" before the restart, reset one second before the houses were read after it]. Nothing
+is reset by its clock now until that round was made (`housing::cells_known`).
+
+**Checked before the live check**: clippy of `fnv-game`, `nvf-lua`, `nvf-play` and `nvforever` with
+`-D warnings` (`manual_range_contains` allowed), after the fix of `nvforever` again; `fnv-game`'s
+`respawn` (6) and `online_guest_dialogue` (15) tests and `nvf-lua`'s (26). No other suite was run
+(the owner's standing word).
+
+**Live check** (`--release`; all but the house and the bots on 984477562, the merge before the
+fix; the server on a copy of the owner's server.toml with his quests and
+loot files of this batch, its own port and database; two windowed clients over the agent bridge):
+
+- **26.229, containers: pass.** The Goodsprings crate 0x0010B8CF emptied, `time +73`: "back to its
+  contents" and loot in it; again with its window open (the contents came into the open window);
+  again with a server restart between the emptying and the reset. Eight containers emptied by
+  earlier builds got their clocks at the start. `respawn` lists the clocks. After the
+  fix, on the build itself: three due containers of an owned house still "waits: its cell is kept
+  as it is" after a restart, and 50 rounds put in one were there.
+- **26.230, vendors: pass.** With OnlineDailySample.esp Chet lists the daily, his trade line and
+  Goodbye; a purchase was made (1 cap); in the next talk the daily was there and was taken
+  (OnlineDaily stage 10). Picking the trade leaves the server's talk, so the daily is not in the
+  list until he is spoken to again. One conversation at a time in both logs. Without the plugin
+  Chet has his trade and Goodbye, 38 stacks. The restock's clock went on over a restart (117.0,
+  then 115.3 min); `restock all` restocked and started it anew.
+- **26.231, the board: pass.** Courier (115 caps, 125 XP), also with a death on the way: the parcel
+  lay in the bag, no pay without it. Warehouse 1 alone (Easy, 150 caps) and 2 with a party of two
+  (Medium, 350 caps each): both rewards at the last kill, `/farm leave` brings back. Meat,
+  hide and rare item paid. One job at a time, the hour's hold, a tier's level, a restart with a job
+  taken: as written. No budget strike of the script. The tiers' levels were lowered for the test;
+  Hard was not played, Deadly (12 Enclave) was entered and left.
+- **26.232, the items' sums: pass.** 125 rounds of 5.56 mm and 26 of 9 mm fired, 20 s waited: 39
+  and 5 cases stayed, no "part from the server's". A board reward's caps within 2 s. Eight things
+  dropped one after another on a slope: none came back in 30 s. A character with a stray row died
+  seven times: no such line after it.
+- **Ten netbots for 62 s** beside both clients: 10 of 10 joined, the server at 30 frames a second,
+  10.9 ms of work a frame (most 13.3; 11.0 without them).
+
+**Not checked**: the notice of a refused barter (`trade.no-goods`); a turn-in with nothing in hand;
+`containers = 'plugin'`; Danger Ranch (below).
+
+**Seen, not changed**:
+
+- **Danger Ranch moves nobody**: the owner's MPFarm.esp of today (1,223,022 bytes) has no
+  `MPFarm02Enter`, `MPFarm02Exit` or `MPFarm02Loot01` to `03` (an older one, 1,422,762 bytes, had
+  them). The job is taken and the player told to clear the farm, and stays where it is
+  (`no reference "MPFarm02Enter"` in the log).
+- **Godmode still parts the items.** A god's game spends no rounds, the server takes the round of
+  each hit it judges (§26.21) and keeps it as an advance (`Kept::advanced`). So "part from the
+  server's twice in a row" comes while a god fires, and after godmode the advance swallows as many
+  real rounds, until the player leaves. Not charging a god's hits would end it.
+- **Merchants' chests get a container clock at a server's start** (54 seen by name after `restock all` and a
+  restart): the clocks are started before `vendors` takes the Respawns flag off those chests.
+  They only stand in `respawn`'s list: run out (`time +73`), none was reset and they were gone.
+- Leaving a warehouse with enemies alive closes the job as lost for the whole party with the words
+  for "everyone fell".
+- A warehouse tier asks the level the game shows: level-ups not yet spent do not count.
