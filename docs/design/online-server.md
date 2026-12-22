@@ -14139,3 +14139,54 @@ the host's world: down here too` and `gets up in the host's world`; both clients
 up, and where it stands after is looked at (each client drops the body where it stood, the server
 throws it). No roll with a rifle or without the perk. Super Slam with a Super Sledge the same (0.30).
 An NPC's hit on a player with Toughness: `the target's perks: Toughness`.
+
+### 26.246 A doctor's care stays (2026-12-22, claude/project-thread-s56gdu)
+
+The owner: doctors do not heal on the server.
+
+**Why** [observed: the code]. A player talks to a master's doctor in its own game (D2): the line
+takes the caps there, and the doctor's script, run there for it, sets a stage of the doctors' quest
+some 8 s later (`player.ResetHealth`, `RestoreAV RadiationRads`, the addictions' spells removed;
+`fnv_game::online::services`). Since server authority (section 25, stages 1 to 3, and 26.31) the caps, the
+health, the limbs, the rads and the effects are the server's, and the server was told of the caps
+alone: a rise in health is never told ("the server heals"), rads lower than the server's are not
+taken, a cured addiction stayed on the stand-in. So the player was healed, and within 5 to 10 s the
+server's health came back over it; the rads came back within a minute, the addiction at the next join. The
+75 caps stayed paid.
+
+**Now**:
+
+- The player's game notes each care it was given (`Game::take_cares`): the doctor, the line that bought it,
+  and the doctor quest's stage, or the line itself where its script calls ResetHealth. It goes to
+  the server as two intents, `CARE_BY` (doctor, line) and `CARE` (quest, stage), 1.25 s later, so
+  the caps are told first.
+- The server (`characters::give_care`, `server::doctors`, `Game::give_care`) checks that the doctor is
+  alive and within 1200 units (a merchant's reach, 26.237), that it says that line, that the line or
+  the doctor's script names that quest, and that the player spent the line's price within the last
+  60 s. The price is read from the line's own `RemoveItem Caps001`. One payment buys each stage of
+  its line once.
+- It then runs the stage's result scripts with the player as the subject. Not SetStage: the
+  doctors' quest is a master's and barred on the server (`quest_gate`). So a mod's doctor, or another
+  price, needs no list of ours.
+- The server's health and needs are sent back at once, and the character is saved soon. A care refused
+  is logged (`doctors: ...'s care not given: why`, audit `refused-care`) and the player's screen shows
+  the server's health at once instead of 10 s later.
+
+**Protocol 212** (it was 211): a server of 211 drops a whole message of intents with a kind it does not
+know. Schema 16 unchanged. Server and clients must be updated together.
+
+**Checked**: clippy of fnv-game, nvf-net, nvf-play and nvforever; `cargo test -p fnv-game --test
+integration online_` (39 pass, the two new ones of `online_doctor.rs` among them); `cargo test -p nvf-net
+--lib` (119 pass, the golden packets rewritten for 212). The two new unit tests of nvforever
+(`a_care_is_paid_once`, `a_doctors_care_follows_its_caps`) are for `cargo test -p nvforever -- doctor`.
+**Not checked**: a doctor in the game itself, and `online_guest_doctor_data` over FalloutNV.esm (it skips
+without the game's data; it now asks the prices 75 and 100 and the two cares told).
+
+**For the batch's live check**: a client hurt, with a crippled limb, rads and an addiction, and some 500
+caps, goes to a doctor (Doctor Usanagi; Ada Straus in Novac): heal, rads, addiction, each looked at
+again 30 s later, the rads after 70 s, and all of it after a rejoin. Expected in the server's log:
+`doctors: <name> seen to: ...` once each, with no `the server's is sent` after it; the caps fall
+once. Then with fewer caps than the price: the doctor's own lines refuse.
+
+**Not in it**: an Auto-Doc or another activator that heals by its own script is no doctor's line; it
+is still put back by the server [hypothesis: from the code, none was tried].

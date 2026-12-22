@@ -199,6 +199,7 @@ mod stewie_945_960_970_qualification;
 mod worldspace_climate_imagespace;
 
 // ship23 (the fork) test files.
+mod online_doctor;
 mod online_guest_dialogue;
 mod online_events;
 mod player_ref_guard;

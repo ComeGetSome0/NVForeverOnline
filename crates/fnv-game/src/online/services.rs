@@ -31,9 +31,19 @@
 //! - What these scripts change of the guest's items and spells is the guest's own: the
 //!   caps it paid stay paid and a cure stays
 //!   cured in its own save (`Game::guest_service`). So do a cashier's chips.
+//!
+//! **On an online server** (docs/design/online-server.md §26.246) a player's health, limbs,
+//! rads and effects are the server's: what the doctor did in the player's own game was put
+//! back by the server some seconds later, and only the caps stayed paid. So the player's game
+//! notes each care it was given ([`Game::take_cares`]: the doctor, the line that bought it,
+//! the doctor quest's stage or the line itself), and the server, once the line is paid
+//! ([`Game::care_price`]), gives the same care to the player's stand-in ([`Game::give_care`]).
+//! It runs the stage's result scripts themselves, with the player as the subject: the
+//! doctors' quests are barred there (`crate::quest_gate`), so SetStage would do nothing.
 
 use crate::data::{GameData, UnitId};
 use crate::game::Game;
+use fnv_script::ir::{Arg, Stmt};
 use fnv_script::unit::RefSlot;
 use fnv_sim::FormId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,6 +60,27 @@ const REMOVE_ITEM: u16 = 0x1052;
 /// procedures take 8 s and 10 s and wait for the fade's end [observed: SCPT 0x0013A7F6
 /// timers], with room to spare [design].
 pub const DOCTOR_RUN: f32 = 30.0;
+
+/// How far from a doctor (units) its care is still given by the server: a merchant's reach
+/// (the server's copy of an NPC may stand a little elsewhere) [design].
+pub const CARE_REACH: f64 = crate::online::traders::MERCHANT_REACH;
+
+/// Bottle caps [observed: FalloutNV.esm MISC Caps001].
+const CAPS: FormId = FormId(0xF);
+/// The dialogue condition GetIsID [observed: functions.json, 72].
+const GET_IS_ID: u16 = 72;
+
+/// A care a doctor gave an online server's player in its own game (module notes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Care {
+    /// The doctor's reference.
+    pub doctor: FormId,
+    /// The line (INFO) that bought it.
+    pub line: FormId,
+    /// The doctor quest and its stage that saw to the player; `None`: the line's own script
+    /// did (ResetHealth in it).
+    pub stage: Option<(FormId, i32)>,
+}
 
 /// The masters' (and any mod's) doctors, found once from the data.
 #[derive(Debug, Default)]
@@ -148,10 +179,22 @@ impl Game<'_> {
     /// Run a dialogue line's result script `unit`, said by `actor`. In an online guest's
     /// game it is the guest's own doing (`Game::guest_service`), and a doctor's script it
     /// sets going runs here ([`Game::guest_own_refs`]).
-    pub fn run_info_result(&mut self, actor: FormId, unit: UnitId, quest: Option<FormId>) {
+    ///
+    /// On an online server's player a line that buys a care is noted, and the care too when
+    /// the line's own script gives it (module notes).
+    pub fn run_info_result(&mut self, actor: FormId, info: FormId, unit: UnitId, quest: Option<FormId>) {
         let guest = self.is_remote_client;
         if guest {
             self.guest_service += 1;
+        }
+        if guest && self.online_services {
+            let heals = calls(self.data, unit).contains_key(&RESET_HEALTH);
+            if heals || self.online_services().lines.contains(&info) {
+                self.care_line = Some((actor, info));
+            }
+            if heals {
+                self.cares.push(Care { doctor: actor, line: info, stage: None });
+            }
         }
         self.run_result(unit, crate::game::RunCtx { self_ref: Some(actor), action_ref: None, quest });
         if guest {
@@ -176,5 +219,127 @@ impl Game<'_> {
             *left > 0.0
         });
         self.guest_own_refs.keys().copied().filter(|&r| self.present(r)).collect()
+    }
+
+    /// A stage of a doctor quest ran in this game, an online server's player's: a care to
+    /// tell the server, when a line bought it (module notes).
+    pub(crate) fn note_care_stage(&mut self, quest: FormId, stage: i32) {
+        if !(self.is_remote_client && self.online_services && self.guest_service > 0) {
+            return;
+        }
+        if let Some((doctor, line)) = self.care_line.filter(|_| self.online_services().quests.contains(&quest)) {
+            self.cares.push(Care { doctor, line, stage: Some((quest, stage)) });
+        }
+    }
+
+    /// The cares this player was given since the last call, for the engine to tell the server.
+    pub fn take_cares(&mut self) -> Vec<Care> {
+        std::mem::take(&mut self.cares)
+    }
+
+    /// The units of a line's result scripts.
+    fn line_units(&self, line: FormId) -> Vec<UnitId> {
+        self.data.infos.get(&line).map(|d| d.begin.into_iter().chain(d.end).collect()).unwrap_or_default()
+    }
+
+    /// The caps `line` takes: the sum of its scripts' plain `RemoveItem Caps001 n`; the least
+    /// of them when they stand under conditions alone; 0 when it takes none.
+    pub fn care_price(&self, line: FormId) -> i32 {
+        let (mut plain, mut under): (i32, Option<i32>) = (0, None);
+        for u in self.line_units(line) {
+            let c = self.data.unit(u);
+            let takes = |s: &Stmt| -> Option<i32> {
+                let Stmt::Call { call } = s else { return None };
+                let item = match call.args.first() {
+                    Some(Arg::Ref(r)) => c.unit.slot(*r),
+                    _ => None,
+                };
+                if call.opcode != REMOVE_ITEM || !matches!(item, Some(RefSlot::Form(f)) if FormId(f) == CAPS) {
+                    return None;
+                }
+                // A count that is not a number (a variable) is a cap at least.
+                Some(match call.args.get(1) {
+                    Some(Arg::Int(n)) => (*n).max(0),
+                    Some(Arg::Float(n)) => *n as i32,
+                    _ => 1,
+                })
+            };
+            plain = c.program.top.iter().filter_map(takes).fold(plain, i32::saturating_add);
+            c.program.walk(&mut |s| {
+                if let Some(n) = takes(s) {
+                    under = Some(under.map_or(n, |m| m.min(n)));
+                }
+            });
+        }
+        if plain > 0 { plain } else { under.unwrap_or(0) }
+    }
+
+    /// Why `care` is none `player` (a stand-in) can have been given, if so: the doctor is
+    /// there, alive and near, the line is one it says, and the care is that line's.
+    fn care_refused(&self, player: FormId, care: Care) -> Option<String> {
+        let Care { doctor, line, stage } = care;
+        let data = self.data;
+        let Some(def) = data.infos.get(&line) else { return Some(format!("{line} is no line")) };
+        if self.is_dead(player) || self.is_dead(doctor) {
+            return Some("one of them is dead".into());
+        }
+        match crate::nvse_showoff5::distance_in(&self.world, player, doctor) {
+            Some(d) if d <= CARE_REACH => {}
+            Some(d) => return Some(format!("{d:.0} units from {doctor}, more than {CARE_REACH}")),
+            None => return Some(format!("not in {doctor}'s space")),
+        }
+        let base = crate::functions::base_of(self, doctor).unwrap_or(doctor);
+        let mut speakers: Vec<FormId> = def.speaker.into_iter().collect();
+        for c in def.conditions.iter().filter(|c| c.function == GET_IS_ID) {
+            if let Some(fnv_script::vm::ArgValue::Value(fnv_script::vm::Value::Ref(r))) = c.params.first() {
+                speakers.push(FormId(*r));
+            }
+        }
+        let services = self.online_services();
+        if !speakers.is_empty() && !speakers.contains(&base) && !services.doctors.contains(&base) {
+            return Some(format!("{} does not say {line}", data.name(base)));
+        }
+        let units = self.line_units(line);
+        match stage {
+            None if units.iter().any(|&u| calls(data, u).contains_key(&RESET_HEALTH)) => None,
+            None => Some(format!("{line} heals nobody itself")),
+            Some((quest, stage)) => {
+                if !services.lines.contains(&line) || !services.quests.contains(&quest) {
+                    return Some(format!("{line} buys nothing of {quest}"));
+                }
+                if !data.quests.get(&quest).is_some_and(|q| q.stages.contains_key(&stage)) {
+                    return Some(format!("{quest} has no stage {stage}"));
+                }
+                let by_script = self.ref_script(doctor).filter(|s| services.scripts.contains(s)).and_then(|s| data.scripts.get(&s).copied());
+                let named = units.into_iter().chain(by_script).any(|u| quests_named(data, u).contains(&quest));
+                (!named).then(|| format!("neither {line} nor {}'s script names {quest}", data.name(base)))
+            }
+        }
+    }
+
+    /// An online server's: `player`, a stand-in, is given `care` as its own game gave it
+    /// (module notes); `Err` why not, nothing changed.
+    pub fn give_care(&mut self, player: FormId, care: Care) -> Result<(), String> {
+        if let Some(why) = self.care_refused(player, care) {
+            return Err(why);
+        }
+        let Some((quest, stage)) = care.stage else {
+            crate::functions::actor::make_whole(self, player);
+            return Ok(());
+        };
+        let entries = self.data.quests.get(&quest).and_then(|q| q.stages.get(&stage)).cloned().unwrap_or_default();
+        // The stage's message is the player's own game's to show: a box of the server's stays.
+        let shown = self.message_box.take();
+        self.with_subject(player, |g| {
+            let who = Some(FormId::PLAYER_REF);
+            let pass: Vec<bool> = entries.iter().map(|e| g.conditions_pass(&e.conditions, who, who, &format!("QUST {quest} stage {stage}"))).collect();
+            for (e, _) in entries.iter().zip(pass).filter(|(_, p)| *p) {
+                if let Some(u) = e.unit {
+                    g.run_result(u, crate::game::RunCtx { quest: Some(quest), ..Default::default() });
+                }
+            }
+        });
+        self.message_box = shown;
+        Ok(())
     }
 }

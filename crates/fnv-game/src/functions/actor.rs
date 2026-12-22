@@ -1306,14 +1306,18 @@ pub fn get_player_teammate_count(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<
 /// `ResetHealth`: the actor's health is restored and its crippled limbs cured: the
 /// damage of Health and of the limb conditions goes [documented: GECK wiki ResetHealth].
 pub fn reset_health(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
-    let r = ctx.subject()?;
+    make_whole(g, ctx.subject()?);
+    none()
+}
+
+/// [`reset_health`] on `r`.
+pub(crate) fn make_whole(g: &mut Game, r: FormId) {
     if let Some(e) = g.extra.get_mut(&r) {
         e.av_damage.remove(&crate::combat::HEALTH);
         for code in crate::combat::LIMB_CONDITIONS {
             e.av_damage.remove(&code);
         }
     }
-    none()
 }
 
 /// Recorded on the actor and made its current package (the package runs in Layer 6).

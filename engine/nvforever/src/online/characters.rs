@@ -259,6 +259,8 @@ pub struct Kept {
     /// What each player's next repair is made with (`intent::REPAIR_PART` and the like,
     /// §26.199): kind, form, value.
     repair_with: std::collections::BTreeMap<SessionId, (u8, u32, i32)>,
+    /// The server: doctors' cares (`intent::CARE`, §26.246).
+    cares: super::server::doctors::Cares,
     to_check: Vec<SessionId>,
     pub(super) suspects: Vec<(String, Vec<String>)>,
     /// The client: its attributes as last seen (stage 3).
@@ -536,6 +538,7 @@ impl Kept {
         self.special_points.remove(&slot);
         self.used.retain(|(id, _), _| other(id));
         self.quick.forget(slot);
+        self.cares.forget(slot);
         self.to_check.retain(other);
         self.last.remove(&slot);
     }
@@ -1086,6 +1089,24 @@ fn server_repair(k: &mut Kept, rt: &mut nvf_play::script::Runtime, sim: &mut nvf
     Ok(())
 }
 
+/// A doctor's care a player's game told (`intent::CARE`, §26.246), given to the stand-in
+/// `actor` by the game's own scripts (`fnv_game::online::services`) once the line's caps are
+/// paid. What was done, in words, or why not (nothing changed, nothing paid with).
+fn give_care(k: &mut Kept, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, id: SessionId, actor: Option<FormId>, care: fnv_game::online::services::Care) -> Result<String, String> {
+    let a = actor.ok_or("no body for the player here yet")?;
+    let now = Instant::now();
+    let price = rt.game.care_price(care.line);
+    k.cares.affords(id, care, price, now)?;
+    let look = |rt: &mut nvf_play::script::Runtime| (rt.game.health_now_and_full(a).0, super::needs::of(&mut rt.game, a)[0]);
+    let (before, after) = nvf_play::script::with_world(rt, sim, |rt| {
+        let before = look(rt);
+        rt.game.give_care(a, care).map(|()| (before, look(rt)))
+    })?;
+    k.cares.took(id, care, price, now);
+    let what = care.stage.map_or("the line itself".to_string(), |(q, s)| format!("{} stage {s}", rt.game.data.name(q)));
+    Ok(format!("{what}, {price} caps: health {:.0} -> {:.0}, rads {:.0} -> {:.0}", before.0, after.0, before.1, after.1))
+}
+
 /// The server (module notes, `online::holdings`): its own moves on the stand-ins, then each
 /// player's intents (taken when the stand-in has the item, else answered with the
 /// server's counts) and checksums (one that parts twice in a row is answered with the
@@ -1235,6 +1256,34 @@ fn server_holdings(
                         // What the repair that follows is made with (§26.199).
                         k.repair_with.insert(id, (kind, form, value));
                         Ok(())
+                    } else if kind == intent::CARE_BY {
+                        // Who gives the care that follows, by which line (§26.246).
+                        k.cares.by(id, form, value);
+                        Ok(())
+                    } else if kind == intent::CARE {
+                        let who = name(k, id);
+                        match k.cares.care(id, form, value).ok_or_else(|| "a care by nobody named".to_string()).and_then(|c| give_care(k, rt, sim, id, actor.filter(|_| current), c)) {
+                            Ok(told) => {
+                                info!("doctors: {who} seen to: {told}");
+                                k.save_soon(id);
+                            }
+                            Err(why) => {
+                                warn!("doctors: {who}'s care not given: {why}");
+                                if let Some(store) = k.store.as_ref() {
+                                    store.audit("refused-care", &who, &why);
+                                }
+                            }
+                        }
+                        // The server's health and needs, now: the same as its game's when the
+                        // care was taken, else what they were.
+                        if let Some(a) = actor.filter(|a| current && !rt.game.is_dead(*a)) {
+                            let (health, needs) = nvf_play::script::with_world(rt, sim, |rt| (rt.game.health_now_and_full(a).0, super::needs::of(&mut rt.game, a)));
+                            out.push(net::Progress::CharDelta { to: id.slot(), items: Vec::new(), health: Some(health as f32), xp: None });
+                            let items = truth(&mut k.last, &mut sim.world, id, actor).map(|i| super::holdings::counts(Some(i))).unwrap_or_default();
+                            k.serial = k.serial.wrapping_add(1);
+                            out.extend(sync_parts(id, k.serial, &SyncBody { items, needs: Some(needs), ..SyncBody::default() }));
+                        }
+                        Ok(())
                     } else if kind == intent::REPAIR {
                         let with = k.repair_with.remove(&id);
                         let who = name(k, id);
@@ -1286,6 +1335,10 @@ fn server_holdings(
                         };
                         if kind == intent::SPENT && r.is_ok() {
                             k.spent_in.push((id, form, value));
+                            // Caps paid: a doctor's price among them (§26.246).
+                            if f == fnv_game::repair::CAPS {
+                                k.cares.paid(id, value, Instant::now());
+                            }
                             // An item mod spent (put on a weapon not in hand): it pays
                             // for that mod when the weapon's mods are told (§26.37).
                             if sig == Some(*b"IMOD") {
@@ -1852,6 +1905,13 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, drops_on_their_way: bool, rt: &
         let own = !k.tracker.take_hurts().is_empty();
         info!("holdings: this player died ({}): the server is told", if own { "a hurt of its own world" } else { "a hit the server sent" });
         out.push(net::Progress::Hurt { cause: net::hurt::WORLD, amount: super::holdings::HURT_MAX });
+    }
+    // The cares doctors gave it (§26.246); one from before this server is dropped.
+    for c in rt.game.take_cares() {
+        if k.tracker.watching() {
+            info!("holdings: a doctor's care here ({c:?}): the server is told");
+            k.tracker.care(c, now);
+        }
     }
     let data = rt.game.data;
     let inv = sim.world.peek(p).and_then(|s| s.inventory.as_ref());

@@ -37,6 +37,9 @@
 //!   (`net::Progress::Hurt`, at most [`HURT_MAX`]); a client whose health parts from
 //!   the stand-in's twice in a row is told the server's (`CharDelta::health`). The server
 //!   says when a player dies (`online::life`).
+//! - **A doctor's care** (§26.246): a rise in the client's health is never taken, so a care a
+//!   doctor gave in the player's game goes as an intent of its own ([`Tracker::care`],
+//!   `intent::CARE`), after the caps paid for it, and the server gives it to the stand-in.
 
 use fnv_sim::{FormId, Inventory};
 use nvf_net::net::{self, intent};
@@ -118,6 +121,8 @@ pub struct Tracker {
     out: Vec<(u8, u32, i32)>,
     /// Gains from an activation found, not yet sent: reference, form, count.
     gains: Vec<(u32, u32, i32, f32)>,
+    /// Doctors' cares not yet sent, and since when: they wait for their caps to be told.
+    cares: Vec<(fnv_game::online::services::Care, f32)>,
     /// Falls seen lately (form, when): a rise one of them explains is a use's gain (an
     /// empty bottle), stage 3.
     recent_falls: Vec<(u32, f32)>,
@@ -204,6 +209,11 @@ impl Tracker {
             }
         }
         self.out.push((intent::REPAIR, t.item, scaled(t.from)));
+    }
+
+    /// A doctor's care given in the player's game (§26.246), to tell the server.
+    pub fn care(&mut self, c: fnv_game::online::services::Care, now: f32) {
+        self.cares.push((c, now));
     }
 
     /// A move the server makes itself took `n` of `form` from the player (module notes).
@@ -391,6 +401,14 @@ impl Tracker {
         for (f, d, _) in ready {
             self.out.push((if is_use(f) { intent::USE } else { intent::SPENT }, f, d));
         }
+        // A doctor's care, once the caps that paid it are told (as a gain waits for its use).
+        let (ready, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.cares).into_iter().partition(|(_, at)| now - at >= HOLD + 0.25);
+        self.cares = wait;
+        for (c, _) in ready {
+            self.out.push((intent::CARE_BY, c.doctor.0, c.line.0 as i32));
+            let (quest, stage) = c.stage.map_or((0, 0), |(q, s)| (q.0, s));
+            self.out.push((intent::CARE, quest, stage));
+        }
         let mut msgs = Vec::new();
         for chunk in std::mem::take(&mut self.out).chunks(net::INTENTS_MAX) {
             self.serial += 1;
@@ -413,7 +431,7 @@ impl Tracker {
     /// The checksum to send now, if it is time and nothing is held back or on its way;
     /// `known` as for [`sum`].
     pub fn check(&mut self, inv: Option<&Inventory>, now: f32, known: impl Fn(u32) -> bool) -> Option<net::Progress> {
-        if self.checked_at.is_some_and(|t| now - t < CHECK_EVERY) || !self.pending.is_empty() || !self.out.is_empty() || !self.gains.is_empty() {
+        if self.checked_at.is_some_and(|t| now - t < CHECK_EVERY) || !self.pending.is_empty() || !self.out.is_empty() || !self.gains.is_empty() || !self.cares.is_empty() {
             return None;
         }
         if self.moved_at.is_some_and(|t| now - t < QUIET) && now - *self.held_since.get_or_insert(now) < QUIET_MOST {
@@ -725,6 +743,29 @@ mod tests {
         two.add_extra(FormId(GUN), 1, Extra { mods: 2, ..Default::default() });
         assert_eq!(apply_mods(&mut two, FormId(GUN), slots, 2, |_| false), Ok(Vec::new()));
         assert_eq!(two.equipped_mods(FormId(GUN)), 2);
+    }
+
+    /// A doctor's care is told after the caps that paid it, who gave it first (§26.246).
+    #[test]
+    fn a_doctors_care_follows_its_caps() {
+        use fnv_game::online::services::Care;
+        const CAPS: u32 = 0xF;
+        let with = |n: i32| {
+            let mut i = inv(0, 0, None);
+            i.add(FormId(CAPS), n);
+            i
+        };
+        let mut t = Tracker::default();
+        t.rebase(Some(&with(500)));
+        t.care(Care { doctor: FormId(0x101), line: FormId(0xFF00_0202), stage: Some((FormId(0x303), 30)) }, 0.0);
+        t.observe(Some(&with(400)), 0.0, |_, _| None);
+        assert!(t.take(0.5, |_| false).is_empty());
+        assert!(t.check(Some(&with(400)), 0.5, |_| true).is_none(), "nothing checked while a care waits");
+        assert_eq!(list(&t.take(1.1, |_| false)), vec![(intent::SPENT, CAPS, 100)]);
+        assert_eq!(list(&t.take(1.3, |_| false)), vec![(intent::CARE_BY, 0x101, 0xFF00_0202_u32 as i32), (intent::CARE, 0x303, 30)]);
+        // One the line gave itself.
+        t.care(Care { doctor: FormId(0x101), line: FormId(0x202), stage: None }, 2.0);
+        assert_eq!(list(&t.take(3.3, |_| false)), vec![(intent::CARE_BY, 0x101, 0x202), (intent::CARE, 0, 0)]);
     }
 
     /// A rise is never told (the server gives); a sync is no fall; equipping is told.

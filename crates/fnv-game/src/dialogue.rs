@@ -855,7 +855,7 @@ impl<'a> Game<'a> {
         self.ask_response_idles(actor, Some(FormId::PLAYER_REF), info, r);
     }
 
-    fn run_line_result(&mut self, actor: FormId, def: &InfoDef, _info: FormId, end: bool) {
+    fn run_line_result(&mut self, actor: FormId, def: &InfoDef, info: FormId, end: bool) {
         let data = self.data;
         if let Some(u) = if end { def.end } else { def.begin } {
             // An end script runs as the line goes: what it reads is up by then. A begin script
@@ -875,7 +875,7 @@ impl<'a> Game<'a> {
             }
             self.emit(EventKind::ResultScript { unit: data.unit(u).key(), on: Some(actor) });
             let barters = self.barter_requests.len();
-            self.run_info_result(actor, u, def.quest);
+            self.run_info_result(actor, info, u, def.quest);
             self.trade_after_line(actor, u, barters);
         }
     }
