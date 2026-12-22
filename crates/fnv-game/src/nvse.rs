@@ -72,6 +72,13 @@ pub(crate) fn record_value(g: &Game, form: FormId, sub: &str, path: &str) -> Opt
     field(g, form, sub, path)
 }
 
+/// The item a round of `ammo` can leave its shooter (AMMO DAT2 Consumed Ammo), if any
+/// [design: an online server's check of the cases a client's shots left it,
+/// docs/design/online-server.md §26.232].
+pub fn ammo_case(g: &Game, ammo: FormId) -> Option<FormId> {
+    as_form(field(g, ammo, "DAT2", "consumed_ammo").as_ref())
+}
+
 fn num_of(v: Option<XVal>) -> XVal {
     match v {
         Some(XVal::Num(x)) => XVal::Num(x),
