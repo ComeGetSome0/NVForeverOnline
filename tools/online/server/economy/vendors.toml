@@ -7,7 +7,20 @@
 # One [name] block a rule, `key = value` lines:
 #   merchant  who it is for: a placed merchant (Editor ID, FormID or plugin.esp:<FormID>),
 #             an NPC base (every merchant of it) or the merchant container; a list for several.
-#             # The rules below give every merchant of the game goods by tier (section 26.235): the presets
+#             [default] names none: it is for every merchant no other rule names.
+#   goods     loot presets (the loot file, server.toml's loot), a list rolled in at each restock.
+#   keep      yes (the default): the presets go beside the game's own goods, rolled anew;
+#             no: the presets are the only goods.
+#   caps      the caps after each restock: a number or a-b (none: as the game gives).
+#   restock   real minutes between restocks (0, the default: the game's own, twice a game
+#             week). A rule with goods or caps also restocks when the server starts.
+#   buy       multiplier on what players pay (1: the game's price by their Barter skill).
+#   sell      multiplier on what players are paid (never more than buying costs).
+#
+# Commands in the server window: `vendors` (the rules and the next restock),
+# `restock <rule>|all` (now).
+#
+# The rules below give every merchant of the game goods by tier (section 26.235): the presets
 # `shop-...` of the loot file, beside the game's own goods (`keep`), in stocks meant for many
 # players at once. Tiers, caps and minutes are defaults to tune [design]. Both files go
 # together: a rule naming a preset the loot file lacks stops the server's start.
