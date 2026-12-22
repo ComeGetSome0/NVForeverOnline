@@ -2205,7 +2205,7 @@ fn take_events(
                     let (k, world) = (&chars.characters, sim.as_deref().map(|s| &s.world));
                     // A house's door is a way for those its owner lets in, whatever its
                     // lock (`housing`, §26.104).
-                    // In combat (hurt in the last 30 s) no door is a way (`combat_lock`, §26.223).
+                    // In combat (hurt or struck in the last 10 s) no door is a way (`combat_lock`, §26.223).
                     let fighting = server::combat_lock::fighting(from);
                     let passable = |d: FormId| !fighting && housing::door_rule(d, from).unwrap_or_else(|| world.is_none_or(|w| checks::passable(w, d, |key| characters::held_by(k, actor, w, from, key.0).unwrap_or(0) > 0)));
                     // An admin flying goes where it flies (`authority`, §26.154).
@@ -2625,11 +2625,11 @@ fn take_events(
                         debug!("online: a hit effect took {:.1} off this player in the host's world", h.dealt);
                     } else {
                         info!("online: {} hit this player for {:.1} in the host's world", by.map_or("something".to_string(), |b| b.to_string()), h.dealt);
-                        // Hurt: in combat for 30 s, no doors to other places
+                        // Hurt: in combat for 10 s, no doors to other places
                         // (`nvf_play::online::combat_lock`, §26.223). Not on a god: the
                         // server still tells its hits, but holds no combat for it.
                         if h.dealt > 0.0 && !nvf_play::combat::god_mode() {
-                            nvf_play::online::combat_lock::hurt();
+                            nvf_play::online::combat_lock::engaged("hurt");
                         }
                     }
                     if h.taken {
@@ -2938,6 +2938,10 @@ fn stand_ins(
                 let player = sessions.session(id).and_then(|s| chars.characters.public_of(s));
                 if let (Some(to), Some(player)) = (shooter, player) {
                     let dealt = h.dealt.max(0.0).round() as u32;
+                    // The one who struck is in combat too (`combat_lock`, §26.237).
+                    if let Some(s) = sessions.session(to).filter(|s| dealt > 0 && h.taken && !roles::is_god(&sessions, *s)) {
+                        server::combat_lock::engaged(s, "struck");
+                    }
                     link.send_progress(net::Progress::HitCredit { to, target: h.target.0, weapon: h.weapon.map_or(0, |w| w.0), part: u32::MAX, dealt, critical: h.critical, crippled: false, player });
                 }
             }
@@ -2951,7 +2955,7 @@ fn stand_ins(
             // A hit that took health: its player is in combat (`combat_lock`, §26.223).
             if server() && h.taken && h.dealt > 0.0 {
                 if let Some(s) = sessions.session(id).filter(|s| !roles::is_god(&sessions, *s)) {
-                    server::combat_lock::hurt(s);
+                    server::combat_lock::engaged(s, "hurt");
                 }
             }
             link.send_hit_to(id, encode_hurt(by, &h));
@@ -4083,6 +4087,13 @@ fn progress(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::onli
         // event's reward gives may be changed (the character and the player's screen get
         // the same number).
         let mut what = what;
+        // The one who struck an NPC and took health off it is in combat too
+        // (`combat_lock`, §26.237).
+        if let (true, nvf_play::online::progress::Shared::HitCredit { to, dealt, .. }) = (server(), &what) {
+            if let Some(s) = sessions.current(*to).filter(|s| *dealt > 0 && !roles::is_god(&sessions, *s)) {
+                server::combat_lock::engaged(s, "struck");
+            }
+        }
         if server() {
             match &mut what {
                 nvf_play::online::progress::Shared::KillCredit { to, xp, killer, target, target_base, .. } => {
