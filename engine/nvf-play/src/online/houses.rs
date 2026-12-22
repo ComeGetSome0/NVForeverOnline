@@ -19,7 +19,7 @@
 //!   finger), then asks the server ([`Houses::out`]); the server's new card ("Your
 //!   house") is the answer, or its words why not. With too few caps the line is greyed and
 //!   says so, and Activate does nothing.
-//! - **The door's own prompt** ("Locked (Requires Key)") is not drawn and Activate does
+//! - **The door's own prompt** ("Inaccessible") is not drawn and Activate does
 //!   not go to the door while the server does not let this player through it
 //!   ([`holds`], [`take_activate`]): the panel stands for it. A door the player passes
 //!   (its own house, one it is a guest of) keeps its prompt, under the panel.

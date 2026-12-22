@@ -26,12 +26,12 @@
 //!   `say-close-warn`, `say-close`, `say-moved`; `{name}` and `{minutes}` are filled in;
 //!   words left empty are not said).
 //!
-//! **Shut** is a lock only a key opens (level 255, no key) on the door outside, in the
-//! server's world and so on every player's (the lock is replicated). The server's checks
-//! refuse such a door without its key (`checks`, §26.20) and a player's game does not open
-//! it for anyone either (`fnv_sim::World::activate`: `unlock = doors` leaves key-only
-//! locks shut). The door inside gets a lock of its own, open, so it never shares the
-//! outside one: the way out is never shut. **Open** is that lock opened; the door's
+//! **Shut** is the server's seal on the door outside (`fnv_sim::World::seal`, a lock level
+//! of its own, 254), in the server's world and so on every player's (the lock is
+//! replicated with its level). No key opens it, no lockpick, and no `unlock` rule, neither
+//! in the server's checks (`checks`, §26.20) nor in a player's game
+//! (`fnv_sim::World::activate`), which shows such a door as inaccessible (§26.244). The
+//! door inside gets a lock of its own, open, so it never shares the outside one: the way out is never shut. **Open** is that lock opened; the door's
 //! respawn clock (an authored lock) does not run while the event holds it.
 //!
 //! **The manager** (§26.133; the idea is FOnline's game events, none of its code): every
@@ -576,7 +576,7 @@ fn find(game: &fnv_game::Game<'_>, rule: &Rule) -> Result<Found, String> {
     Ok(Found { door, inner, cell, title, out, loot })
 }
 
-/// The door outside shut (a key-only lock with no key) or open; the door inside always a
+/// The door outside shut (sealed) or open; the door inside always a
 /// lock of its own, open (module notes).
 fn set_door(world: &mut fnv_sim::World<'_>, f: &Found, open: bool) {
     if world.peek(f.inner).and_then(|s| s.lock).is_none_or(|l| l.locked) {
@@ -587,10 +587,7 @@ fn set_door(world: &mut fnv_sim::World<'_>, f: &Found, open: bool) {
     if open {
         let _ = world.unlock(f.door);
     } else {
-        if let Ok(s) = world.get(f.door) {
-            s.lock = Some(fnv_sim::world::LockState { level: fnv_sim::world::KEY_ONLY_LEVEL, key: None, locked: true });
-        }
-        let _ = world.lock(f.door, Some(fnv_sim::world::KEY_ONLY_LEVEL));
+        let _ = world.seal(f.door);
     }
     // Not the respawn's to lock again while the event holds it.
     world.stop_respawn_clock(f.door, fnv_sim::respawn_clocks::ClockKind::Unlocked);

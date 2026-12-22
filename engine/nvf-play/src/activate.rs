@@ -215,7 +215,10 @@ pub fn describe(sim: &SimState, index: &fnv_world::WorldIndex, form_id: u32) -> 
     // door's partner (`World::lock_of`, docs/spec-notes/cells-refs.md section 6).
     // A door an online server lets this player through is prompted as an open one
     // (a house it may come into, `World::set_granted_doors`).
-    let lock = sim.world.lock_of(id).filter(|l| l.locked && !sim.world.door_granted(id)).map(|l| (l.level, l.key));
+    // One an online server's rules open for anyone is prompted as an open one too
+    // (`World::opens_for_anyone`).
+    let is_door = matches!(base.data, BaseData::Door(_));
+    let lock = sim.world.lock_of(id).filter(|l| l.locked && !sim.world.door_granted(id) && !sim.world.opens_for_anyone(is_door, l.level)).map(|l| (l.level, l.usable_key()));
     let carried = |k: FormId| {
         sim.world.peek(FormId::PLAYER_REF).and_then(|p| p.inventory.as_ref()).is_some_and(|inv| inv.count(k) > 0)
     };
@@ -235,6 +238,9 @@ pub fn describe(sim: &SimState, index: &fnv_world::WorldIndex, form_id: u32) -> 
         // A door flagged Inaccessible (REFR header bit 8 [documented: GECK wiki
         // GetFormFlag]) leads nowhere the player may go (cells-refs.md §2).
         BaseData::Door(_) if placed.is_some_and(|p| p.flags & fnv_sim::refs::INACCESSIBLE != 0) => Action::Inaccessible,
+        // One an online server holds shut (an event's before its hour, `World::seal`) is
+        // the same to the player: no key and no lockpick is asked for.
+        BaseData::Door(_) if lock.is_some_and(|(level, _)| level == fnv_sim::world::SEALED_LEVEL) => Action::Inaccessible,
         // A door without a name, leading nowhere and given no Activation Prompt, is not
         // for the player (above): no prompt.
         BaseData::Door(_)
@@ -1091,9 +1097,9 @@ pub(crate) fn activate(
         return;
     }
     // In combat on an online server (hurt in the last 30 seconds): no door to another
-    // place (`crate::online::combat_lock`, online-server.md §26.223). A load door locked
-    // in the data (one a server's `unlock = doors` opens, or one with a key) is prompted
-    // as locked, not as a way there, so the reference's teleport is what is asked.
+    // place (`crate::online::combat_lock`, online-server.md §26.223). A load door that is
+    // locked (its key carried, or one to be picked) is prompted as locked, not as a way
+    // there, so the reference's teleport is what is asked.
     let load_door = matches!(t.action, Action::Travel { .. }) || sim.refs.get(FormId(t.form_id)).is_some_and(|p| p.teleport.is_some());
     if let (true, Some(left)) = (load_door, crate::online::combat_lock::left()) {
         info!("activate 0x{:08X} {}: in combat for {left:.0} s more: no door to another place", t.form_id, t.name);
@@ -1160,7 +1166,7 @@ pub(crate) fn activate(
         return;
     }
     if t.action == Action::Inaccessible {
-        info!("activate 0x{:08X} {}: nothing to do (an inaccessible door)", t.form_id, t.name);
+        info!("activate 0x{:08X} {}: nothing to do (an inaccessible door, or one the server holds shut)", t.form_id, t.name);
         return;
     }
     // A base-game pool table standing in for the mod's: a static, nothing of its own to

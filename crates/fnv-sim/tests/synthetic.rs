@@ -620,6 +620,36 @@ fn locks_open_for_anyone_when_the_server_says() {
     assert_eq!(w.activate(p, id(PLAIN_DOOR)).unwrap().outcome, Outcome::Locked { level: 25 }, "off again");
 }
 
+/// An online server's `--unlock keys` (nvforever online-server.md §26.244): a door only a
+/// key opens opens for anyone, one that can be picked stays to be picked, and one the
+/// server holds shut opens neither so nor with a key.
+#[test]
+fn key_doors_open_for_anyone_and_a_sealed_one_does_not() {
+    use fnv_sim::world::{KEY_ONLY_LEVEL, SEALED_LEVEL};
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let p = FormId::PLAYER_REF;
+    w.set_key_doors_open(true);
+    w.lock(id(PLAIN_DOOR), Some(25)).unwrap();
+    assert_eq!(w.activate(p, id(PLAIN_DOOR)).unwrap().outcome, Outcome::Locked { level: 25 }, "to be picked");
+    w.lock(id(PLAIN_DOOR), Some(KEY_ONLY_LEVEL)).unwrap();
+    assert!(matches!(w.activate(p, id(PLAIN_DOOR)).unwrap().outcome, Outcome::DoorToggled { .. }), "no key asked");
+    assert!(w.lock_of(id(PLAIN_DOOR)).is_some_and(|l| !l.locked), "and it stays unlocked");
+    w.lock(id(SAFE_REF), Some(KEY_ONLY_LEVEL)).unwrap();
+    assert_eq!(w.activate(p, id(SAFE_REF)).unwrap().outcome, Outcome::Locked { level: 255 }, "doors only");
+    // Sealed: whatever the rules, and whatever key the lock names.
+    w.set_unlocked(true, true);
+    w.set_open_key(id(PLAIN_DOOR), id(KEY)).unwrap();
+    w.add_item(p, id(KEY), 1).unwrap();
+    w.seal(id(PLAIN_DOOR)).unwrap();
+    assert_eq!(w.activate(p, id(PLAIN_DOOR)).unwrap().outcome, Outcome::Locked { level: SEALED_LEVEL });
+    // A player's game hears only the level and keeps the placed key: not used either.
+    w.set_open_key(id(PLAIN_DOOR), id(KEY)).unwrap();
+    assert_eq!(w.activate(p, id(PLAIN_DOOR)).unwrap().outcome, Outcome::Locked { level: SEALED_LEVEL });
+    w.unlock(id(PLAIN_DOOR)).unwrap();
+    assert!(matches!(w.activate(p, id(PLAIN_DOOR)).unwrap().outcome, Outcome::DoorToggled { .. }), "the server opened it");
+}
+
 /// An online server's house (nvforever online-server.md §26.104): the player passes a door
 /// the server lets it through though its key-only lock stays shut, for the player alone;
 /// a cell the server keeps never resets.
