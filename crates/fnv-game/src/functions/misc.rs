@@ -465,10 +465,14 @@ pub fn show_trait_menu(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, Str
 /// ShowBarterMenu].
 pub fn show_barter_menu(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let merchant = ctx.subject()?;
+    barter_with(g, merchant, a.num_or(0, 0.0).clamp(-100.0, 100.0) as i32)
+}
+
+/// Ask for the barter menu with `merchant` ([`show_barter_menu`]).
+pub(crate) fn barter_with(g: &mut Game, merchant: fnv_sim::FormId, discount: i32) -> Result<Value, String> {
     if no_screen(g, menus::BARTER) {
         return none();
     }
-    let discount = a.num_or(0, 0.0).clamp(-100.0, 100.0) as i32;
     g.barter_requests.push(crate::game::BarterRequest { merchant, discount });
     open(g, menus::BARTER)
 }

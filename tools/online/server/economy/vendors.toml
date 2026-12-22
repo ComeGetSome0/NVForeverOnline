@@ -16,6 +16,13 @@
 #             week). A rule with goods or caps also restocks when the server starts.
 #   buy       multiplier on what players pay (1: the game's price by their Barter skill).
 #   sell      multiplier on what players are paid (never more than buying costs).
+#   present   yes: a merchant the game keeps out of the world until a quest or a scene of its own
+#             (Trudy, Tom Dooley, Mister Holdout) stands in it from the start; no (the default):
+#             as the game has it.
+#
+# Every merchant with goods trades with every player (section 26.237): its trade is always in its
+# list, it shows all it holds whatever kinds it sells in the game, and it does not attack a player
+# for its faction's sake.
 #
 # Commands in the server window: `vendors` (the rules and the next restock),
 # `restock <rule>|all` (now).
@@ -123,6 +130,7 @@ restock = 60
 # Tom Dooley, Freeside.
 [freeside-street]
 merchant = 'VFSTomDooley'
+present = 'yes'
 goods = ['shop-guns-t2', 'shop-ammo-t2', 'shop-melee-t2']
 caps = '1000-1500'
 restock = 90
@@ -319,6 +327,7 @@ merchant = [
   'vTopsBartender03',
   'VMS18WhiteGloveBartender',
 ]
+present = 'yes'
 goods = ['shop-bar', 'shop-food']
 caps = '600-1000'
 restock = 45
@@ -333,6 +342,7 @@ restock = 60
 # Mister Holdout, the Strip.
 [holdout]
 merchant = 'VStreetMrHoldout'
+present = 'yes'
 goods = ['shop-holdout', 'shop-ammo-t1']
 caps = '1500-2500'
 restock = 90

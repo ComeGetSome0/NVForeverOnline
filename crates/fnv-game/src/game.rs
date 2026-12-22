@@ -2036,6 +2036,8 @@ pub struct Game<'a> {
     pub online_parties: crate::online::party::OnlineParties,
     /// The lines a guest may choose, found once ([`Game::guest_lines`]).
     pub(crate) guest_lines: std::sync::OnceLock<BTreeSet<FormId>>,
+    /// The terminals and intercoms that trade for a merchant (`crate::online::traders`).
+    pub(crate) trade_counters: std::sync::OnceLock<crate::online::traders::Counters>,
     /// The actors with a line of a quest that is not a master's (`crate::remote_talk`).
     pub(crate) server_talkers: std::sync::OnceLock<BTreeSet<FormId>>,
     /// Forms added to form lists at run time.
@@ -3130,6 +3132,7 @@ impl<'a> Game<'a> {
             online_kills: crate::online::kills::OnlineKills::default(),
             online_parties: crate::online::party::OnlineParties::default(),
             guest_lines: std::sync::OnceLock::new(),
+            trade_counters: std::sync::OnceLock::new(),
             server_talkers: std::sync::OnceLock::new(),
             form_lists: BTreeMap::new(),
             loaded_cells: BTreeSet::new(),
@@ -6466,7 +6469,9 @@ impl<'a> Game<'a> {
                     Some(t) => self.talking_through.replace((speaker, t)),
                     None => self.talking_through,
                 };
+                let barters = self.barter_requests.len();
                 self.run_result(u, RunCtx { self_ref: Some(speaker), action_ref: None, quest: def.quest });
+                self.trade_after_line(speaker, u, barters);
                 self.talking_through = outer_through;
                 then = self.farewell_then.take().filter(|_| s.farewell);
                 (self.farewell_ending, self.farewell_then) = outer;
