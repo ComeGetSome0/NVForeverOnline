@@ -13417,3 +13417,60 @@ provisional: other open branches use 26.229 too.)
   the batch, empty Goodsprings' crate 0x0010B8CF, `time +73`: `back to its contents` in the
   log and loot in it, also with its window open; a restart in between; a house's
   container keeps its things; `respawn` lists the clocks.
+
+### 26.230 A vendor keeps its trade beside a server's quest; restocks outlive a restart (2026-12-22, claude/project-thread-dbz2gg)
+
+(Provisional number: the batch renumbers it.)
+
+**Reported** (a player, through the owner): Chet's goods are gone, and it is as if his
+dialogue opens twice and the trade is with a Chet that is not the real one.
+
+**Found** (code, and the owner's client log of 2026-12-21; no log of the report's own time):
+
+- With OnlineDailySample.esp loaded, Chet has a line of a quest that is not a master's, so his
+  whole talk runs on the server (`Game::talks_on_server`). The daily's greeting comes first and
+  lists its own topics, so the player was offered the daily and Goodbye and no trade
+  [observed: the log's two talks]. The text above ("its barter stays in the player's game")
+  was not so.
+- A trading line said on the server opened the menu on the server (`ShowBarterMenu`), never the
+  player's [code].
+- A server's view replaced a conversation the player's own game was running [code].
+- A barter the server refuses at its opening (out of reach of the server's merchant) was only
+  logged there; the client had emptied its list and waited for goods that never came [code].
+- A restock was counted from the server's start and forgotten when it stopped, while the bought
+  out stock is kept in the database: a server started again more often than every 120 minutes
+  never restocked anyone [code].
+
+Which of these the player met is not known [hypothesis: the first or the last].
+
+**Now**:
+
+- The client puts the vendor's own trading and service lines (`Game::guest_lines`, from the
+  masters' greeting) into the server's list, before its Goodbye. Picking one leaves the server's
+  conversation and says the line in the player's own game, where barter, repair, crafting and
+  Caravan already work. A server's row whose line opens such a menu is said there too, so a
+  merchant of a server's plugin trades as well. Client only, no protocol change
+  (`crate::remote_talk`). [design] What such a line's script does beside the menu (a personal
+  quest's stage) then happens in the player's game, not on the server.
+- A script on the server opens no menu there (one log line instead).
+- One conversation at a time: a view that comes over one running here is left, and the server
+  told.
+- A refused opening tells the player (`trade.no-goods`, en and ru) and is a warning in the log.
+- Each merchant's next restock is in the database by the wall clock (meta `vendor-restocks`):
+  after a restart it comes when it was due, at once when that passed. A database without the
+  key restocks a whole time after this build's first start. The restock's log line counts the
+  stacks after they are rolled (it said 0).
+
+**Checked**: `fnv-game`'s `online_guest_dialogue` tests (15, two of them new); clippy of
+`fnv-game`, `nvf-play` and `nvforever` (the older `manual_range_contains` lints in `pool.rs` and
+`armwrestle_arm.rs` allowed). `vendors`' new unit test is written and not run.
+Nothing was built or played.
+
+**For the batch's live check**:
+
+- With OnlineDailySample.esp: Chet lists the daily, "Show me what you have for sale" and
+  Goodbye; the trade opens with his goods; talked to again, the daily can still be taken.
+- Without it: Chet as before, one conversation, goods and prices.
+- `restock` 120: start, stop after some minutes, start again: `vendors` shows the time going on,
+  not 120 minutes anew.
+- Barter opened out of the server's reach: the notice, not a silent empty list.

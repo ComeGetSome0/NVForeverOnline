@@ -24,6 +24,10 @@
 //!   game's settings): what the player pays and what it is paid (1: as the game has them).
 //!   Selling never fetches more than buying costs (`online::trade`).
 //!
+//! The next restock of each merchant is kept in the database by the wall clock
+//! ([`META_NEXT`], §26.230): a server stopped and started again restocks when it was due, at
+//! once when that passed while it was off, never later than `restock` minutes from its start.
+//!
 //! A rule that has `goods` or `caps` restocks once when the server starts, so its goods
 //! are there from the first barter. A merchant named by two rules takes the first.
 //! Commands: `vendors` (each rule, the merchants it found, the next restock), `restock
@@ -34,6 +38,42 @@ use bevy::prelude::*;
 use fnv_sim::FormId;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
+
+/// The database's meta: each merchant's next restock, `merchant=unix seconds` by commas.
+const META_NEXT: &str = "vendor-restocks";
+
+/// The next restocks the database kept, by merchant.
+static KEPT_NEXT: Mutex<BTreeMap<u32, u64>> = Mutex::new(BTreeMap::new());
+
+/// Read the next restocks (`characters`, as it opens the database); how many.
+pub(in crate::online) fn load(s: &nvf_store::Store) -> Result<usize, nvf_store::Error> {
+    let next = s.meta(META_NEXT)?.map(|v| parse_next(&v)).unwrap_or_default();
+    let n = next.len();
+    *KEPT_NEXT.lock().unwrap_or_else(|e| e.into_inner()) = next;
+    Ok(n)
+}
+
+/// [`META_NEXT`]'s value read; an entry that is none is left out.
+fn parse_next(v: &str) -> BTreeMap<u32, u64> {
+    v.split(',').filter_map(|e| e.split_once('=')).filter_map(|(m, t)| Some((u32::from_str_radix(m.trim(), 16).ok()?, t.trim().parse().ok()?))).collect()
+}
+
+/// [`META_NEXT`]'s value of `kept`, the server's clock at `clock` and the wall's at `unix`.
+fn next_text(kept: &[Kept], clock: f64, unix: u64) -> String {
+    let at = |t: f64| unix.saturating_add((t - clock).max(0.0).round() as u64);
+    kept.iter().filter_map(|k| Some(format!("{:08X}={}", k.merchant.0, at(k.next?)))).collect::<Vec<_>>().join(",")
+}
+
+/// A merchant's first restock on the server's clock (seconds): `kept` (unix seconds, from
+/// the database) as it was due, at most `every` seconds away; none kept, `every` from now.
+fn first_restock(clock: f64, unix: u64, every: f64, kept: Option<u64>) -> f64 {
+    clock + kept.map_or(every, |t| (t.saturating_sub(unix) as f64).min(every))
+}
+
+/// The wall clock, unix seconds.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
 
 /// Seconds between the rounds.
 const EVERY: f32 = 1.0;
@@ -222,10 +262,12 @@ pub(in crate::online) fn vendors_server(time: Res<Time>, mut online_state: ResMu
     let online_state = &mut *online_state;
     let st = &mut *st;
     let clock = f64::from(now);
+    let mut found = false;
     if st.kept.is_none() {
         let kept = nvf_play::script::with_world(rt, sim, |rt| find(&mut rt.game, rules, clock));
         info!("vendor: {} merchants under the vendors file's {} rules", kept.len(), rules.len());
         st.kept = Some(kept);
+        found = true;
     }
     let asked: Vec<String> = ASKED.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default();
     let rng = st.rng.get_or_insert_with(super::loot::Rng::new);
@@ -253,6 +295,11 @@ pub(in crate::online) fn vendors_server(time: Res<Time>, mut online_state: ResMu
             k.next = Some(clock + f64::from(rule.restock) * 60.0);
         }
         done += 1;
+    }
+    if done > 0 || found {
+        if let Some(store) = chars.characters.store() {
+            store.set_meta(META_NEXT, next_text(kept, clock, unix_now()));
+        }
     }
     if done > 0 || st.last as i64 % 30 == 0 {
         let mut lines = Vec::new();
@@ -294,6 +341,8 @@ fn find(game: &mut fnv_game::Game<'_>, rules: &[Rule], clock: f64) -> Vec<Kept> 
         }
     }
     let default = rules.iter().position(Rule::is_default);
+    let due = KEPT_NEXT.lock().map(|k| k.clone()).unwrap_or_default();
+    let unix = unix_now();
     let placed = game.world.placed;
     let mut out = Vec::new();
     let mut by = BTreeMap::new();
@@ -312,7 +361,7 @@ fn find(game: &mut fnv_game::Game<'_>, rules: &[Rule], clock: f64) -> Vec<Kept> 
                     game.world.set_container_respawns(b, false);
                 }
             }
-            let next = if r.fills() { Some(clock) } else if ours { Some(clock + f64::from(r.restock) * 60.0) } else { None };
+            let next = if r.fills() { Some(clock) } else if ours { Some(first_restock(clock, unix, f64::from(r.restock) * 60.0, due.get(&m.0).copied())) } else { None };
             out.push(Kept { merchant: m, stock, rule, next });
         }
     }
@@ -359,8 +408,9 @@ fn restock(game: &mut fnv_game::Game<'_>, k: &Kept, rule: &Rule, rng: &mut super
             let _ = world.add_item(k.stock, caps, n);
         }
     }
-    let stacks = world.peek(k.stock).and_then(|s| s.inventory.as_ref()).map_or(0, |i| i.groups().filter(|g| g.0 != caps).count());
+    // The caps first: the count rolls a container reset above, which holds nothing before it.
     let held = world.item_count(k.stock, caps).unwrap_or(0);
+    let stacks = world.peek(k.stock).and_then(|s| s.inventory.as_ref()).map_or(0, |i| i.groups().filter(|g| g.0 != caps).count());
     format!("{stacks} stacks, {held} caps{}", if got.is_empty() { String::new() } else { format!(" ({})", got.join(", ")) })
 }
 
@@ -377,6 +427,23 @@ mod tests {
         assert_eq!(r[1].merchants, vec!["GSChetREF".to_string(), "0010C0A1".to_string()]);
         assert_eq!((r[1].keep, r[1].caps, r[1].sell), (false, Some(super::super::loot::Span(300, 600)), 0.8));
         assert!(r[1].fills());
+    }
+
+    /// The next restock outlives a restart: as it was due, at once when it passed, never
+    /// later than the rule's own time.
+    #[test]
+    fn the_next_restock_outlives_a_restart() {
+        let k = |m: u32, next| Kept { merchant: FormId(m), stock: FormId(1), rule: 0, next };
+        let text = next_text(&[k(0x104C79, Some(700.0)), k(2, None), k(3, Some(50.0))], 100.0, 5_000);
+        assert_eq!(text, "00104C79=5600,00000003=5000");
+        let kept = parse_next(&text);
+        assert_eq!(kept.get(&0x104C79), Some(&5_600));
+        assert!(parse_next("").is_empty() && parse_next("x=1,2=y,3").is_empty());
+        // Started again 200 s later, its own clock from 10 s.
+        assert_eq!(first_restock(10.0, 5_200, 7_200.0, Some(5_600)), 410.0);
+        assert_eq!(first_restock(10.0, 9_000, 7_200.0, Some(5_600)), 10.0);
+        assert_eq!(first_restock(10.0, 5_200, 300.0, Some(5_600)), 310.0);
+        assert_eq!(first_restock(10.0, 5_200, 7_200.0, None), 7_210.0);
     }
 
     #[test]

@@ -729,6 +729,7 @@ impl<'a> Game<'a> {
         if self.dialogue.is_none() && self.talks_on_server(actor) {
             tracing::info!("remote talk: asking the server to talk to {}", data.name(actor));
             self.remote_talk_left = false;
+            self.remote_talk_list = None;
             self.remote_talk_out.push(crate::remote_talk::TalkOut::Start(actor));
             return Ok(topic.unwrap_or(FormId(0)));
         }
@@ -1413,7 +1414,11 @@ impl<'a> Game<'a> {
         }
         // The server's conversation: the pick goes to it (`crate::remote_talk`).
         if self.remote_talk {
-            let info = c.choices.get(index).map(|ch| ch.info).ok_or("no such choice")?;
+            let (info, topic) = c.choices.get(index).map(|ch| (ch.info, ch.topic)).ok_or("no such choice")?;
+            // Its trade and services are said in this game; the rest by its own index.
+            let Some(index) = self.remote_talk_list.as_ref().map_or(Some(index), |l| l.rows.get(index).copied().flatten()) else {
+                return self.choose_here(index, topic);
+            };
             self.remote_talk_out.push(crate::remote_talk::TalkOut::Choose(index));
             // Nothing to pick again until the server's next view.
             if let Some(c) = self.dialogue.as_mut() {

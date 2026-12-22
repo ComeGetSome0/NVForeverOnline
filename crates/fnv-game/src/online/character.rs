@@ -150,6 +150,16 @@ fn only_takes_leave(data: &GameData, d: &InfoDef) -> bool {
     d.has(crate::data::info_flag::GOODBYE) && d.choices.is_empty() && d.begin.into_iter().chain(d.end).all(calls_nothing)
 }
 
+/// Whether a line's result scripts open the barter, Caravan, repair or recipe menu: a line
+/// whose work is on the player's screen (`crate::remote_talk`).
+pub(crate) fn opens_service_menu(data: &GameData, d: &InfoDef) -> bool {
+    d.begin.into_iter().chain(d.end).any(|u| {
+        let mut n = BTreeMap::new();
+        crate::intro::calls(&data.unit(u).program, &mut n);
+        [SHOW_BARTER_MENU, SHOW_CARAVAN_MENU, SHOW_REPAIR_MENU, SHOW_RECIPE_MENU].iter().any(|o| n.contains_key(o))
+    })
+}
+
 /// [`Game::guest_lines`]: the lines that trade, deal Caravan or exchange a casino's
 /// chips, then, until nothing more is added, the lines whose choices (TCLT) offer a topic
 /// with such a line.

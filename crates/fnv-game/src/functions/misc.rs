@@ -393,12 +393,24 @@ pub fn is_talking(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     Ok(Value::bool(g.is_talking(who)))
 }
 
+/// An online server has no player's screen: a menu its scripts ask for is told in the log
+/// and opens nowhere (a trading line is said in the player's own game, `crate::remote_talk`).
+fn no_screen(g: &Game, code: u16) -> bool {
+    if g.online_server {
+        tracing::warn!("online: a script on the server asked for menu {code}: no screen here, not opened");
+    }
+    g.online_server
+}
+
 /// The menu each character-creation function opens (`Game::open_menu`) [observed: the
 /// code of each was open after the stage whose script calls it, save nvfnew,
 /// layer5-captures.md §10.2–10.3]. What the menu does (the name typed, the race chosen,
 /// the tag skills and traits picked, the S.P.E.C.I.A.L. points) is the player's, outside
 /// the scripts: closing it keeps the state as it is.
 fn open(g: &mut Game, code: u16) -> Result<Value, String> {
+    if no_screen(g, code) {
+        return none();
+    }
     g.open_menu(code);
     none()
 }
@@ -453,6 +465,9 @@ pub fn show_trait_menu(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, Str
 /// ShowBarterMenu].
 pub fn show_barter_menu(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let merchant = ctx.subject()?;
+    if no_screen(g, menus::BARTER) {
+        return none();
+    }
     let discount = a.num_or(0, 0.0).clamp(-100.0, 100.0) as i32;
     g.barter_requests.push(crate::game::BarterRequest { merchant, discount });
     open(g, menus::BARTER)
@@ -467,6 +482,9 @@ pub fn show_recipe_menu(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
     if !g.data.recipe_categories.contains_key(&category) {
         return Err(format!("{category} is not a recipe category"));
     }
+    if no_screen(g, crate::crafting::RECIPE_MENU) {
+        return none();
+    }
     let station = ctx.subject().ok();
     g.recipe_requests.push(crate::crafting::RecipeRequest { station, category });
     open(g, crate::crafting::RECIPE_MENU)
@@ -478,6 +496,9 @@ pub fn show_recipe_menu(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
 /// calling reference nothing happens [documented: the same page].
 pub fn show_repair_menu(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let Ok(vendor) = ctx.subject() else { return none() };
+    if no_screen(g, crate::repair::REPAIR_SERVICES_MENU) {
+        return none();
+    }
     g.repair_requests.push(crate::repair::RepairRequest { vendor });
     open(g, crate::repair::REPAIR_SERVICES_MENU)
 }
@@ -546,6 +567,10 @@ pub fn show_slot_machine_menu(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value
 /// [hypothesis: the most common in the shipped calls].
 pub fn show_caravan_menu(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let opponent = ctx.subject()?;
+    if g.online_server {
+        tracing::warn!("online: a script on the server asked for a game of Caravan: no screen here, not opened");
+        return none();
+    }
     let deck = a.form(0)?;
     if !g.data.caravan_decks.contains_key(&deck) {
         return Err(format!("{deck} is not a Caravan deck"));
