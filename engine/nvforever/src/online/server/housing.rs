@@ -391,6 +391,13 @@ pub(in crate::online) fn take_rule(cell: Option<FormId>, s: SessionId) -> Option
     sh.take.get(i).map(|t| t.contains(&s))
 }
 
+/// Whether the houses' first round has said which cells are kept as they are, or there are
+/// no houses. Until then nothing may be reset by its clock (`respawn`, §26.233): a clock
+/// due at the server's start would empty a player's house.
+pub(in crate::online) fn cells_known() -> bool {
+    FILE.get().is_none_or(|f| f.1.is_empty()) || SHARED.read().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
 /// The house whose cell is `cell`, if it has an owner: the owner (a character's public
 /// id), where its doors inside stand, and its name (`building`, §26.130).
 pub(in crate::online) fn home(cell: FormId) -> Option<(u32, Vec<[f32; 3]>, String)> {

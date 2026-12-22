@@ -254,7 +254,7 @@ pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, mut online_state: 
     }
     *last = now;
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
-    if !online_state.link.as_ref().is_some_and(|l| l.is_host()) {
+    if !online_state.link.as_ref().is_some_and(|l| l.is_host()) || !super::housing::cells_known() {
         return;
     }
     let players = players(&online_state);
