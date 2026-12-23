@@ -45,8 +45,8 @@ pub fn left_out(rel: &str) -> bool {
     let first = lower.split('/').next().unwrap_or("");
     let top = !lower.contains('/');
     first.starts_with("home-")
-        || matches!(first, "update" | "backups" | crate::update::STAGING)
-        || (top && (matches!(lower.as_str(), "ads_sway.ini" | "server.toml" | "discord.toml" | "discord-message.txt" | "nvfo-launcher.ini" | SETTINGS) || lower.starts_with("server.ini")))
+        || matches!(first, "update" | "backups" | "quests-editor" | crate::update::STAGING)
+        || (top && (matches!(lower.as_str(), "ads_sway.ini" | "server.toml" | "discord.toml" | "discord-message.txt" | "nvfo-launcher.ini" | "nvf-editor.toml" | SETTINGS) || lower.starts_with("server.ini")))
         || matches!(lower.as_str(), "server/server.toml" | "server/discord.toml" | "server/discord-message.txt")
         || lower.starts_with("server/server.ini")
         || [".zip", ".part", ".lock", ".log", ".old", ".tmp", ".pdb"].iter().any(|e| lower.ends_with(e))
@@ -256,10 +256,10 @@ mod tests {
 
     #[test]
     fn the_owners_and_players_own_stay_here() {
-        for p in ["nvfo-publish.ini", "home-player/x", "update/blobs/x", "backups/x/y", "server.toml", "server/server.toml", "server/discord.toml", "discord.toml", "server/discord-message.txt", "x.zip", "nvfo-launcher.ini"] {
+        for p in ["nvfo-publish.ini", "home-player/x", "update/blobs/x", "backups/x/y", "server.toml", "server/server.toml", "server/discord.toml", "discord.toml", "server/discord-message.txt", "x.zip", "nvfo-launcher.ini", "nvf-editor.toml", "quests-editor/quests/a.toml"] {
             assert!(left_out(p), "{p}");
         }
-        for p in ["nvforever.exe", "build-id.txt", "server/loot.toml", "server/examples/discord.toml", "schemas/a.json", "nvfo-publish.exe"] {
+        for p in ["nvforever.exe", "build-id.txt", "server/loot.toml", "server/examples/discord.toml", "schemas/a.json", "nvfo-publish.exe", "nvf-editor.exe", "server/scripts/quests/quests/a.toml"] {
             assert!(!left_out(p), "{p}");
         }
     }

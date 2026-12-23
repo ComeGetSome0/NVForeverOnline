@@ -108,14 +108,15 @@ pub fn safe_path(p: &str) -> Option<PathBuf> {
 
 /// The player's own files, never replaced: `home-*` folders, ads_sway.ini, the server's
 /// settings (`server.toml`, and `server.ini` with its backups from before online stage 9),
-/// the launcher's settings, the owner's `nvfo-publish.ini`, and a server's `update/` and
+/// the launcher's settings, the owner's `nvfo-publish.ini`, a quest author's
+/// `nvf-editor.toml` and `quests-editor/` (§26.255), and a server's `update/` and
 /// `backups/` folders (§26.169) (the server leaves the same ones out of its list).
 pub fn is_players_own(rel: &Path) -> bool {
     let mut comps = rel.components();
     let Some(Component::Normal(first)) = comps.next() else { return true };
     let first = first.to_string_lossy().to_ascii_lowercase();
     let top_file = comps.next().is_none();
-    first == STAGING || first.starts_with("home-") || (!top_file && matches!(first.as_str(), "update" | "backups")) || (top_file && (matches!(first.as_str(), "ads_sway.ini" | "server.toml" | SETTINGS | "nvfo-publish.ini") || first.starts_with("server.ini")))
+    first == STAGING || first.starts_with("home-") || (!top_file && matches!(first.as_str(), "update" | "backups" | "quests-editor")) || (top_file && (matches!(first.as_str(), "ads_sway.ini" | "server.toml" | SETTINGS | "nvfo-publish.ini" | "nvf-editor.toml") || first.starts_with("server.ini")))
 }
 
 pub fn parse_manifest(text: &str) -> Result<(String, Vec<Entry>), String> {
@@ -514,6 +515,7 @@ mod tests {
         assert!(safe_path("nvfo-launcher.ini").is_none());
         assert!(safe_path("server/server.ini").is_some());
         assert!(safe_path("nvfo-publish.ini").is_none() && safe_path("backups/x/y.exe").is_none() && safe_path("update/blobs/x").is_none());
+        assert!(safe_path("nvf-editor.toml").is_none() && safe_path("quests-editor/quests/a.toml").is_none() && safe_path("nvf-editor.exe").is_some());
         assert!(safe_path("launcher-update/new/x.exe.part").is_none() && safe_path("launcher-update").is_none());
     }
 
