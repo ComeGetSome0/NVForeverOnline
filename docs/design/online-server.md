@@ -14251,3 +14251,30 @@ one, the doctors' heal and cure and the netbots in the last.
   however far off.
 - **A terminal opened while the world loads stays on the screen** [observed]: the job board used in the
   moment a teleport began kept "NO ANSWER FROM THE SERVER" up in play, and Tab and Esc did not shut it.
+
+### 26.248 A dropped item lies where the server has it (2026-12-23, claude/project-thread-8p83v4-dropped-items)
+
+**Seen** in three server logs of play [observed]: 438 of the 518 `replication desync ... unlike the host ... (its
+own change)` lines were about dropped items (references 0xFF...). The same item came up again every 6 to 9 s for as long
+as a player was near it.
+
+**Cause** [from the code]: a player's game does not write back the place of what the server tells it of
+(`PhysState::follow_only`), but only the placed clutter's write-back (`settle_placed`) asked for that. The one for
+things made at run time (`settle_created`) did not: the item's body slid or settled a little otherwise than on the
+server, its place in that player's world became its own, the digest differed, and the server sent the item again; its
+collision was built again there, settled again, and so on without end.
+
+**Change** (`nvf-play/src/phys.rs`): `settle_created` leaves the place, the angles, the cell and the fall out of
+the world of what is in `follow_only`. The body still falls and rests, for the eye. An item this player drops is still
+its own until the server takes it, and one it carries is too.
+
+No protocol or schema change; the players' games only.
+
+**Known**: a body this player's own game pushes away is drawn there until the server says the item's next
+place, as the placed clutter's already is.
+
+**Checked**: clippy of `nvf-play` and `nvforever` with `-D warnings`. **Not checked**: the new unit test
+(`an_online_guests_copy_of_a_dropped_item_is_not_written_back`) was not run, nor the game.
+
+**For the batch's live check**: two players; one drops ten items on a slope and both stay by them for a minute. In the
+server's log no `replication desync` line names them again and again; both see them in the same places.
