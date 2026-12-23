@@ -5,6 +5,7 @@
 pub(crate) use crate::online::standing::*;
 use crate::online::OnlineState;
 use bevy::prelude::*;
+use nvf_play::online::still_things::{self, Still};
 
 /// What a player's game changes for its admin's modes (`admin_modes`): the modes last
 /// applied, and the flying, its speed, the physics and the player.
@@ -50,6 +51,12 @@ pub fn standing_client(
             None => info!("standing: off the server: the name tags' range is this game's setting again"),
         }
         t.0 = range;
+    }
+    // The placed things that stand still on the server (§26.253), off it none.
+    let still = pres.still.filter(|_| online_state.server_heard()).map_or(Still::Off, Still::from_u8);
+    if still_things::now() != still {
+        info!("standing: things that stand still: {} (the server's word)", still.word());
+        still_things::set(still);
     }
     // The server's quick slots and healing items (§26.141), off the server none.
     let quick = pres.quick_use.filter(|_| online_state.server_heard()).map(|(ap, ms)| nvf_play::online::quick_use::Rules { ap: f32::from(ap), heal_cooldown: ms as f32 / 1000.0 });

@@ -79,6 +79,12 @@ pvp = 'on'
 # game units (100 to 16000; about 70 units a metre; 1350 by default, about 19 m), whatever
 # each player's own setting. A player sneaking (crouched) shows no name tag at all.
 nametag-range = 1350
+# Things that physics can push, kept still where they stand, for everyone alike: off (all
+# move, as in the game), containers, items (containers, and the items lying in the world as
+# its plugins placed them: tins, bottles, weapons), all (barrels, carts and other moveable
+# statics too). What a player drops, bodies and spent cases move whatever this says. Taken at
+# the server's start; the players' games follow it by themselves.
+still-things = 'containers'
 # Voice chat between the players: on or off. Off: nobody's voice is sent or heard, whatever
 # each player's own setting (the operator's console: mute <player>, unmute, voice).
 voice = 'on'

@@ -1528,6 +1528,8 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                                 Effect::QuickUse { ap, cooldown_ms } => pres.quick_use = Some((ap, cooldown_ms)),
                                 // Who knows of this player (`server::noticed`, §26.252).
                                 Effect::Noticed { by } => pres.noticed = Some(by),
+                                // Which placed things stand still (`standing`, §26.253).
+                                Effect::Still { kinds } => pres.still = Some(kinds),
                                 // The server's voice chat (`voice`, §26.145).
                                 Effect::Voice { on, range } => pres.voice = Some((on, range)),
                                 // An admin's flying and invisibility (`standing`, §26.154).

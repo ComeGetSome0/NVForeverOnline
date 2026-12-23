@@ -11,6 +11,7 @@
 use super::cells::PhysCell;
 use super::drawn::DrawnFloors;
 use super::LoadTimes;
+use crate::online::still_things::{self, Still};
 use crate::PlayData;
 use fnv_collide::anim::ModelAnim;
 use fnv_collide::nif::NodeTree;
@@ -423,7 +424,7 @@ fn hold_jointed(objects: &mut [fnv_collide::CollisionObject], tallies: &mut Vec<
 
 /// The record types of the things the player carries [design: as the world's drawing
 /// counts items, nvforever `world.rs`].
-fn is_item_base(sig: &[u8; 4]) -> bool {
+pub fn is_item_base(sig: &[u8; 4]) -> bool {
     matches!(sig, b"WEAP" | b"ARMO" | b"AMMO" | b"MISC" | b"ALCH" | b"BOOK" | b"KEYM" | b"NOTE" | b"IMOD" | b"CHIP" | b"CMNY" | b"CCRD")
 }
 
@@ -471,14 +472,17 @@ pub(super) fn pose_stored(tree: &NodeTree, bones: &[fnv_world::xrgd::Bone], obje
 /// model with dynamic bodies, most of them `1stPerson…` weapon statics; hypothesis: the
 /// game simulates Havok only for the moveable record types]
 pub(super) fn fix_static_base(base_sig: Option<[u8; 4]>, objects: &mut [fnv_collide::CollisionObject], tallies: &mut Vec<&'static str>) {
-    use fnv_collide::Motion;
-    if !matches!(base_sig.as_ref(), Some(b"STAT" | b"SCOL")) || !objects.iter().any(|o| o.motion == Motion::Dynamic) {
-        return;
+    if matches!(base_sig.as_ref(), Some(b"STAT" | b"SCOL")) && super::fix_dynamic(objects) {
+        tallies.push("static_base_fixed");
     }
-    for o in objects.iter_mut().filter(|o| o.motion == Motion::Dynamic) {
-        o.motion = Motion::Static;
+}
+
+/// What an online server keeps still ([`Still`], online-server.md §26.253): the dynamic bodies
+/// of a reference it names are made fixed, as a static's are. Tallied as `still_online`.
+pub(super) fn fix_still(still: Still, base_sig: Option<[u8; 4]>, objects: &mut [CollisionObject], tallies: &mut Vec<&'static str>) {
+    if base_sig.as_ref().is_some_and(|s| still.holds(s)) && super::fix_dynamic(objects) {
+        tallies.push("still_online");
     }
-    tallies.push("static_base_fixed");
 }
 
 /// Prepare one placed reference's collision (`fnv_phys::ref_collision`, the rule
@@ -522,6 +526,7 @@ fn reference_unguarded(src: &Source, pl: &Placement, model: Option<&str>, times:
         None => pl.base.and_then(|b| base_object(src.d.lo, src.d.schema, b)).and_then(|b| b.world_model_path()),
     };
     fix_static_base(rc.base_sig, &mut rc.objects, &mut tallies);
+    fix_still(still_things::now(), rc.base_sig, &mut rc.objects, &mut tallies);
     let posed = match (&src.data, rc.base_sig, &model_path) {
         (Some(data), Some(sig), Some(path)) if fnv_world::xrgd::posable(&sig) && !rc.objects.is_empty() => fnv_world::xrgd::stored(src.d.lo, pl.form_id)
             .zip(src.models.tree(data, path, times))

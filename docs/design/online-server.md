@@ -14394,3 +14394,40 @@ tests were not run, nor the game.
 **For the batch's live check**: crouch in front of a hostile NPC: `[DETECTED]`; behind one that has not seen the
 player: `[HIDDEN]`, and a shot there is a sneak attack once, with a shotgun for all its pellets. Then the other player from
 behind, crouched: a plain hit, the same number on the screen as in the server's log.
+
+### 26.253 Containers and clutter that stand still, by a server setting (2026-12-23, claude/project-thread-8p83v4-static-things)
+
+**Asked** (the owner, 2026-12-23): physics on containers suits no multiplayer; make them static, as a server setting, to
+experiment with.
+
+**Before** [from the code]: what physics can move is moved by each player's game on its own (a shove, a shot, a blast), and
+by the server on its own; the server then puts it back in the players' games. Until then each sees it elsewhere.
+
+**Change**: `still-things` in server.toml (`--still-things`), taken at the server's start:
+
+| Value | Stands still |
+| --- | --- |
+| `off` | nothing: all moves as in the game |
+| `containers` (default) | every container (CONT) |
+| `items` | and the items lying in the world as the plugins placed them |
+| `all` | and the moveable statics (MSTT): barrels, carts |
+
+Their dynamic bodies are made fixed as their collision is prepared (`phys/prepare.rs` `fix_still`), as a static's already
+are, on the server and in each player's game. The game is told as it joins (`repl::Effect::Still`, tag 22, in an item of
+its own) and builds again what its loaded cells hold of them (`PhysState::keep_still`); off the server they move again. They
+are opened, picked up and shot as before. What a player drops, ragdolls and spent cases move whatever the
+setting says; so does nothing a script moves: it stands where it was put.
+
+No protocol number of its own (212: a game before it drops the item and moves its own), no schema change. Server and
+clients are to be updated together.
+
+**Known**: an item on a thing that is taken away stays in the air (`items`, `all`). With `all`, a plank or a beam a plugin's
+script lets fall when it is enabled hangs where it was placed. A tin on the floor is an obstacle to be stepped over, not pushed aside
+[hypothesis: from the code]. A thing that stands still cannot be carried with the grab key.
+
+**Checked**: clippy of `nvf-net`, `nvf-play` and `nvforever` with `-D warnings`. **Not checked**: the new unit tests were not run,
+nor the game.
+
+**For the batch's live check**: with `containers`, shoot and blast a loose container and walk into it: it does not move for either
+player, and opens. A tin beside it still flies. With `items` the tin does not, and can be picked up. With `off` both move. The
+client's log: `standing: things that stand still: ...`, `phys: things that stand still online: ...`.

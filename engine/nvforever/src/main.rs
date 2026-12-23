@@ -867,6 +867,11 @@ struct Args {
     /// each player's own setting; a sneaking player's tag is never seen.
     #[arg(long, requires = "server", default_value_t = online::NAMETAG_RANGE_DEFAULT, value_parser = clap::value_parser!(u16).range(100..=16000))]
     nametag_range: u16,
+    /// Online server (online-server.md §26.253): which placed things do not move, on the
+    /// server and in every player's game: none (`off`), the containers, those and the items
+    /// lying about, or those and the moveable statics (barrels, carts) too.
+    #[arg(long, requires = "server", value_parser = nvf_play::online::still_things::Still::WORDS, default_value = "containers")]
+    still_things: String,
     /// Online server (online-server.md §26.145): whether its players talk to each other by
     /// voice (each player's own Voice Chat row says how it sends).
     #[arg(long, requires = "server", value_parser = ["on", "off"], default_value = "on")]
@@ -1914,6 +1919,9 @@ fn main() -> AppExit {
         eprintln!("server: PvP {}", args.pvp);
         online::set_server_tag_range(args.nametag_range);
         eprintln!("server: the players' name tags are seen out to {} units", args.nametag_range);
+        let still = nvf_play::online::still_things::Still::from_word(&args.still_things).unwrap_or_default();
+        nvf_play::online::still_things::set(still);
+        eprintln!("server: things that stand still: {}", still.word());
         online::voice::set_server_voice(args.voice == "on", args.voice_range);
         eprintln!("server: voice chat {} (heard out to {} units)", args.voice, args.voice_range);
         online::roles::set_admins(&args.admins);

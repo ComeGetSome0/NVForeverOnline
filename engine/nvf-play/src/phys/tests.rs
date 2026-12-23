@@ -806,6 +806,23 @@ fn statics_never_move_whatever_their_model_says() {
     assert_eq!(tallies.len(), 1);
 }
 
+/// What a server keeps still (`still-things`, online-server.md §26.253) is fixed, its bodies
+/// that something else moves (a lid's) as they were; the rest moves as in the game.
+#[test]
+fn what_a_server_keeps_still_never_moves() {
+    use crate::online::still_things::Still;
+    let after = |still: Still, sig: &[u8; 4]| {
+        let mut objects = vec![object(10.0, Motion::Dynamic), object(5.0, Motion::Keyframed)];
+        let mut tallies = Vec::new();
+        prepare::fix_still(still, Some(*sig), &mut objects, &mut tallies);
+        (objects[0].motion, objects[1].motion, tallies.len())
+    };
+    assert_eq!(after(Still::Off, b"CONT"), (Motion::Dynamic, Motion::Keyframed, 0));
+    assert_eq!(after(Still::Containers, b"CONT"), (Motion::Static, Motion::Keyframed, 1));
+    assert_eq!(after(Still::Containers, b"MISC"), (Motion::Dynamic, Motion::Keyframed, 0));
+    assert_eq!(after(Still::Items, b"MISC"), (Motion::Static, Motion::Keyframed, 1));
+}
+
 /// A clutter skeleton's collision lies in the pose its `XRGD` stores, as its drawing does
 /// (playtest list 5 item 71): a torso standing 69 up with a skull 45 above it, laid on its
 /// back 10 above the floor, puts the skull 45 along the floor, not over the torso.

@@ -139,6 +139,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("timescale", "--timescale", Kind::Value),
     ("pvp", "--pvp", Kind::Value),
     ("nametag-range", "--nametag-range", Kind::Value),
+    ("still-things", "--still-things", Kind::Value),
     ("voice", "--voice", Kind::Value),
     ("voice-range", "--voice-range", Kind::Value),
     ("unlock", "--unlock", Kind::Value),

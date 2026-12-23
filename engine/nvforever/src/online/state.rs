@@ -205,6 +205,9 @@ pub(crate) struct ClientPresentation {
     /// A player's: the actors that know of it, as the server last said (`server::noticed`,
     /// §26.252), not yet given to its game.
     pub(in crate::online) noticed: Option<Vec<u32>>,
+    /// A player's: which placed things stand still, as the server last said (`standing`,
+    /// §26.253).
+    pub(in crate::online) still: Option<u8>,
     /// A player's: the server's voice chat (on, range in game units), as it last said
     /// (`voice`, §26.145).
     pub(in crate::online) voice: Option<(bool, u16)>,

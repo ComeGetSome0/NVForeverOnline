@@ -60,6 +60,8 @@ use fnv_world::reach::ReachIndex;
 use fnv_world::transform::{max_diff, ref_angles, ref_rotation};
 use fnv_world::{cell_of, Placement, WorldIndex, CELL_SIZE};
 use nvf_assets::GameData;
+pub(crate) use prepare::is_item_base;
+use crate::online::still_things::{self, Still};
 use prepare::{ms_since, Job, ModelCache, Prepared, RefShapes, Source};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -139,6 +141,9 @@ pub struct PhysState {
     /// back, so this game's own simulation of them never overrides the host's pose; their
     /// collision is built again where the host puts them.
     pub follow_only: BTreeSet<u32>,
+    /// What an online server keeps still, as the collision in the world was built
+    /// ([`PhysState::keep_still`]).
+    still: Still,
     /// Placed clutter and dropped items drawn between physics steps this frame
     /// ([`PhysState::drawn_ref_pose`]).
     pub between: DrawnBetween,
@@ -323,6 +328,7 @@ impl Default for PhysState {
             placed_dynamic: BTreeMap::new(),
             moved_now: Vec::new(),
             follow_only: BTreeSet::new(),
+            still: still_things::now(),
             between: DrawnBetween::default(),
             doors: BTreeMap::new(),
             animated: BTreeMap::new(),
@@ -1731,6 +1737,16 @@ impl PhysState {
     /// off in the new build, so the move does not bring back a solid copy beside the
     /// ragdoll.
     fn rebuild_moved(&mut self, ctx: &LoadCtx, id: u32, dist: f32) {
+        let built = self.rebuild(ctx, id);
+        self.reposes += 1;
+        // At info: the smoke scenario `script-move-dynamic-clutter` reads this line, and
+        // rebuilds are few now (a held-back move waits for the reference to rest).
+        info!("collision of 0x{id:08X} built again where a script moved it ({dist:.1} from its body){}", if built { "" } else { ": none now" });
+    }
+
+    /// Build reference `id`'s collision again where the simulation has it now
+    /// ([`PhysState::rebuild_moved`]); whether it has any.
+    fn rebuild(&mut self, ctx: &LoadCtx, id: u32) -> bool {
         self.repose_pending.remove(&id);
         // Turning them solid reports whether any were off; they are removed next anyway.
         let off = self.world.set_ref_keyframed_solid(id, true) > 0;
@@ -1751,10 +1767,7 @@ impl PhysState {
         if built && off {
             self.world.set_ref_keyframed_solid(id, false);
         }
-        self.reposes += 1;
-        // At info: the smoke scenario `script-move-dynamic-clutter` reads this line, and
-        // rebuilds are few now (a held-back move waits for the reference to rest).
-        info!("collision of 0x{id:08X} built again where a script moved it ({dist:.1} from its body){}", if built { "" } else { ": none now" });
+        built
     }
 
     /// Test aid: every destruction model, by FormID (made-up cells have no index for
@@ -1800,6 +1813,25 @@ impl PhysState {
                 None => info!("phys: 0x{r:08X} collides as its base model again{}", if built { "" } else { ": none now" }),
             }
         }
+    }
+
+    /// Take what an online server keeps still (`still`, `still_things`) and build again the
+    /// collision of each reference in the world it changes, where it stands now. Not while
+    /// cells are being read (their collision may be of either): asked again then.
+    pub fn keep_still(&mut self, ctx: &LoadCtx, still: Still) {
+        if self.still == still || self.loader.pending().next().is_some() {
+            return;
+        }
+        let was = std::mem::replace(&mut self.still, still);
+        let world = &ctx.sim.world;
+        let sig = |base: FormId| world.forms.sig(base);
+        let placed = self.ref_cell.keys().copied().filter(|r| world.placed.get(FormId(*r)).and_then(|p| sig(p.base)).is_some_and(|s| was.holds(&s) != still.holds(&s)));
+        let created = self.created.keys().copied().filter(|r| world.peek(FormId(*r)).and_then(|s| sig(s.base)).is_some_and(|s| was.holds_created(&s) != still.holds_created(&s)));
+        let ids: BTreeSet<u32> = placed.chain(created).filter(|r| self.has_collision(*r)).collect();
+        for &id in &ids {
+            self.rebuild(ctx, id);
+        }
+        info!("phys: things that stand still online: {} (were {}): {} built again", still.word(), was.word(), ids.len());
     }
 
     /// A created reference (dropped item): collision while it is present and the physics
@@ -1884,17 +1916,12 @@ impl PhysState {
         };
         // The drinking contest's bill and bottle (`fnv_game::drink_table`) stay where they
         // were made: a prop, not loose items a falling body knocks over.
-        let objects = if fnv_game::drink_table::fixed_in_place(FormId(id)) && objects.iter().any(|o| o.motion == Motion::Dynamic) {
+        // So does a container on a server that keeps them still (`still_things`, §26.253).
+        let still_here = ctx.sim.world.forms.sig(s.base).is_some_and(|sig| self.still.holds_created(&sig));
+        let mut objects = objects;
+        if (still_here || fnv_game::drink_table::fixed_in_place(FormId(id))) && fix_dynamic(Arc::make_mut(&mut objects).as_mut_slice()) {
             *self.stats.counts.entry("created_fixed_prop").or_default() += 1;
-            Arc::new(objects.iter().cloned().map(|mut o| {
-                if o.motion == Motion::Dynamic {
-                    o.motion = Motion::Static;
-                }
-                o
-            }).collect())
-        } else {
-            objects
-        };
+        }
         let joined = one_dynamic_body(&objects).map(|o| (objects.len(), o));
         let objects = match &joined {
             Some((_, o)) => Arc::new(vec![o.clone()]),
@@ -2513,7 +2540,7 @@ impl Plugin for PhysPlugin {
             .add_systems(Startup, init_phys)
             .add_systems(Last, (frame_times, report).chain())
             .add_message::<crate::RefRepose>()
-            .add_systems(Update, (travel, ref_changed, destruction_models, stream, pose_doors, pose_groups).chain().in_set(PhysSystems).in_set(crate::PlaySet::Physics))
+            .add_systems(Update, (travel, ref_changed, destruction_models, keep_still, stream, pose_doors, pose_groups).chain().in_set(PhysSystems).in_set(crate::PlaySet::Physics))
             .add_systems(PostUpdate, trace::trace);
         // The physics rate, the slow clock's pace and the cost guard (`crate::phys_rate`).
         crate::phys_rate::setup(app);
@@ -2697,6 +2724,14 @@ fn destruction_models(
     phys.set_destruction_models(&ctx, want);
 }
 
+/// What an online server keeps still ([`PhysState::keep_still`]).
+fn keep_still(d: Res<PlayWorld>, sim: Res<SimState>, data: Option<Res<GameData>>, mut phys: ResMut<PhysState>) {
+    let still = still_things::now();
+    if phys.still != still {
+        phys.keep_still(&LoadCtx { d: &d, sim: &sim, data: data.as_deref() }, still);
+    }
+}
+
 /// An ash or goo pile passes through the ragdoll of the actor it came from: it is made
 /// where that body lies, and the body would otherwise shove it aside or down through the
 /// floor before the critical stage culls it (issue #2030; ash-piles.md §3) [design]. Runs
@@ -2849,6 +2884,16 @@ fn pose_doors(sim: Res<SimState>, mut doors: ResMut<crate::doors::Doors>, mut ph
             d.solid = Some(solid);
         }
     }
+}
+
+/// Make `objects`' dynamic bodies fixed; whether there was one.
+fn fix_dynamic(objects: &mut [fnv_collide::CollisionObject]) -> bool {
+    let mut any = false;
+    for o in objects.iter_mut().filter(|o| o.motion == Motion::Dynamic) {
+        o.motion = Motion::Static;
+        any = true;
+    }
+    any
 }
 
 /// One dynamic body for a created reference's model whose collision is several dynamic
