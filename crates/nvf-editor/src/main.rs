@@ -1,0 +1,84 @@
+//! NVForever Online's quest editor (docs/design/online-server.md §26.248): a window with a
+//! form for each quest of the server's `quests` package. It writes the quest's own file,
+//! which the server's Lua reads, and the plugin with the dialogue (`OnlineQuests.esp`),
+//! both from the same form, and says what is wrong before the server would.
+//!
+//! - `model`: a quest and an NPC, and quests sent between authors.
+//! - `folder`: the files, and saving beside another author.
+//! - `plugin`: the plugin's bytes. `data`: the game's NPCs, creatures and items to pick from.
+//! - `check`: what is wrong. `app`, `form`, `windows`: the window.
+//!
+//! Its settings are in `nvf-editor.toml` beside it. It reads the game's Data folder and
+//! never writes there.
+//!
+//! `nvf-editor --write <package folder> <plugin> [en|ru]` writes the plugin of a package's
+//! quests without a window (exit code 1: what is wrong is told).
+//!
+//! Test aid: `NVF_EDITOR_TEST="<seconds>:<what>;…"`, each at its time after the window
+//! opens: `shot <file.png>`, `quest <id>`, `open settings|export|import|pick`, `close`.
+
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod check;
+mod data;
+mod folder;
+mod form;
+mod model;
+mod plugin;
+mod windows;
+
+use eframe::egui;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+const ICON: &[u8] = include_bytes!("../../nvf-launcher/assets/icon-64.png");
+
+/// The folder the editor is in.
+fn home() -> PathBuf {
+    std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// `--write` (module notes).
+fn write(args: &[String]) -> Result<(), String> {
+    let [package, out, rest @ ..] = args else { return Err("nvf-editor --write <package folder> <plugin> [en|ru]".into()) };
+    let folder = folder::Folder::read(folder::Place { package: package.into(), ..Default::default() });
+    let lang = match rest.first() {
+        Some(l) => model::Lang::from_code(l).ok_or_else(|| format!("no language {l:?}: en or ru"))?,
+        None => folder.package.lang.unwrap_or(model::Lang::En),
+    };
+    let mut wrong = folder.problems.clone();
+    wrong.extend(check::check(&folder.kept, &folder, lang, None).into_iter().filter(|p| p.error).map(|p| format!("{}: {}", p.quest.unwrap_or_default(), p.text.en)));
+    if !wrong.is_empty() {
+        return Err(wrong.join("\n"));
+    }
+    let bytes = plugin::write(&folder.kept, lang, &[])?.ok_or("no quest is on")?;
+    std::fs::write(out, bytes).map_err(|e| format!("{out}: {e}"))?;
+    println!("{out}: {} quests, {}", folder.kept.live().count(), lang.code());
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--write") {
+        return match write(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let mut viewport = egui::ViewportBuilder::default().with_title("NVForever Quest Editor").with_inner_size([1240.0, 820.0]).with_min_inner_size([900.0, 560.0]);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(ICON) {
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    match eframe::run_native("NVForever Quest Editor", options, Box::new(|_| Ok(Box::new(app::App::new(home()))))) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            let _ = std::fs::write(home().join("nvf-editor.log"), format!("The window could not open: {e}\r\n"));
+            ExitCode::FAILURE
+        }
+    }
+}

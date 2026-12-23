@@ -1,0 +1,638 @@
+//! What the editor edits: quests and the NPCs who give and take them, a TOML file each in
+//! the server's `quests` package (tools/online/server/scripts/README.md, "Quests and
+//! farms"; docs/design/online-server.md §26.248). The server's Lua reads the same files, so
+//! the fields' names are its own.
+//!
+//! **FormIDs.** Each quest and each NPC keeps eight numbers in a row of the plugin for its
+//! topics and lines (`form` is the first). They are picked once, from the thing's name
+//! ([`Book::free_form`]), and stay in its file, so taking a quest out moves no other's, and
+//! two people who write quests apart seldom pick the same ones.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The languages a text is kept in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Lang {
+    En,
+    #[default]
+    Ru,
+}
+
+impl Lang {
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Ru => "ru",
+        }
+    }
+    pub fn from_code(s: &str) -> Option<Lang> {
+        [Lang::En, Lang::Ru].into_iter().find(|l| l.code().eq_ignore_ascii_case(s.trim()))
+    }
+}
+
+/// A text in both languages; one of them may be empty.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Words {
+    pub en: String,
+    pub ru: String,
+}
+
+impl Words {
+    pub fn new(en: &str, ru: &str) -> Words {
+        Words { en: en.into(), ru: ru.into() }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.en.trim().is_empty() && self.ru.trim().is_empty()
+    }
+    pub fn of(&self, l: Lang) -> &str {
+        match l {
+            Lang::En => &self.en,
+            Lang::Ru => &self.ru,
+        }
+    }
+    pub fn of_mut(&mut self, l: Lang) -> &mut String {
+        match l {
+            Lang::En => &mut self.en,
+            Lang::Ru => &mut self.ru,
+        }
+    }
+    /// The text shown in `l`: the other language's when it has none, as the server does.
+    pub fn shown(&self, l: Lang) -> &str {
+        [self.of(l), &self.en, &self.ru].into_iter().map(str::trim).find(|s| !s.is_empty()).unwrap_or("")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Fetch,
+    Deliver,
+    Kill,
+    Talk,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 4] = [Kind::Fetch, Kind::Deliver, Kind::Kill, Kind::Talk];
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Who gives or takes quests: a file of `npcs/`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Npc {
+    /// The name its quests call it by.
+    pub key: String,
+    /// The NPC_ record: its Editor ID (for people), its plugin and its number there.
+    pub npc: String,
+    pub plugin: String,
+    pub npc_form: u32,
+    /// The Editor ID of its topic on how its quests stand; empty: it has none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub status: String,
+    pub form: u32,
+    #[serde(skip_serializing_if = "Words::is_empty")]
+    pub name: Words,
+    #[serde(skip_serializing_if = "Words::is_empty")]
+    pub greeting: Words,
+    #[serde(skip_serializing_if = "Words::is_empty")]
+    pub status_say: Words,
+    #[serde(skip_serializing_if = "Words::is_empty")]
+    pub status_answer: Words,
+}
+
+/// A quest: a file of `quests/`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Quest {
+    pub id: String,
+    /// A draft: on no server and in no plugin.
+    #[serde(skip_serializing_if = "is_false")]
+    pub off: bool,
+    pub kind: Kind,
+    /// Who gives it, and who takes it in when that is another (`talk`: who is talked to).
+    pub giver: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub receiver: String,
+    /// The goal: an item, or what is killed (an Editor ID, a part of one, or a shown name).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub item: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub target: Vec<String>,
+    #[serde(rename = "match", skip_serializing_if = "Vec::is_empty")]
+    pub part: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub count: i64,
+    #[serde(skip_serializing_if = "is_false")]
+    pub party: bool,
+    /// Who may take it: the least level, a quest done before.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub level: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub after: String,
+    /// Seconds before it can be taken again; none: once.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cooldown: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub caps: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub xp: i64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<(String, i64)>,
+    /// Its topics' Editor IDs.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub offer: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub to: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub done: String,
+    pub form: u32,
+    /// Who changed it last, and when (UTC, `2026-12-23 18:05`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub author: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub edited: String,
+    #[serde(skip_serializing_if = "Words::is_empty")]
+    pub name: Words,
+    #[serde(skip_serializing_if = "Words::is_empty")]
+    pub item_name: Words,
+    #[serde(skip_serializing_if = "Words::is_empty")]
+    pub target_name: Words,
+    /// The lines: what the player says and what is answered, at each topic.
+    #[serde(skip_serializing_if = "Words::is_empty")]
+    pub offer_say: Words,
+    #[serde(skip_serializing_if = "Words::is_empty")]
+    pub offer_answer: Words,
+    #[serde(skip_serializing_if = "Words::is_empty")]
+    pub to_say: Words,
+    #[serde(skip_serializing_if = "Words::is_empty")]
+    pub to_answer: Words,
+    #[serde(skip_serializing_if = "Words::is_empty")]
+    pub done_say: Words,
+    #[serde(skip_serializing_if = "Words::is_empty")]
+    pub done_answer: Words,
+}
+
+/// A topic of a quest, by what choosing it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Offer,
+    To,
+    Done,
+}
+
+/// The longest id: a character keeps `q.<id>.n`, and the topics' Editor IDs hold it.
+pub const ID_MAX: usize = 32;
+
+/// Whether `id` can name a quest or an NPC, and its file.
+pub fn good_id(id: &str) -> bool {
+    (1..=ID_MAX).contains(&id.len()) && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') && !id.starts_with('_')
+}
+
+/// An id made of any text: `GSSunnySmiles` is `gssunnysmiles`, `Ten hides!` is `ten_hides`.
+pub fn id_of(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        let latin = latin(c);
+        if latin.is_empty() && !out.is_empty() && !out.ends_with('_') {
+            out.push('_');
+        }
+        out.push_str(&latin);
+    }
+    out.truncate(ID_MAX);
+    out.trim_matches('_').to_string()
+}
+
+/// `c` in the letters of an id; a Cyrillic letter by its usual Latin ones.
+fn latin(c: char) -> String {
+    const CYRILLIC: [(char, &str); 37] = [
+        ('а', "a"), ('б', "b"), ('в', "v"), ('г', "g"), ('д', "d"), ('е', "e"), ('ё', "e"), ('ж', "zh"), ('з', "z"), ('и', "i"),
+        ('й', "y"), ('к', "k"), ('л', "l"), ('м', "m"), ('н', "n"), ('о', "o"), ('п', "p"), ('р', "r"), ('с', "s"), ('т', "t"),
+        ('у', "u"), ('ф', "f"), ('х', "h"), ('ц', "c"), ('ч', "ch"), ('ш', "sh"), ('щ', "sch"), ('ы', "y"), ('э', "e"), ('ю', "yu"),
+        ('я', "ya"), ('ъ', ""), ('ь', ""), ('і', "i"), ('ї', "yi"), ('є', "ye"), ('ґ', "g"),
+    ];
+    let c = c.to_lowercase().next().unwrap_or(c);
+    if c.is_ascii_alphanumeric() {
+        return c.to_string();
+    }
+    CYRILLIC.iter().find(|(k, _)| *k == c).map(|(_, v)| v.to_string()).unwrap_or_default()
+}
+
+impl Quest {
+    /// A new quest `id` of `giver`, with the topics' Editor IDs it keeps for good.
+    pub fn new(id: &str, giver: &str) -> Quest {
+        let mut q = Quest { id: id.into(), giver: giver.into(), off: true, count: 1, cooldown: 3600, ..Default::default() };
+        q.settle();
+        q
+    }
+
+    /// Put in order what follows from the rest: a topic for each part the kind has and none
+    /// for the others, no goal of another kind's.
+    pub fn settle(&mut self) {
+        for part in [Part::Offer, Part::To, Part::Done] {
+            let has = match part {
+                Part::Offer => true,
+                Part::To => self.kind == Kind::Talk,
+                // A talk ends at the talk, unless its giver is to hear of it (`done` set).
+                Part::Done => self.kind != Kind::Talk || !self.done.is_empty(),
+            };
+            let made = format!("MPE_{}_{}", self.id, match part { Part::Offer => "Offer", Part::To => "To", Part::Done => "Done" });
+            let topic = match part {
+                Part::Offer => &mut self.offer,
+                Part::To => &mut self.to,
+                Part::Done => &mut self.done,
+            };
+            if !has {
+                topic.clear();
+            } else if topic.is_empty() {
+                *topic = made;
+            }
+        }
+        if !matches!(self.kind, Kind::Fetch | Kind::Deliver) {
+            self.item.clear();
+            self.item_name = Words::default();
+        }
+        if self.kind != Kind::Kill {
+            self.target.clear();
+            self.part.clear();
+            self.names.clear();
+            self.party = false;
+        }
+        if self.kind == Kind::Talk {
+            self.count = 0;
+        } else {
+            self.count = self.count.max(1);
+        }
+    }
+
+    /// For a talk: whether its giver hears of it at the end.
+    pub fn set_back(&mut self, back: bool) {
+        self.done = if back { format!("MPE_{}_Done", self.id) } else { String::new() };
+    }
+
+    /// Its topics: the part, the topic's Editor ID, who says the answer, the two lines.
+    pub fn topics(&self) -> Vec<(Part, &str, &str, &Words, &Words)> {
+        let taker = if self.receiver.is_empty() { &self.giver } else { &self.receiver };
+        let done_by = if self.kind == Kind::Talk { &self.giver } else { taker };
+        let mut out: Vec<(Part, &str, &str, &Words, &Words)> = Vec::new();
+        for (part, topic, who, say, answer) in [
+            (Part::Offer, &self.offer, &self.giver, &self.offer_say, &self.offer_answer),
+            (Part::To, &self.to, taker, &self.to_say, &self.to_answer),
+            (Part::Done, &self.done, done_by, &self.done_say, &self.done_answer),
+        ] {
+            if !topic.is_empty() {
+                out.push((part, topic, who, say, answer));
+            }
+        }
+        out
+    }
+
+    /// The number of a topic of its own in the plugin; its line's is the next one.
+    pub fn topic_form(&self, part: Part) -> u32 {
+        self.form
+            + match part {
+                Part::Offer => 0,
+                Part::Done => 2,
+                Part::To => 4,
+            }
+    }
+
+    /// The same but for who changed it and when.
+    pub fn same_as(&self, other: &Quest) -> bool {
+        let bare = |q: &Quest| Quest { author: String::new(), edited: String::new(), form: 0, ..q.clone() };
+        bare(self) == bare(other)
+    }
+}
+
+/// The numbers a plugin gives out here: above those an editor of the game's own gives a new
+/// plugin first, in steps of eight.
+const FORMS: std::ops::Range<u32> = 0x1000..0xFF_FFF0;
+const STEP: u32 = 8;
+
+fn fnv1a(s: &str) -> u32 {
+    s.bytes().fold(0x811c_9dc5, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
+}
+
+/// All the quests and NPCs of a package.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Book {
+    pub npcs: BTreeMap<String, Npc>,
+    pub quests: BTreeMap<String, Quest>,
+    /// The folder of `quests/` each quest is in; one that is in none is not named.
+    pub folders: BTreeMap<String, String>,
+    /// Ids of quests taken out: characters may still have them, so none is given again.
+    pub retired: BTreeSet<String>,
+}
+
+impl Book {
+    /// The numbers for `what` (`quest:<id>`, `npc:<key>`): picked by its name, the next free
+    /// ones when they are another's.
+    pub fn free_form(&self, what: &str) -> u32 {
+        let taken: BTreeSet<u32> = self.quests.values().map(|q| q.form).chain(self.npcs.values().map(|n| n.form)).collect();
+        let places = (FORMS.end - FORMS.start) / STEP;
+        let first = fnv1a(what) % places;
+        (0..places).map(|i| FORMS.start + (first + i) % places * STEP).find(|f| !taken.contains(f)).unwrap_or(FORMS.start)
+    }
+
+    /// Give numbers to whatever has none or another's (two people's files put together).
+    /// The names of those that changed.
+    pub fn settle_forms(&mut self) -> Vec<String> {
+        let good = |f: u32| FORMS.contains(&f) && f.is_multiple_of(STEP);
+        let mut seen = BTreeSet::new();
+        let mut changed = Vec::new();
+        for (key, n) in &self.npcs {
+            if !good(n.form) || !seen.insert(n.form) {
+                changed.push((false, key.clone()));
+            }
+        }
+        for (id, q) in &self.quests {
+            if !good(q.form) || !seen.insert(q.form) {
+                changed.push((true, id.clone()));
+            }
+        }
+        for (quest, name) in &changed {
+            let form = self.free_form(&format!("{}:{name}", if *quest { "quest" } else { "npc" }));
+            if *quest {
+                self.quests.get_mut(name).expect("named above").form = form;
+            } else {
+                self.npcs.get_mut(name).expect("named above").form = form;
+            }
+        }
+        changed.into_iter().map(|(_, n)| n).collect()
+    }
+
+    /// A free id like `id`: itself, or with a number.
+    pub fn free_id(&self, id: &str) -> String {
+        let taken = |i: &str| self.quests.contains_key(i) || self.retired.contains(i);
+        if good_id(id) && !taken(id) {
+            return id.into();
+        }
+        let base: String = if id.is_empty() { "quest".into() } else { id.chars().take(ID_MAX - 4).collect() };
+        (2..).map(|n| format!("{base}_{n}")).find(|i| !taken(i)).expect("a number is free")
+    }
+
+    /// The NPC for a record, made when there is none: its key.
+    pub fn npc_for(&mut self, edid: &str, plugin: &str, form: u32, name: Words) -> String {
+        if let Some(n) = self.npcs.values().find(|n| n.npc_form == form && n.plugin.eq_ignore_ascii_case(plugin)) {
+            return n.key.clone();
+        }
+        let id = id_of(if edid.is_empty() { &name.en } else { edid });
+        let base = if id.is_empty() { "npc".to_string() } else { id };
+        let key = if self.npcs.contains_key(&base) {
+            let short: String = base.chars().take(ID_MAX - 4).collect();
+            (2..).map(|n| format!("{short}_{n}")).find(|k| !self.npcs.contains_key(k)).expect("a number is free")
+        } else {
+            base
+        };
+        let npc = Npc {
+            npc: edid.into(),
+            plugin: plugin.into(),
+            npc_form: form,
+            status: format!("MPE_{key}_Status"),
+            form: self.free_form(&format!("npc:{key}")),
+            name,
+            greeting: Words::new("Hello there. Something you need?", "Здравствуй. Что-то нужно?"),
+            status_say: Words::new("How do your jobs stand?", "Как там твои поручения?"),
+            status_answer: Words::new("Let me remind you.", "Давай напомню."),
+            key: key.clone(),
+        };
+        self.npcs.insert(key.clone(), npc);
+        key
+    }
+
+    /// The quests that are on (not drafts).
+    pub fn live(&self) -> impl Iterator<Item = &Quest> {
+        self.quests.values().filter(|q| !q.off)
+    }
+
+    /// Take a quest out for good.
+    pub fn remove(&mut self, id: &str) {
+        if self.quests.remove(id).is_some() {
+            self.folders.remove(id);
+            self.retired.insert(id.into());
+        }
+    }
+}
+
+/// Quests sent to another author in one file, with their NPCs.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Bundle {
+    /// The file says what it is, for a reader that finds another.
+    pub nvf_quests: u32,
+    pub folders: BTreeMap<String, String>,
+    pub npcs: Vec<Npc>,
+    pub quests: Vec<Quest>,
+}
+
+pub const BUNDLE_VERSION: u32 = 1;
+
+/// What putting in a quest of a bundle would do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Incoming {
+    New,
+    Same,
+    /// The quest is here and says something else.
+    Differs,
+    /// A quest of that id was taken out here.
+    Retired,
+}
+
+impl Bundle {
+    /// The quests `ids` of `book`, and who gives and takes them.
+    pub fn of<'a>(book: &Book, ids: impl IntoIterator<Item = &'a str>) -> Bundle {
+        let quests: Vec<Quest> = ids.into_iter().filter_map(|id| book.quests.get(id).cloned()).collect();
+        let people: BTreeSet<&str> = quests.iter().flat_map(|q| [q.giver.as_str(), q.receiver.as_str()]).collect();
+        Bundle {
+            nvf_quests: BUNDLE_VERSION,
+            folders: quests.iter().filter_map(|q| Some((q.id.clone(), book.folders.get(&q.id)?.clone()))).collect(),
+            npcs: people.iter().filter_map(|k| book.npcs.get(*k).cloned()).collect(),
+            quests,
+        }
+    }
+
+    pub fn read(text: &str) -> Result<Bundle, String> {
+        let b: Bundle = toml::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+        match b.nvf_quests {
+            0 => Err("not a file of quests saved by this editor".into()),
+            v if v > BUNDLE_VERSION => Err(format!("made by a newer editor (its form is {v}, this one reads {BUNDLE_VERSION})")),
+            _ => match b.quests.iter().map(|q| &q.id).chain(b.npcs.iter().map(|n| &n.key)).find(|i| !good_id(i)) {
+                Some(bad) => Err(format!("a name in it cannot be a file's: {bad:?}")),
+                None => Ok(b),
+            },
+        }
+    }
+
+    pub fn look(&self, book: &Book, quest: &Quest) -> Incoming {
+        match book.quests.get(&quest.id) {
+            None if book.retired.contains(&quest.id) => Incoming::Retired,
+            None => Incoming::New,
+            Some(mine) if mine.same_as(&self.renamed(book, quest)) => Incoming::Same,
+            Some(_) => Incoming::Differs,
+        }
+    }
+
+    /// `quest` with its people called as `book` calls the same records.
+    fn renamed(&self, book: &Book, quest: &Quest) -> Quest {
+        let key = |k: &str| {
+            let theirs = self.npcs.iter().find(|n| n.key == k)?;
+            book.npcs.values().find(|n| n.npc_form == theirs.npc_form && n.plugin.eq_ignore_ascii_case(&theirs.plugin)).map(|n| n.key.clone())
+        };
+        let mut q = quest.clone();
+        for k in [&mut q.giver, &mut q.receiver] {
+            if let Some(mine) = key(k) {
+                *k = mine;
+            }
+        }
+        q
+    }
+
+    /// Put quest `id` into `book`, in place of the one there. An NPC the book has keeps its
+    /// own words; one it lacks comes with the quest.
+    pub fn put(&self, book: &mut Book, id: &str) {
+        let Some(quest) = self.quests.iter().find(|q| q.id == id) else { return };
+        for k in [&quest.giver, &quest.receiver] {
+            let Some(theirs) = self.npcs.iter().find(|n| n.key == *k) else { continue };
+            if book.npcs.values().any(|n| n.npc_form == theirs.npc_form && n.plugin.eq_ignore_ascii_case(&theirs.plugin)) {
+                continue;
+            }
+            let taken = book.npcs.contains_key(&theirs.key);
+            if taken {
+                // Another record under the same name: this one takes a name of its own.
+                let key = book.npc_for(&theirs.npc, &theirs.plugin, theirs.npc_form, theirs.name.clone());
+                let made = book.npcs.get_mut(&key).expect("made above");
+                *made = Npc { key: made.key.clone(), status: made.status.clone(), form: made.form, ..theirs.clone() };
+            } else {
+                book.npcs.insert(theirs.key.clone(), theirs.clone());
+            }
+        }
+        let mut q = self.renamed(book, quest);
+        q.settle();
+        if let Some(mine) = book.quests.get(id) {
+            q.form = mine.form;
+        }
+        if let Some(f) = self.folders.get(id).filter(|f| good_folder(f)) {
+            book.folders.insert(id.into(), f.clone());
+        }
+        book.retired.remove(id);
+        book.quests.insert(id.into(), q);
+        book.settle_forms();
+    }
+}
+
+/// Whether `f` can be a folder of `quests/` (one level; empty: none).
+pub fn good_folder(f: &str) -> bool {
+    f.is_empty() || good_id(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn book() -> Book {
+        let mut b = Book::default();
+        let k = b.npc_for("GSSunnySmiles", "FalloutNV.esm", 0x104E84, Words::new("Sunny", ""));
+        assert_eq!(k, "gssunnysmiles");
+        let mut q = Quest::new("hides", &k);
+        q.item = "GeckoHide".into();
+        q.name = Words::new("Hides", "Шкуры");
+        q.items = vec![("Stimpak".into(), 2)];
+        q.form = b.free_form("quest:hides");
+        b.quests.insert("hides".into(), q);
+        b
+    }
+
+    #[test]
+    fn ids_are_made_of_names() {
+        assert_eq!(id_of("Десять шкур гекко!"), "desyat_shkur_gekko");
+        assert_eq!(id_of("  Ten -- hides "), "ten_hides");
+        assert_eq!(id_of("???"), "");
+        assert!(id_of(&"щ".repeat(40)).len() <= ID_MAX);
+        assert!(good_id("a_1") && !good_id("A") && !good_id("_a") && !good_id("a/b") && !good_id(""));
+        let mut b = book();
+        assert_eq!(b.free_id("hides"), "hides_2");
+        b.remove("hides");
+        assert_eq!(b.free_id("hides"), "hides_2", "an id taken out is not given again");
+    }
+
+    #[test]
+    fn a_quest_is_the_same_after_its_file() {
+        let b = book();
+        let text = toml::to_string(&b.quests["hides"]).unwrap();
+        assert!(text.contains("items = [[\"Stimpak\", 2]]"), "{text}");
+        assert!(!text.contains("match") && !text.contains("offer_say"), "nothing empty is written: {text}");
+        assert_eq!(toml::from_str::<Quest>(&text).unwrap(), b.quests["hides"]);
+        let npc = &b.npcs["gssunnysmiles"];
+        assert_eq!(&toml::from_str::<Npc>(&toml::to_string(npc).unwrap()).unwrap(), npc);
+    }
+
+    #[test]
+    fn a_kind_has_its_topics() {
+        let mut q = book().quests["hides"].clone();
+        assert_eq!((q.offer.as_str(), q.to.as_str(), q.done.as_str()), ("MPE_hides_Offer", "", "MPE_hides_Done"));
+        q.kind = Kind::Talk;
+        q.receiver = "doc".into();
+        q.set_back(false);
+        q.settle();
+        assert_eq!((q.to.as_str(), q.done.as_str(), q.item.as_str(), q.count), ("MPE_hides_To", "", "", 0));
+        q.set_back(true);
+        let who: Vec<_> = q.topics().iter().map(|t| (t.0, t.2.to_string())).collect();
+        assert_eq!(who, [(Part::Offer, "gssunnysmiles".into()), (Part::To, "doc".into()), (Part::Done, "gssunnysmiles".into())]);
+        q.kind = Kind::Deliver;
+        q.settle();
+        assert_eq!(q.topics().last().unwrap().2, "doc", "a delivery is turned in at its receiver");
+    }
+
+    #[test]
+    fn numbers_stay_and_never_meet() {
+        let mut b = book();
+        let first = b.quests["hides"].form;
+        assert_eq!(b.free_form("npc:other"), Book::default().free_form("npc:other"), "by the name alone");
+        // Another author's quest that came with the same numbers.
+        let mut q = Quest::new("other", "gssunnysmiles");
+        q.form = first;
+        b.quests.insert("other".into(), q);
+        assert_eq!(b.settle_forms(), ["other"]);
+        assert_eq!(b.quests["hides"].form, first);
+        assert_ne!(b.quests["other"].form, first);
+        assert!(b.settle_forms().is_empty());
+    }
+
+    #[test]
+    fn quests_go_to_another_author_and_back() {
+        let mine = book();
+        let text = toml::to_string(&Bundle::of(&mine, ["hides"])).unwrap();
+        let sent = Bundle::read(&text).unwrap();
+        assert!(Bundle::read("a = 1").is_err());
+        // The other has the same NPC under another name and one of its own under this one.
+        let mut theirs = Book::default();
+        let mut sunny = mine.npcs["gssunnysmiles"].clone();
+        sunny.key = "sunny".into();
+        theirs.npcs.insert("sunny".into(), sunny);
+        assert_eq!(sent.look(&theirs, &sent.quests[0]), Incoming::New);
+        sent.put(&mut theirs, "hides");
+        assert_eq!(theirs.quests["hides"].giver, "sunny");
+        assert_eq!(theirs.npcs.len(), 1);
+        assert_eq!(sent.look(&theirs, &sent.quests[0]), Incoming::Same);
+        theirs.quests.get_mut("hides").unwrap().caps = 5;
+        assert_eq!(sent.look(&theirs, &sent.quests[0]), Incoming::Differs);
+        theirs.remove("hides");
+        assert_eq!(sent.look(&theirs, &sent.quests[0]), Incoming::Retired);
+        // An NPC of the same name that is another record.
+        let mut third = Book::default();
+        third.npcs.insert("gssunnysmiles".into(), Npc { key: "gssunnysmiles".into(), plugin: "Mod.esp".into(), npc_form: 7, form: 0x2000, ..Default::default() });
+        sent.put(&mut third, "hides");
+        assert_eq!(third.quests["hides"].giver, "gssunnysmiles_2");
+        assert_eq!(third.npcs["gssunnysmiles_2"].status, "MPE_gssunnysmiles_2_Status");
+    }
+}

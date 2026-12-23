@@ -1,0 +1,565 @@
+//! Where the quests lie, and how they are read and kept there.
+//!
+//! With a **server's folder** (the one nvf-server.exe is in) they are its `quests` package's,
+//! `server\scripts\quests`, and the plugin goes to `home-server\mods`. Without one the same
+//! folders are made in `quests-editor` beside the editor, for an author who sends the
+//! quests to whoever has the server.
+//!
+//! **Two authors.** Only the files of what was changed here are written, and only if they
+//! still say what they said when they were read: one that another wrote since is a
+//! [`Clash`], and nothing is written until the author has said whose stays. The plugin is
+//! then written from everything in the folder, the other's new quests too.
+
+use crate::model::{Book, Lang, Npc, Quest};
+use crate::plugin;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Place {
+    /// The `quests` package's folder.
+    pub package: PathBuf,
+    /// Where the plugin goes, and where the server's other plugins are.
+    pub mods: PathBuf,
+    /// The game's Data folder, if the server's settings name it.
+    pub data: Option<PathBuf>,
+    pub server: bool,
+    /// The server runs its scripts (`scripts` in server.toml says where).
+    pub scripts: bool,
+}
+
+/// The value of `key` in `t` or in a table of it.
+fn setting<'a>(t: &'a toml::Table, key: &str) -> Option<&'a str> {
+    t.get(key).and_then(toml::Value::as_str).or_else(|| t.values().filter_map(toml::Value::as_table).find_map(|t| t.get(key)?.as_str()))
+}
+
+impl Place {
+    /// The server in `dir`: `server\server.toml` there, or the older `server.toml`.
+    pub fn of_server(dir: &Path) -> Option<Place> {
+        let config = [dir.join("server").join("server.toml"), dir.join("server.toml")].into_iter().find(|p| p.is_file())?;
+        let text = std::fs::read_to_string(&config).ok()?;
+        let table: toml::Table = text.trim_start_matches('\u{feff}').parse().unwrap_or_default();
+        let beside = config.parent()?;
+        let named = setting(&table, "scripts").filter(|s| !s.is_empty());
+        Some(Place {
+            package: beside.join(named.unwrap_or("scripts")).join("quests"),
+            mods: dir.join("home-server").join("mods"),
+            data: setting(&table, "data").filter(|s| !s.is_empty()).map(|d| beside.join(d)),
+            server: true,
+            scripts: named.is_some(),
+        })
+    }
+
+    pub fn beside(dir: &Path) -> Place {
+        let at = dir.join("quests-editor");
+        Place { package: at.clone(), mods: at, data: None, server: false, scripts: false }
+    }
+
+    pub fn plugin(&self) -> PathBuf {
+        self.mods.join(plugin::NAME)
+    }
+}
+
+/// What the package's own file and code say, for the checks.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Package {
+    /// There is a package.toml.
+    pub there: bool,
+    pub on: bool,
+    pub lang: Option<Lang>,
+    /// Its main.luau reads a file a quest (§26.248); an older one does not.
+    pub reads_files: bool,
+    /// The topics of the quests that are rows of package.toml, by quest.
+    pub rows: BTreeMap<String, usize>,
+}
+
+impl Package {
+    fn read(dir: &Path) -> Package {
+        let Ok(text) = std::fs::read_to_string(dir.join("package.toml")) else { return Package::default() };
+        let t: toml::Table = text.trim_start_matches('\u{feff}').parse().unwrap_or_default();
+        let config = t.get("config").and_then(toml::Value::as_table).cloned().unwrap_or_default();
+        let topics = |q: &toml::Table| ["offer", "done", "to"].iter().filter(|k| q.get(**k).and_then(toml::Value::as_str).is_some_and(|s| !s.is_empty())).count();
+        Package {
+            there: true,
+            on: t.get("enabled").and_then(toml::Value::as_bool).unwrap_or(true),
+            lang: config.get("lang").and_then(toml::Value::as_str).and_then(Lang::from_code),
+            reads_files: std::fs::read_to_string(dir.join("main.luau")).is_ok_and(|m| m.contains("nvf.files")),
+            rows: config.get("quests").and_then(toml::Value::as_array).into_iter().flatten().filter_map(toml::Value::as_table).filter_map(|q| Some((q.get("id")?.as_str()?.to_string(), topics(q)))).collect(),
+        }
+    }
+
+    /// Put `key = value` in place of the first line that sets `key` in `dir`'s package.toml;
+    /// the rest of the file stays as its owner wrote it.
+    pub fn set(dir: &Path, key: &str, value: &str) -> Result<(), String> {
+        let path = dir.join("package.toml");
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut done = false;
+        let lines: Vec<String> = text
+            .split_inclusive('\n')
+            .map(|l| {
+                if done || l.split('=').next().map(str::trim) != Some(key) || !l.contains('=') {
+                    return l.to_string();
+                }
+                done = true;
+                let end = &l[l.trim_end_matches(['\r', '\n']).len()..];
+                format!("{key} = {value}{end}")
+            })
+            .collect();
+        if !done {
+            return Err(format!("{} sets no {key}", path.display()));
+        }
+        put(&path, lines.concat().as_bytes())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Thing {
+    Npc(String),
+    Quest(String),
+    Retired,
+}
+
+/// A file as it was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    path: PathBuf,
+    text: String,
+}
+
+/// Another author wrote the file since it was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Clash {
+    pub thing: Thing,
+    /// Who, if the file says; `None`: the file is gone or cannot be read.
+    pub theirs: Option<String>,
+}
+
+/// The folder as it was read, and what is in it.
+#[derive(Debug, Clone, Default)]
+pub struct Folder {
+    pub place: Place,
+    pub package: Package,
+    /// The book as the files have it.
+    pub kept: Book,
+    seen: BTreeMap<Thing, Seen>,
+    /// The files that could not be read: they stay as they are.
+    pub problems: Vec<String>,
+}
+
+/// A file to write: what it is of, and where it goes with what text (`None`: it goes away).
+type Change = (Thing, Option<(PathBuf, String)>);
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Retired {
+    ids: BTreeSet<String>,
+}
+
+/// What a save did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Saved {
+    /// So many files written or removed; whether the plugin changed (the server restarts
+    /// for it; otherwise `lua reload quests` is enough).
+    Done { files: usize, plugin: bool },
+    Clashes(Vec<Clash>),
+}
+
+/// Write `path` whole: beside it first, then in its place.
+fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let say = |e: std::io::Error| format!("{}: {e}", path.display());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(say)?;
+    }
+    let ext = |e: &str| PathBuf::from(format!("{}.{e}", path.display()));
+    let (new, old) = (ext("new"), ext("old"));
+    std::fs::write(&new, bytes).map_err(say)?;
+    if std::fs::rename(&new, path).is_ok() {
+        return Ok(());
+    }
+    // A running server holds its plugins open, and Windows lets such a file be renamed but
+    // not replaced.
+    let _ = std::fs::remove_file(&old);
+    let r = std::fs::rename(path, &old).and_then(|()| std::fs::rename(&new, path));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&new);
+        if !path.exists() {
+            let _ = std::fs::rename(&old, path);
+        }
+    }
+    let _ = std::fs::remove_file(&old);
+    r.map_err(say)
+}
+
+/// The `.toml` files of `dir` and of the folders in it: the folder's name ("" for none).
+/// A name that begins with `_` is not read, as the server does.
+fn toml_files(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    let read = |d: &Path| -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| !n.starts_with(['_', '.']))).collect();
+        v.sort();
+        v
+    };
+    fn walk(d: &Path, under: String, depth: usize, read: &dyn Fn(&Path) -> Vec<PathBuf>, out: &mut Vec<(String, PathBuf)>) {
+        for p in read(d) {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+            if p.is_dir() {
+                if depth > 0 {
+                    walk(&p, if under.is_empty() { name } else { format!("{under}/{name}") }, depth - 1, read, out);
+                }
+            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("toml")) {
+                out.push((under.clone(), p));
+            }
+        }
+    }
+    walk(dir, String::new(), 3, &read, &mut out);
+    out
+}
+
+impl Folder {
+    pub fn read(place: Place) -> Folder {
+        let mut f = Folder { package: Package::read(&place.package), place, ..Default::default() };
+        fn one<T: DeserializeOwned>(path: &Path, problems: &mut Vec<String>) -> Option<(String, T)> {
+            let text = match std::fs::read_to_string(path) {
+                Ok(t) => t,
+                Err(e) => {
+                    problems.push(format!("{}: {e}", path.display()));
+                    return None;
+                }
+            };
+            match toml::from_str(text.trim_start_matches('\u{feff}')) {
+                Ok(v) => Some((text, v)),
+                Err(e) => {
+                    problems.push(format!("{}: {}", path.display(), e.to_string().trim()));
+                    None
+                }
+            }
+        }
+        let stem = |p: &Path| p.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+        for (_, path) in toml_files(&f.place.package.join("npcs")) {
+            let Some((text, mut n)) = one::<Npc>(&path, &mut f.problems) else { continue };
+            if n.key.is_empty() {
+                n.key = stem(&path);
+            }
+            f.seen.insert(Thing::Npc(n.key.clone()), Seen { path, text });
+            f.kept.npcs.insert(n.key.clone(), n);
+        }
+        for (folder, path) in toml_files(&f.place.package.join("quests")) {
+            let Some((text, mut q)) = one::<Quest>(&path, &mut f.problems) else { continue };
+            if q.id.is_empty() {
+                q.id = stem(&path);
+            }
+            if let Some(first) = f.seen.get(&Thing::Quest(q.id.clone())) {
+                f.problems.push(format!("{}: the quest {} is in {} too", path.display(), q.id, first.path.display()));
+                continue;
+            }
+            f.seen.insert(Thing::Quest(q.id.clone()), Seen { path, text });
+            if !folder.is_empty() {
+                f.kept.folders.insert(q.id.clone(), folder);
+            }
+            f.kept.quests.insert(q.id.clone(), q);
+        }
+        let path = f.place.package.join("retired.toml");
+        if path.is_file() {
+            if let Some((text, r)) = one::<Retired>(&path, &mut f.problems) {
+                f.kept.retired = r.ids.into_iter().filter(|i| !f.kept.quests.contains_key(i)).collect();
+                f.seen.insert(Thing::Retired, Seen { path, text });
+            }
+        }
+        f
+    }
+
+    fn quest_path(&self, book: &Book, id: &str) -> PathBuf {
+        let dir = self.place.package.join("quests");
+        // Where it is, unless it goes to another folder.
+        match self.seen.get(&Thing::Quest(id.into())) {
+            Some(s) if self.kept.folders.get(id) == book.folders.get(id) => s.path.clone(),
+            _ => book.folders.get(id).filter(|f| !f.is_empty()).map_or(dir.clone(), |f| dir.join(f)).join(format!("{id}.toml")),
+        }
+    }
+
+    /// The files `book` changes.
+    fn changes(&self, book: &Book) -> Result<Vec<Change>, String> {
+        let text = |r: Result<String, toml::ser::Error>| r.map_err(|e| e.to_string());
+        let mut out = Vec::new();
+        for (key, n) in &book.npcs {
+            if self.kept.npcs.get(key) != Some(n) {
+                let thing = Thing::Npc(key.clone());
+                let path = self.seen.get(&thing).map(|s| s.path.clone()).unwrap_or_else(|| self.place.package.join("npcs").join(format!("{key}.toml")));
+                out.push((thing, Some((path, text(toml::to_string(n))?))));
+            }
+        }
+        for (id, q) in &book.quests {
+            if self.kept.quests.get(id) != Some(q) || self.kept.folders.get(id) != book.folders.get(id) {
+                out.push((Thing::Quest(id.clone()), Some((self.quest_path(book, id), text(toml::to_string(q))?))));
+            }
+        }
+        out.extend(self.kept.npcs.keys().filter(|k| !book.npcs.contains_key(*k)).map(|k| (Thing::Npc(k.clone()), None)));
+        out.extend(self.kept.quests.keys().filter(|k| !book.quests.contains_key(*k)).map(|k| (Thing::Quest(k.clone()), None)));
+        Ok(out)
+    }
+
+    pub fn changed(&self, book: &Book) -> bool {
+        self.kept != *book
+    }
+
+    /// Whether the file of `thing` is still what was read, and another's in `path` is not
+    /// in the way.
+    fn clash(&self, thing: &Thing, path: Option<&Path>) -> Option<Clash> {
+        let seen = self.seen.get(thing);
+        let now = |p: &Path| std::fs::read_to_string(p).ok();
+        let other = match seen {
+            Some(s) if now(&s.path).as_ref() != Some(&s.text) => Some(s.path.as_path()),
+            Some(s) if path.is_some_and(|p| p != s.path && p.exists()) => path,
+            None if path.is_some_and(Path::exists) => path,
+            _ => None,
+        }?;
+        let theirs = now(other).map(|t| toml::from_str::<Quest>(&t).map(|q| q.author).unwrap_or_default());
+        Some(Clash { thing: thing.clone(), theirs })
+    }
+
+    /// Keep `book` in the folder and write the plugin in `lang` (module notes); then read
+    /// the folder again. `order`: the load order, for the plugin's masters.
+    pub fn save(&mut self, book: &Book, lang: Lang, order: &[String]) -> Result<Saved, String> {
+        let changes = self.changes(book)?;
+        let clashes: Vec<Clash> = changes.iter().filter_map(|(t, to)| self.clash(t, to.as_ref().map(|(p, _)| p.as_path()))).collect();
+        if !clashes.is_empty() {
+            return Ok(Saved::Clashes(clashes));
+        }
+        // The plugin that these quests make must be writable before a file is touched.
+        plugin::write(book, lang, order)?;
+        let mut files = 0;
+        for (thing, to) in &changes {
+            let was = self.seen.get(thing).map(|s| s.path.clone());
+            if let Some((path, text)) = to {
+                put(path, text.as_bytes())?;
+                files += 1;
+            }
+            if let Some(was) = was.filter(|w| to.as_ref().is_none_or(|(p, _)| p != w)) {
+                std::fs::remove_file(&was).map_err(|e| format!("{}: {e}", was.display()))?;
+                files += 1;
+            }
+        }
+        // Ids another author took out since stay out; those back in here are in.
+        let mut there = Folder::read(self.place.clone());
+        let mut retired: BTreeSet<String> = there.kept.retired.union(&book.retired).cloned().collect();
+        retired.retain(|i| !there.kept.quests.contains_key(i));
+        if retired != there.kept.retired {
+            let text = format!("# Quests taken out of this server (nvf-editor.exe): what a character still has of one is\n# forgotten as it comes in.\n{}", toml::to_string(&Retired { ids: retired }).map_err(|e| e.to_string())?);
+            put(&self.place.package.join("retired.toml"), text.as_bytes())?;
+            files += 1;
+            there = Folder::read(self.place.clone());
+        }
+        // Two authors' files put side by side may have the same numbers.
+        let mut all = there.kept.clone();
+        if !all.settle_forms().is_empty() {
+            for (_, to) in there.changes(&all)? {
+                if let Some((path, text)) = to {
+                    put(&path, text.as_bytes())?;
+                    files += 1;
+                }
+            }
+            there = Folder::read(self.place.clone());
+        }
+        *self = there;
+        let plugin = self.write_plugin(lang, order)?;
+        Ok(Saved::Done { files, plugin })
+    }
+
+    /// Write the plugin of what the folder has; whether it changed.
+    pub fn write_plugin(&self, lang: Lang, order: &[String]) -> Result<bool, String> {
+        let path = self.place.plugin();
+        let was = std::fs::read(&path).ok();
+        let bytes = plugin::write(&self.kept, lang, order)?;
+        if was == bytes {
+            return Ok(false);
+        }
+        match bytes {
+            Some(b) => put(&path, &b)?,
+            None => std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?,
+        }
+        Ok(true)
+    }
+
+    /// Whether the plugin in place is the one these quests make.
+    pub fn plugin_is_right(&self, lang: Lang, order: &[String]) -> bool {
+        plugin::write(&self.kept, lang, order).is_ok_and(|b| b == std::fs::read(self.place.plugin()).ok())
+    }
+
+    /// After a clash: `mine` stays (the next save writes over the other's), or the other's
+    /// comes into `book`.
+    pub fn settle_clash(&mut self, thing: &Thing, mine: bool, book: &mut Book) {
+        let there = Folder::read(self.place.clone());
+        match there.seen.get(thing) {
+            Some(s) => self.seen.insert(thing.clone(), s.clone()),
+            None => self.seen.remove(thing),
+        };
+        match thing {
+            Thing::Npc(k) => {
+                set(&mut self.kept.npcs, k, there.kept.npcs.get(k));
+                if !mine {
+                    set(&mut book.npcs, k, there.kept.npcs.get(k));
+                }
+            }
+            Thing::Quest(k) => {
+                set(&mut self.kept.quests, k, there.kept.quests.get(k));
+                set(&mut self.kept.folders, k, there.kept.folders.get(k));
+                if !mine {
+                    set(&mut book.quests, k, there.kept.quests.get(k));
+                    set(&mut book.folders, k, there.kept.folders.get(k));
+                }
+            }
+            Thing::Retired => {}
+        }
+    }
+}
+
+fn set<T: Clone>(map: &mut BTreeMap<String, T>, key: &str, value: Option<&T>) {
+    match value {
+        Some(v) => map.insert(key.into(), v.clone()),
+        None => map.remove(key),
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Words;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("nvf-editor-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn quest(book: &mut Book, id: &str) {
+        let k = book.npc_for("GSSunnySmiles", "FalloutNV.esm", 0x104E84, Words::new("Sunny", ""));
+        let mut q = Quest::new(id, &k);
+        q.off = false;
+        q.item = "GeckoHide".into();
+        for w in [&mut q.name, &mut q.offer_say, &mut q.offer_answer, &mut q.done_say, &mut q.done_answer] {
+            *w = Words::new("Text", "Текст");
+        }
+        q.form = book.free_form(&format!("quest:{id}"));
+        book.quests.insert(id.into(), q);
+    }
+
+    #[test]
+    fn a_book_is_kept_and_read_again() {
+        let dir = temp("keep");
+        let mut f = Folder::read(Place::beside(&dir));
+        let mut b = Book::default();
+        quest(&mut b, "hides");
+        quest(&mut b, "eggs");
+        b.folders.insert("eggs".into(), "goodsprings".into());
+        assert_eq!(f.save(&b, Lang::Ru, &[]), Ok(Saved::Done { files: 3, plugin: true }));
+        assert_eq!(f.kept, b);
+        assert!(f.place.package.join("quests/goodsprings/eggs.toml").is_file() && f.place.plugin().is_file());
+        // The pay is the Lua's: the plugin stays.
+        b.quests.get_mut("eggs").unwrap().caps = 10;
+        assert_eq!(f.save(&b, Lang::Ru, &[]), Ok(Saved::Done { files: 1, plugin: false }));
+        // A draft is in no plugin.
+        quest(&mut b, "draft");
+        b.quests.get_mut("draft").unwrap().off = true;
+        assert_eq!(f.save(&b, Lang::Ru, &[]), Ok(Saved::Done { files: 1, plugin: false }));
+        b.quests.remove("draft");
+        assert_eq!(f.save(&b, Lang::Ru, &[]), Ok(Saved::Done { files: 1, plugin: false }));
+        // To another folder, and one taken out.
+        b.folders.insert("eggs".into(), "primm".into());
+        b.remove("hides");
+        assert_eq!(f.save(&b, Lang::Ru, &[]), Ok(Saved::Done { files: 4, plugin: true }));
+        assert!(!f.place.package.join("quests/goodsprings/eggs.toml").exists() && f.place.package.join("quests/primm/eggs.toml").is_file());
+        assert!(f.kept.retired.contains("hides") && f.plugin_is_right(Lang::Ru, &[]) && !f.plugin_is_right(Lang::En, &[]));
+        assert!(!f.changed(&b));
+        // What cannot be a plugin touches no file.
+        b.quests.get_mut("eggs").unwrap().offer_say = Words::default();
+        assert!(f.save(&b, Lang::Ru, &[]).is_err());
+        assert_eq!(Folder::read(f.place.clone()).kept.quests["eggs"].offer_say.en, "Text");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn another_s_work_is_not_written_over() {
+        let dir = temp("two");
+        let mut b = Book::default();
+        quest(&mut b, "hides");
+        let mut ann = Folder::read(Place::beside(&dir));
+        ann.save(&b, Lang::En, &[]).unwrap();
+        let mut bob = Folder::read(Place::beside(&dir));
+        let (mut anns, mut bobs) = (b.clone(), bob.kept.clone());
+        // Each a quest of its own: both are there, and in the plugin.
+        quest(&mut anns, "ann");
+        quest(&mut bobs, "bob");
+        ann.save(&anns, Lang::En, &[]).unwrap();
+        assert!(matches!(bob.save(&bobs, Lang::En, &[]), Ok(Saved::Done { .. })));
+        assert_eq!(bob.kept.quests.keys().collect::<Vec<_>>(), ["ann", "bob", "hides"]);
+        assert!(bob.plugin_is_right(Lang::En, &[]));
+        // Both change the same one: the second is told, and nothing of its is written.
+        let (mut anns, mut bobs) = (bob.kept.clone(), bob.kept.clone());
+        ann = Folder::read(Place::beside(&dir));
+        anns.quests.get_mut("hides").unwrap().caps = 1;
+        anns.quests.get_mut("hides").unwrap().author = "Ann".into();
+        bobs.quests.get_mut("hides").unwrap().caps = 2;
+        bobs.quests.get_mut("bob").unwrap().caps = 3;
+        ann.save(&anns, Lang::En, &[]).unwrap();
+        let clash = Clash { thing: Thing::Quest("hides".into()), theirs: Some("Ann".into()) };
+        assert_eq!(bob.save(&bobs, Lang::En, &[]), Ok(Saved::Clashes(vec![clash.clone()])));
+        assert_eq!(Folder::read(ann.place.clone()).kept.quests["bob"].caps, 0);
+        let (mut keep, mut mine) = (bob.clone(), bobs.clone());
+        bob.settle_clash(&clash.thing, false, &mut bobs);
+        assert_eq!(bobs.quests["hides"].caps, 1);
+        bob.save(&bobs, Lang::En, &[]).unwrap();
+        assert_eq!((bob.kept.quests["hides"].caps, bob.kept.quests["bob"].caps), (1, 3));
+        mine.quests.get_mut("bob").unwrap().caps = 3;
+        keep.settle_clash(&clash.thing, true, &mut mine);
+        keep.settle_clash(&Thing::Quest("bob".into()), true, &mut mine);
+        keep.save(&mine, Lang::En, &[]).unwrap();
+        assert_eq!(keep.kept.quests["hides"].caps, 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_server_s_folder_is_found() {
+        let dir = temp("server");
+        assert_eq!(Place::of_server(&dir), None);
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/server");
+        std::fs::create_dir_all(dir.join("server/scripts/quests")).unwrap();
+        std::fs::copy(shipped.join("server.toml"), dir.join("server/server.toml")).unwrap();
+        for f in ["package.toml", "main.luau"] {
+            std::fs::copy(shipped.join("scripts/quests").join(f), dir.join("server/scripts/quests").join(f)).unwrap();
+        }
+        let p = Place::of_server(&dir).unwrap();
+        assert_eq!(p.package, dir.join("server/scripts/quests"));
+        assert!(p.data.is_some());
+        let f = Folder::read(p.clone());
+        assert_eq!((f.package.there, f.package.on, f.package.lang, f.package.reads_files), (true, false, Some(Lang::En), true));
+        Package::set(&p.package, "enabled", "true").unwrap();
+        Package::set(&p.package, "lang", "\"ru\"").unwrap();
+        let f = Folder::read(p);
+        assert_eq!((f.package.on, f.package.lang), (true, Some(Lang::Ru)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The shipped quests are read as they are, and their plugin can be written in both
+    /// languages.
+    #[test]
+    fn the_shipped_quests() {
+        let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/server/scripts/quests");
+        let f = Folder::read(Place { package: at, ..Default::default() });
+        assert!(f.problems.is_empty(), "{:?}", f.problems);
+        assert_eq!((f.kept.quests.len(), f.kept.npcs.len()), (6, 2));
+        assert!(f.kept.clone().settle_forms().is_empty());
+        for (id, q) in &f.kept.quests {
+            let mut settled = q.clone();
+            settled.settle();
+            assert_eq!(&settled, q);
+            assert_eq!(f.kept.folders[id], "goodsprings");
+        }
+        for lang in [Lang::En, Lang::Ru] {
+            let problems = crate::check::check(&f.kept, &f, lang, None);
+            assert!(!problems.iter().any(|p| p.error), "{problems:?}");
+            assert!(plugin::write(&f.kept, lang, &[]).unwrap().is_some());
+        }
+    }
+}

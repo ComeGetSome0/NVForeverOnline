@@ -1,0 +1,229 @@
+//! What the editor lets the author pick from: the NPCs, creatures and items of the game's
+//! Data folder and of the server's mods folder, read once at the start (names, numbers and
+//! which people stand in the world; nothing is kept).
+
+use fnv_esm::plugin::Plugin;
+use fnv_esm::raw::visit_records;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+/// What a record is to a quest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum What {
+    Npc,
+    Creature,
+    Item,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub what: What,
+    pub edid: String,
+    pub name: String,
+    /// The plugin it is of and its number there.
+    pub plugin: String,
+    pub form: u32,
+    /// Placed somewhere in the world (people and creatures).
+    pub placed: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Game {
+    /// The plugins read, in the order the server loads them.
+    pub order: Vec<String>,
+    pub entries: Vec<Entry>,
+    /// What could not be read.
+    pub problems: Vec<String>,
+}
+
+/// The game's own masters, in their order [observed: the shipped game's Data folder].
+const MASTERS: [&str; 10] = [
+    "FalloutNV.esm",
+    "DeadMoney.esm",
+    "HonestHearts.esm",
+    "OldWorldBlues.esm",
+    "LonesomeRoad.esm",
+    "GunRunnersArsenal.esm",
+    "ClassicPack.esm",
+    "MercenaryPack.esm",
+    "TribalPack.esm",
+    "CaravanPack.esm",
+];
+
+/// The plugins to read: the game's masters in `data`, then those lying in the server's
+/// `mods` (`.esm` first, then by name), as the server loads them (server.toml's note on
+/// `plugins`), but for the editor's own.
+pub fn plugins(data: &Path, mods: Option<&Path>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = MASTERS.iter().map(|m| data.join(m)).filter(|p| p.is_file()).collect();
+    let mut own: Vec<PathBuf> = mods.and_then(|m| std::fs::read_dir(m).ok()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+    let ext = |p: &Path| p.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let name = |p: &Path| p.file_name().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
+    own.retain(|p| matches!(ext(p).as_str(), "esm" | "esp") && name(p) != crate::plugin::NAME.to_lowercase());
+    own.sort_by_key(|p| (ext(p) != "esm", name(p)));
+    out.extend(own);
+    out
+}
+
+/// Read `paths`. A record a later plugin changes is known by what the last one says.
+pub fn read(paths: &[PathBuf]) -> Game {
+    let mut game = Game::default();
+    let mut all = Vec::new();
+    for p in paths {
+        match Plugin::open(p) {
+            Ok(p) => all.push(p),
+            Err(e) => game.problems.push(format!("{}: {e}", p.display())),
+        }
+    }
+    // The names in the game's own language: its text says which it is.
+    if let Some(page) = fnv_esm::text_guess::guess(&all).code_page {
+        fnv_util::text::set_code_page(page);
+    }
+    let mut by_form: HashMap<(String, u32), usize> = HashMap::new();
+    let mut placed: BTreeSet<(String, u32)> = BTreeSet::new();
+    for p in &all {
+        game.order.push(p.name.clone());
+        let owner = |form: u32| {
+            let master = p.header.masters.get((form >> 24) as usize).map(|m| m.name.as_str()).unwrap_or(&p.name);
+            (master.to_lowercase(), form & 0xFF_FFFF)
+        };
+        visit_records(&p.nodes[1..], &mut |r, _| {
+            let what = match &r.header.sig {
+                b"NPC_" => What::Npc,
+                b"CREA" => What::Creature,
+                b"MISC" | b"ALCH" | b"AMMO" | b"WEAP" | b"ARMO" | b"BOOK" | b"KEYM" | b"IMOD" | b"NOTE" | b"CHIP" | b"CMNY" | b"CCRD" => What::Item,
+                b"ACHR" | b"ACRE" => {
+                    let mut base = None;
+                    let _ = r.visit_subrecords(|sig, data| {
+                        if sig == b"NAME" && data.len() == 4 {
+                            base = Some(u32::from_le_bytes([data[0], data[1], data[2], data[3]]));
+                        }
+                    });
+                    placed.extend(base.map(owner));
+                    return;
+                }
+                _ => return,
+            };
+            let Ok((Some(edid), name)) = fnv_esm::inventory::names(r) else { return };
+            let key = owner(r.header.form_id);
+            let plugin = p.header.masters.iter().map(|m| &m.name).chain([&p.name]).find(|n| n.to_lowercase() == key.0).cloned().unwrap_or_else(|| p.name.clone());
+            let e = Entry { what, edid, name: name.unwrap_or_default(), plugin, form: key.1, placed: false };
+            match by_form.get(&key) {
+                Some(i) => game.entries[*i] = e,
+                None => {
+                    by_form.insert(key, game.entries.len());
+                    game.entries.push(e);
+                }
+            }
+        });
+    }
+    for key in placed {
+        if let Some(i) = by_form.get(&key) {
+            game.entries[*i].placed = true;
+        }
+    }
+    // Those in the world first, then by name; the nameless last.
+    game.entries.sort_by_cached_key(|e| (!e.placed && e.what != What::Item, e.name.is_empty(), e.name.to_lowercase(), e.edid.to_lowercase()));
+    game
+}
+
+impl Game {
+    pub fn find(&self, edid: &str) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.edid.eq_ignore_ascii_case(edid))
+    }
+
+    /// The record of an NPC by its plugin and number.
+    pub fn npc(&self, plugin: &str, form: u32) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.what == What::Npc && e.form == form && e.plugin.eq_ignore_ascii_case(plugin))
+    }
+
+    /// Those of `whats` with every word of `text` in their name or Editor ID.
+    pub fn search<'a>(&'a self, whats: &[What], text: &str) -> Vec<&'a Entry> {
+        let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_string).collect();
+        self.entries
+            .iter()
+            .filter(|e| whats.contains(&e.what))
+            .filter(|e| {
+                let hay = format!("{} {}", e.name.to_lowercase(), e.edid.to_lowercase());
+                words.iter().all(|w| hay.contains(w))
+            })
+            .collect()
+    }
+
+    /// How many people and creatures a kill quest's goal takes, as the server's Lua tells
+    /// them (lib/quest.luau, `matches`).
+    pub fn targets(&self, target: &[String], part: &[String], names: &[String]) -> Vec<&Entry> {
+        self.entries
+            .iter()
+            .filter(|e| e.what != What::Item)
+            .filter(|e| {
+                let (edid, name) = (e.edid.to_lowercase(), e.name.to_lowercase());
+                target.iter().any(|t| t.to_lowercase() == edid) || part.iter().any(|t| edid.contains(&t.to_lowercase())) || names.iter().any(|t| t.to_lowercase() == name)
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    fn sub(sig: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        [sig.as_slice(), &(data.len() as u16).to_le_bytes(), data].concat()
+    }
+
+    fn record(sig: &[u8; 4], form: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = sig.to_vec();
+        for n in [body.len() as u32, 0, form, 0, 15] {
+            out.extend_from_slice(&n.to_le_bytes());
+        }
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// A plugin of (signature, FormID, Editor ID, name or base) rows, in one group a row.
+    pub fn plugin(masters: &[&str], rows: &[(&[u8; 4], u32, &str, &str)]) -> Vec<u8> {
+        let mut head = sub(b"HEDR", &[0; 12]);
+        for m in masters {
+            head.extend(sub(b"MAST", format!("{m}\0").as_bytes()));
+        }
+        let mut out = record(b"TES4", 0, &head);
+        for (sig, form, edid, name) in rows {
+            let mut body = sub(b"EDID", format!("{edid}\0").as_bytes());
+            if *sig == b"ACHR" {
+                body.extend(sub(b"NAME", &u32::from_str_radix(name, 16).unwrap().to_le_bytes()));
+            } else if !name.is_empty() {
+                body.extend(sub(b"FULL", format!("{name}\0").as_bytes()));
+            }
+            let r = record(sig, *form, &body);
+            out.extend(b"GRUP");
+            out.extend((24 + r.len() as u32).to_le_bytes());
+            out.extend(*sig);
+            out.extend([0; 12]);
+            out.extend(r);
+        }
+        out
+    }
+
+    #[test]
+    fn the_people_and_items_of_the_load_order() {
+        let dir = std::env::temp_dir().join(format!("nvf-editor-data-{}", std::process::id()));
+        let (data, mods) = (dir.join("Data"), dir.join("mods"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(data.join("FalloutNV.esm"), plugin(&[], &[(b"NPC_", 5, "Extra", "Aaron"), (b"NPC_", 1, "Sunny", "Sunny Smiles"), (b"ACHR", 2, "SunnyRef", "1"), (b"MISC", 3, "Hide", "Gecko Hide"), (b"CREA", 4, "VGeckoSmall", "Gecko")])).unwrap();
+        std::fs::write(data.join("Other.esp"), b"not read").unwrap();
+        std::fs::write(mods.join("Town.esp"), plugin(&["FalloutNV.esm"], &[(b"NPC_", 0x0100_0801, "Trader", "Trader"), (b"MISC", 3, "Hide", "Fine Hide")])).unwrap();
+        std::fs::write(mods.join("Bad.esp"), b"nonsense").unwrap();
+        std::fs::write(mods.join("OnlineQuests.esp"), b"its own").unwrap();
+        let g = read(&plugins(&data, Some(&mods)));
+        assert_eq!(g.order, ["FalloutNV.esm", "Town.esp"]);
+        assert_eq!(g.problems.len(), 1, "{:?}", g.problems);
+        assert_eq!(g.search(&[What::Npc], "").iter().map(|e| e.edid.as_str()).collect::<Vec<_>>(), ["Sunny", "Extra", "Trader"], "who is in the world first");
+        assert_eq!(g.find("hide").map(|e| (e.name.as_str(), e.plugin.as_str())), Some(("Fine Hide", "FalloutNV.esm")));
+        assert_eq!(g.npc("town.esp", 0x801).unwrap().edid, "Trader");
+        assert_eq!(g.search(&[What::Npc, What::Creature], "smi sun").len(), 1);
+        assert_eq!(g.targets(&[], &["gecko".into()], &[]).len(), 1);
+        assert_eq!(g.targets(&["SUNNY".into()], &[], &["gecko".into()]).len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
