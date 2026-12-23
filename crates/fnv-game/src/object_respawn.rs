@@ -46,7 +46,11 @@
 //!
 //! What stays the original's:
 //!
-//! - A cell whose encounter zone has "Never Resets" resets nothing ([`Game::cell_never_resets`]).
+//! - A cell whose encounter zone has "Never Resets" resets nothing ([`Game::cell_never_resets`]),
+//!   unless the server's `zones = all` ([`Game::respawn_in_every_zone`]; online-server.md
+//!   §26.255): then its actors, taken items and bodies follow their clocks as anywhere, and
+//!   only its locks stay as they are. In FalloutNV.esm the vaults 3, 11, 19, 22 and 34 are
+//!   such zones, HELIOS One and REPCONN too [observed: counted in the data].
 //! - A cell reset stops the clocks of what it made anew (`Game::recreate`,
 //!   `World::reset_containers`), so the two never reset one object twice. Locks are only
 //!   ever reset here (the cell reset leaves them as they are).
@@ -390,7 +394,8 @@ impl Game<'_> {
     /// being seen (module notes). A cell outside every loaded area stops nothing. With
     /// [`Game::refill_containers`] a zone that never resets does not hold a container back
     /// (1,499 of FalloutNV.esm's loot containers stand in one [observed: counted]); a kept
-    /// cell does.
+    /// cell does. With [`Game::respawn_in_every_zone`] it holds back nothing but a lock: a
+    /// door a script or a terminal opened once might not be opened again [design].
     pub fn respawn_waits(&self, r: FormId, kind: ClockKind) -> Option<Wait> {
         let cell = self.world.placed.get(r).and_then(|p| p.cell).or_else(|| self.world.peek(r).and_then(|s| s.cell))?;
         if kind == ClockKind::Opened && self.refill_containers {
@@ -398,6 +403,12 @@ impl Game<'_> {
                 return Some(Wait::KeptCell);
             }
             return (self.refills_without_flag(r) && self.holds_quest_item(r)).then_some(Wait::QuestItem);
+        }
+        if self.world.cell_kept(cell) {
+            return Some(Wait::KeptCell);
+        }
+        if self.respawn_in_every_zone && !matches!(kind, ClockKind::Opened | ClockKind::Unlocked) {
+            return None;
         }
         self.cell_never_resets(cell).then_some(Wait::NeverResets)
     }

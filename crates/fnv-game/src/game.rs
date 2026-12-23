@@ -2083,6 +2083,10 @@ pub struct Game<'a> {
     /// comes back whether or not its plugin gave its base the Respawns flag
     /// (`crate::object_respawn`, [`Game::container_refills`]) [design]. Not saved.
     pub refill_containers: bool,
+    /// An online server's choice (its `[respawn]` `zones`): the per-object clocks bring back
+    /// the dead, taken items and bodies in encounter zones with "Never Resets" too
+    /// (`crate::object_respawn`, [`Game::respawn_waits`]) [design]. Not saved.
+    pub respawn_in_every_zone: bool,
     /// An online server's `npc-schedule` (online-server.md §26.238): the hour of the day
     /// NPCs' packages are chosen by, whatever GameHour is, so that nobody keeps a daily
     /// routine ([`Game::package_clock`]); a sandbox then has no bedtime and no meals
@@ -3160,6 +3164,7 @@ impl<'a> Game<'a> {
             cell_resets: Vec::new(),
             zone_level_min: false,
             refill_containers: false,
+            respawn_in_every_zone: false,
             npc_hour: None,
             in_package_conditions: false,
             level_news: Vec::new(),

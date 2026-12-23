@@ -84,6 +84,8 @@ pub(in crate::online) fn server_setup(
     rt.game.zone_level_min = super::respawn::zone_level_min();
     // Containers of loot come back without the Respawns flag too (`respawn`, §26.229).
     rt.game.refill_containers = super::respawn::containers_all();
+    // The dead come back in zones that never reset too (`respawn`, §26.255).
+    rt.game.respawn_in_every_zone = super::respawn::zones_all();
     // Nobody sits at the server to close a menu: a box that asks nothing is answered with
     // OK as it is shown, and any menu a script opens anyway (a box with buttons, the
     // tutorial, a level-up) is closed as CloseAllMenus closes it (a box's button 0). An

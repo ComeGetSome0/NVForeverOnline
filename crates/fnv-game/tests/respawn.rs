@@ -449,3 +449,29 @@ fn a_loot_container_without_the_flag_refills_where_the_server_says_so() {
     assert_eq!(g.world.item_count(chest, FormId(STASH)).unwrap(), 0);
     assert!(g.respawn_pending(RespawnHours::all(72.0)).is_empty());
 }
+
+/// An online server's `zones = all` (nvforever online-server.md §26.255): an actor killed in
+/// an encounter zone that never resets comes back on its own clock; without it, or in a kept
+/// cell, it waits. A lock of such a zone waits either way.
+#[test]
+fn an_actor_in_a_zone_that_never_resets_comes_back_where_the_server_says_so() {
+    use fnv_game::object_respawn::{RespawnHours, ScanRules, Wait};
+    use fnv_sim::respawn_clocks::ClockKind::{Died, Unlocked};
+    let f = fixture();
+    let mut g = game(&f);
+    let actor = FormId(ACTOR_SAFE);
+    g.new_game();
+    assert!(g.kill(actor, Some(FormId::PLAYER_REF)));
+    assert_eq!(g.scan_respawn_clocks(ScanRules::default()), 1);
+    g.world.advance_hours(73.0).unwrap();
+    assert!(g.respawn_pending(RespawnHours::all(72.0)).iter().any(|p| p.reference == actor && p.kind == Died && p.left <= 0.0));
+    assert_eq!(g.respawn_waits(actor, Died), Some(Wait::NeverResets));
+    g.respawn_in_every_zone = true;
+    assert_eq!(g.respawn_waits(actor, Died), None);
+    assert_eq!(g.respawn_waits(actor, Unlocked), Some(Wait::NeverResets));
+    g.world.set_kept_cells([FormId(CELL_SAFE)]);
+    assert_eq!(g.respawn_waits(actor, Died), Some(Wait::KeptCell));
+    g.world.set_kept_cells([]);
+    assert!(g.respawn_object(actor, Died).is_some());
+    assert!(!g.is_dead(actor));
+}

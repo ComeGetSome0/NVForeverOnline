@@ -14487,3 +14487,44 @@ hit's.
 - **Three of `nvforever`'s unit tests are behind the code** [observed]: `authority`'s `a_change_of_place_needs_a_way` and
   `a_player_whose_moves_stay_refused_is_pulled_back_once_in_a_while`, and `a_command_heard_while_the_world_loads_waits_for_it`, whose
   world lacks the `Factions` resource the stash's system now asks for. Neither `authority.rs` nor `server/stash.rs` changed here.
+
+### 26.255 The dead come back in zones that never reset too (2026-12-23, claude/project-thread-2wq8xf)
+
+**Reported** (the owner, 2026-12-23): after `time +` NPCs come back everywhere but in the vaults; tried in 34, 22 and 11.
+
+**Cause** [observed: read from the owner's FalloutNV.esm]: the cells of those vaults are in encounter zones with the flag
+"Never Resets", and an actor's clock waited there for good (`Wait::NeverResets`; the server's `respawn` lists it as "due, waits:
+its zone never resets"). Of the game's 17 zones 11 have the flag:
+
+| Zone | Where | Placed actors |
+| --- | --- | --- |
+| Vault3Zone | Vaults 3, 19, 34, 74 | 171 |
+| Vault106 | Vault 22 | 69 |
+| Vault11Zone | Vault 11 | 67 |
+| RepconHQZone | REPCONN HQ, Camp Golf, Michael Angelo's | 70 |
+| VegasLabZ | the REPCONN test site | 47 |
+| HELIOSOneZone | HELIOS One | 24 |
+| CliffsideCave | the cells LakeMeadCaveINT, RatCaveINT | 23 |
+| SSHQZone, StatesmanHotel | the cells SSHQ01, VikkiAndVance | 40 |
+
+(ParadiseFallsZone and LincolnMemorialZone have none.) That is how the original has it, where one player clears a vault
+once. For containers the server has not honoured the flag since 26.229.
+
+**Change**: `zones` in server.toml's `[respawn]` (`--respawn-zones`): `all` (the default), actors with and without Respawn, taken
+items (with `items = on`) and bodies follow their clocks in such a zone as anywhere else; `plugin`, they wait as before. A server.toml
+without the key has `all`. Server only, no protocol or schema change. The clocks of those killed before ran on all the while: with
+the new build they come back within seconds of the server's start.
+
+**Kept as it was**: the locks of such a zone stay as they were opened: a door that a script or a terminal opened once might not be
+opened again [design]. A house with an owner keeps everything. The original's own cell reset still passes these zones by: the
+clocks bring back what it would have.
+
+**Known** [from the code]: a quest's NPC without Respawn killed in a vault comes back too (`unique = on`, as elsewhere). An actor a script
+brought in comes back at its authored place, enabled if it was when it died.
+
+**Checked**: clippy (`-D warnings`) of `fnv-game` and `nvforever`, but for `manual_range_contains` in `pool.rs` and `armwrestle_arm.rs`, there
+before; `fnv-game`'s respawn tests, with a new one for this. Not run live.
+
+**For the batch's live check**: kill ghouls in Vault 34 and spore carriers in Vault 22, stay inside, `time +73`: `respawn: ... back
+alive at its place` in the server's log, and they are there for a second player too; `respawn` lists no "its zone never
+resets" but for locks. With `zones = 'plugin'` they wait.

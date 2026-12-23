@@ -927,6 +927,11 @@ struct Args {
     /// the Respawns flag, as the original (plugin).
     #[arg(long, requires = "server", value_parser = ["all", "plugin"], default_value = "all")]
     respawn_containers: String,
+    /// Online server (§26.255): encounter zones where the dead, taken items and bodies follow
+    /// their clocks: every one (all, the default), or not those whose plugin says they never
+    /// reset, as the original (plugin; the vaults 3, 11, 19, 22 and 34 are among them).
+    #[arg(long, requires = "server", value_parser = ["all", "plugin"], default_value = "all")]
+    respawn_zones: String,
     /// Online server (§26.28): game hours after it was opened an authored lock is locked
     /// again, when no player sees it (iHoursToRespawnCell without).
     #[arg(long, requires = "server", value_parser = respawn_hours)]
@@ -1942,6 +1947,7 @@ fn main() -> AppExit {
             npc_hours: args.respawn_npc_hours,
             container_hours: args.respawn_container_hours,
             containers_all: args.respawn_containers == "all",
+            zones_all: args.respawn_zones == "all",
             lock_hours: args.respawn_lock_hours,
             see_distance: args.respawn_see_distance.max(0.0),
             zone_min: args.zone_level == "min",
@@ -1955,12 +1961,13 @@ fn main() -> AppExit {
         online::respawn::set_settings(respawn);
         let h = |v: Option<f64>| v.map_or_else(|| "the plugins'".to_string(), |h| format!("{h}"));
         eprintln!(
-            "server: world respawn per object: actors after {} h, containers ({}) after {} h, locks after {} h, unseen beyond {} units; zones at their {} level",
+            "server: world respawn per object: actors after {} h, containers ({}) after {} h, locks after {} h, unseen beyond {} units; zones that never reset: {}; zones at their {} level",
             h(respawn.npc_hours),
             if respawn.containers_all { "all with loot" } else { "with the Respawns flag" },
             h(respawn.container_hours),
             h(respawn.lock_hours),
             respawn.see_distance,
+            if respawn.zones_all { "actors come back there too" } else { "nothing but containers comes back" },
             if respawn.zone_min { "minimum" } else { "first player's" }
         );
         eprintln!(
