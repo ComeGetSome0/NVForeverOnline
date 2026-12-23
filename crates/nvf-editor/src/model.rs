@@ -275,6 +275,27 @@ impl Quest {
         }
     }
 
+    /// Take the spaces around its texts away.
+    pub fn trim(&mut self) {
+        for w in [
+            &mut self.name,
+            &mut self.item_name,
+            &mut self.target_name,
+            &mut self.offer_say,
+            &mut self.offer_answer,
+            &mut self.to_say,
+            &mut self.to_answer,
+            &mut self.done_say,
+            &mut self.done_answer,
+        ] {
+            for t in [&mut w.en, &mut w.ru] {
+                if t.trim().len() != t.len() {
+                    *t = t.trim().to_string();
+                }
+            }
+        }
+    }
+
     /// For a talk: whether its giver hears of it at the end.
     pub fn set_back(&mut self, back: bool) {
         self.done = if back { format!("MPE_{}_Done", self.id) } else { String::new() };

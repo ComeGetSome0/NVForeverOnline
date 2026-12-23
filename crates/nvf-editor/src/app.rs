@@ -59,6 +59,8 @@ pub struct App {
     pub said: Option<(bool, String)>,
     /// It is of a save, and goes with the next change.
     saved: bool,
+    /// It says a save was refused, and goes when nothing is wrong any more.
+    refused: bool,
     pub window: Option<Window>,
     pub clashes: Vec<Clash>,
     /// Quests as they were taken in: one not touched since keeps its author.
@@ -118,6 +120,7 @@ impl App {
             stale: false,
             said: None,
             saved: false,
+            refused: false,
             window: None,
             clashes: Vec::new(),
             taken: BTreeMap::new(),
@@ -218,6 +221,10 @@ impl App {
         }
         self.problems = check(&self.book, &self.folder, self.lang(), self.game.as_ref());
         self.checked = Some((self.book.clone(), self.game.is_some()));
+        if self.refused && self.errors() == 0 {
+            self.refused = false;
+            self.said = self.said.take().filter(|(good, _)| *good);
+        }
         // Its masters follow the load order, which is known once the game's data is read.
         self.stale = !self.changed() && self.errors() == 0 && self.game.as_ref().is_some_and(|g| !self.folder.plugin_is_right(self.lang(), &g.order));
     }
@@ -246,12 +253,15 @@ impl App {
         if self.errors() > 0 {
             let text = self.t("Not saved: put right what is red below, or make those quests drafts", "Не сохранено: исправь красное внизу или сделай эти квесты черновиками").to_string();
             self.said = Some((false, text));
+            self.refused = true;
             return;
         }
         self.saved = false;
+        self.refused = false;
         let when = now();
         for (id, q) in &mut self.book.quests {
             if self.folder.kept.quests.get(id) != Some(q) && self.taken.get(id) != Some(q) {
+                q.trim();
                 q.author = self.settings.author.trim().to_string();
                 q.edited = when.clone();
             }
@@ -643,8 +653,10 @@ mod tests {
         a.name_ids();
         assert!(a.book.quests.contains_key("gecko_cull"));
         assert_eq!(a.selected.as_deref(), Some("desyat_shkur"));
-        // One saved keeps its id.
+        // One saved keeps its id, and loses the spaces around its texts.
+        a.book.quests.get_mut("gecko_cull").unwrap().offer_say = Words::new(" Anything to do? ", "");
         a.save();
+        assert_eq!(a.book.quests["gecko_cull"].offer_say.en, "Anything to do?");
         assert!(a.said.as_ref().unwrap().0, "{:?}", a.said);
         assert!(!a.changed());
         a.rename("desyat_shkur", "other");

@@ -130,8 +130,10 @@ impl App {
                 Window::Forget => self.forget_window(ui),
             }
         });
+        // The first settings stay until there is a name: a click beside them is no answer.
+        let unnamed = self.settings.author.is_empty() && matches!(w, Window::Settings(_));
         // What the window did may have opened another.
-        if r.inner && !r.should_close() && self.window.is_none() {
+        if r.inner && (unnamed || !r.should_close()) && self.window.is_none() {
             self.window = Some(w);
         }
     }
