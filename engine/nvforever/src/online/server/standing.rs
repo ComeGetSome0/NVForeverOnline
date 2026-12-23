@@ -89,6 +89,10 @@ pub fn standing_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<
         for item in repl::pack_effects(&[Effect::QuickUse { ap: q.ap.round().clamp(0.0, f32::from(u16::MAX)) as u16, cooldown_ms: (q.heal_cooldown * 1000.0).round().clamp(0.0, u32::MAX as f32) as u32 }], super::replication::ITEM) {
             link.send_reliable(Some(id), item);
         }
+        // Which placed things stand still (§26.253), an item of its own too.
+        for item in repl::pack_effects(&[Effect::Still { kinds: nvf_play::online::still_things::now() as u8 }], super::replication::ITEM) {
+            link.send_reliable(Some(id), item);
+        }
         // The voice chat's rule (§26.145), an item of its own too.
         for item in repl::pack_effects(&[super::voice::rule_effect()], super::replication::ITEM) {
             link.send_reliable(Some(id), item);

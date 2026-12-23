@@ -23,6 +23,9 @@
 //!   items wait between uses, told each player in an item of its own
 //!   (`repl::Effect::QuickUse`) and kept by its game (`nvf_play::online::quick_use`); the
 //!   server checks the same itself (`characters`).
+//! - **Things that stand still** (`--still-things`, `still-things`, §26.253): which placed
+//!   things do not move, told in an item of its own (`repl::Effect::Still`) and kept by its
+//!   game (`nvf_play::online::still_things`) as the server keeps them.
 //! - **An admin's flying and invisibility** (`online::roles`, §26.154): told that admin in
 //!   an item of its own (`repl::Effect::Admin`); its game flies through everything at
 //!   that many times its run (`nvf_play::player::NoClip`, `FlySpeed`) and, flying no

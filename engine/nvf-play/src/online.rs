@@ -21,6 +21,7 @@ pub mod quick_use;
 pub mod repairs;
 pub mod settings;
 pub mod social;
+pub mod still_things;
 pub mod sync_screen;
 
 /// A player as the other players' games know it: its character's public id (nvf-net's
