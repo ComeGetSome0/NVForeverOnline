@@ -14273,8 +14273,7 @@ No protocol or schema change; the players' games only.
 **Known**: a body this player's own game pushes away is drawn there until the server says the item's next
 place, as the placed clutter's already is.
 
-**Checked**: clippy of `nvf-play` and `nvforever` with `-D warnings`. **Not checked**: the new unit test
-(`an_online_guests_copy_of_a_dropped_item_is_not_written_back`) was not run, nor the game.
+**Checked**: clippy of `nvf-play` and `nvforever` with `-D warnings`. The unit tests and the game: 26.254.
 
 **For the batch's live check**: two players; one drops ten items on a slope and both stay by them for a minute. In the
 server's log no `replication desync` line names them again and again; both see them in the same places.
@@ -14295,8 +14294,7 @@ so the two could stay in step and miss each time.
 
 No protocol or schema change; the server only.
 
-**Checked**: clippy of `nvf-play` and `nvforever` with `-D warnings`. **Not checked**: the new unit test
-(`a_reference_to_send_again_goes_on_a_sweeps_tick_too`) was not run, nor the game.
+**Checked**: clippy of `nvf-play` and `nvforever` with `-D warnings`. The unit tests and the game: 26.254.
 
 **For the batch's live check**: in ten minutes of play among clutter, a reference named by a `replication
 desync` line is not named again 3 s later unless something moved it.
@@ -14315,8 +14313,7 @@ its way. Killed again within that second, it dies by the reliable word.
 
 No protocol or schema change; the players' games only.
 
-**Checked**: clippy of `nvf-play` and `nvforever` with `-D warnings`. **Not checked**: the new unit test
-(`a_corpses_late_pose_does_not_kill_who_just_came_back`) was not run, nor the game.
+**Checked**: clippy of `nvf-play` and `nvforever` with `-D warnings`. The unit tests and the game: 26.254.
 
 **For the batch's live check**: a player stands by a killed NPC while it respawns (`npc-respawn` short), ten times over:
 it stands up for that player each time, and the client's log has no death of it after `came back in the host's world`.
@@ -14347,9 +14344,7 @@ Not said again: chat lines, notices and a safe zone's greeting; a script's windo
 
 No protocol or schema change. Each side's half works with the other's old one.
 
-**Checked**: clippy of `nvf-play` and `nvforever` with `-D warnings`. **Not checked**: the new unit tests
-(`a_death_or_a_return_lost_with_the_stream_is_told_again`, `an_unanswered_trade_is_asked_again_once_a_new_stream`)
-were not run, nor the game.
+**Checked**: clippy of `nvf-play` and `nvforever` with `-D warnings`. The unit tests and the game: 26.254.
 
 **For the batch's live check**: a client behind a link that drops the server's reliable packets for 8 s and lets
 the rest through (`NVF_NETBOT_NOISE` is the bots' only: a firewall rule or `clumsy`), once while dead with its wait nearly over, once with a
@@ -14372,6 +14367,7 @@ others of the same sneak attack were refused.
 **Change**:
 
 - Another player is never sneak attacked, on the server (`hits::judge`) or in the player's game (`combat::sneak_attack`).
+  There the others are puppets (`hitvol::is_player_puppet`), not `online_actors`: added in batch 36 (26.254).
   The rough cone a player was seen by (26.37) is gone with it.
 - `server/noticed.rs`: each player is told which living NPCs know of it (`repl::Effect::Noticed`, tag 21): those that
   detect its stand-in, and those it fought in the last 10 s, the rule of the server's own judgement. Looked at every 0.25 s,
@@ -14388,8 +14384,7 @@ change. Server and clients are to be updated together to agree.
 **Known**: the server wants half a second of sneaking before the hit (`SNEAK_SETTLE`), the player's game does not know of
 that. An NPC that lost the player reads `[DETECTED]` for the 10 s after a fight, as the rule has it.
 
-**Checked**: clippy of `nvf-net`, `nvf-play`, `nvforever` and `fnv-game` with `-D warnings`. **Not checked**: the new unit
-tests were not run, nor the game.
+**Checked**: clippy of `nvf-net`, `nvf-play`, `nvforever` and `fnv-game` with `-D warnings`. The unit tests and the game: 26.254.
 
 **For the batch's live check**: crouch in front of a hostile NPC: `[DETECTED]`; behind one that has not seen the
 player: `[HIDDEN]`, and a shot there is a sneak attack once, with a shotgun for all its pellets. Then the other player from
@@ -14425,9 +14420,70 @@ clients are to be updated together.
 script lets fall when it is enabled hangs where it was placed. A tin on the floor is an obstacle to be stepped over, not pushed aside
 [hypothesis: from the code]. A thing that stands still cannot be carried with the grab key.
 
-**Checked**: clippy of `nvf-net`, `nvf-play` and `nvforever` with `-D warnings`. **Not checked**: the new unit tests were not run,
-nor the game.
+**Checked**: clippy of `nvf-net`, `nvf-play` and `nvforever` with `-D warnings`. The unit tests and the game: 26.254.
 
 **For the batch's live check**: with `containers`, shoot and blast a loose container and walk into it: it does not move for either
 player, and opens. A tin beside it still flies. With `items` the tin does not, and can be picked up. With `off` both move. The
 client's log: `standing: things that stand still: ...`, `phys: things that stand still online: ...`.
+
+### 26.254 Batch 36: dropped items, resends, NPCs back, streams again, sneak attacks, things that stand still (2026-12-23, online/batch-36)
+
+`online/p1-server` 6c95706c5 with the branches of PRs 46 to 51 merged (26.248 to 26.253) and one fix (26.252, below).
+**Protocol 212 and schema 16 are unchanged**; the new effects (`Noticed` 21, `Still` 22) are dropped by a game before them, so
+server and clients are updated together to agree. The build is e0659bf87. Conflicts: this file, `online/server.rs`,
+`online/replication.rs`, `online/state.rs` and `nvf-net/src/repl.rs`; both sides were kept in each.
+
+**Checked beside the live check**: clippy of `nvf-net`, `nvf-play`, `nvforever` and `fnv-game` with `-D warnings`; tests, all pass:
+`nvf-net` (125), `nvf-play`'s `phys`, `dropped`, `still_things`, `sneak` and `combat` (193), `fnv-game`'s
+`detection` and `sneak` (17). `nvforever`'s `online` and
+`server_config`: 286 pass, among them every test the six branches added, and 3 fail that this batch did not touch (below).
+
+**Live check** (`--release`; 26.252's shots at a brahmin and at a player again in the last build, the rest in the one before
+the fix; the server on a copy of the owner's server.toml, its own port and database; two windowed clients over
+the agent bridge, one of them through a relay that delays or drops packets). The same steps were first run on the
+build before (6d1a416bf, batch 35) to have something to compare with.
+
+- **26.248, dropped items: pass.** Eleven items dropped on a slope, both players leave and come back: 149 `replication desync`
+  lines in 44 s before, 27 now, each item named once as the players return and never again.
+- **26.249, a reference to send again: pass, the fault itself not seen.** Neither build named a reference twice within 4 s, in
+  the cellar's clutter or at the owner's tin cans (0x00171CB9). The unit test has the case.
+- **26.250, NPCs back: pass, the fault itself not seen.** Easy Pete killed and brought back 10 times, and 8 more with
+  the packets delayed by up to 500 ms: alive on the server and for both players each time. The build before did the same.
+- **26.251, a stream started again: pass.** The server's reliable packets lost for 8.5 s: a player who died gets up (before: "Respawning"
+  for good); an accepted invitation shows the party (before: never); a barter with Chet settles once, with the same caps
+  and goods on both sides (before: the menu waited on).
+- **26.252, sneak attacks: pass after a fix.** Before a coyote's eyes `[DETECTED]` and plain hits (before: `[HIDDEN]`);
+  behind a brahmin all seven pellets are one sneak attack (31 each). The other player shot from a crouch takes
+  plain hits, the same number on both screens (6 a pellet through Toughness; one was an ordinary critical, without
+  the sneak multiplier). In the first build each pellet was sent doubled and taken at 12.5 before armour, not 9.5.
+- **26.253, things that stand still: pass**, each value taken by both clients as they came back to the restarted server.
+  A light machine gun and missiles in Brewer's Beer Bootlegging moved:
+
+  | `still-things` | Containers | Items | `replication desync` lines in 40 s |
+  | --- | --- | --- | --- |
+  | the build before | 5 of 5 | 30 of 102 | 77 |
+  | `off` | 4 of 4 (the fifth had fallen, below) | 30 of 102 | 4 |
+  | `containers` | none | 32 of 103 | 69 |
+  | `items` | none | none | 0 |
+  | `all` | none | none | 0 |
+
+  Containers open, a lying item is picked up, a dropped one falls, a player walking into a crate does not move it.
+  The cart and the bucket (MSTT) moved for nobody even with `off`, so `all` was seen to differ from `items`
+  only by the bodies built again (14).
+- **Ten netbots for 62 s** beside both clients: 12 on the server, 30 frames a second, 11.7 ms of work a frame (most 17.9), with
+  the release build compiling on the same machine.
+
+**Fixed in the batch** (`nvf-play/src/combat.rs`): a player's game holds the other players as puppets, not as `online_actors`, so a crouched
+hit on a player was still sent with the sneak attack's doubled damage, which the server cut to one and a half times the plain
+hit's.
+
+**Seen, not changed**:
+
+- **A dropped item may lie elsewhere for one player** [observed]: 2 of the 22 items on the slope rolled on as the players came back,
+  94 units apart in the two games and up to 250 from the server's place. The server no longer puts them back (26.248,
+  "Known"). They can be picked up where they are drawn.
+- **A stacked crate falls through the floor with `off`** [observed, in the build before too]: after a blast the server puts the lower of two
+  crates back where the upper one has come to lie, and in a player's game it is pushed out under the floor. Not with `containers`.
+- **Three of `nvforever`'s unit tests are behind the code** [observed]: `authority`'s `a_change_of_place_needs_a_way` and
+  `a_player_whose_moves_stay_refused_is_pulled_back_once_in_a_while`, and `a_command_heard_while_the_world_loads_waits_for_it`, whose
+  world lacks the `Factions` resource the stash's system now asks for. Neither `authority.rs` nor `server/stash.rs` changed here.
