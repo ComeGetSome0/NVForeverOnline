@@ -898,6 +898,9 @@ pub(crate) struct OnlineState {
     key_refused: std::collections::BTreeSet<std::net::SocketAddr>,
     /// The server's plugins checked and fetched before the log-in ([`plugin_sync`]).
     plugin_sync: plugin_sync::PluginSync,
+    /// The server: the players whose reliable stream started again this frame, for
+    /// `server::retell`.
+    restarted: Vec<nvf_net::sessions::SessionId>,
     /// Movement predicted and reconciled (`predict`, §18.2).
     predict: predict::Predict,
     /// The server's own terminals (`terminals`, §26.59).
@@ -1056,6 +1059,7 @@ impl OnlineState {
             stash: Default::default(),
             key_refused: Default::default(),
             plugin_sync: Default::default(),
+            restarted: Vec::new(),
             predict: Default::default(),
             terminals: Default::default(),
             langs: Default::default(),
@@ -2672,6 +2676,8 @@ fn take_events(
                         chars.standing_sent.remove(&s);
                         // And its plugins (`plugin_sync`).
                         online_state.plugin_sync.stream_reset(s);
+                        // And the rest it was told (`server::retell`).
+                        online_state.restarted.push(s);
                     }
                 }
                 online_state.repl.inbox.push((from, e))

@@ -63,6 +63,7 @@ pub(super) mod creation;
 pub(super) mod wagers;
 mod blackjack;
 mod travel_points;
+mod retell;
 
 /// The server's systems, each in its phase ([`OnlineSet`], stage 5, online-server.md
 /// §26.47). Within a phase the order is said where one system needs another's work.
@@ -83,6 +84,9 @@ pub(super) fn add(app: &mut App) {
         // Receive: its players' messages sorted into each system's queue, after the link's
         // events (`replication::receive`).
         .add_systems(Update, replication::receive.after(take_events).in_set(Receive))
+        // A stream started again: what was told on the old one is told again (`retell`,
+        // §26.251).
+        .add_systems(Update, retell::tell_again.after(take_events).in_set(Receive))
         // Its players hear only those near them (P4, [`share_interest`]).
         .add_systems(Update, share_interest.after(take_events))
         // And by voice, those within its voice range (`voice`, §26.145).

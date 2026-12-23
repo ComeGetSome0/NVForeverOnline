@@ -127,6 +127,10 @@ pub struct Lives {
     pub(crate) dead: std::collections::BTreeSet<nvf_net::sessions::SessionId>,
     /// The server: when each dead player died (the wait before it comes back).
     pub(crate) died_at: std::collections::BTreeMap<nvf_net::sessions::SessionId, f32>,
+    /// The server: the last death or return each player was told, and the players whose
+    /// stream started again since (`server::retell`, §26.251).
+    pub(crate) last_word: std::collections::BTreeMap<nvf_net::sessions::SessionId, nvf_net::repl::Life>,
+    pub(crate) again: std::collections::BTreeSet<nvf_net::sessions::SessionId>,
     /// The client: the wait the server told with its body (seconds).
     pub(crate) wait: Option<u16>,
     pub(crate) resolved: Option<Resolved>,
@@ -179,5 +183,30 @@ impl Lives {
         self.fell_at.remove(&session);
         self.dead.remove(&session);
         self.died_at.remove(&session);
+        self.last_word.remove(&session);
+        self.again.remove(&session);
+    }
+
+    /// The server: `session`'s stream started again (`server::retell`): its last death or
+    /// return may have been lost with the old one ([`Lives::to_tell_again`]).
+    pub(in crate::online) fn tell_again(&mut self, session: nvf_net::sessions::SessionId) {
+        if self.last_word.contains_key(&session) {
+            self.again.insert(session);
+        }
+    }
+
+    /// The server: what `session` is told again of its death or return once its stream
+    /// started again; `down`: its own game says it lies dead now. Held dead, its body's word
+    /// (a game that heard it takes nothing from it twice). Back, and dead only in its own
+    /// game: it never heard that it is back. Back and up there: it heard, and a second word
+    /// would only take it from where it went since and give the kit twice.
+    pub(crate) fn to_tell_again(&self, session: nvf_net::sessions::SessionId, down: bool) -> Option<&nvf_net::repl::Life> {
+        use nvf_net::repl::Life;
+        let word = self.last_word.get(&session)?;
+        match word {
+            Life::Body { .. } => self.holds_dead(session).then_some(word),
+            Life::SpawnAt { .. } => (down && !self.holds_dead(session)).then_some(word),
+            _ => None,
+        }
     }
 }

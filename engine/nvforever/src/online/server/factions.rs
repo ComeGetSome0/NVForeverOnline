@@ -736,6 +736,14 @@ pub struct Factions {
 }
 
 impl Factions {
+    /// A stream started again (`server::retell`): each tag `s` was told counts as unlike
+    /// any now (no faction's name has this character), so all are told again, none too.
+    pub(super) fn tell_again(&mut self, s: SessionId) {
+        for name in self.told.get_mut(&s).into_iter().flat_map(|t| t.values_mut()) {
+            *name = "\u{0}".into();
+        }
+    }
+
     /// `character`'s faction as a bank shows it (module notes), if it is of one.
     pub(in crate::online) fn mine(&self, character: u32) -> Option<Mine> {
         let (g, rank) = self.book.as_ref()?.of(character)?;

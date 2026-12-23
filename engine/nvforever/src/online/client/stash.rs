@@ -69,6 +69,7 @@ pub fn share_containers_client(
         return;
     }
     let Some(sim) = sim.as_deref_mut() else { return };
+    let generation = online_state.repl.generation;
     let st = &mut online_state.stash;
     // What this player's menu moved since the last known counts: before the menu
     // changes (taking all closes it in the same frame) and before a view replaces them,
@@ -77,6 +78,16 @@ pub fn share_containers_client(
         for (serial, a) in std::mem::take(&mut ot.steal_asks) {
             st.asked_steals.push((serial, a));
             link.send_reliable(None, repl::pack_stash(&Stash::Steal { serial, victim: a.victim.0, item: a.item.0, count: a.count, put: a.put }));
+        }
+    }
+    // The server's stream started again (online-server.md §26.251): the open container is
+    // opened again below, its view and this player's last moves in it may have been lost
+    // with the old one; a pocket's moves unanswered are asked again by their numbers (the
+    // server answers one it has made as it did the first).
+    let anew = std::mem::replace(&mut st.generation, generation) != generation;
+    if anew {
+        for (serial, a) in &st.asked_steals {
+            link.send_reliable(None, repl::pack_stash(&Stash::Steal { serial: *serial, victim: a.victim.0, item: a.item.0, count: a.count, put: a.put }));
         }
     }
     // A pocket's moves are the server's answers ([`Stash::Stolen`]), and a barter's the
@@ -141,8 +152,8 @@ pub fn share_containers_client(
         _ => (None, None),
     });
     st.pocket = menu.as_deref().and_then(|m| m.0.as_ref()).is_some_and(|m| m.steal.is_some());
-    if open != st.open || barter != st.barter {
-        if let Some(old) = st.open {
+    if anew || open != st.open || barter != st.barter {
+        if let Some(old) = st.open.filter(|_| !anew || open != st.open) {
             link.send_reliable(None, repl::pack_stash(&Stash::Close { container: old }));
         }
         st.open = open;

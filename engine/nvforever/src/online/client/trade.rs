@@ -5,16 +5,44 @@ use crate::online::OnlineState;
 use bevy::prelude::*;
 use nvf_net::repl::{self, Trade};
 
+/// The barters and recipes asked and not answered yet: (serial, message), in the order they
+/// went. On a new stream of the server's they go again (online-server.md §26.251): the ask or
+/// its answer may have been lost with the old one, and the menu waited for good. The server
+/// makes a number once, and answers one it has made as it did the first (`server::ops`).
+#[derive(Default)]
+pub struct Waiting {
+    asked: Vec<(u32, Vec<u8>)>,
+    /// The server's stream they went on (`Repl::generation`).
+    generation: u32,
+}
+
+impl Waiting {
+    /// What to send again now that the server's stream is number `generation`.
+    fn again(&mut self, generation: u32) -> Vec<(u32, Vec<u8>)> {
+        if std::mem::replace(&mut self.generation, generation) == generation {
+            return Vec::new();
+        }
+        self.asked.clone()
+    }
+}
+
 /// A player's game, each frame (module notes): its barter and crafting asked of the
 /// server, and the server's answers taken.
-pub fn trades_client(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut online: Option<ResMut<nvf_play::menu::OnlineTrade>>) {
+pub fn trades_client(mut online_state: ResMut<OnlineState>, mut chars: ResMut<crate::online::ServerCharacters>, mut online: Option<ResMut<nvf_play::menu::OnlineTrade>>, mut waiting: Local<Waiting>) {
     let chars = &mut *chars;
     let online_state = &mut *online_state;
     let heard = std::mem::take(&mut online_state.repl.trade_in);
     let on = online_state.server_heard();
     let Some(ot) = online.as_deref_mut() else { return };
     ot.on = on;
-    let Some(link) = online_state.link.as_ref().filter(|_| on) else { return };
+    let Some(link) = online_state.link.as_ref().filter(|_| on) else {
+        *waiting = Waiting::default();
+        return;
+    };
+    for (serial, item) in waiting.again(online_state.repl.generation) {
+        info!("trade: the server's stream started again: #{serial} is asked again");
+        link.send_reliable(None, item);
+    }
     {
         for (serial, ask) in std::mem::take(&mut ot.asks) {
             // What it takes from the player, its own game's moves once the server says
@@ -28,14 +56,21 @@ pub fn trades_client(mut online_state: ResMut<OnlineState>, mut chars: ResMut<cr
                 nvf_play::menu::TradeAsk::Barter { merchant, stock, sell, buy, paid, units } => {
                     // The units it moves, ahead of the barter itself (§26.200).
                     let wire = |l: &[nvf_play::menu::TradeUnits]| l.iter().map(|&(f, n, c, m)| (f, n, repl::unit_condition(c), m)).collect::<Vec<_>>();
-                    link.send_reliable(None, repl::pack_trade(&Trade::Units { serial, sold: wire(&units[0]), bought: wire(&units[1]) }));
+                    let units = repl::pack_trade(&Trade::Units { serial, sold: wire(&units[0]), bought: wire(&units[1]) });
+                    link.send_reliable(None, units.clone());
+                    waiting.asked.push((serial, units));
                     Trade::Barter { serial, merchant, stock, sell, buy, paid }
                 }
                 nvf_play::menu::TradeAsk::Craft { recipe, times, uses, makes } => Trade::Craft { serial, recipe, times: times.min(i32::MAX as u32) as i32, uses, makes },
             };
-            link.send_reliable(None, repl::pack_trade(&m));
+            let item = repl::pack_trade(&m);
+            link.send_reliable(None, item.clone());
+            waiting.asked.push((serial, item));
         }
         for (_, m) in heard {
+            if let Trade::Done { serial } | Trade::Refused { serial, .. } = &m {
+                waiting.asked.retain(|(s, _)| s != serial);
+            }
             match m {
                 Trade::Done { serial } => {
                     for (f, n) in chars.characters.trade_takes.remove(&serial).unwrap_or_default() {
@@ -55,5 +90,20 @@ pub fn trades_client(mut online_state: ResMut<OnlineState>, mut chars: ResMut<cr
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unanswered_trade_is_asked_again_once_a_new_stream() {
+        let mut w = Waiting::default();
+        assert!(w.again(1).is_empty(), "the first stream: nothing was asked");
+        w.asked = vec![(7, vec![1]), (7, vec![2])];
+        assert!(w.again(1).is_empty(), "the same stream carries them");
+        assert_eq!(w.again(2), vec![(7, vec![1]), (7, vec![2])]);
+        assert!(w.again(2).is_empty());
     }
 }

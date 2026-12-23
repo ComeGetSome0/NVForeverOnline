@@ -157,6 +157,10 @@ pub(super) fn expect(authority: &mut super::authority::Authority, session: Optio
     }
 }
 
+/// How old the newest state of a player may be for its word that it lies dead (seconds):
+/// none goes out behind a loading screen, a return's own among them.
+const AGAIN_FRESH: f32 = 2.0;
+
 /// The server, each frame (module notes).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn lives_server(
@@ -233,6 +237,16 @@ pub(in crate::online) fn lives_server(
             super::server::ops::give_player(&mut persist.ops, &mut chars.characters, actors, &mut sim.world, (id, sessions.live(id)), "kit", &kit);
             expect(&mut vet.authority, sessions.if_live(id), &m, now);
             link.send_to(id, repl::pack_life(&m));
+            st.last_word.insert(id, m);
+        }
+    }
+    // A death or a return lost with a stream that started again (`retell`, §26.251).
+    for id in std::mem::take(&mut st.again) {
+        let down = online_state.peers.of(id).and_then(|p| p.samples.back()).is_some_and(|(at, s)| now - at < AGAIN_FRESH && s.has(nvf_net::net::flag::DOWN));
+        if let Some(m) = st.to_tell_again(id, down) {
+            info!("life: {}'s stream started again and it {}: told again", name(id), if matches!(m, Life::Body { .. }) { "is dead" } else { "lies dead in its own game only" });
+            expect(&mut vet.authority, sessions.if_live(id), m, now);
+            link.send_to(id, repl::pack_life(m));
         }
     }
     // Characters that came back go back where they were.
@@ -245,6 +259,7 @@ pub(in crate::online) fn lives_server(
         let m = Life::SpawnAt { world: w, interior, pos, yaw, kit: Vec::new() };
         expect(&mut vet.authority, sessions.if_live(id), &m, now);
         link.send_to(id, repl::pack_life(&m));
+        st.last_word.insert(id, m);
     }
     // Deaths are the server's word (module notes): a stand-in out of health.
     // Held while its session is open (closing or not), as its stand-in is.
@@ -294,7 +309,9 @@ pub(in crate::online) fn lives_server(
             }
             chars.characters.save_soon(id);
             // Container 0: no body, the player's game keeps what it carries (protocol 203).
-            link.send_to(id, repl::pack_life(&Life::Body { container: 0, points: Vec::new(), wait: rule.wait.ceil() as u16 }));
+            let m = Life::Body { container: 0, points: Vec::new(), wait: rule.wait.ceil() as u16 };
+            link.send_to(id, repl::pack_life(&m));
+            st.last_word.insert(id, m);
             continue;
         }
         // Only the nearest is offered (the owner's rule, §26.103).
@@ -378,7 +395,9 @@ pub(in crate::online) fn lives_server(
         // Its character as it died goes to the database soon (§26.54).
         chars.characters.save_soon(id);
         let wait = rule.as_ref().map_or(set.respawn_seconds, |r| r.wait.ceil() as u16);
-        link.send_to(id, repl::pack_life(&Life::Body { container: body.0, points, wait }));
+        let m = Life::Body { container: body.0, points, wait };
+        link.send_to(id, repl::pack_life(&m));
+        st.last_word.insert(id, m);
     }
     for (id, m) in heard {
         // The session it is held dead in, if any.
@@ -439,6 +458,7 @@ pub(in crate::online) fn lives_server(
             }
             expect(&mut vet.authority, sessions.if_live(id), &m, now);
             link.send_to(id, repl::pack_life(&m));
+            st.last_word.insert(id, m);
             persist.ops.done(act);
             continue;
         }
@@ -471,6 +491,7 @@ pub(in crate::online) fn lives_server(
         }
         expect(&mut vet.authority, sessions.if_live(id), &m, now);
         link.send_to(id, repl::pack_life(&m));
+        st.last_word.insert(id, m);
         persist.ops.done(act);
     }
     // Bodies the server does not count: a restart left them standing (the database keeps
@@ -509,6 +530,29 @@ mod tests {
     fn a_spawn_point_line_may_name_it() {
         assert_eq!(point_line("0x00107583 Goodsprings mailbox"), ("0x00107583", Some("Goodsprings mailbox")));
         assert_eq!(point_line("GSSpawnMarker"), ("GSSpawnMarker", None));
+    }
+
+    #[test]
+    fn a_death_or_a_return_lost_with_the_stream_is_told_again() {
+        let s = nvf_net::sessions::SessionId { conn: nvf_net::sessions::ConnectionId(1), generation: 1 };
+        let mut st = Lives::default();
+        // Never told of either: nothing to say.
+        st.tell_again(s);
+        assert!(st.again.is_empty() && st.to_tell_again(s, true).is_none());
+        let body = Life::Body { container: 0xFF00_0001, points: Vec::new(), wait: 120 };
+        st.dead.insert(s);
+        st.last_word.insert(s, body.clone());
+        st.tell_again(s);
+        assert!(st.again.contains(&s));
+        assert_eq!(st.to_tell_again(s, false), Some(&body), "dead here, whatever its own game says");
+        // It came back.
+        let back = Life::SpawnAt { world: 0xDA726, interior: 0, pos: [1.0, 2.0, 3.0], yaw: 0.0, kit: vec![(0xF, 25)] };
+        st.dead.remove(&s);
+        st.last_word.insert(s, back.clone());
+        assert_eq!(st.to_tell_again(s, true), Some(&back), "its own game never heard of it");
+        assert_eq!(st.to_tell_again(s, false), None, "up already: not moved and given twice");
+        st.forget(s);
+        assert_eq!(st.to_tell_again(s, true), None);
     }
 
     #[test]

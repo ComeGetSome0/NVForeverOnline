@@ -98,6 +98,9 @@ pub struct Stashes {
     /// form, count: a take less than 0), kept on top of an older view (§26.221); and the
     /// last of them the view coming has (its serial, that move's).
     pub(crate) in_flight: Vec<(u32, u32, i32)>,
+    /// The client: the server's stream the open container was asked on
+    /// (`Repl::generation`): asked again on a new one (§26.251).
+    pub(crate) generation: u32,
     pub(crate) view_upto: Option<(u32, u32)>,
     /// The client: the merchant's view (its units and pages) heard while this player's own
     /// barter waited for its answer (§26.226): taken once the answer settled the trade, so
@@ -214,6 +217,12 @@ pub(in crate::online) fn vault_of(world: &fnv_sim::World<'_>, rt: &nvf_play::scr
 }
 
 impl Stashes {
+    /// A stream started again (`server::retell`): the containers near `s` are told again.
+    /// The one it has open it opens again itself (`client::stash`).
+    pub(in crate::online) fn tell_again(&mut self, s: SessionId) {
+        self.glanced.remove(&s);
+    }
+
     /// A closed session's share (`server::sessions::release`): the containers it watched
     /// and what it was owed.
     pub(in crate::online) fn forget(&mut self, s: SessionId) {

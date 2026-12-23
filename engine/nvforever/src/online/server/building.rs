@@ -348,6 +348,15 @@ pub struct Building {
     mine: std::collections::BTreeMap<SessionId, Vec<u32>>,
 }
 
+impl Building {
+    /// A stream started again (`server::retell`): the catalogue and the cells `s` builds in
+    /// are told again.
+    pub(super) fn tell_again(&mut self, s: SessionId) {
+        self.told.remove(&s);
+        self.mine.remove(&s);
+    }
+}
+
 /// A player who asks, as a round sees it.
 struct Asker {
     s: SessionId,

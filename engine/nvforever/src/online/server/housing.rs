@@ -351,6 +351,15 @@ pub struct Housing {
     lost: BTreeMap<u32, i64>,
 }
 
+impl Housing {
+    /// A stream started again (`server::retell`): the doors `s` passes and the houses'
+    /// cards are told again.
+    pub(super) fn tell_again(&mut self, s: SessionId) {
+        self.told.remove(&s);
+        self.cards.retain(|(o, _), _| *o != s);
+    }
+}
+
 /// What the other systems ask of the houses, as the last round left it.
 #[derive(Default)]
 struct Shared {
