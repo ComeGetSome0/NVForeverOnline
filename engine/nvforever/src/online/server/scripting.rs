@@ -267,6 +267,14 @@ fn edid(game: &fnv_game::Game<'_>, f: FormId) -> String {
     game.data.edid_of.get(&f).cloned().unwrap_or_else(|| format!("{:08X}", f.0))
 }
 
+/// The name an actor or a thing is shown by, for a script: the reference's while `sim` has
+/// it (a levelled creature is called by what it is made of), else its base's; its Editor ID
+/// when it has none.
+fn shown(sim: Option<&nvf_play::sim::SimState>, game: &fnv_game::Game<'_>, reference: u32, base: FormId) -> String {
+    let named = sim.and_then(|s| s.ref_shown_name(Some(game), reference)).map(str::to_string);
+    named.or_else(|| game.data.full_names.get(&base).filter(|n| !n.is_empty()).cloned()).unwrap_or_else(|| edid(game, base))
+}
+
 /// A form named by Editor ID or hex id.
 fn form(game: &fnv_game::Game<'_>, name: &str) -> Option<FormId> {
     let hex = name.strip_prefix("0x").or_else(|| name.strip_prefix("0X")).or((name.len() == 8).then_some(name));
@@ -403,7 +411,7 @@ pub(in crate::online) fn scripts_server(
     let kills: Vec<(Option<SessionId>, u32, u32)> = PENDING_KILLS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
     for (k, r, b) in kills {
         let base = if b != 0 { FormId(b) } else { rt.game.world.placed.get(FormId(r)).map_or(FormId(0), |p| p.base) };
-        let victim = nvf_lua::Victim { reference: r, base: base.0, edid: edid(&rt.game, base), name: rt.game.data.name(base).to_string() };
+        let victim = nvf_lua::Victim { reference: r, base: base.0, edid: edid(&rt.game, base), name: shown(Some(sim), &rt.game, r, base) };
         host.emit(Event::Kill { killer: k.map(|s| who(online_state, &sessions, s)), victim });
     }
     // Quest rules on the game, and what came of them.
@@ -633,7 +641,7 @@ fn topics(host: &mut nvf_lua::Host, kept: TopicsKept<'_>, online_state: &OnlineS
     let actors: BTreeMap<FormId, SessionId> = online_state.peers.stand_ins(sessions).into_iter().filter_map(|(s, (a, _))| a.map(|a| (a, s))).collect();
     let speaker = |game: &fnv_game::Game<'_>, actor: FormId| {
         let base = game.world.placed.get(actor).map_or(FormId(0), |p| p.base);
-        nvf_lua::Victim { reference: actor.0, base: base.0, edid: edid(game, base), name: game.data.name(base).to_string() }
+        nvf_lua::Victim { reference: actor.0, base: base.0, edid: edid(game, base), name: shown(None, game, actor.0, base) }
     };
     // The heard topics chosen.
     let chosen = game.line_rules.as_mut().map(|r| std::mem::take(&mut r.chosen)).unwrap_or_default();
@@ -747,7 +755,7 @@ fn watched(host: &nvf_lua::Host, ways: &mut BTreeMap<(String, String), Option<f3
             let (cell, cell_name, _, interior) = place_at(sim, &rt.game, place, pos);
             let base = sim.world.placed.get(r).map_or(FormId(0), |p| p.base);
             let there = super::terminals::stands(&sim.world, r.0) && sim.world.is_enabled(r).unwrap_or(true) && !rt.game.is_dead(r);
-            Some(nvf_lua::RefView { name: rt.game.data.name(base).to_string(), cell, cell_name, interior, space: space.0, pos, there })
+            Some(nvf_lua::RefView { name: shown(Some(sim), &rt.game, r.0, base), cell, cell_name, interior, space: space.0, pos, there })
         });
         view.refs.insert(name, seen);
     }

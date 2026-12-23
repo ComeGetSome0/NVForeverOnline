@@ -7,7 +7,8 @@ export type Pos = { x: number, y: number, z: number }
 -- A scope's variables (`p:vars()`, `p:vars(npc)`, `p:party_vars()`): numbers, text, booleans
 -- and tables, 64 names a scope, kept in the server's database with the package's store.
 export type Vars = { [string]: any }
--- An actor of the world: the reference's and its base's ids, the base's Editor ID and name.
+-- An actor of the world: the reference's and its base's ids, the base's Editor ID and the name it
+-- is shown by (its Editor ID when it has none).
 export type Actor = { reference: number, base: number, edid: string, name: string }
 
 export type Player = {

@@ -82,8 +82,10 @@ impl Writer {
         out
     }
 
-    /// A line of `speaker` that offers the topics `choices` after it.
-    fn info(&mut self, form: u32, speaker: u32, text: &str, choices: &[u32]) -> Result<Vec<u8>, String> {
+    /// A line of `speaker` that offers the topics `choices` after it. A topic's line is also
+    /// linked from GREETING (Link From): it is offered after another plugin's greeting of
+    /// that NPC too, which may be the one said.
+    fn info(&mut self, form: u32, speaker: u32, text: &str, choices: &[u32], topic: bool) -> Result<Vec<u8>, String> {
         let mut b = Vec::new();
         sub(&mut b, b"DATA", &[0; 4]);
         sub(&mut b, b"QSTI", &(self.own << 24 | TALK).to_le_bytes());
@@ -99,6 +101,9 @@ impl Writer {
         }
         for t in choices {
             sub(&mut b, b"TCLT", &t.to_le_bytes());
+        }
+        if topic {
+            sub(&mut b, b"TCLF", &GREETING.to_le_bytes());
         }
         // Its two result scripts, empty.
         let mut script = [0u8; 20];
@@ -173,17 +178,17 @@ pub fn write(book: &Book, lang: Lang, order: &[String]) -> Result<Option<Vec<u8>
 
     let mut topics = Vec::new();
     for (at, form, edid, say, answer) in &lines {
-        let line = w.info(own | (form + 1), speaker(people[*at].0), answer, &choices[*at])?;
+        let line = w.info(own | (form + 1), speaker(people[*at].0), answer, &choices[*at], true)?;
         topics.extend(w.topic(own | form, edid, say, &line)?);
     }
     let mut hellos = Vec::new();
     for (at, (n, _)) in people.iter().enumerate() {
         let hello = said(&n.greeting, format!("{}'s greeting", n.npc))?;
-        hellos.extend(w.info(own | n.form, speaker(n), &hello, &choices[at])?);
+        hellos.extend(w.info(own | n.form, speaker(n), &hello, &choices[at], false)?);
         if gives[at] {
             let say = said(&n.status_say, format!("{}'s topic on how the quests stand", n.npc))?;
             let answer = said(&n.status_answer, format!("{}'s answer on how the quests stand", n.npc))?;
-            let line = w.info(own | (n.form + 2), speaker(n), &answer, &choices[at])?;
+            let line = w.info(own | (n.form + 2), speaker(n), &answer, &choices[at], true)?;
             topics.extend(w.topic(own | (n.form + 1), &n.status, &say, &line)?);
         }
     }
@@ -281,6 +286,8 @@ mod tests {
         let subs = offer.subrecords().unwrap();
         assert_eq!(subs.iter().filter(|s| &s.sig == b"TRDT").map(|s| s.data[12]).collect::<Vec<_>>(), [1, 2]);
         assert_eq!(subs.iter().filter(|s| &s.sig == b"TCLT").count(), 4, "her two offers, the talk and the status");
+        let after = |r: &Record| r.subrecords().unwrap().iter().filter(|s| &s.sig == b"TCLF").count();
+        assert_eq!(all.iter().filter(|r| r.sig_str() == "INFO").map(|r| after(r)).sum::<usize>(), 5, "each topic, no greeting");
         let done = all.iter().find(|r| r.header.form_id == 2 << 24 | (b.quests["hides"].form + 3)).unwrap();
         let anam = |r: &Record| r.subrecords().unwrap().iter().find(|s| &s.sig == b"ANAM").map(|s| u32::from_le_bytes(s.data[..4].try_into().unwrap()));
         assert_eq!((anam(offer), anam(done)), (Some(0x0010_4E84), Some(0x0100_0801)), "each by its own master");

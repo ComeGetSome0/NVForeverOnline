@@ -29,7 +29,7 @@ mod plugin;
 mod windows;
 
 use eframe::egui;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const ICON: &[u8] = include_bytes!("../../nvf-launcher/assets/icon-64.png");
@@ -53,7 +53,7 @@ fn write(args: &[String]) -> Result<(), String> {
         return Err(wrong.join("\n"));
     }
     let bytes = plugin::write(&folder.kept, lang, &[])?.ok_or("no quest is on")?;
-    std::fs::write(out, bytes).map_err(|e| format!("{out}: {e}"))?;
+    folder::put(Path::new(out), &bytes)?;
     println!("{out}: {} quests, {}", folder.kept.live().count(), lang.code());
     Ok(())
 }

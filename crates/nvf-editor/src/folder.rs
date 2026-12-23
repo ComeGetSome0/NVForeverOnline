@@ -182,7 +182,7 @@ pub enum Saved {
 }
 
 /// Write `path` whole: beside it first, then in its place.
-fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let say = |e: std::io::Error| format!("{}: {e}", path.display());
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(say)?;

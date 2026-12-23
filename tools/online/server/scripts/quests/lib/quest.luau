@@ -49,6 +49,7 @@ local WORDS = {
 		progress = "%s: %d of %d",
 		ready = "%s: done, go back for your reward",
 		ready_at = "%s: you have it all, turn it in (%s)",
+		ready_done = "%s: done, turn it in (%s)",
 		status_none = "Nothing taken yet: ask about the work",
 		finished = "Quest done: %s",
 		reward = "Reward: %s",
@@ -100,6 +101,7 @@ local WORDS = {
 		progress = "%s: %d из %d",
 		ready = "%s: выполнено, вернись за наградой",
 		ready_at = "%s: всё собрано, можно сдать (%s)",
+		ready_done = "%s: выполнено, можно сдать (%s)",
 		status_none = "Пока ничего не взято: спроси о работе",
 		finished = "Квест выполнен: %s",
 		reward = "Награда: %s",
@@ -317,7 +319,8 @@ local seen = {}
 -- The words for a goal just met: where to take it, if the quest says (`place`).
 local function ready_words(def)
 	if def.place then
-		return say("ready_at", def.name, def.place)
+		-- "You have it all" is for things; a kill or a talk is done.
+		return say(if def.kind == "kill" or def.kind == "talk" then "ready_done" else "ready_at", def.name, def.place)
 	end
 	return say("ready", def.name)
 end
