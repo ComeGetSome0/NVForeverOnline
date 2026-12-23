@@ -1,0 +1,35 @@
+id = "scrap_metal"
+kind = "fetch"
+giver = "pete"
+item = "SpareParts"
+count = 5
+cooldown = 3600
+caps = 60
+xp = 60
+offer = "MPQScrapMetalOffer"
+done = "MPQScrapMetalDone"
+form = 5627040
+
+[name]
+en = "Scrap for Pete"
+ru = "Металлолом для Пита"
+
+[item_name]
+en = "scrap metal"
+ru = "металлолом"
+
+[offer_say]
+en = "Need anything fixed up?"
+ru = "Надо что-нибудь починить?"
+
+[offer_answer]
+en = "The pump's falling apart. Bring me five pieces of scrap metal and I'll pay you for them."
+ru = "Насос разваливается. Принеси пять кусков металлолома, я заплачу."
+
+[done_say]
+en = "Five pieces of scrap metal, as asked."
+ru = "Пять кусков металлолома, как просил."
+
+[done_answer]
+en = "That'll hold her together a while. Much obliged."
+ru = "Этого хватит на какое-то время. Премного благодарен."

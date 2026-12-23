@@ -4,7 +4,7 @@
 -- that says what moves it, the way FOnline keeps a quest as a number that dialogue demands
 -- read and dialogue results write.
 --
---   local quest = require("quest")
+--   local quest = require("lib/quest")
 --   quest.define({
 --     id = "gecko_hides", name = "Ten gecko hides", kind = "fetch",
 --     item = "GeckoHide", count = 10,
@@ -479,6 +479,20 @@ function M.reset(p, id)
 	v[stage_key(id)] = nil
 	v[count_key(id)] = nil
 	p:timer(timer_name(id), nil)
+end
+
+-- Whether a quest of this id is defined.
+function M.exists(id)
+	return quests[id] ~= nil
+end
+
+-- `reset`, when there is something to forget (a quest taken out of the server).
+function M.forget(p, id)
+	local v = p:vars()
+	if v[stage_key(id)] ~= nil or v[count_key(id)] ~= nil or p:timer_left(timer_name(id)) ~= nil then
+		M.reset(p, id)
+		nvf.log(p.name .. "'s quest " .. id .. " is no longer on this server: forgotten")
+	end
 end
 
 local function matches(def, victim)

@@ -1,0 +1,9 @@
+# The notice board (26.231, board.luau): the terminal's five kinds of work. A player has one
+# of them at a time, and taking any holds the whole board for that player for `cooldown`
+# seconds. `terminal = ""` switches it off. Editor IDs are FalloutNV.esm's [observed: read
+# from the data, 2026-12-22]; every number of pay, time and level is a default to tune [design].
+terminal = "MPJobBoardGS"
+cooldown = 3600
+# Seconds after which the board asks for other meat, another hide and another rare item, and
+# has other courier's orders.
+rotate = 3600

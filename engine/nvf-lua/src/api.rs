@@ -758,6 +758,46 @@ fn module_path(dir: &Path, name: &str) -> mlua::Result<PathBuf> {
     Err(mlua::Error::runtime(format!("require {name:?}: no {name}.luau in the package's folder")))
 }
 
+/// A path in the package's own folder, given with `/` and without an extension: letters,
+/// digits, `_` and `-` only, so nothing outside the folder can be named.
+fn own_path(dir: &Path, what: &str, name: &str) -> mlua::Result<PathBuf> {
+    let ok = !name.is_empty() && name.split('/').all(plain_name);
+    if !ok {
+        return Err(mlua::Error::runtime(format!("{what} {name:?}: a path in the package's own folder (letters, digits, _, - and /), without its extension")));
+    }
+    Ok(dir.join(name))
+}
+
+fn plain_name(part: &str) -> bool {
+    !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Folders below the one asked that [`own_files`] looks into.
+const FILES_DEPTH: usize = 3;
+
+/// The files with `ext` in `dir` and the folders below it, as `sub/name` without the
+/// extension, in name order. A name that begins with `_` or `.` is passed over, and so is
+/// one [`own_path`] would refuse (`skipped`).
+fn own_files(dir: &Path, ext: &str, depth: usize, under: &str, out: &mut Vec<String>, skipped: &mut Vec<String>) {
+    let mut entries: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        let is_dir = p.is_dir();
+        let Some(name) = (if is_dir { p.file_name() } else { p.file_stem() }).and_then(|n| n.to_str()) else { continue };
+        if name.starts_with(['_', '.']) || (!is_dir && p.extension().is_none_or(|e| !e.eq_ignore_ascii_case(ext))) {
+            continue;
+        }
+        let path = format!("{under}{name}");
+        if !plain_name(name) {
+            skipped.push(path);
+        } else if !is_dir {
+            out.push(path);
+        } else if depth > 0 {
+            own_files(&p, ext, depth - 1, &format!("{path}/"), out, skipped);
+        }
+    }
+}
+
 /// Put the `nvf` table and the package's `require` in `lua`'s globals (before its sandbox).
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -896,6 +936,32 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     };
     nvf.set("config", config)?;
     nvf.set("package", ctx(lua)?.package.clone())?;
+    // The package's own data, a file for each thing (the `quests` package's folders).
+    nvf.set(
+        "toml",
+        lua.create_function(|lua, name: String| {
+            let path = own_path(&ctx(lua)?.dir, "nvf.toml", &name)?.with_extension("toml");
+            let text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Value::Nil),
+                Err(e) => return Err(mlua::Error::runtime(format!("{name}.toml: {e}"))),
+            };
+            let table: toml::Table = text.trim_start_matches('\u{feff}').parse().map_err(|e| mlua::Error::runtime(format!("{name}.toml: {e}")))?;
+            lua.to_value(&table)
+        })?,
+    )?;
+    nvf.set(
+        "files",
+        lua.create_function(|lua, (folder, ext): (String, Option<String>)| {
+            let dir = own_path(&ctx(lua)?.dir, "nvf.files", &folder)?;
+            let (mut out, mut skipped) = (Vec::new(), Vec::new());
+            own_files(&dir, ext.as_deref().unwrap_or("toml"), FILES_DEPTH, "", &mut out, &mut skipped);
+            for s in skipped {
+                ctx(lua)?.log(true, format!("{folder}/{s} is passed over: a name of letters, digits, _ and - is read"));
+            }
+            Ok(out)
+        })?,
+    )?;
 
     // nvf.players
     let players = lua.create_table()?;

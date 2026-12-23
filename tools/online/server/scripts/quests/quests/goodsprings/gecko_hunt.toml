@@ -1,0 +1,35 @@
+id = "gecko_hunt"
+kind = "fetch"
+giver = "sunny"
+item = "GeckoEgg"
+count = 2
+cooldown = 1800
+caps = 80
+xp = 150
+offer = "MPQGeckoHuntOffer"
+done = "MPQGeckoHuntDone"
+form = 6319600
+
+[name]
+en = "Gecko eggs"
+ru = "Яйца гекко"
+
+[item_name]
+en = "gecko egg"
+ru = "яйцо гекко"
+
+[offer_say]
+en = "Geckos giving you trouble?"
+ru = "Гекко досаждают?"
+
+[offer_answer]
+en = "They're nesting by the wells again. Bring me two gecko eggs and I'll make it worth your while."
+ru = "Опять гнездятся у колодцев. Принеси два яйца гекко, и я в долгу не останусь."
+
+[done_say]
+en = "Two gecko eggs, as asked."
+ru = "Вот два яйца гекко."
+
+[done_answer]
+en = "Fewer of them to chase off the wells. Here, you earned it."
+ru = "Меньше придётся гонять от колодцев. Держи, заслужил."

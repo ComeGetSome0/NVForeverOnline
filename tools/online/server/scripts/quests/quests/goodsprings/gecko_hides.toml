@@ -1,0 +1,35 @@
+id = "gecko_hides"
+kind = "fetch"
+giver = "sunny"
+item = "GeckoHide"
+count = 10
+cooldown = 3600
+caps = 150
+xp = 120
+offer = "MPQGeckoHidesOffer"
+done = "MPQGeckoHidesDone"
+form = 4463920
+
+[name]
+en = "Ten gecko hides"
+ru = "Десять шкур гекко"
+
+[item_name]
+en = "gecko hide"
+ru = "шкура гекко"
+
+[offer_say]
+en = "Need any hides?"
+ru = "Шкуры нужны?"
+
+[offer_answer]
+en = "Ten gecko hides, whole ones. I pay for a full bundle, come back when you have it."
+ru = "Десять шкур гекко, целых. Плачу за полную связку, приходи, когда соберёшь."
+
+[done_say]
+en = "Here are your ten gecko hides."
+ru = "Вот десять шкур гекко."
+
+[done_answer]
+en = "Good hides. Here's your pay. I'll want more before long."
+ru = "Хорошие шкуры. Держи плату. Скоро понадобятся ещё."

@@ -1,0 +1,36 @@
+id = "coyote_hunt"
+kind = "fetch"
+giver = "sunny"
+item = "CoyoteMeat"
+count = 5
+level = 2
+cooldown = 1800
+caps = 70
+xp = 120
+offer = "MPQCoyoteHuntOffer"
+done = "MPQCoyoteHuntDone"
+form = 10643744
+
+[name]
+en = "Coyote meat"
+ru = "Мясо койотов"
+
+[item_name]
+en = "coyote meat"
+ru = "мясо койота"
+
+[offer_say]
+en = "What about the coyotes?"
+ru = "А что с койотами?"
+
+[offer_answer]
+en = "A pack keeps circling the bighorners, and the dogs need feeding. Bring me five pieces of coyote meat."
+ru = "Стая кружит возле толсторогов, а собак надо кормить. Принеси пять кусков мяса койота."
+
+[done_say]
+en = "Five pieces of coyote meat."
+ru = "Вот пять кусков мяса койота."
+
+[done_answer]
+en = "Cheyenne will be glad of it. Take this."
+ru = "Шайенн будет рада. Возьми."

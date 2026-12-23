@@ -1,0 +1,37 @@
+# A farm: its closed cell, the marker the takers are put at, the marker they come out at
+# (beside the giver), the markers the animals appear at, and how it is taken: a terminal
+# (`board`), the giver's topics (`offer`, `done`), or both. The tier is the last whose
+# `level` is not above the highest level among the takers. Seconds: `limit` to clear and
+# loot it, `rest` before it is free again, `cooldown` before a player who cleared
+# one takes any farm again (a farm lost costs only its `rest`), `offline` with no taker inside before it is lost. `party`: the most takers.
+id = "ranch"
+name = "Danger Ranch"
+name_ru = "Опасное ранчо"
+# The owner's MPFarm.esp [observed: the plugin read on 2026-12-19 and its markers placed
+# in the editor that day]: the worldspace MPFarm02 "Danger Ranch", all of it closed; the
+# marker on its road, six markers for the animals. `exit` is a marker by the board, which
+# the owner placed (MPFarm02Exit in the Mojave's cell -17, 0 [observed: the editor's
+# search, 2026-12-19]). The tiers'
+# forms are FalloutNV.esm's creatures [observed: read from the data, 2026-12-19].
+world = "MPFarm02"
+enter = "MPFarm02Enter"
+exit = "MPFarm02Exit"
+spawns = ["MPFarm02Spawn01", "MPFarm02Spawn02", "MPFarm02Spawn03", "MPFarm02Spawn04", "MPFarm02Spawn05", "MPFarm02Spawn06"]
+board = "MPJobBoardGS"
+offer = ""
+done = ""
+# How many animals; a tier may say its own (`animals` in its row).
+animals = { min = 5, max = 7 }
+limit = 1800
+rest = 300
+cooldown = 3600
+offline = 300
+party = 4
+# `packs`: one of them is drawn for a run and its animals are of that pack only (geckos,
+# coyotes and the others are enemies, and a mixed farm clears itself); `forms` in its place
+# is one list for every run. A form named twice comes twice as often.
+tiers = [
+  { level = 1, packs = [["VCrTier1GeckoSmall"], ["VCrTier1CoyoteSmall", "VCrTier1CoyoteSmall", "VCrTier1CoyoteSmall", "VCrTier1CoyoteMed"]], animals = { min = 5, max = 7 }, caps = 100, xp = 150 },
+  { level = 8, packs = [["VCrTier2GeckoMed", "VCrTier2GoldenGeckoSmall"], ["VCrTier1GiantMantisSmall", "VCrTier2GiantMantisMed"]], animals = { min = 6, max = 8 }, caps = 250, xp = 400 },
+  { level = 16, packs = [["VCrTier3FireGeckoSmall", "VCrTier3GoldenGeckoMed"], ["VCrTier2NightStalkerSmall"], ["VCrTier3CazadorSmall"]], animals = { min = 7, max = 9 }, caps = 500, xp = 800 },
+]

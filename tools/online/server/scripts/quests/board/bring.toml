@@ -1,0 +1,40 @@
+# What is brought. One row of each list an hour, the same for every player at any level; the
+# harder what carries it, the better paid. The names are this server's own words.
+meat = [
+  { item = "BloatflyMeat", name = "bloatfly meat", name_ru = "мясо дутня", count = 4, caps = 50, xp = 50 },
+  { item = "CoyoteMeat", name = "coyote meat", name_ru = "мясо койота", count = 5, caps = 60, xp = 60 },
+  { item = "GiantRatMeat", name = "giant rat meat", name_ru = "мясо гигантской крысы", count = 4, caps = 60, xp = 60 },
+  { item = "DogMeat", name = "dog meat", name_ru = "мясо собаки", count = 4, caps = 70, xp = 70 },
+  { item = "MoleRatMeat", name = "mole rat meat", name_ru = "мясо кротокрыса", count = 4, caps = 80, xp = 80 },
+  { item = "NVGeckoMeat", name = "gecko meat", name_ru = "мясо гекко", count = 6, caps = 100, xp = 100 },
+  { item = "BigHornerMeat", name = "bighorner meat", name_ru = "мясо толсторога", count = 3, caps = 120, xp = 120 },
+  { item = "AntMeat", name = "ant meat", name_ru = "мясо муравья", count = 6, caps = 130, xp = 140 },
+  { item = "FireAntMeat", name = "fire ant meat", name_ru = "мясо огненного муравья", count = 4, caps = 250, xp = 250 },
+  { item = "NightstalkerTail", name = "nightstalker tail", name_ru = "хвост ночного охотника", count = 3, caps = 350, xp = 350 },
+  { item = "LakelurkMeat", name = "lakelurk meat", name_ru = "мясо озёрника", count = 1, caps = 400, xp = 400 },
+]
+# Only these five creatures leave a hide in the game's data.
+hide = [
+  { item = "NVCoyoteHide", name = "coyote hide", name_ru = "шкура койота", count = 4, caps = 80, xp = 80 },
+  { item = "NVDogHide", name = "dog hide", name_ru = "шкура собаки", count = 4, caps = 80, xp = 80 },
+  { item = "GeckoHide", name = "gecko hide", name_ru = "шкура гекко", count = 5, caps = 120, xp = 120 },
+  { item = "GeckoGoldenHide", name = "golden gecko hide", name_ru = "шкура золотого гекко", count = 4, caps = 250, xp = 250 },
+  { item = "GeckoFireHide", name = "fire gecko hide", name_ru = "шкура огненного гекко", count = 4, caps = 400, xp = 400 },
+]
+# Rare items; many are also sold by merchants, so the pay is a little above the item's value.
+rare = [
+  { item = "StealthBoy", name = "Stealth Boy", name_ru = "стелс-бой", count = 1, caps = 300, xp = 200 },
+  { item = "WeapMineBottlecap", name = "bottlecap mine", name_ru = "крышечная мина", count = 1, caps = 350, xp = 200 },
+  { item = "NVSuperStimpak", name = "super stimpak", name_ru = "суперстимулятор", count = 3, caps = 600, xp = 250 },
+  { item = "GeckoGoldenHideTanned", name = "tanned golden gecko hide", name_ru = "дублёная золотая шкура", count = 1, caps = 450, xp = 250 },
+  { item = "DeathclawEggNV", name = "deathclaw egg", name_ru = "яйцо когтя смерти", count = 1, caps = 900, xp = 600 },
+  { item = "ArmorCombatHelmet", name = "combat helmet", name_ru = "боевой шлем", count = 1, caps = 1000, xp = 300 },
+  { item = "ModNVLaserRifleFocusOptics", name = "laser rifle focus optics", name_ru = "оптика лазерной винтовки", count = 1, caps = 1100, xp = 300 },
+  { item = "WeapNVC4PlasticExplosive", name = "C-4 charge", name_ru = "заряд C-4", count = 1, caps = 1200, xp = 300 },
+  { item = "WeapRipper", name = "ripper", name_ru = "потрошитель", count = 1, caps = 1400, xp = 350 },
+  { item = "WeapPlasmaRifle", name = "plasma rifle", name_ru = "плазменная винтовка", count = 1, caps = 1500, xp = 350 },
+  { item = "ModNVHuntingRifleScope", name = "hunting rifle scope", name_ru = "прицел охотничьей винтовки", count = 1, caps = 1500, xp = 350 },
+  { item = "ModNVSniperRifleSuppressor", name = "sniper rifle suppressor", name_ru = "глушитель для снайперки", count = 1, caps = 2000, xp = 400 },
+  { item = "WeapNVLaserRCW", name = "laser RCW", name_ru = "лазерный RCW", count = 1, caps = 2350, xp = 450 },
+  { item = "WeapNV44Revolver", name = ".44 revolver", name_ru = "револьвер .44", count = 1, caps = 2700, xp = 450 },
+]

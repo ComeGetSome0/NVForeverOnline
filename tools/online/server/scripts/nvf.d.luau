@@ -100,6 +100,12 @@ declare nvf: {
 	version: string,
 	package: string,
 	config: { [string]: any },
+	-- A TOML file of the package's own folder ("quests/goodsprings/gecko_hides", no
+	-- extension); nil when there is none, an error when it cannot be read.
+	toml: (path: string) -> { [string]: any }?,
+	-- The files with an extension ("toml" left out) in a folder of the package's and three
+	-- levels below it, in name order, without the extension; one beginning with _ is not read.
+	files: (folder: string, ext: string?) -> { string },
 	on: (name: string, fn: (...any) -> ()) -> (),
 	hook: (name: string, fn: (...any) -> any) -> (),
 	command: (name: string, a: { admin: boolean?, help: string? } | ((p: Player?, args: { string }, line: string) -> ()), b: ((p: Player?, args: { string }, line: string) -> ())?) -> (),

@@ -1,0 +1,31 @@
+# Warehouses: closed places a player, or a party standing with it, is moved into. The places
+# are OnlineWarehouse.esp's, which the server's owner makes of the game's own cells
+# (tools/online/make_warehouse.py); a place whose `enter` is in no loaded plugin is left out,
+# and with none the board says that no warehouse is open. `doors` lead out. Seconds: `limit` to clear it,
+# `rest` before a place is free again, `offline` with no taker inside before it is lost.
+limit = 1800
+rest = 60
+party = 4
+offline = 300
+# What it holds: the loot preset (server/economy/loot.toml) of each difficulty, easy to deadly.
+# A preset missing there leaves the containers as they are, so the two files go together.
+kinds = [
+  { name = "Ammunition", name_ru = "Склад с боеприпасами", loot = ["ware-ammo-1", "ware-ammo-2", "ware-ammo-3", "ware-ammo-4"] },
+  { name = "Medicine", name_ru = "Склад с медикаментами", loot = ["ware-meds-1", "ware-meds-2", "ware-meds-3", "ware-meds-4"] },
+  { name = "Weapons", name_ru = "Оружейный склад", loot = ["ware-weapons-1", "ware-weapons-2", "ware-weapons-3", "ware-weapons-4"] },
+  { name = "Armour", name_ru = "Склад с бронёй", loot = ["ware-armor-1", "ware-armor-2", "ware-armor-3", "ware-armor-4"] },
+  { name = "Crafting parts", name_ru = "Склад с крафт-ресурсами", loot = ["ware-parts-1", "ware-parts-2", "ware-parts-3", "ware-parts-4"] },
+]
+# The difficulties: `level` opens one; one of `packs` is drawn, each of one side, so that
+# they do not fight each other. The game has no armed enemies above level 17 that attack on
+# sight [observed: the data], so the last one has more of the strongest.
+tiers = [
+  { level = 1, name = "Easy", name_ru = "Легко", packs = [["LvlRaider1GunVar", "LvlRaider1GunVar", "LvlRaider1MeleeVar"], ["VJackalGangSpawnFemale", "VJackalGangSpawnNRPersFemale"]], animals = { min = 5, max = 6 }, caps = 150, xp = 200 },
+  { level = 8, name = "Medium", name_ru = "Средне", packs = [["VViperGangSpawnGunB", "VViperGangSpawnGunC", "VViperGangSpawnGunD", "VViperGangLeaderMale", "VViperGangLeaderFemale"], ["LvlFiend3GunVarNV", "LvlFiend3RifleVar", "LvlFiend3MeleeVarNV"]], animals = { min = 6, max = 8 }, caps = 350, xp = 500 },
+  { level = 16, name = "Hard", name_ru = "Сложно", packs = [["VSpawnTier4SupermutantGun", "VSpawnTier4SupermutantGun", "CrSuperMutant3MeleeA", "VSpawnTier4SupermutantMinigun"], ["CrSentryBotMGHard", "CrMisterGutsyHard", "CrMisterGutsyHard"]], animals = { min = 7, max = 9 }, caps = 700, xp = 900 },
+  { level = 25, name = "Deadly", name_ru = "Смертельно", packs = [["Enclave3GunHM", "Enclave3GunHM", "Enclave4OfficerHM", "Enclave4OfficerHF", "Enclave2FlamerHM"]], animals = { min = 9, max = 12 }, caps = 1200, xp = 1500 },
+]
+places = [
+  { id = "ware1", name = "Warehouse", name_ru = "Склад", cell = "MPWare01", enter = "MPWare01Enter", spawns = ["MPWare01Spawn01", "MPWare01Spawn02", "MPWare01Spawn03", "MPWare01Spawn04", "MPWare01Spawn05", "MPWare01Spawn06", "MPWare01Spawn07", "MPWare01Spawn08", "MPWare01Spawn09", "MPWare01Spawn10"], loot = "MPWare01Loot", doors = ["MPWare01Exit01", "MPWare01Exit02", "MPWare01Exit03"] },
+  { id = "ware2", name = "Warehouse", name_ru = "Склад", cell = "MPWare02", enter = "MPWare02Enter", spawns = ["MPWare02Spawn01", "MPWare02Spawn02", "MPWare02Spawn03", "MPWare02Spawn04", "MPWare02Spawn05", "MPWare02Spawn06", "MPWare02Spawn07", "MPWare02Spawn08", "MPWare02Spawn09", "MPWare02Spawn10"], loot = "MPWare02Loot", doors = ["MPWare02Exit01"] },
+]

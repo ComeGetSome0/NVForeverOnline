@@ -15,12 +15,12 @@
 --   Rare item   the same, for one item an hour.
 --
 -- Difficulties open with the character's level. A quest taken keeps what it asked and pays
--- when the hour turns. Everything is in package.toml's `[config.notice]`; nothing here names
+-- when the hour turns. Everything is in the files of board/; nothing here names
 -- a form. State: the character's variable `board` (the courier's or the bringer's quest) and
 -- its kept timer `board` (the cooldown); a warehouse is the farm run the player is in.
 
-local quest = require("quest")
-local farm = require("farm")
+local quest = require("lib/quest")
+local farm = require("lib/farm")
 
 local M = {}
 
@@ -710,7 +710,7 @@ local function check()
 	nvf.log(string.format("board: %d recipients, %d of %d warehouses placed", #cfg.recipients - #lost, n, #places))
 end
 
--- `config` is package.toml's `[config.notice]`. Call once, before `farm.start()`.
+-- `config` is the files of board/ as one table (main.luau). Call once, before `farm.start()`.
 function M.start(config)
 	cfg = table.clone(config)
 	assert(type(cfg.terminal) == "string" and cfg.terminal ~= "", "board: notice.terminal names the board")
