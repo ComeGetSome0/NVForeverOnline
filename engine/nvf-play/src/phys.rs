@@ -133,10 +133,11 @@ pub struct PhysState {
     /// Placed references whose pose [`PhysState::settle_placed`] wrote to the simulation
     /// this frame (for `crate::moved`).
     pub moved_now: Vec<u32>,
-    /// Placed references whose pose another game owns: an online guest's copies of what the
-    /// host's world moves (`nvforever::online::replication`). [`PhysState::settle_placed`]
-    /// does not write them back, so this game's own simulation of them never overrides
-    /// the host's pose; their collision is built again where the host puts them.
+    /// References whose pose another game owns: an online guest's copies of what the
+    /// host's world moves (`nvforever::online::replication`), clutter and dropped items.
+    /// [`PhysState::settle_placed`] and [`PhysState::settle_created`] do not write them
+    /// back, so this game's own simulation of them never overrides the host's pose; their
+    /// collision is built again where the host puts them.
     pub follow_only: BTreeSet<u32>,
     /// Placed clutter and dropped items drawn between physics steps this frame
     /// ([`PhysState::drawn_ref_pose`]).
@@ -2011,7 +2012,8 @@ impl PhysState {
     /// Write the poses of moving dynamic created references back to the simulation (and,
     /// outdoors, the grid cell they are now in), so a cell reload, a snapshot or a resume
     /// finds them where physics put them. Logs each one coming to rest (its body asleep).
-    /// Returns the references whose pose changed.
+    /// Returns the references whose pose changed. One another game owns
+    /// ([`PhysState::follow_only`]) is looked at the same and never written.
     pub fn settle_created(&mut self, index: &WorldIndex, world_id: u32, sim: &mut World) -> Vec<u32> {
         let mut moved = Vec::new();
         let mut lost = Vec::new();
@@ -2047,20 +2049,22 @@ impl PhysState {
                 lost.push(id);
                 continue;
             }
-            let Ok(s) = sim.get(FormId(id)) else { continue };
-            let dist = (0..3).map(|i| (pos[i] - s.pos[i]).powi(2)).sum::<f32>().sqrt();
-            if dist > 0.01 || max_diff(&ref_rotation(s.rot), &rot) > 1e-4 {
-                s.pos = pos;
-                s.rot = ref_angles(&rot);
-                // Moved from where the drop put it: its way from the holder was checked.
-                s.dropped_from = None;
-                // Outdoors the reference is in the grid cell containing it (as an actor
-                // is after a teleport into a worldspace [observed, simulation.md §5]).
-                let world = s.cell.and_then(|c| index.cells.get(&c.0)).and_then(|c| c.world);
-                if let Some(&cell) = world.and_then(|w| index.worldspaces.get(&w)).and_then(|w| w.grid.get(&cell_of(pos[0], pos[1]))) {
-                    s.cell = Some(FormId(cell));
+            if !self.follow_only.contains(&id) {
+                let Ok(s) = sim.get(FormId(id)) else { continue };
+                let dist = (0..3).map(|i| (pos[i] - s.pos[i]).powi(2)).sum::<f32>().sqrt();
+                if dist > 0.01 || max_diff(&ref_rotation(s.rot), &rot) > 1e-4 {
+                    s.pos = pos;
+                    s.rot = ref_angles(&rot);
+                    // Moved from where the drop put it: its way from the holder was checked.
+                    s.dropped_from = None;
+                    // Outdoors the reference is in the grid cell containing it (as an actor
+                    // is after a teleport into a worldspace [observed, simulation.md §5]).
+                    let world = s.cell.and_then(|c| index.cells.get(&c.0)).and_then(|c| c.world);
+                    if let Some(&cell) = world.and_then(|w| index.worldspaces.get(&w)).and_then(|w| w.grid.get(&cell_of(pos[0], pos[1]))) {
+                        s.cell = Some(FormId(cell));
+                    }
+                    moved.push(id);
                 }
-                moved.push(id);
             }
             if b.sleeping && !cb.settled {
                 cb.settled = true;
@@ -2087,8 +2091,10 @@ impl PhysState {
                 self.bump_ref_cell_or_created();
             }
             self.world.remove_ref(id);
-            if let (Ok(s), Some(start)) = (sim.get(FormId(id)), start) {
-                s.pos = start;
+            if let (false, Some(start)) = (self.follow_only.contains(&id), start) {
+                if let Ok(s) = sim.get(FormId(id)) {
+                    s.pos = start;
+                }
             }
             warn!("dropped 0x{id:08X} fell through the world: collision removed, put back where it was dropped");
         }

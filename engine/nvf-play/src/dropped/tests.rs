@@ -225,6 +225,29 @@ fn a_dynamic_drop_falls_settles_and_is_written_back() {
     assert_eq!(again.peek(FormId(DROPPED)).unwrap().pos, s.pos);
 }
 
+/// A dropped item another game owns (an online guest's copy of the server's) falls here
+/// for the eye alone: where the simulation has it stays the server's word, so the two
+/// games' digests of it agree (online-server.md §26.248).
+#[test]
+fn an_online_guests_copy_of_a_dropped_item_is_not_written_back() {
+    let ix = index();
+    let start = [100.0, 100.0, 40.0];
+    let mut sim = world_with(state(Some(CELL_00), start));
+    let mut phys = PhysState::default();
+    let floor = RefPose { form_id: 0x500, position: [100.0, 100.0, 0.0], rotation: ref_rotation([0.0; 3]), scale: 1.0 };
+    phys.world.add_ref(&floor, &[object(Motion::Static, 10.0, Iso::IDENTITY)]);
+    let pose = RefPose { form_id: DROPPED, position: start, rotation: ref_rotation([0.0; 3]), scale: 1.0 };
+    phys.world.add_ref(&pose, &[object(Motion::Dynamic, 3.0, Iso::IDENTITY)]);
+    phys.created.insert(DROPPED, CreatedBody { local: Some(Iso::IDENTITY), dynamic: true, start, added_at: 0.0, settled: false, marks: 0, rested_at: None, sank: false });
+    phys.follow_only.insert(DROPPED);
+    for _ in 0..600 {
+        phys.world.step();
+        assert!(phys.settle_created(&ix, WORLD, &mut sim).is_empty(), "the server owns its pose");
+    }
+    assert_eq!(sim.peek(FormId(DROPPED)).unwrap().pos, start);
+    assert!(phys.created[&DROPPED].settled, "its body still falls and sleeps here");
+}
+
 #[test]
 fn a_body_that_moves_into_the_next_square_changes_cell() {
     let ix = index();
