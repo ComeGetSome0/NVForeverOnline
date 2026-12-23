@@ -14278,3 +14278,25 @@ place, as the placed clutter's already is.
 
 **For the batch's live check**: two players; one drops ten items on a slope and both stay by them for a minute. In the
 server's log no `replication desync` line names them again and again; both see them in the same places.
+
+### 26.249 A reference to send again goes on a sweep's tick too (2026-12-23, claude/project-thread-8p83v4-resend)
+
+**Seen** in a server log of play [observed]: the same tin cans came up as `replication desync ... sent again` five
+times in a row, 3 s apart.
+
+**Cause** [from the code]: a reference whose digest differs is put on the player's list to be sent whole
+(`HostStream::forced`). Each tick takes that list, but on a sweep's tick (once a second) only what the sweep
+lists or what changed was looked at, and a forced reference in the area that was not in the world's changes was passed
+over with its mark already taken: it was never sent. The digest comes every 3 s and the sweep every 1 s,
+so the two could stay in step and miss each time.
+
+**Change** (`online/replication.rs`): which references a tick looks at for a player is one function now
+(`round_refs`): those listed, and each forced one once, whole, sweep or not.
+
+No protocol or schema change; the server only.
+
+**Checked**: clippy of `nvf-play` and `nvforever` with `-D warnings`. **Not checked**: the new unit test
+(`a_reference_to_send_again_goes_on_a_sweeps_tick_too`) was not run, nor the game.
+
+**For the batch's live check**: in ten minutes of play among clutter, a reference named by a `replication
+desync` line is not named again 3 s later unless something moved it.
