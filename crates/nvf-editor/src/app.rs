@@ -181,11 +181,11 @@ impl App {
         self.game = None;
         self.reading = None;
         let Some(dir) = self.data() else { return };
-        let mods = self.folder.place.mods.clone();
+        let (mods, named) = (self.folder.place.mods.clone(), self.folder.place.plugins.clone());
         let (tx, rx) = channel();
         self.reading = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(data::read(&data::plugins(&dir, Some(&mods))));
+            let _ = tx.send(data::read(&data::plugins(&dir, Some(&mods), named.as_deref())));
         });
     }
 

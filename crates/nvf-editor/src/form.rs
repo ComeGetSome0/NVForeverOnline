@@ -267,7 +267,7 @@ impl App {
         let name = |o: &Quest| format!("{} ({})", o.name.shown(self.text_lang), o.id);
         row(ui, self.t("After the quest", "После квеста"), |ui| {
             let none = self.t("any time", "без условия");
-            let now = if q.after.is_empty() { none.to_string() } else { self.book.quests.get(&q.after).map_or_else(|| format!("{}?", q.after), &name) };
+            let now = if q.after.is_empty() { none.to_string() } else { self.book.quests.get(&q.after).map_or_else(|| format!("{}?", q.after), name) };
             egui::ComboBox::from_id_salt("after").width(320.0).selected_text(now).show_ui(ui, |ui| {
                 ui.selectable_value(&mut q.after, String::new(), none);
                 for o in self.book.quests.values().filter(|o| o.id != q.id && o.cooldown == 0) {

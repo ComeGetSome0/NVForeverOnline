@@ -14489,7 +14489,7 @@ hit's.
   `a_player_whose_moves_stay_refused_is_pulled_back_once_in_a_while`, and `a_command_heard_while_the_world_loads_waits_for_it`, whose
   world lacks the `Factions` resource the stash's system now asks for. Neither `authority.rs` nor `server/stash.rs` changed here.
 
-### 26.254 A quest editor, and a file for each quest (2026-12-23, claude/project-thread-uazmhy)
+### 26.255 A quest editor, and a file for each quest (2026-12-23, claude/project-thread-uazmhy)
 
 The owner (2026-12-23) asked how hard a quest editor would be, chose its first stage (simple
 quests in a form), and added two wishes: "буду не только я" (several authors), and "надо как то

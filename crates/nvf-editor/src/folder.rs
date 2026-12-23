@@ -27,11 +27,26 @@ pub struct Place {
     pub server: bool,
     /// The server runs its scripts (`scripts` in server.toml says where).
     pub scripts: bool,
+    /// The load order server.toml names (`plugins`); `None`: it names none, and the server
+    /// loads what lies in `mods`.
+    pub plugins: Option<Vec<String>>,
 }
 
 /// The value of `key` in `t` or in a table of it.
 fn setting<'a>(t: &'a toml::Table, key: &str) -> Option<&'a str> {
     t.get(key).and_then(toml::Value::as_str).or_else(|| t.values().filter_map(toml::Value::as_table).find_map(|t| t.get(key)?.as_str()))
+}
+
+/// The plugins `plugins` of server.toml names: a list, or one text with names of spaces in
+/// quotes, as the server reads it.
+fn named_plugins(t: &toml::Table) -> Option<Vec<String>> {
+    let v = t.get("plugins").or_else(|| t.values().filter_map(toml::Value::as_table).find_map(|t| t.get("plugins")))?;
+    let names: Vec<String> = match v {
+        toml::Value::Array(a) => a.iter().filter_map(toml::Value::as_str).map(str::to_string).collect(),
+        toml::Value::String(s) => s.split('"').enumerate().flat_map(|(i, part)| if i % 2 == 1 { vec![part] } else { part.split_whitespace().collect() }).map(str::to_string).collect(),
+        _ => Vec::new(),
+    };
+    Some(names).filter(|n| !n.is_empty())
 }
 
 impl Place {
@@ -48,12 +63,13 @@ impl Place {
             data: setting(&table, "data").filter(|s| !s.is_empty()).map(|d| beside.join(d)),
             server: true,
             scripts: named.is_some(),
+            plugins: named_plugins(&table),
         })
     }
 
     pub fn beside(dir: &Path) -> Place {
         let at = dir.join("quests-editor");
-        Place { package: at.clone(), mods: at, data: None, server: false, scripts: false }
+        Place { package: at.clone(), mods: at, ..Default::default() }
     }
 
     pub fn plugin(&self) -> PathBuf {
@@ -68,7 +84,7 @@ pub struct Package {
     pub there: bool,
     pub on: bool,
     pub lang: Option<Lang>,
-    /// Its main.luau reads a file a quest (§26.254); an older one does not.
+    /// Its main.luau reads a file a quest (§26.255); an older one does not.
     pub reads_files: bool,
     /// The topics of the quests that are rows of package.toml, by quest.
     pub rows: BTreeMap<String, usize>,
@@ -532,6 +548,10 @@ mod tests {
         let p = Place::of_server(&dir).unwrap();
         assert_eq!(p.package, dir.join("server/scripts/quests"));
         assert!(p.data.is_some());
+        assert_eq!(p.plugins, None, "the shipped one names none");
+        for line in ["plugins = ['FalloutNV.esm', 'My Town.esp']", "plugins = 'FalloutNV.esm \"My Town.esp\"'"] {
+            assert_eq!(named_plugins(&format!("[game]\n{line}").parse().unwrap()), Some(vec!["FalloutNV.esm".to_string(), "My Town.esp".into()]));
+        }
         let f = Folder::read(p.clone());
         assert_eq!((f.package.there, f.package.on, f.package.lang, f.package.reads_files), (true, false, Some(Lang::En), true));
         Package::set(&p.package, "enabled", "true").unwrap();

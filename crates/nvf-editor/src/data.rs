@@ -50,10 +50,14 @@ const MASTERS: [&str; 10] = [
     "CaravanPack.esm",
 ];
 
-/// The plugins to read: the game's masters in `data`, then those lying in the server's
-/// `mods` (`.esm` first, then by name), as the server loads them (server.toml's note on
-/// `plugins`), but for the editor's own.
-pub fn plugins(data: &Path, mods: Option<&Path>) -> Vec<PathBuf> {
+/// The plugins to read, as the server loads them, but for the editor's own: those `named` in
+/// server.toml, each from `mods` or else from `data`; with none named, the game's masters in
+/// `data`, then those lying in the server's `mods` (`.esm` first, then by name).
+pub fn plugins(data: &Path, mods: Option<&Path>, named: Option<&[String]>) -> Vec<PathBuf> {
+    if let Some(named) = named {
+        let own = named.iter().filter(|n| !n.eq_ignore_ascii_case(crate::plugin::NAME));
+        return own.filter_map(|n| mods.into_iter().chain([data]).map(|d| d.join(n)).find(|p| p.is_file())).collect();
+    }
     let mut out: Vec<PathBuf> = MASTERS.iter().map(|m| data.join(m)).filter(|p| p.is_file()).collect();
     let mut own: Vec<PathBuf> = mods.and_then(|m| std::fs::read_dir(m).ok()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
     let ext = |p: &Path| p.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
@@ -215,7 +219,10 @@ pub mod tests {
         std::fs::write(mods.join("Town.esp"), plugin(&["FalloutNV.esm"], &[(b"NPC_", 0x0100_0801, "Trader", "Trader"), (b"MISC", 3, "Hide", "Fine Hide")])).unwrap();
         std::fs::write(mods.join("Bad.esp"), b"nonsense").unwrap();
         std::fs::write(mods.join("OnlineQuests.esp"), b"its own").unwrap();
-        let g = read(&plugins(&data, Some(&mods)));
+        // A list of the server's own: only what it names, in its order, from either folder.
+        let named = ["Town.esp", "Other.esp", "None.esp", "OnlineQuests.esp"].map(String::from);
+        assert_eq!(plugins(&data, Some(&mods), Some(&named)), [mods.join("Town.esp"), data.join("Other.esp")]);
+        let g = read(&plugins(&data, Some(&mods), None));
         assert_eq!(g.order, ["FalloutNV.esm", "Town.esp"]);
         assert_eq!(g.problems.len(), 1, "{:?}", g.problems);
         assert_eq!(g.search(&[What::Npc], "").iter().map(|e| e.edid.as_str()).collect::<Vec<_>>(), ["Sunny", "Extra", "Trader"], "who is in the world first");

@@ -110,6 +110,15 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
         if !folder.place.scripts {
             out.warn("server.toml names no scripts folder (scripts = 'scripts'): the server runs no quests", "В server.toml не указана папка scripts (scripts = 'scripts'): сервер не запустит квесты");
         }
+        if let Some(named) = &folder.place.plugins {
+            // The server loads its own list and nothing else lying in `mods`.
+            let has = |n: &str| named.iter().any(|p| p.eq_ignore_ascii_case(n));
+            if !has(plugin::NAME) && has("OnlineQuestsSample.esp") {
+                out.warn("server.toml, `plugins`: write 'OnlineQuests.esp' in place of 'OnlineQuestsSample.esp', or the server does not load the dialogue", "server.toml, строка plugins: впиши 'OnlineQuests.esp' вместо 'OnlineQuestsSample.esp', иначе сервер не загрузит диалоги");
+            } else if !has(plugin::NAME) {
+                out.warn("server.toml, `plugins`: add 'OnlineQuests.esp' at the end of the list, or the server does not load the dialogue", "server.toml, строка plugins: добавь 'OnlineQuests.esp' в конец списка, иначе сервер не загрузит диалоги");
+            }
+        }
         if folder.place.mods.join("OnlineQuestsSample.esp").exists() {
             out.error("home-server\\mods has OnlineQuestsSample.esp, whose topics are these quests' too: remove it", "В home-server\\mods лежит OnlineQuestsSample.esp с темами этих же квестов: убери его");
         }
@@ -241,5 +250,13 @@ mod tests {
             assert!(e.iter().any(|t| t == want), "{want}: {e:#?}");
         }
         assert!(!e.iter().any(|t| t.starts_with("No item")), "{e:#?}");
+        // A server that names its own load order has to name the dialogue's plugin.
+        let told = |plugins: Option<&[&str]>| {
+            let place = crate::folder::Place { server: true, plugins: plugins.map(|p| p.iter().map(|n| n.to_string()).collect()), ..Default::default() };
+            check(&b, &Folder::read(place), Lang::Ru, None).into_iter().map(|p| p.text.en).filter(|t| t.contains("`plugins`")).collect::<Vec<_>>()
+        };
+        assert!(told(None).is_empty() && told(Some(&["FalloutNV.esm", "onlinequests.esp"])).is_empty());
+        assert!(told(Some(&["FalloutNV.esm"]))[0].contains("at the end"));
+        assert!(told(Some(&["FalloutNV.esm", "OnlineQuestsSample.esp"]))[0].contains("in place of"));
     }
 }

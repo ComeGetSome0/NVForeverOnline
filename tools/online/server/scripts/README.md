@@ -228,6 +228,11 @@ in the server's language, and says what is wrong before the server would. Turn t
 in its Settings. After a save it says whether the server needs a restart (the dialogue
 changed) or `lua reload quests` is enough.
 
+A server whose server.toml has a `plugins` line loads what that line names and nothing else:
+write `OnlineQuests.esp` at its end (or in place of `OnlineQuestsSample.esp`, where it stood).
+The editor says so while the name is missing, and offers the NPCs, creatures and items of the
+plugins named there.
+
 Several authors: each quest says who changed it last. An author without the server's folder
 keeps the quests beside the editor and sends them with Export; whoever has the server takes
 them in with Import. Two who save in the same folder keep each other's work: a file another

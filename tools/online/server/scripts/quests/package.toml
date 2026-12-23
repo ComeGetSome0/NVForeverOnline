@@ -1,4 +1,4 @@
-# Quests, farms and the notice board kept by the server (online-server.md 26.205, 26.254).
+# Quests, farms and the notice board kept by the server (online-server.md 26.205, 26.255).
 # This file says only whether the package runs, what it may do and in which language. What
 # it runs is in the folders beside it, a file for each thing (../README.md, "Quests and
 # farms", says what each may hold); a file whose name begins with _ is not read:
