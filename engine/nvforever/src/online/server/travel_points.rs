@@ -57,6 +57,13 @@ pub struct TravelPoints {
     told: BTreeSet<SessionId>,
 }
 
+impl TravelPoints {
+    /// A stream started again (`server::retell`): the list is told again.
+    pub(super) fn tell_again(&mut self, s: SessionId) {
+        self.told.remove(&s);
+    }
+}
+
 /// The name shown for a point: its Editor ID after [`ESP_POINT`], `_` as a space and a
 /// space before each capital that follows a small letter (`GoodSprings`: "Good Springs");
 /// none when nothing but digits follows.

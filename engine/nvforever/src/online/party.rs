@@ -341,6 +341,17 @@ pub struct Parties {
 }
 
 impl Parties {
+    /// A stream started again (`server::retell`): what `s` was told of its party and its
+    /// invitation counts as unlike either now, so both are told again, none too.
+    pub(in crate::online) fn tell_again(&mut self, s: SessionId) {
+        if let Some(t) = self.told.get_mut(&s) {
+            *t = (PlayerId::MAX, Vec::new());
+        }
+        if let Some(t) = self.told_invite.get_mut(&s) {
+            *t = PlayerId::MAX;
+        }
+    }
+
     /// Whether sessions `a` and `b` are in one party now.
     pub(in crate::online) fn together(&self, a: SessionId, b: SessionId) -> bool {
         self.book.party_of(a).is_some_and(|p| self.book.party_of(b) == Some(p))

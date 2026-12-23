@@ -191,6 +191,11 @@ impl Needs {
         }
     }
 
+    /// A stream started again (`server::retell`): in Hardcore its needs are told at once.
+    pub(super) fn tell_again(&mut self, id: SessionId) {
+        self.told.remove(&id);
+    }
+
     /// Whether player `id` is to be told the server's needs now: they part from its
     /// game's by more than [`PARTED`] (`parted`), or [`TELL_EVERY`] passed in Hardcore.
     pub fn tell(&mut self, id: SessionId, parted: bool, hardcore: bool, now: f32) -> bool {

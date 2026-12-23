@@ -14251,3 +14251,38 @@ one, the doctors' heal and cure and the netbots in the last.
   however far off.
 - **A terminal opened while the world loads stays on the screen** [observed]: the job board used in the
   moment a teleport began kept "NO ANSWER FROM THE SERVER" up in play, and Tab and Esc did not shut it.
+
+### 26.251 A stream started again: what was told is told again (2026-12-23, claude/project-thread-8p83v4-stream-restart)
+
+**Found in the code**; no stream started again in the three logs read. When a player's reliable stream
+stops for 6 s (26.50) or its state queue runs over (26.52), the server starts it again and drops what waited on it. The world's
+state then goes afresh. Much else is told only when it changes, against a table of what each session was last told, and
+those tables were kept: a line lost with the old stream was never said again until the player left. And what is
+said once (a death, a return, a trade's answer) was lost for good: a player could lie dead in its own game
+while the server had it alive, or a barter menu wait for ever.
+
+**Change**:
+
+- `server/retell.rs`: after the link's events, each session whose stream started again is forgotten by the tables of
+  the containers near it, the terminals, the party and its invitation, the game master's role, the houses' doors and
+  cards, the building catalogue and cells, the factions' tags, the travel points and the needs. Where nothing is a
+  thing to say too (no party, no faction), what was told is marked as unlike anything instead, so that it is said.
+- A death and a return (`life`): the last word is kept. Held dead, the player is told its body again (a game that
+  heard it takes nothing twice). Back on the server but lying dead by its own newest state (the `DOWN` flag, at most 2 s
+  old), it is told its return again. Up in both, nothing: it would be moved and given the kit twice.
+- The player's game: on a new stream it asks again for each barter, recipe and pocket's move it has no answer to, by the
+  same number (the server makes a number once, 26.45), and opens the open container or merchant again, which brings
+  the server's view of it.
+
+Not said again: chat lines, notices and a safe zone's greeting; a script's window.
+
+No protocol or schema change. Each side's half works with the other's old one.
+
+**Checked**: clippy of `nvf-play` and `nvforever` with `-D warnings`. **Not checked**: the new unit tests
+(`a_death_or_a_return_lost_with_the_stream_is_told_again`, `an_unanswered_trade_is_asked_again_once_a_new_stream`)
+were not run, nor the game.
+
+**For the batch's live check**: a client behind a link that drops the server's reliable packets for 8 s and lets
+the rest through (`NVF_NETBOT_NOISE` is the bots' only: a firewall rule or `clumsy`), once while dead with its wait nearly over, once with a
+barter just confirmed, once joining a party. After `the reliable stream with ... stopped`, the player comes back, the barter is
+settled once, the party shows.

@@ -175,6 +175,11 @@ pub struct Terminals {
 }
 
 impl Terminals {
+    /// A stream started again (`server::retell`): the terminals' list is told again.
+    pub(in crate::online) fn tell_again(&mut self, s: SessionId) {
+        self.told.remove(&s);
+    }
+
     /// A closed session's share (`server::sessions::release`).
     pub(in crate::online) fn forget(&mut self, s: SessionId) {
         self.told.remove(&s);
