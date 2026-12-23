@@ -14251,3 +14251,23 @@ one, the doctors' heal and cure and the netbots in the last.
   however far off.
 - **A terminal opened while the world loads stays on the screen** [observed]: the job board used in the
   moment a teleport began kept "NO ANSWER FROM THE SERVER" up in play, and Tab and Esc did not shut it.
+
+### 26.250 An NPC that came back does not die again on a player's screen (2026-12-23, claude/project-thread-8p83v4-npc-revive)
+
+**Found in the code**, not seen in a log: that an NPC is dead goes to a player twice, by the reliable stream
+(`Value::Life`) and in each of its poses (`npc_flag::DEAD`), which come in no order with it. When a dead NPC came back
+(a respawn, 26.28) beside a player, the word that it lives could come before its first living pose. The player's game
+raised it, then found the corpse's last pose still in hand and killed it again (`follow_npcs`). The next word that
+could raise it was the next respawn's: the body lay there while the server's NPC walked about.
+
+**Change** (`online/replication.rs`): the word that it came back drops the poses heard so far, and for
+`BACK_SETTLE` (1 s) after it a pose alone does not make it dead (`pose_dead`): one sent before may still be on
+its way. Killed again within that second, it dies by the reliable word.
+
+No protocol or schema change; the players' games only.
+
+**Checked**: clippy of `nvf-play` and `nvforever` with `-D warnings`. **Not checked**: the new unit test
+(`a_corpses_late_pose_does_not_kill_who_just_came_back`) was not run, nor the game.
+
+**For the batch's live check**: a player stands by a killed NPC while it respawns (`npc-respawn` short), ten times over:
+it stands up for that player each time, and the client's log has no death of it after `came back in the host's world`.
