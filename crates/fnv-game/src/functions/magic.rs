@@ -47,7 +47,8 @@ pub fn add_spell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 /// #1110]. The same in a quest script [hypothesis: the player is the default reference,
 /// script-language.md §1.2].
 pub fn remove_spell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
-    let r = ctx.subject_or_player();
+    // An online server's: the player it is run for (`Game::give_care`), not nobody.
+    let r = g.as_subject(ctx.subject_or_player());
     let s = a.form(0)?;
     g.sync_actor_effects(r);
     if let Some(e) = g.extra.get_mut(&r) {

@@ -40,10 +40,13 @@
 //! ([`Game::care_price`]), gives the same care to the player's stand-in ([`Game::give_care`]).
 //! It runs the stage's result scripts themselves, with the player as the subject: the
 //! doctors' quests are barred there (`crate::quest_gate`), so SetStage would do nothing.
+//! The addiction cure is offered by a flag a master's quest keeps, which runs in no such
+//! game: it is set from the player's own addictions ([`Game::note_addictions`]).
 
 use crate::data::{GameData, UnitId};
-use crate::game::Game;
-use fnv_script::ir::{Arg, Stmt};
+use crate::game::{Game, InstKey};
+use fnv_script::ir::{Arg, Stmt, VarRef, VarSlot};
+use fnv_script::vm::Value;
 use fnv_script::unit::RefSlot;
 use fnv_sim::FormId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,6 +58,8 @@ const REMOVE_SPELL: u16 = 0x101D;
 const SHOW_MESSAGE: u16 = 0x1059;
 const SET_AV: u16 = 0x100F;
 const REMOVE_ITEM: u16 = 0x1052;
+const START_QUEST: u16 = 0x1036;
+const DISABLE_CONTROLS: u16 = 0x1061;
 
 /// How long a doctor's script runs in a guest's game after the guest's line: its
 /// procedures take 8 s and 10 s and wait for the fade's end [observed: SCPT 0x0013A7F6
@@ -95,6 +100,17 @@ pub struct Services {
     pub doctors: BTreeSet<FormId>,
     /// The lines a guest may buy a doctor's service with.
     pub lines: BTreeSet<FormId>,
+    /// The addiction cures ([`Services::quests`]' stages that remove spells and clear a flag).
+    pub cures: Vec<Cure>,
+}
+
+/// A cure of the addictions: the spells it removes, and the flag it clears, by which the
+/// doctors' lines offer it (VDoctors stage 20: `set Generic.addicted to 0`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cure {
+    pub spells: BTreeSet<FormId>,
+    /// The flag's quest and the variable's index in its script.
+    pub flag: (FormId, u16),
 }
 
 fn calls(data: &GameData, u: UnitId) -> BTreeMap<u16, u64> {
@@ -114,6 +130,30 @@ fn quests_named(data: &GameData, u: UnitId) -> Vec<FormId> {
             _ => None,
         })
         .collect()
+}
+
+/// The cure a doctor quest's stage script is, if it is one that clears a quest's flag.
+fn cure(data: &GameData, u: UnitId) -> Option<Cure> {
+    let c = data.unit(u);
+    let form = |r| match c.unit.slot(r) {
+        Some(RefSlot::Form(f)) => Some(FormId(f)),
+        _ => None,
+    };
+    let (mut spells, mut flag) = (BTreeSet::new(), None);
+    for s in &c.program.top {
+        match s {
+            Stmt::Call { call } if call.opcode == REMOVE_SPELL => {
+                if let Some(Arg::Ref(r)) = call.args.first() {
+                    spells.extend(form(*r));
+                }
+            }
+            Stmt::Set { target: VarRef { on: Some(q), var: VarSlot::Local { index, .. } }, .. } => {
+                flag = form(*q).filter(|q| data.is_quest(*q)).map(|q| (q, *index)).or(flag);
+            }
+            _ => {}
+        }
+    }
+    flag.filter(|_| !spells.is_empty()).map(|flag| Cure { spells, flag })
 }
 
 /// Find the doctors (module notes).
@@ -153,15 +193,23 @@ pub fn services(data: &GameData) -> Services {
                 n.extend(calls(data, u));
                 named.extend(quests_named(data, u));
             }
-            let only = n.keys().all(|k| [SET_STAGE, SET_AV, REMOVE_ITEM].contains(k));
-            let named_ok = named.iter().all(|q| quests.contains(q));
+            // Doctor Usanagi's heal lines hold the controls and start a quest that is a timer
+            // alone, which gives them back (ImplantTimerQuest: no stage, no objective)
+            // [observed: FalloutNV.esm INFO 0x0014CCB9, 0x0014CCBB, 0x0014CCC0].
+            let only = n.keys().all(|k| [SET_STAGE, SET_AV, REMOVE_ITEM, START_QUEST, DISABLE_CONTROLS].contains(k));
+            let timer = |q: &FormId| data.quests.get(q).is_some_and(|d| d.stages.is_empty() && d.objectives.is_empty());
+            let named_ok = named.iter().all(|q| quests.contains(q) || timer(q));
             let stage = n.contains_key(&SET_STAGE) && !named.is_empty();
             let doctor = n.contains_key(&SET_AV) && crate::coverage::line_actor(data, d).is_some_and(|a| doctors.contains(&a));
             only && named_ok && (stage || doctor)
         })
         .map(|(i, _)| *i)
         .collect();
-    Services { quests, scripts, doctors, lines }
+    let mut cures: Vec<Cure> = Vec::new();
+    for u in quests.iter().filter_map(|q| data.quests.get(q)).flat_map(|d| d.stages.values().flatten()).filter_map(|e| e.unit) {
+        cures.extend(cure(data, u).filter(|c| !cures.contains(c)));
+    }
+    Services { quests, scripts, doctors, lines, cures }
 }
 
 /// The actor a line belongs to (`crate::coverage::line_actor`): its fixed speaker, else
@@ -174,6 +222,28 @@ impl Game<'_> {
     /// The doctors of the load order ([`services`]), found once.
     pub fn online_services(&self) -> &Services {
         self.doctor_services.get_or_init(|| services(self.data))
+    }
+
+    /// An online server's player's game, before a talk's choices are listed: the flag by which
+    /// the doctors offer the addiction cure says whether this player has one of the addictions
+    /// it removes. The quest whose script keeps it (Generic, SCPT 0x00032DF1) is a master's and
+    /// runs in no such game, so the flag stayed 0 and no doctor offered the cure.
+    pub(crate) fn note_addictions(&mut self) {
+        if !(self.is_remote_client && self.online_services) {
+            return;
+        }
+        let me = FormId::PLAYER_REF;
+        self.sync_actor_effects(me);
+        let flags: Vec<((FormId, u16), bool)> =
+            self.online_services().cures.iter().map(|c| (c.flag, self.effects.iter().any(|e| e.target == me && c.spells.contains(&e.source)))).collect();
+        let mut all: BTreeMap<(FormId, u16), bool> = BTreeMap::new();
+        for (f, on) in flags {
+            *all.entry(f).or_default() |= on;
+        }
+        for ((quest, index), on) in all {
+            let script = self.data.quests.get(&quest).and_then(|q| q.script);
+            self.store(InstKey::Quest { quest }, script, index, Value::Num(f64::from(u8::from(on))), "a doctor's cure", false);
+        }
     }
 
     /// Run a dialogue line's result script `unit`, said by `actor`. In an online guest's

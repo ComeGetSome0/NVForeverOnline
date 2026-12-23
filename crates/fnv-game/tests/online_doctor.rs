@@ -31,6 +31,19 @@ const TOPIC: u32 = 0x930;
 const I_HEAL: u32 = 0xA01;
 const I_RADS: u32 = 0xA02;
 const I_SELF: u32 = 0xA03;
+const I_CURE: u32 = 0xA04;
+/// A heal line as Doctor Usanagi's: the controls held, a timer's quest started.
+const I_HELD: u32 = 0xA05;
+/// A line that starts a quest with a stage: a story's, no doctor's.
+const I_STORY: u32 = 0xA06;
+const QTIMER: u32 = 0x902;
+/// The quest that keeps the flag the cure is offered by, and its script.
+const QFLAG: u32 = 0x903;
+const FLAG_SCRIPT: u32 = 0x904;
+const QSTORY: u32 = 0x905;
+const ADDICTED: u16 = 1;
+const EFFECT: u32 = 0x940;
+const WITHDRAWAL: u32 = 0x941;
 
 const GET_AV: u16 = 0x100E;
 const SET_AV: u16 = 0x100F;
@@ -38,6 +51,9 @@ const SET_STAGE: u16 = 0x1039;
 const REMOVE_ITEM: u16 = 0x1052;
 const RESET_HEALTH: u16 = 0x1150;
 const RESTORE_AV: u16 = 0x1182;
+const REMOVE_SPELL: u16 = 0x101D;
+const START_QUEST: u16 = 0x1036;
+const DISABLE_CONTROLS: u16 = 0x1061;
 /// Variable01, the actor value the doctors' scripts go by.
 const VARIABLE01: u16 = 62;
 
@@ -86,8 +102,19 @@ fn fixture() -> Fixture {
         vec![sub(b"EDID", z("QDoctors")), sub(b"DATA", [vec![0x08u8, 50, 0, 0], 0f32.to_le_bytes().to_vec()].concat())],
         stage(10, call(1, RESET_HEALTH, &[])),
         stage(30, call(1, RESTORE_AV, &[le16(RAD_LEVEL), n(1000)])),
+        // 20 cures the addictions, called on nobody, as VDoctors.
+        [vec![sub(b"INDX", 20i16.to_le_bytes().to_vec()), sub(b"QSDT", vec![0])], unit(0, &[call(0, REMOVE_SPELL, &[r(1)]), set([vec![b'r'], le16(2), var(b's', ADDICTED)].concat(), ex(&[a("0")]))].concat(), &[], &[WITHDRAWAL, QFLAG])].concat(),
     ]
     .concat();
+    let bare = |id: u32, edid: &str, more: Vec<Subrecord>| {
+        let mut s = vec![sub(b"EDID", z(edid))];
+        s.extend(more);
+        record(b"QUST", 0, id, &s)
+    };
+    let qdata = || sub(b"DATA", [vec![0u8, 50, 0, 0], 0f32.to_le_bytes().to_vec()].concat());
+    let flag_script = [vec![sub(b"EDID", z("FlagScript"))], unit(0, &script(&[(0, None, vec![])]), &[(u32::from(ADDICTED), "Addicted", 1)], &[])].concat();
+    let mgef = [vec![0u8; 8], vec![0; 4], vec![0xFF; 8], vec![0; 8], 1f32.to_le_bytes().to_vec(), vec![0; 32], vec![0; 4], (-1i32).to_le_bytes().to_vec()].concat();
+    let spel = [sub(b"EDID", z("Withdrawal")), sub(b"SPIT", [10u32.to_le_bytes().to_vec(), vec![0; 12]].concat()), sub(b"EFID", EFFECT.to_le_bytes().to_vec()), sub(b"EFIT", [vec![0; 16], (-1i32).to_le_bytes().to_vec()].concat())];
     // The doctor's own script: Variable01 at 1, it heals and puts it to 3.
     let cond = ex(&[xcall(GET_AV, &args(&[le16(VARIABLE01)])), a("1"), a("==")]);
     let then = [call(0, SET_STAGE, &[r(1), n(10)]), call(0, SET_AV, &[le16(VARIABLE01), n(3)])].concat();
@@ -102,19 +129,34 @@ fn fixture() -> Fixture {
         info(I_HEAL, &[call(0, SET_AV, &[le16(VARIABLE01), n(1)]), call(1, REMOVE_ITEM, &[r(2), n(75)])].concat(), &[player, CAPS]),
         info(I_RADS, &[call(0, SET_STAGE, &[r(3), n(30)]), call(1, REMOVE_ITEM, &[r(2), n(100)])].concat(), &[player, CAPS, QDOC]),
         info(I_SELF, &call(1, RESET_HEALTH, &[]), &[player]),
+        info(I_CURE, &[call(0, SET_AV, &[le16(VARIABLE01), n(2)]), call(1, REMOVE_ITEM, &[r(2), n(50)])].concat(), &[player, CAPS]),
+        info(I_HELD, &[call(0, DISABLE_CONTROLS, &[]), call(0, START_QUEST, &[r(3)]), call(0, SET_AV, &[le16(VARIABLE01), n(1)]), call(1, REMOVE_ITEM, &[r(2), n(75)])].concat(), &[player, CAPS, QTIMER]),
+        info(I_STORY, &[call(0, START_QUEST, &[r(3)]), call(0, SET_AV, &[le16(VARIABLE01), n(1)]), call(1, REMOVE_ITEM, &[r(2), n(75)])].concat(), &[player, CAPS, QSTORY]),
     ]
     .concat();
     let topic = [record(b"DIAL", 0, TOPIC, &[sub(b"EDID", z("Heal")), sub(b"FULL", z("Heal")), sub(b"DATA", vec![topic_type::TOPIC, 2])]), group(TOPIC.to_le_bytes(), 7, &lines)].concat();
+    let greeting = record(b"DIAL", 0, 0x931, &[sub(b"EDID", z("GREETING")), sub(b"FULL", z("GREETING")), sub(b"DATA", vec![topic_type::TOPIC, 0])]);
     let placed = |id: u32, base: u32| record(b"ACHR", 0, id, &[sub(b"NAME", base.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
     let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &[placed(DOCTOR_REF, DOCTOR), placed(OTHER_REF, OTHER)].concat()));
     let cell = [record(b"CELL", 0, CELL, &[sub(b"EDID", z("Clinic"))]), children].concat();
     let bytes = [
         tes4(),
         top(b"MISC", &misc),
-        top(b"SCPT", &record(b"SCPT", 0, SCRIPT, &scpt)),
+        top(b"SCPT", &[record(b"SCPT", 0, SCRIPT, &scpt), record(b"SCPT", 0, FLAG_SCRIPT, &flag_script)].concat()),
+        top(b"MGEF", &record(b"MGEF", 0, EFFECT, &[sub(b"EDID", z("WithdrawalEffect")), sub(b"DATA", mgef)])),
+        top(b"SPEL", &record(b"SPEL", 0, WITHDRAWAL, &spel)),
         top(b"NPC_", &[npc(0x7, "Player", None), npc(DOCTOR, "Doctor", Some(SCRIPT)), npc(OTHER, "Other", None)].concat()),
-        top(b"QUST", &record(b"QUST", 0, QDOC, &quest)),
-        top(b"DIAL", &topic),
+        top(
+            b"QUST",
+            &[
+                record(b"QUST", 0, QDOC, &quest),
+                bare(QTIMER, "QTimer", vec![qdata()]),
+                bare(QFLAG, "QFlag", vec![sub(b"SCRI", FLAG_SCRIPT.to_le_bytes().to_vec()), qdata()]),
+                bare(QSTORY, "QStory", [vec![qdata()], stage(10, call(1, RESET_HEALTH, &[])), stage(20, call(0, SET_STAGE, &[r(1), n(10)]))].concat()),
+            ]
+            .concat(),
+        ),
+        top(b"DIAL", &[topic, greeting].concat()),
         top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cell))),
     ]
     .concat();
@@ -209,7 +251,7 @@ fn the_server_gives_the_stand_in_the_same_care() {
     assert!(!g.set_stage(FormId(QDOC), 10), "barred");
     let refused = [
         (far, care(I_HEAL, Some((QDOC, 10)))),
-        (me, care(I_HEAL, Some((QDOC, 20)))),
+        (me, care(I_HEAL, Some((QDOC, 40)))),
         (me, care(I_HEAL, Some((0x999, 10)))),
         (me, care(I_HEAL, None)),
         (me, care(0x999, Some((QDOC, 10)))),
@@ -227,4 +269,48 @@ fn the_server_gives_the_stand_in_the_same_care() {
     g.give_care(me, care(I_SELF, None)).unwrap();
     assert_eq!(state(&mut g, me), (0.0, 0.0, 300.0));
     assert_eq!(state(&mut g, far), (40.0, 100.0, 300.0), "the other player as it was");
+}
+
+/// The lines a doctor's care is bought by: Usanagi's, which hold the controls and start a timer's
+/// quest, among them; one that starts a quest with stages is not.
+#[test]
+fn a_heal_line_may_start_a_timer_and_no_story() {
+    let f = fixture();
+    let g = game(&f);
+    let lines = &g.online_services().lines;
+    for (i, on) in [(I_HEAL, true), (I_RADS, true), (I_CURE, true), (I_HELD, true), (I_STORY, false)] {
+        assert_eq!(lines.contains(&FormId(i)), on, "{i:X}");
+    }
+}
+
+/// The flag the cure is offered by follows the player's own addictions as a talk opens, and the
+/// server's cure takes the stand-in's withdrawal though the stage names no actor.
+#[test]
+fn an_addiction_is_offered_its_cure_and_the_server_cures_it() {
+    let f = fixture();
+    let flag = fnv_game::game::InstKey::Quest { quest: FormId(QFLAG) };
+    let me = FormId::PLAYER_REF;
+    let mut g = game(&f);
+    (g.is_remote_client, g.world_logic_off, g.online_services, g.story_plugins) = (true, true, true, vec![0]);
+    g.guest_can_talk(FormId(DOCTOR_REF));
+    assert_eq!(g.var(flag, ADDICTED).num(), 0.0);
+    g.add_spell(me, FormId(WITHDRAWAL));
+    g.guest_can_talk(FormId(DOCTOR_REF));
+    assert_eq!(g.var(flag, ADDICTED).num(), 1.0);
+
+    let mut g = game(&f);
+    g.set_quest_gate(fnv_game::quest_gate::QuestGate::new(vec![0], ""));
+    (g.online_server, g.no_player) = (true, true);
+    let mut stand_in = |x: f32| {
+        let r = g.world.place(FormId(0x7), Some(FormId(CELL)), [x, 0.0, 0.0], [0.0; 3], 1).unwrap();
+        g.online_actors.insert(r, format!("At {x}"));
+        g.add_spell(r, FormId(WITHDRAWAL));
+        r
+    };
+    let (me, other) = (stand_in(100.0), stand_in(200.0));
+    let has = |g: &Game, r: FormId| g.extra.get(&r).is_some_and(|x| x.spells.contains(&FormId(WITHDRAWAL))) || g.effects.iter().any(|e| e.target == r);
+    assert!(has(&g, me) && has(&g, other));
+    g.give_care(me, Care { doctor: FormId(DOCTOR_REF), line: FormId(I_CURE), stage: Some((FormId(QDOC), 20)) }).unwrap();
+    assert!(!has(&g, me), "cured");
+    assert!(has(&g, other), "the other player as it was");
 }
