@@ -14511,20 +14511,30 @@ its zone never resets"). Of the game's 17 zones 11 have the flag:
 once. For containers the server has not honoured the flag since 26.229.
 
 **Change**: `zones` in server.toml's `[respawn]` (`--respawn-zones`): `all` (the default), actors with and without Respawn, taken
-items (with `items = on`) and bodies follow their clocks in such a zone as anywhere else; `plugin`, they wait as before. A server.toml
+items (with `items = on`), bodies and opened locks follow their clocks in such a zone as anywhere else; `plugin`, they wait as before. A server.toml
 without the key has `all`. Server only, no protocol or schema change. The clocks of those killed before ran on all the while: with
 the new build they come back within seconds of the server's start.
 
-**Kept as it was**: the locks of such a zone stay as they were opened: a door that a script or a terminal opened once might not be
-opened again [design]. A house with an owner keeps everything. The original's own cell reset still passes these zones by: the
+**Locks** (the owner, the same evening: they should lock again). As elsewhere, when no player is in the interior. Each lock of these
+zones can be opened again [observed: every XLOC there read]: the ones to be picked have levels 0 to 100, and the doors of level
+255, those a terminal or a talk opens in the original among them (Vault 34's armoury and overseer, Vault 11's chamber), open for
+anyone under `unlock = 'keys'` (26.244). Under `unlock = 'none'` such a door may stay shut once locked again, there as anywhere.
+
+**Everyone comes back** (the owner, the same evening). One killed into ash or goo came back undrawn and without a body while a
+player stayed in the cell, its pile still lying [from the code: `Game::recreate` forgot the critical stage without a word to the engine].
+Now it is drawn again and the pile goes, on the server and in the players' games. Only the corpses the plugins lay out (Base
+Health 0) stay corpses, as before.
+
+**Kept as it was**: a house with an owner keeps everything. The original's own cell reset still passes these zones by: the
 clocks bring back what it would have.
 
 **Known** [from the code]: a quest's NPC without Respawn killed in a vault comes back too (`unique = on`, as elsewhere). An actor a script
 brought in comes back at its authored place, enabled if it was when it died.
 
-**Checked**: clippy (`-D warnings`) of `fnv-game` and `nvforever`, but for `manual_range_contains` in `pool.rs` and `armwrestle_arm.rs`, there
+**Checked**: clippy (`-D warnings`) of `fnv-game`, `nvf-play` and `nvforever`, but for `manual_range_contains` in `pool.rs` and `armwrestle_arm.rs`, there
 before; `fnv-game`'s respawn tests, with a new one for this. Not run live.
 
 **For the batch's live check**: kill ghouls in Vault 34 and spore carriers in Vault 22, stay inside, `time +73`: `respawn: ... back
 alive at its place` in the server's log, and they are there for a second player too; `respawn` lists no "its zone never
-resets" but for locks. With `zones = 'plugin'` they wait.
+resets". One killed to ash by a laser's critical
+comes back seen, without its pile. Pick a door in Vault 22, leave the vault, `time +73`: it is to be picked again. With `zones = 'plugin'` they wait.

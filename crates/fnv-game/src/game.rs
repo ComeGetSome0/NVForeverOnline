@@ -2084,7 +2084,7 @@ pub struct Game<'a> {
     /// (`crate::object_respawn`, [`Game::container_refills`]) [design]. Not saved.
     pub refill_containers: bool,
     /// An online server's choice (its `[respawn]` `zones`): the per-object clocks bring back
-    /// the dead, taken items and bodies in encounter zones with "Never Resets" too
+    /// the dead, taken items, bodies and locks in encounter zones with "Never Resets" too
     /// (`crate::object_respawn`, [`Game::respawn_waits`]) [design]. Not saved.
     pub respawn_in_every_zone: bool,
     /// An online server's `npc-schedule` (online-server.md §26.238): the hour of the day

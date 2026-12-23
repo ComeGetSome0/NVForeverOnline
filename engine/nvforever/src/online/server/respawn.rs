@@ -18,10 +18,10 @@
 //! - **Which containers** (`containers`, §26.229): `all` (the default), every container of
 //!   authored loot a player changed (`fnv_game::Game::container_refills`), whatever its
 //!   zone; `plugin`, only those whose base has the Respawns flag, as the original.
-//! - **Which zones** (`zones`, §26.255): `all` (the default), the dead, taken items and
-//!   bodies follow their clocks in an encounter zone that never resets too (the vaults 3,
-//!   11, 19, 22 and 34 are such zones); `plugin`, they stay as they are there, as in the
-//!   original. Locks stay as they are there either way; containers have their own setting.
+//! - **Which zones** (`zones`, §26.255): `all` (the default), the dead, taken items,
+//!   bodies and locks follow their clocks in an encounter zone that never resets too (the
+//!   vaults 3, 11, 19, 22 and 34 are such zones); `plugin`, they stay as they are there, as
+//!   in the original. Containers have their own setting.
 //! - **What is kept**: a reset actor's or container's rows in the database (a body or a
 //!   container players changed, `stash`) are forgotten, so a restart does not put the old
 //!   contents back on the new ones.
@@ -65,7 +65,7 @@ pub struct Settings {
     /// Containers of authored loot come back without the Respawns flag too
     /// (`containers = all`, §26.229).
     pub containers_all: bool,
-    /// Zones that never reset hold back no actor, taken item or body (`zones = all`,
+    /// Zones that never reset hold back no actor, taken item, body or lock (`zones = all`,
     /// §26.255).
     pub zones_all: bool,
     pub lock_hours: Option<f64>,

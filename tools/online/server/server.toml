@@ -170,10 +170,9 @@ container-hours = ''
 # contents. Never: empty containers (storage), merchants', players' houses', and those of
 # quests (a script, a quest item).
 containers = 'all'
-# Where NPCs, taken items and bodies follow their clocks: all (everywhere) or plugin (not in
+# Where NPCs, taken items, bodies and locks follow their clocks: all (everywhere) or plugin (not in
 # the encounter zones the plugins mark "Never Resets", as the original: Vaults 3, 11, 19, 22
-# and 34, HELIOS One, REPCONN and others stay empty for good). Locks in such a zone stay as
-# they are either way.
+# and 34, HELIOS One, REPCONN and others stay empty and open for good).
 zones = 'all'
 lock-hours = ''
 # Units within which a player outdoors sees an object (an exterior cell is 4096 units);

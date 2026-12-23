@@ -452,7 +452,7 @@ fn a_loot_container_without_the_flag_refills_where_the_server_says_so() {
 
 /// An online server's `zones = all` (nvforever online-server.md §26.255): an actor killed in
 /// an encounter zone that never resets comes back on its own clock; without it, or in a kept
-/// cell, it waits. A lock of such a zone waits either way.
+/// cell, it waits; a lock too.
 #[test]
 fn an_actor_in_a_zone_that_never_resets_comes_back_where_the_server_says_so() {
     use fnv_game::object_respawn::{RespawnHours, ScanRules, Wait};
@@ -466,12 +466,24 @@ fn an_actor_in_a_zone_that_never_resets_comes_back_where_the_server_says_so() {
     g.world.advance_hours(73.0).unwrap();
     assert!(g.respawn_pending(RespawnHours::all(72.0)).iter().any(|p| p.reference == actor && p.kind == Died && p.left <= 0.0));
     assert_eq!(g.respawn_waits(actor, Died), Some(Wait::NeverResets));
+    assert_eq!(g.respawn_waits(actor, Unlocked), Some(Wait::NeverResets));
     g.respawn_in_every_zone = true;
     assert_eq!(g.respawn_waits(actor, Died), None);
-    assert_eq!(g.respawn_waits(actor, Unlocked), Some(Wait::NeverResets));
+    assert_eq!(g.respawn_waits(actor, Unlocked), None);
     g.world.set_kept_cells([FormId(CELL_SAFE)]);
     assert_eq!(g.respawn_waits(actor, Died), Some(Wait::KeptCell));
     g.world.set_kept_cells([]);
     assert!(g.respawn_object(actor, Died).is_some());
     assert!(!g.is_dead(actor));
+
+    // Killed into ash: drawn again as it comes back, its pile gone.
+    assert!(g.kill(actor, Some(FormId::PLAYER_REF)));
+    let pile = g.attach_ash_pile_of(actor, FormId(LOOT)).unwrap();
+    g.extra.entry(actor).or_default().critical_stage = fnv_game::functions::CRITICAL_DISINTEGRATE_END;
+    assert!(g.culled(actor));
+    g.script_looks.critical_changed.clear();
+    assert!(g.respawn_object(actor, Died).is_some());
+    assert!(!g.culled(actor) && !g.is_dead(actor));
+    assert!(g.world.peek(pile).is_none_or(|s| s.deleted()));
+    assert_eq!(g.script_looks.critical_changed, vec![pile, actor]);
 }

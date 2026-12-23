@@ -165,6 +165,12 @@ impl Game<'_> {
         // The script it runs now (its pick's, a SetScript change included), before the
         // pick is made again.
         let before = self.ref_script(r);
+        // One that went to ash or goo: its pile goes, and the engine draws it again
+        // (`crate::ash_piles`; as `Game::resurrect` does).
+        self.remove_ash_pile(r);
+        if self.culled(r) {
+            self.script_looks.critical_changed.push(r);
+        }
         self.extra.remove(&r);
         if let Some(p) = self.world.placed.get(r) {
             let (cell, pos, rot) = (p.cell, p.pos, p.rot);

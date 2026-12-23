@@ -927,8 +927,8 @@ struct Args {
     /// the Respawns flag, as the original (plugin).
     #[arg(long, requires = "server", value_parser = ["all", "plugin"], default_value = "all")]
     respawn_containers: String,
-    /// Online server (§26.255): encounter zones where the dead, taken items and bodies follow
-    /// their clocks: every one (all, the default), or not those whose plugin says they never
+    /// Online server (§26.255): encounter zones where the dead, taken items, bodies and locks
+    /// follow their clocks: every one (all, the default), or not those whose plugin says they never
     /// reset, as the original (plugin; the vaults 3, 11, 19, 22 and 34 are among them).
     #[arg(long, requires = "server", value_parser = ["all", "plugin"], default_value = "all")]
     respawn_zones: String,
@@ -1967,7 +1967,7 @@ fn main() -> AppExit {
             h(respawn.container_hours),
             h(respawn.lock_hours),
             respawn.see_distance,
-            if respawn.zones_all { "actors come back there too" } else { "nothing but containers comes back" },
+            if respawn.zones_all { "actors and locks come back there too" } else { "nothing but containers comes back" },
             if respawn.zone_min { "minimum" } else { "first player's" }
         );
         eprintln!(
