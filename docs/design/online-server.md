@@ -14172,6 +14172,18 @@ server's health came back over it; the rads came back within a minute, the addic
   is logged (`doctors: ...'s care not given: why`, audit `refused-care`) and the player's screen shows
   the server's health at once instead of 10 s later.
 
+**Added in batch 35** (26.247; the live check found that two cares never were offered):
+
+- **The clinics' heal** (Doctor Usanagi, the lines 0014CCB9, 0014CCBB and 0014CCC0) also starts
+  ImplantTimerQuest and holds the player's controls, so its line was taken for a story's and not offered to a
+  guest. A line may start a quest that has neither stages nor objectives, and may hold the controls.
+- **The cure of an addiction** is offered by the variable `Addicted` of the quest Generic, which the
+  withdrawal effects' own scripts set; those run on the server for a guest, so in its own game it
+  stayed 0. The guest's game now sets it from its own withdrawal effects as a talk begins
+  (`Game::note_addictions`; which quest and which effects are read from the doctors' own stages).
+- **RemoveSpell without a reference**, as the doctors' stages write it, acted on the server's own player
+  record there, so a cure bought was not kept. It acts on the player the stage is run for.
+
 **Protocol 212** (it was 211): a server of 211 drops a whole message of intents with a kind it does not
 know. Schema 16 unchanged. Server and clients must be updated together.
 
@@ -14190,3 +14202,52 @@ once. Then with fewer caps than the price: the doctor's own lines refuse.
 
 **Not in it**: an Auto-Doc or another activator that heals by its own script is no doctor's line; it
 is still put back by the server [hypothesis: from the code, none was tried].
+
+### 26.247 Batch 35: doctors, doors on a key, bodies, knockdown perks, warehouse loot (2026-12-23, online/batch-35)
+
+`online/p1-server` a58e1021d with the branches of PRs 41 to 45 merged (26.242 to 26.246) and the
+doctors' three gaps closed (26.246, "Added in batch 35"). **Protocol 212** (it was 211), schema 16
+unchanged: server and clients are updated together. The build is 6d1a416bf. Conflicts were in this file
+only (five notes numbered 26.242 and 26.243).
+
+**Checked before and beside the live check**: clippy of `nvf-net`, `nvf-play`, `nvforever`, `fnv-game` and
+`fnv-sim` with `-D warnings` (`manual_range_contains` allowed); `fnv-game`'s `online_` and `perk_combat`
+tests with the game's data (53, all pass); `nvf-play`'s
+`activate` tests (70, all pass). Not run: `nvforever`'s `doctor` and `ragdoll` unit tests, stopped while compiling.
+
+**Live check** (`--release`; the server on a copy of the owner's server.toml with `unlock = 'keys'` and this
+batch's files, its own port and database; two windowed clients over the agent bridge). 26.242 to
+26.245 were looked at in the first build, before the doctors' three gaps were closed; the Deadly warehouses but
+one, the doctors' heal and cure and the netbots in the last.
+
+- **26.246, doctors: pass.** Doctor Usanagi: rads 656 to 0 for 100 caps (first build), health 85 to 205 and a
+  crippled leg for 75, Buffout withdrawal for 50. Ada Straus: health and a leg for 75 (first build), three
+  withdrawals at once for 50. Each was charged once and was still so after a rejoin. Ada offers no
+  care to a player without the caps.
+- **26.244, doors: pass.** Vault 34's 0012CC9B and Vault 21's 0011DD5F open without their keys; 000B980A asks for
+  25 in Lockpick, brings the lockpick screen with it, and is open on the server once forced. The bunker
+  shut reads "Inaccessible" and lets nobody in, opens with `event open`, is shut by `event close`. A
+  stranger does not get into another's house; an administrator does.
+- **26.243, bodies: pass.** Four rats killed in goodspringstrail with the second player on wasteland
+  squares (0..4, -2..-6) lay where they fell, and thirteen lay in the same places for both players. All were back
+  after `time +73`. Outdoors, bodies already dead were laid in the server's pose for the one who came by.
+- **26.245, perks: pass.** And Stay Back with a Hunting Shotgun: 4 knockdowns in 53 pellets, seen by
+  both players, falling and getting up; none with a 9mm Pistol. Super Slam with a Super Sledge: 3 in
+  10. Toughness: DT 3 off a scorpion's hits.
+- **26.242, warehouses: pass.** All five kinds at Deadly filled from their own `-4` preset, 14
+  containers each, with the owner's number of kinds a container (ammunition 3 to 5, medicine 2 to 5, weapons 1 to
+  5, armour 1 to 2, parts 4 to 6). Medium armour and Hard weapons, medicine and parts too. No `is no form`.
+- **Ten netbots for 62 s** beside both clients: 12 on the server, 30 frames a second, 18.7 ms of
+  work a frame (most 26.5), with the unit tests compiling on the same machine.
+
+**Seen, not changed**:
+
+- **Doctor Usanagi takes the caps of a player who has too few** [observed]: her line for the cure has no
+  condition on the caps (FalloutNV.esm, INFO 0014EA24), so with 25 caps she took the 25; the server then
+  refused the cure ("50 caps asked, 25 paid lately"). As in the data she would cure for them.
+- **A body may lie elsewhere for one player** [observed once]: a scorpion killed by a console `Kill`
+  while the player who had fought it was far off fell again in that player's game as they came back, down the
+  slope, and stayed 1390 units from the server's body: 26.243 keeps any fall of the client's own,
+  however far off.
+- **A terminal opened while the world loads stays on the screen** [observed]: the job board used in the
+  moment a teleport began kept "NO ANSWER FROM THE SERVER" up in play, and Tab and Esc did not shut it.
