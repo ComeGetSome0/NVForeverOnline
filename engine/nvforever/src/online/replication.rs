@@ -1057,7 +1057,8 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
     {
         let _span = info_span!("replicate::players").entered();
         let (world, dirty, host_npcs, host_rest, left) = (&sim.world, &h.dirty, &h.host_npcs, &r.host_rest, &h.left);
-        let (answer, dead, rolls, changed) = (&answer, &dead, &rolls, &changed);
+        let dirty_refs: Vec<FormId> = dirty.iter().copied().filter(|&k| k != FormId::PLAYER_REF).collect();
+        let (answer, dead, rolls, changed, dirty_refs) = (&answer, &dead, &rolls, &changed, &dirty_refs);
         let tick = |g: &mut GuestTick| {
             let (id, place, feet, yaw) = (g.id, g.place, g.feet, g.yaw);
             let shadow = &mut g.shadow;
@@ -1086,24 +1087,12 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
                     }
                 }
             };
+            let round = round_refs(if sweep { changed.iter() } else { dirty_refs.iter() }, forced, |rf| in_area(world, rf, place, feet));
             if sweep {
-                for &rf in changed {
-                    if in_area(world, rf, place, feet) {
-                        g.seen += 1;
-                        consider(rf, &mut changes, forced.contains(&rf.0));
-                    }
-                }
-            } else {
-                for &rf in dirty.iter().filter(|&&k| k != FormId::PLAYER_REF) {
-                    if in_area(world, rf, place, feet) {
-                        consider(rf, &mut changes, forced.contains(&rf.0));
-                    }
-                }
+                g.seen += round.iter().filter(|(_, listed, _)| *listed).count();
             }
-            for &f in forced.iter().filter(|&&f| !dirty.contains(&FormId(f))) {
-                if !sweep || !in_area(world, FormId(f), place, feet) {
-                    consider(FormId(f), &mut changes, true);
-                }
+            for (rf, _, force) in round {
+                consider(rf, &mut changes, force);
             }
             // The actors the host draws near this guest (P4): Life and Anim each tick, Look on
             // a sweep.
@@ -1266,6 +1255,21 @@ fn hold_early(early: &mut HashMap<u32, (f32, Vec<Change>)>, mut changes: Vec<Cha
     }
     early.retain(|_, (since, _)| now - *since < EARLY_KEEP);
     changes
+}
+
+/// The references a replication tick looks at for one guest, each once: those `listed` (all
+/// the world changed at a sweep, else what was touched since the last tick) in its area,
+/// then every reference to send again (`forced`) not among them, wherever it is; with each
+/// whether it was listed and whether it goes even if the guest is thought to have it. A
+/// forced one the sweep does not list is as the data files have it here and moved in the
+/// guest's game alone (a tin can its player kicked): until 2026-12-23 a sweep's tick lost
+/// it, and as a digest comes every 3 s and a sweep every second, the next one's too
+/// (online-server.md §26.249).
+fn round_refs<'a>(listed: impl Iterator<Item = &'a FormId>, forced: &BTreeSet<u32>, in_area: impl Fn(FormId) -> bool) -> Vec<(FormId, bool, bool)> {
+    let mut round: Vec<(FormId, bool, bool)> = listed.copied().filter(|&rf| in_area(rf)).map(|rf| (rf, true, forced.contains(&rf.0))).collect();
+    let there: BTreeSet<u32> = round.iter().filter(|r| r.2).map(|r| r.0.0).collect();
+    round.extend(forced.difference(&there).map(|&f| (FormId(f), false, true)));
+    round
 }
 
 /// Whether `rf`, with these `values`, was made and taken away before a guest was ever
@@ -2111,6 +2115,22 @@ mod tests {
         assert_eq!(early[&lost].1.len(), EARLY_MAX);
         hold_early(&mut early, Vec::new(), |_| false, 3.0 + EARLY_KEEP);
         assert!(early.is_empty());
+    }
+
+    /// A reference to send again goes on whatever tick comes next: listed or not, in the
+    /// guest's area or not, and once (online-server.md §26.249).
+    #[test]
+    fn a_reference_to_send_again_goes_on_a_sweeps_tick_too() {
+        let (can, door, far) = (FormId(0x0017_1CB9), FormId(0x0010_AB6C), FormId(0x0010_C0DE));
+        let near = |rf: FormId| rf != far;
+        // The can is in the guest's digest alone: no change of this world lists it.
+        let forced = BTreeSet::from([can.0]);
+        assert_eq!(round_refs([door, far].iter(), &forced, near), vec![(door, true, false), (can, false, true)]);
+        assert_eq!(round_refs([].iter(), &forced, near), vec![(can, false, true)]);
+        // Listed too: once, forced.
+        assert_eq!(round_refs([can, door].iter(), &forced, near), vec![(can, true, true), (door, true, false)]);
+        // Listed and out of the area: still sent again.
+        assert_eq!(round_refs([far].iter(), &BTreeSet::from([far.0]), near), vec![(far, false, true)]);
     }
 
     /// Made and deleted before a guest's first snapshot: nothing of it goes to that guest
