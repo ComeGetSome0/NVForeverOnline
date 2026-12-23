@@ -2623,6 +2623,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvf-editor"
+version = "0.8.1"
+dependencies = [
+ "eframe",
+ "fnv-esm",
+ "fnv-util",
+ "image",
+ "rfd",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "nvf-launcher"
 version = "0.8.1"
 dependencies = [

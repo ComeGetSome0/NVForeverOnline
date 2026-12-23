@@ -202,10 +202,36 @@ v.hides = (v.hides or 0) + 1
 
 ## Quests and farms (the `quests` package)
 
-`quests/quest.luau` and `quests/farm.luau` are modules written on the API above
-(`require("quest")`, `require("farm")` from the package's `main.luau`); the simple cases are
-rows of its `package.toml`. The package is off (`enabled = false`) until the Editor IDs in
-it are those of the server's own plugin.
+Each thing the package runs is a file of its own; `package.toml` says only whether it runs
+and in which language (`lang`). It is off (`enabled = false`) until its dialogue's plugin is on
+the server.
+
+| Folder | What is in it |
+|---|---|
+| `quests\quests\` | a `.toml` file a quest, in folders of your choice (`quests\goodsprings\gecko_hides.toml`); a `.luau` file there is a quest written in Lua (`quest.define`, below) |
+| `quests\npcs\` | who gives and takes them, a file each |
+| `quests\farms\` | a file a farm |
+| `quests\board\` | the notice board: `board.toml`, `courier.toml`, `bring.toml`, `warehouses.toml` |
+| `quests\lib\` | the code: `quest.luau`, `farm.luau`, `board.luau` |
+
+A file whose name begins with `_` is not read. `retired.toml` lists the quests taken out: what
+a character still has of one is forgotten. Rows of the older layout still work in
+`package.toml` (`[[config.quests]]`, `[config.givers.<key>]`, `[[config.farms]]`,
+`[config.notice]`, `[config.boards.<key>]`): a file wins over a row for a quest or a giver, a
+row over a file for a farm and the notice board.
+
+**The editor.** `nvf-editor.exe`, beside `nvf-server.exe`, is a window with a form for each
+quest: bring, deliver, kill or talk; who gives it, the goal, the terms, the pay and the lines
+in both languages, the NPCs, creatures and items picked from the game's own data. It writes the
+files of `quests\` and `npcs\` and the dialogue's plugin, `home-server\mods\OnlineQuests.esp`,
+in the server's language, and says what is wrong before the server would. Turn the package on
+in its Settings. After a save it says whether the server needs a restart (the dialogue
+changed) or `lua reload quests` is enough.
+
+Several authors: each quest says who changed it last. An author without the server's folder
+keeps the quests beside the editor and sends them with Export; whoever has the server takes
+them in with Import. Two who save in the same folder keep each other's work: a file another
+changed meanwhile is written only after the choice between the two.
 
 **A quest** is a variable of the character and a template that moves it:
 
@@ -247,24 +273,20 @@ completed (while its cooldown runs, for a repeatable one). A farm run, or a farm
 owed, is listed too (`quest.pipboy_part(farm.pipboy)` in `main.luau`; another module adds
 its own the same way: `quest.pipboy_part(function(p) return { ... } end)`).
 
-**Quests to start with.** The package's own rows are six quests that can be taken again
-and again, of two people of Goodsprings: Sunny Smiles (ten gecko hides, two gecko eggs, five
-pieces of coyote meat) and Easy Pete (five pieces of scrap metal, six pieces of gecko meat,
-six mantis forelegs). All of them, and the board's jobs, are paid for what is brought, not
-for kills. A row's `giver` names one of `[config.givers.<key>]`: `name`, where the player is
-told to take the goods, and `topic`, a topic of that NPC listed once one of its quests is
-taken or waiting, which tells how they stand (a giver with no topic to offer closes the
-conversation after its greeting). Their topics are in a plugin a script writes:
+**Quests to start with.** Six that can be taken again and again, of two people of
+Goodsprings: Sunny Smiles (ten gecko hides, two gecko eggs, five pieces of coyote meat) and
+Easy Pete (five pieces of scrap metal, six pieces of gecko meat, six mantis forelegs). All of
+them, and the board's jobs, are paid for what is brought, not for kills. A quest's `giver`
+names a file of `npcs\`: `name`, where the player is told to take the goods, and `status`, a
+topic of that NPC listed once one of its quests is taken or waiting, which tells how they stand
+(a giver with no topic to offer closes the conversation after its greeting). A save of the
+editor writes their plugin; so does
 
 ```
-python tools/online/make_quests_sample.py <folder> [--lang ru]
+nvf-editor --write <server>/scripts/quests <server's mods folder>/OnlineQuests.esp [en|ru]
 ```
 
-Put its `OnlineQuestsSample.esp` in the server's NVForever home `mods` folder, add it at
-the end of server.toml's `plugins`, and set `enabled = true` in `quests/package.toml`
-(`--lang ru`: copy the rows of the `quests-rows.toml` it writes over the package's, for
-the quests' names in Russian, and set `lang = "ru"`). The players' games fetch the plugin
-from the server. A quest of your own is one more row and two topics of your plugin.
+The players' games fetch the plugin from the server.
 
 **A job board** gives quests no NPC's topic gives. A quest's `board` names one of
 `[config.boards.<key>]` (`terminal`: a placed terminal's Editor ID, `name`: the window's
@@ -277,7 +299,7 @@ its creatures by their shown names (`names = ["Giant Mantis", ...]`), so every b
 creature counts; `item_name` and `target_name` are the words the board shows for an Editor ID;
 `name_ru` and the like are used with `lang = "ru"`.
 
-**The notice board** (`board.luau`, `[config.notice]`) is one terminal with five kinds of
+**The notice board** (`lib/board.luau`, the files of `board\`) is one terminal with five kinds of
 work. A player has one of them at a time, and taking any holds the whole board for that
 player for `cooldown` seconds (an hour), finished, lost or given up alike.
 
@@ -312,7 +334,7 @@ hand it out with NVForever.
 else meanwhile (the server has no instances: it is one cell, taken in turn):
 
 ```toml
-[[config.farms]]
+# farms\goodsprings.toml
 id = "goodsprings"
 cell = "MPFarm01"            # the closed cell
 enter = "MPFarm01Enter"      # a marker inside

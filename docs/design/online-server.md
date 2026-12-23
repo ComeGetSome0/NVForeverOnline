@@ -12521,7 +12521,8 @@ The owner (2026-12-19): "а ты сможешь сам несколько кве
 topics were in no plugin. Now its rows are six quests of two people of Goodsprings, and a
 script writes the plugin with their topics.
 
-- **tools/online/make_quests_sample.py** writes `OnlineQuestsSample.esp` (one master,
+- **tools/online/make_quests_sample.py** (gone since 26.254: `nvf-editor` writes the plugin)
+  writes `OnlineQuestsSample.esp` (one master,
   FalloutNV.esm; a QUST for the lines, 12 DIAL with one INFO each, two INFO added to the
   master's GREETING) and `quests-rows.toml`. It names two NPC_ records of the master
   (GSSunnySmiles 0x00104E84, GSEasyPete 0x00104C7F [observed: `fnvtool esm inventory`])
@@ -14487,3 +14488,65 @@ hit's.
 - **Three of `nvforever`'s unit tests are behind the code** [observed]: `authority`'s `a_change_of_place_needs_a_way` and
   `a_player_whose_moves_stay_refused_is_pulled_back_once_in_a_while`, and `a_command_heard_while_the_world_loads_waits_for_it`, whose
   world lacks the `Factions` resource the stash's system now asks for. Neither `authority.rs` nor `server/stash.rs` changed here.
+
+### 26.254 A quest editor, and a file for each quest (2026-12-23, claude/project-thread-uazmhy)
+
+The owner (2026-12-23) asked how hard a quest editor would be, chose its first stage (simple
+quests in a form), and added two wishes: "буду не только я" (several authors), and "надо как то
+упорядочить квесты, чтобы все не лежало в одном луа файле и томл". No protocol or schema change.
+
+**A file for each thing.** The `quests` package's rows were all in `package.toml`, with the
+owner's settings between them. Now a quest, an NPC who gives quests, a farm and each part of the notice
+board is a file of its own in `quests/`, `npcs/`, `farms/` and `board/`, and the code is in `lib/`
+(scripts/README.md, "Quests and farms"). A quest's file holds everything of it, its lines in both languages
+too. Two calls were added for it, which any package may use and which read the package's own folder only:
+`nvf.toml(path)` and `nvf.files(folder, ext?)`. The older rows in `package.toml` still work: a file wins over a row
+for a quest or a giver, a row over a file for a farm and the notice board, so an owner's own
+`world = "MPfarm"` holds.
+
+**`nvf-editor.exe`** (crates/nvf-editor, egui as the server's window) reads and writes those files: there
+is no other copy of a quest. A form for bring, deliver, kill and talk; NPCs, creatures and items picked
+from the plugins the server loads; both languages; drafts; what is wrong said while typing
+(a missing line, an Editor ID the game has not, a letter the plugin's code page has not, a quest that
+waits for one that repeats, more than 128 topics, the older sample plugin still in place). An error
+keeps a save back; a draft has none.
+
+- **The dialogue's plugin** is `OnlineQuests.esp`, written to `home-server\mods` in the server's
+  language. It takes the place of `OnlineQuestsSample.esp`, whose script is gone. The two were compared
+  record by record in both languages: 32 records, the same but for the talk quest's name and the order
+  of the topics.
+- **FormIDs stay.** Each quest and NPC has eight numbers, picked from a hash of its name and kept in its
+  file (`form`), so adding or taking out one quest moves no other's. Two that meet, when two
+  authors' files are put together, are parted at the save.
+- **A save tells what it takes**: the plugin unchanged, `lua reload quests`; changed, a restart, and the
+  players' games fetch it as they join.
+- **Several authors**: `author` and `edited` in each quest's file. A save writes only the files changed
+  here, and a file another changed since it was read is not written over: the editor asks whose stays,
+  and until then writes nothing. Export and Import carry quests with their NPCs in one file, for an author
+  who has no server's folder; the editor then keeps its quests in `quests-editor` beside itself.
+- **A quest taken out** goes to `retired.toml`: its id is not given again, and a character who had it
+  forgets it.
+
+**Checked**: `nvf-lua`'s tests (28) with the shipped folders, the older `package.toml` too; `nvf-editor`'s
+tests (16); clippy of both with `-D warnings`, `nvf-editor`'s for Windows too. The window was worked through
+with a mouse on Linux over a folder like a server's and made-up game data: a new kill quest, the
+search, a refused and a good save, two authors on one quest, export, import, closing with work unsaved.
+
+**Not checked**: the editor on Windows and over the real FalloutNV.esm; the plugin's lines in the game
+(only its likeness to the sample's, which was); the server reading the new folders outside the tests.
+
+**Not in it** [design]: quests of several steps and branching dialogue; sending quests to a server from
+afar (each author will need a key of their own, not the server's update key); farms, the notice board
+and loot in forms. An NPC with a quest greets with the editor's greeting in place of its own.
+
+**For the batch**:
+
+1. The server's `scripts\quests` is replaced by the new folders, except the owner's own values in the old
+   `package.toml` (`enabled`, `lang`, the farm's `world`, the warehouses' places and `doors`): they go to the
+   new files, or stay as rows, which still win for the farm and the board. The old `quest.luau`,
+   `farm.luau` and `board.luau` beside `main.luau` are deleted. nvfo-publish does not replace files under
+   `server\` that are there, so the remote server's folder is changed by hand.
+2. `nvf-editor.exe` is built and put beside `nvf-server.exe`.
+3. `OnlineQuestsSample.esp` leaves `home-server\mods`; one save in the editor writes `OnlineQuests.esp`.
+4. Live: take and turn in one of Sunny's quests; make a kill and a talk quest in the editor over the real
+   data, restart, do both; change a reward and `lua reload quests`.

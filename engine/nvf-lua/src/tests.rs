@@ -502,22 +502,42 @@ fn a_topic_s_gate_and_its_listener() {
     assert_eq!(acts, vec![Action::Tell { session: 7, text: "thanks from Buster".into() }]);
 }
 
-/// The shipped `quests` package (turned on in a copy) with its own rows, a job board of
-/// rows (`jobs-board.toml`) at the terminal of its notice board, which is off here.
-fn quests_package(test: &str) -> PathBuf {
+/// `from`'s files and folders in `to`, which is made.
+fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        if e.path().is_dir() {
+            copy_folder(&e.path(), &to.join(e.file_name()));
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+/// The shipped `quests` package turned on in a copy, as it is.
+fn shipped_quests(test: &str) -> PathBuf {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/server/scripts/quests");
     let dir = std::env::temp_dir().join(format!("nvf-lua-test-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    copy_folder(&from, &dir.join("quests"));
+    let manifest = dir.join("quests/package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    assert!(text.contains("enabled = false"), "the shipped package is off until its plugin is on the server");
+    std::fs::write(manifest, text.replace("enabled = false", "enabled = true")).unwrap();
+    dir
+}
+
+/// The shipped package ([`shipped_quests`]) with a job board of rows (`jobs-board.toml`) at
+/// the terminal of its notice board, which is off here, and two quests of kills, as rows of
+/// package.toml: the older layout.
+fn quests_package(test: &str) -> PathBuf {
+    let dir = shipped_quests(test);
     let p = dir.join("quests");
-    std::fs::create_dir_all(&p).unwrap();
-    for f in ["main.luau", "quest.luau", "farm.luau", "board.luau"] {
-        std::fs::copy(from.join(f), p.join(f)).unwrap();
-    }
-    let manifest = std::fs::read_to_string(from.join("package.toml")).unwrap();
-    assert!(manifest.contains("enabled = false"), "the shipped package is off until its plugin is on the server");
-    // The shipped quests are all paid for what is brought; two quests of kills, for their kind.
+    std::fs::remove_dir_all(p.join("board")).unwrap();
+    let manifest = std::fs::read_to_string(p.join("package.toml")).unwrap();
     let hunt = "\n[[config.quests]]\nid = \"test_hunt\"\nname = \"Coyote hunt\"\nkind = \"kill\"\nmatch = [\"coyote\"]\ncount = 6\nparty = true\nlevel = 2\noffer = \"MPTestHuntOffer\"\ndone = \"MPTestHuntDone\"\ncaps = 70\nxp = 120\ncooldown = 1800\n\n[[config.quests]]\nid = \"test_cull\"\nboard = \"jobs\"\nname = \"Ant cull\"\nkind = \"kill\"\nnames = [\"Giant Worker Ant\", \"Fire Ant Soldier\"]\ntarget_name = \"Giant Ant\"\ncount = 10\nlevel = 5\ncaps = 200\nxp = 220\ncooldown = 7200\n";
-    std::fs::write(p.join("package.toml"), manifest.replace("enabled = false", "enabled = true").replace("[config.notice]\nterminal = \"MPJobBoardGS\"", "[config.notice]\nterminal = \"\"") + "\n" + include_str!("jobs-board.toml") + hunt).unwrap();
+    std::fs::write(p.join("package.toml"), manifest + "\n" + include_str!("jobs-board.toml") + hunt).unwrap();
     dir
 }
 
@@ -667,10 +687,10 @@ fn the_quest_module_s_quests() {
 /// the giver's quests is taken (a giver with no topic closes the conversation).
 #[test]
 fn the_shipped_quests_are_brought_not_killed() {
-    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/server/scripts/quests/package.toml");
-    let shipped = std::fs::read_to_string(from).unwrap();
-    assert!(shipped.contains("kind = \"fetch\"") && !shipped.contains("\nkind = \"kill\""));
     let dir = quests_package("status");
+    for f in std::fs::read_dir(dir.join("quests/quests/goodsprings")).unwrap() {
+        assert!(std::fs::read_to_string(f.unwrap().path()).unwrap().contains("kind = \"fetch\""));
+    }
     let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
     assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
     let ann = who(7, "Ann");
@@ -938,6 +958,7 @@ impl Board {
     fn new(test: &str) -> Board {
         let dir = quests_package(test);
         std::fs::write(dir.join("quests/package.toml"), NOTICE).unwrap();
+        std::fs::remove_dir_all(dir.join("quests/farms")).unwrap();
         let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
         assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
         assert_eq!(h.terminals(), vec![("MPBoard".to_string(), "quests".to_string()), ("MPWare01Exit01".to_string(), "quests".to_string())]);
@@ -1151,32 +1172,36 @@ fn a_warehouse_is_cleared_for_its_loot() {
 #[test]
 fn the_shipped_notice_board_fits_its_window() {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/server");
-    let manifest = std::fs::read_to_string(from.join("scripts/quests/package.toml")).unwrap();
+    let part = |name: &str| std::fs::read_to_string(from.join(format!("scripts/quests/board/{name}.toml"))).unwrap().parse::<toml::Table>().unwrap();
+    let (warehouses, courier) = (part("warehouses"), part("courier"));
     let presets = std::fs::read_to_string(from.join("economy/loot.toml")).unwrap();
-    let table: toml::Table = manifest.parse().unwrap();
-    let notice = &table["config"]["notice"];
-    for kind in notice["warehouse"]["kinds"].as_array().unwrap() {
+    for kind in warehouses["kinds"].as_array().unwrap() {
         for preset in kind["loot"].as_array().unwrap() {
             assert!(presets.contains(&format!("\n[{}]\n", preset.as_str().unwrap())), "{preset}");
         }
     }
     for lang in ["en", "ru"] {
-        let dir = quests_package(&format!("shipped-{lang}"));
-        std::fs::write(dir.join("quests/package.toml"), manifest.replace("enabled = false", "enabled = true").replace("terminal = \"MPJobBoardGS\"", "terminal = \"MPBoard\"").replace("lang = \"en\"", &format!("lang = \"{lang}\""))).unwrap();
+        let dir = shipped_quests(&format!("shipped-{lang}"));
+        for (file, was, is) in [("package.toml", "lang = \"en\"", format!("lang = \"{lang}\"")), ("board/board.toml", "terminal = \"MPJobBoardGS\"", "terminal = \"MPBoard\"".into())] {
+            let file = dir.join("quests").join(file);
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(text.contains(was));
+            std::fs::write(&file, text.replace(was, &is)).unwrap();
+        }
         let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
         assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
         let mut b = Board { h, v: one_player(), t: 0.0 };
         b.v.players[0].character = "Ann-1".into();
         b.v.players[0].level = 50;
         b.v.refs.insert("mpware01enter".into(), Some(RefView { there: true, ..Default::default() }));
-        for to in notice["recipients"].as_array().unwrap() {
+        for to in courier["recipients"].as_array().unwrap() {
             let r = to["ref"].as_str().unwrap().to_lowercase();
             b.v.refs.insert(r.clone(), Some(RefView { there: true, ..Default::default() }));
         }
         b.step(1.0);
         let ann = who(7, "Ann");
         let mut wide: Vec<String> = Vec::new();
-        for to in notice["recipients"].as_array().unwrap() {
+        for to in courier["recipients"].as_array().unwrap() {
             // One recipient at a time, in the last difficulty's range.
             b.v.ways.clear();
             b.v.ways.insert(("mpboard".into(), to["ref"].as_str().unwrap().to_lowercase()), Some(180_000.0));
@@ -1198,4 +1223,120 @@ fn the_shipped_notice_board_fits_its_window() {
         wide.dedup();
         assert!(wide.is_empty(), "{lang}: {wide:#?}");
     }
+}
+
+/// The `quests` package's folders (§26.254): a file a quest, in folders of any name; what
+/// each file's row says; a file that cannot be read, a second one of the same id and a draft
+/// are left out with the others loaded; a quest written in Lua lies among them; a quest
+/// taken out of the server is forgotten by who had it.
+#[test]
+fn quests_are_a_file_each() {
+    let dir = shipped_quests("files");
+    let p = dir.join("quests");
+    let put = |name: &str, text: &str| {
+        std::fs::create_dir_all(p.join(name).parent().unwrap()).unwrap();
+        std::fs::write(p.join(name), text).unwrap();
+    };
+    put("npcs/doc.toml", "key = \"doc\"\nnpc = \"DocMitchell\"\n[name]\nen = \"Doc\"\nru = \"Док\"\n");
+    put("quests/town/word.toml", "id = \"word\"\nkind = \"talk\"\ngiver = \"pete\"\nreceiver = \"doc\"\noffer = \"MPE_word_Offer\"\nto = \"MPE_word_To\"\ncaps = 5\nitems = [[\"Stimpak\", 2]]\nafter = \"\"\n[name]\nen = \"\"\nru = \"Весточка\"\n");
+    put("quests/town/letter.toml", "id = \"letter\"\nkind = \"deliver\"\ngiver = \"pete\"\nreceiver = \"doc\"\nitem = \"Letter\"\ncount = 1\nafter = \"word\"\noffer = \"MPE_letter_Offer\"\ndone = \"MPE_letter_Done\"\n[name]\nen = \"A letter\"\n");
+    put("quests/draft.toml", "id = \"draft\"\noff = true\nkind = \"talk\"\n");
+    put("quests/broken.toml", "id = \"broken\"\nkind = \n");
+    put("quests/noitem.toml", "id = \"noitem\"\nkind = \"fetch\"\n");
+    put("quests/again/word.toml", "id = \"letter\"\nkind = \"talk\"\nto = \"X\"\n");
+    put("quests/_old/gone.toml", "nonsense");
+    put("quests/town/night.luau", "require(\"lib/quest\").define({ id = \"night\", kind = \"kill\", match = \"coyote\", offer = \"MPNightOffer\" })");
+    put("retired.toml", "ids = [\"gone\", \"letter\"]\n");
+    let limits = Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() };
+    let mut h = Host::new(&dir, limits);
+    h.load_store([("quests".to_string(), "\u{1}p/ann-1/q.gone".to_string(), "\"done\"".to_string())]);
+    assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+    let warned: Vec<String> = h.take_log().into_iter().filter(|l| l.warn).map(|l| l.text).collect();
+    // `again/word.toml` is read first (folders in name order) and has the id `letter`.
+    assert_eq!(warned.len(), 3, "{warned:#?}");
+    assert!(warned.iter().any(|w| w.contains("quests/broken.toml is left out")), "{warned:#?}");
+    assert!(warned.iter().any(|w| w.contains("the quest noitem is left out") && w.contains("names its item")), "{warned:#?}");
+    assert!(warned.iter().any(|w| w.contains("quests/town/letter.toml is left out: the quest letter is in quests/again/word.toml")), "{warned:#?}");
+    std::fs::remove_dir_all(p.join("quests/again")).unwrap();
+    h.reload("quests").unwrap();
+    h.take_log();
+
+    let ann = Who { character: "Ann-1".into(), ..who(7, "Ann") };
+    let npc = Victim { reference: 1, base: 2, edid: "X".into(), name: "X".into() };
+    let mut v = one_player();
+    v.players[0].character = "Ann-1".into();
+    h.set_view(v);
+    let say = |h: &mut Host, topic: &str, t: f64| {
+        h.emit(Event::Dialogue { who: ann.clone(), topic: topic.into(), speaker: npc.clone() });
+        h.tick(clock(t), 8.0);
+        acts(h)
+    };
+    assert!(h.gate("MPNightOffer", &ann, &npc), "the quest written in Lua");
+    assert!(!h.gate("MPE_letter_Offer", &ann, &npc), "comes after the word");
+    assert!(h.gate("MPE_word_Offer", &ann, &npc) && !h.gate("MPE_word_To", &ann, &npc));
+    // Its English name is empty: the Russian one stands in.
+    assert_eq!(say(&mut h, "MPE_word_Offer", 1.0), vec![Action::Notify { session: 7, text: "Quest taken: Весточка".into() }]);
+    h.tick(clock(4.0), 8.0);
+    let j = journal_of(&mut h).unwrap();
+    assert_eq!(j.iter().find(|q| q.id == "word").unwrap().objectives[0].0, "talk to Doc (0 of 1)");
+    assert!(h.gate("MPE_word_To", &ann, &npc));
+    let a = say(&mut h, "MPE_word_To", 5.0);
+    assert!(a.contains(&Action::Reward { session: 7, xp: 0, caps: 5 }), "{a:?}");
+    assert!(a.contains(&Action::Give { session: 7, item: "Stimpak".into(), count: 2, why: "quest word".into() }), "{a:?}");
+    assert!(h.gate("MPE_letter_Offer", &ann, &npc));
+    let a = say(&mut h, "MPE_letter_Offer", 5.5);
+    h.tick(clock(9.0), 8.0);
+    let j = journal_of(&mut h).unwrap_or_else(|| panic!("{a:?} {:?}", h.take_log()));
+    assert_eq!(j.iter().find(|q| q.id == "letter").unwrap().text, "Turned in at: Doc");
+    // A retired quest is forgotten as its character comes in; one that is back is kept.
+    h.emit(Event::PlayerReady { who: ann.clone() });
+    h.tick(clock(12.0), 8.0);
+    let log = h.take_log();
+    assert_eq!(log.iter().filter(|l| l.text.contains("no longer on this server")).map(|l| l.text.contains("quest gone ")).collect::<Vec<_>>(), vec![true], "{log:?}");
+    assert!(!log.iter().any(|l| l.warn && !l.text.contains("left out")), "{log:?}");
+}
+
+/// A server that keeps the older package.toml, all rows in one file, runs as it did: its
+/// farm and its board go before the files of the same names, its quests give way to theirs.
+#[test]
+fn the_older_package_toml_still_works() {
+    let dir = shipped_quests("older");
+    let manifest = std::fs::read_to_string(dir.join("quests/package.toml")).unwrap();
+    let farm = std::fs::read_to_string(dir.join("quests/farms/ranch.toml")).unwrap().replace("\"MPFarm02\"", "\"MPOwnFarm\"");
+    let own = "\n[config.givers.pete]\nname = \"Old Pete\"\ntopic = \"MPQPeteStatus\"\n[[config.quests]]\nid = \"gecko_hides\"\ngiver = \"pete\"\nkind = \"talk\"\nto = \"MPNowhere\"\n[config.notice]\nterminal = \"MPOwnBoard\"\n[[config.farms]]\n";
+    std::fs::write(dir.join("quests/package.toml"), manifest + own + &farm).unwrap();
+    let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+    assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+    let log = h.take_log();
+    assert!(!log.iter().any(|l| l.warn), "{log:?}");
+    assert!(log.iter().any(|l| l.text.contains("the farm ranch is read from package.toml, not from farms/ranch.toml")), "{log:?}");
+    assert!(log.iter().any(|l| l.text.contains("the quest gecko_hides is read from quests/goodsprings/gecko_hides.toml")), "{log:?}");
+    assert_eq!(h.terminals().into_iter().map(|t| t.0).collect::<Vec<_>>(), ["MPJobBoardGS", "MPOwnBoard"], "the farm's and the board's");
+}
+
+/// `nvf.toml` and `nvf.files` read the package's own folder and nothing outside it.
+#[test]
+fn a_package_reads_its_own_data_only() {
+    let main = r#"
+local function refused(f, ...) local ok = pcall(f, ...); return not ok end
+assert(nvf.toml("none") == nil)
+assert(nvf.toml("data/one").n == 1)
+assert(refused(nvf.toml, "../other/package") and refused(nvf.toml, "/etc/passwd") and refused(nvf.toml, "data/one.toml") and refused(nvf.toml, "c:/x") and refused(nvf.toml, ""))
+assert(refused(nvf.toml, "data/bad"))
+assert(refused(nvf.files, "..") and refused(nvf.files, "data/../.."))
+assert(#nvf.files("nowhere") == 0)
+assert(table.concat(nvf.files("data"), " ") == "bad one sub/two", table.concat(nvf.files("data"), " "))
+nvf.log("all read")
+"#;
+    let dir = folder("own-data", &[("a", main, ""), ("other", "", "")]);
+    for (name, text) in [("one.toml", "\u{feff}n = 1"), ("bad.toml", "n ="), ("sub/two.toml", ""), ("_no.toml", ""), ("read me.toml", ""), ("notes.txt", "")] {
+        let f = dir.join("a/data").join(name);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, text).unwrap();
+    }
+    let mut h = Host::new(&dir, Limits::default());
+    h.load_all();
+    let log = h.take_log();
+    assert!(log.iter().any(|l| l.text.contains("all read")), "{log:?}");
+    assert!(log.iter().any(|l| l.warn && l.text.contains("data/read me is passed over")), "{log:?}");
 }

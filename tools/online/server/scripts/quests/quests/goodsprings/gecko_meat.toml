@@ -1,0 +1,35 @@
+id = "gecko_meat"
+kind = "fetch"
+giver = "pete"
+item = "NVGeckoMeat"
+count = 6
+cooldown = 3600
+caps = 50
+xp = 50
+offer = "MPQGeckoMeatOffer"
+done = "MPQGeckoMeatDone"
+form = 9801616
+
+[name]
+en = "Meat for the saloon"
+ru = "Мясо для салуна"
+
+[item_name]
+en = "gecko meat"
+ru = "мясо гекко"
+
+[offer_say]
+en = "Is the saloon short of anything?"
+ru = "В салуне чего-нибудь не хватает?"
+
+[offer_answer]
+en = "Meat. Six pieces of gecko meat would feed the place for a day."
+ru = "Мяса. Шесть кусков мяса гекко кормят заведение целый день."
+
+[done_say]
+en = "Six pieces of gecko meat."
+ru = "Шесть кусков мяса гекко."
+
+[done_answer]
+en = "Fresh enough. Here's what it's worth."
+ru = "Достаточно свежее. Вот, сколько оно стоит."

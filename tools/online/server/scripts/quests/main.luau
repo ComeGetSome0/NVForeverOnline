@@ -1,69 +1,184 @@
 --!nonstrict
--- Quests and farms kept by the server (tools/online/server/scripts/README.md,
--- online-server.md §26.205). The simple ones are rows of package.toml (`[[config.quests]]`,
--- `[[config.farms]]`); one that needs more than a row can say is defined below, in Lua,
--- with the conditions of quest.luau.
+-- Quests, farms and the notice board kept by the server (tools/online/server/scripts/
+-- README.md, online-server.md §26.205, §26.254). This file only reads what there is and
+-- hands it to the modules in lib/: each quest, NPC and farm is a file of its own in
+-- quests/, npcs/ and farms/, the notice board's are in board/. Rows of the older layout,
+-- all in package.toml, still work beside them.
 
-local quest = require("quest")
-local farm = require("farm")
-local board = require("board")
+local quest = require("lib/quest")
+local farm = require("lib/farm")
+local board = require("lib/board")
 local cfg = nvf.config
+local lang = cfg.lang or "en"
 
+-- A file or a quest that cannot be read is told of and left out: the others go on.
+local function try(what, fn, ...)
+	local ok, r = pcall(fn, ...)
+	if not ok then
+		nvf.warn(what .. " is left out: " .. tostring(r))
+		return nil
+	end
+	return r
+end
+
+-- The TOML files of a folder, in name order: { { path = "quests/a", row = {...} }, ... }.
+local function files(folder)
+	local out = {}
+	for _, name in nvf.files(folder) do
+		local path = folder .. "/" .. name
+		local row = try(path .. ".toml", nvf.toml, path)
+		if row ~= nil then
+			table.insert(out, { path = path, row = row })
+		end
+	end
+	return out
+end
+
+-- The text `key` of a row in the server's language: `{ en = "...", ru = "..." }` (a file of
+-- the editor's), or the older pair `key` and `key_ru`. An empty one is none.
+local function words(row, key)
+	local v = row[key]
+	if type(v) == "table" then
+		for _, l in { lang, "en", "ru" } do
+			if (v[l] or "") ~= "" then
+				return v[l]
+			end
+		end
+		return nil
+	end
+	return row[key .. "_" .. lang] or v
+end
+
+-- Who gives and takes quests, by key: package.toml's givers, then the files.
+local people = {}
+for key, g in cfg.givers or {} do
+	people[key] = { name = words(g, "name"), status = g.topic }
+end
+for _, f in files("npcs") do
+	local key = f.row.key or string.match(f.path, "[^/]+$")
+	people[key] = { name = words(f.row, "name"), status = f.row.status }
+end
+
+-- The quests' rows: the files, then those of package.toml that no file has.
+local rows, from = {}, {}
+for _, f in files("quests") do
+	local id = f.row.id or string.match(f.path, "[^/]+$")
+	f.row.id = id
+	if from[id] ~= nil then
+		nvf.warn(string.format("%s.toml is left out: the quest %s is in %s.toml", f.path, id, from[id]))
+	else
+		from[id] = f.path
+		-- A draft of the editor's: its topics are not in the plugin either.
+		if not f.row.off then
+			table.insert(rows, f.row)
+		end
+	end
+end
 for _, row in cfg.quests or {} do
+	if from[row.id] == nil then
+		table.insert(rows, row)
+	else
+		nvf.log(string.format("the quest %s is read from %s.toml, not from package.toml", row.id, from[row.id]))
+	end
+end
+
+-- An empty text or list of a row says nothing.
+local function given(v)
+	return if v == "" or (type(v) == "table" and next(v) == nil) then nil else v
+end
+
+local function define(row)
 	local def = table.clone(row)
-	-- The words of the server's language, where the row has them (`name_ru`, `about_ru`...).
+	for k, v in row do
+		def[k] = given(v)
+	end
 	for _, k in { "name", "about", "item_name", "target_name" } do
-		def[k] = row[k .. "_" .. (cfg.lang or "en")] or row[k]
+		def[k] = words(row, k)
 	end
 	-- A row's conditions: `level` (the least level) and `after` (a quest done before).
 	def.need = {}
-	if row.level then
-		table.insert(def.need, quest.level(row.level))
+	if def.level then
+		table.insert(def.need, quest.level(def.level))
 	end
-	if row.after then
-		table.insert(def.need, quest.done(row.after))
+	if def.after then
+		table.insert(def.need, quest.done(def.after))
 	end
-	if row.caps or row.xp or row.items then
-		def.reward = { caps = row.caps, xp = row.xp, items = row.items }
+	if def.caps or def.xp or def.items then
+		def.reward = { caps = def.caps, xp = def.xp, items = def.items }
 	end
-	-- Where it is turned in, in words: its giver, or its board.
-	local at = (cfg.givers or {})[row.giver or ""] or (cfg.boards or {})[row.board or ""]
+	-- Where it is turned in, in words: who takes it, or its board. `talk` is told to its
+	-- receiver and turned in, when it is (`done`), at its giver.
+	local taker = if def.kind == "talk" then def.giver else def.receiver or def.giver
+	local at = people[taker or ""]
 	if at ~= nil then
-		def.place = at["name_" .. (cfg.lang or "en")] or at.name
+		def.place = at.name
+	elseif (cfg.boards or {})[def.board or ""] ~= nil then
+		def.place = words(cfg.boards[def.board], "name")
+	end
+	if def.kind == "talk" and def.target_name == nil and people[def.receiver or ""] ~= nil then
+		def.target_name = people[def.receiver].name
 	end
 	quest.define(def)
 end
+for _, row in rows do
+	try("the quest " .. tostring(row.id), define, row)
+end
+-- Quests written in Lua, for what a row cannot say: quests/<any>/<name>.luau, which calls
+-- `require("lib/quest").define({ ... })` itself (lib/quest.luau).
+for _, name in nvf.files("quests", "luau") do
+	try("quests/" .. name .. ".luau", require, "quests/" .. name)
+end
 
 -- A giver's topic on how its quests stand, for a giver that names one.
-for key, g in cfg.givers or {} do
-	if type(g.topic) == "string" and g.topic ~= "" then
+for key, who in people do
+	if (who.status or "") ~= "" then
 		local ids = {}
-		for _, row in cfg.quests or {} do
-			if row.giver == key then
+		for _, row in rows do
+			if row.giver == key and quest.exists(row.id) then
 				table.insert(ids, row.id)
 			end
 		end
-		quest.status_topic(g.topic, ids)
+		quest.status_topic(who.status, ids)
 	end
 end
 
-for _, row in cfg.farms or {} do
-	local def = table.clone(row)
-	def.name = row["name_" .. (cfg.lang or "en")] or row.name
-	farm.define(def)
+-- Quests taken out of the server (the editor lists them): what a character still has of one
+-- goes as it comes in, so a quest that is gone takes none of the character's variables.
+local retired = {}
+for _, id in (try("retired.toml", nvf.toml, "retired") or {}).ids or {} do
+	if not quest.exists(id) then
+		table.insert(retired, id)
+	end
+end
+if #retired > 0 then
+	nvf.on("player_ready", function(p)
+		for _, id in retired do
+			quest.forget(p, id)
+		end
+	end)
 end
 
--- A quest written in Lua, for what a row cannot say: its conditions and reward are
--- functions of the player.
---
--- quest.define({
---   id = "night_watch", name = "Night watch", kind = "kill",
---   match = "coyote", count = 5, party = true,
---   offer = "MPSheriffWatchOffer", done = "MPSheriffWatchDone",
---   need = { quest.level(4), quest.night(), quest.done("gecko_hides") },
---   reward = function(p) return { caps = 40 + p.level * 10, xp = 100 } end,
---   cooldown = 6 * 3600,
--- })
+-- The farms: a row of package.toml goes before a file with the same id, so a server whose
+-- owner set its farm there keeps it.
+local farms = {}
+for _, row in cfg.farms or {} do
+	farms[row.id] = true
+	try("the farm " .. tostring(row.id), function()
+		local def = table.clone(row)
+		def.name = words(row, "name")
+		farm.define(def)
+	end)
+end
+for _, f in files("farms") do
+	local def = table.clone(f.row)
+	def.id = def.id or string.match(f.path, "[^/]+$")
+	def.name = words(f.row, "name")
+	if farms[def.id] then
+		nvf.log(string.format("the farm %s is read from package.toml, not from %s.toml", def.id, f.path))
+	else
+		try(f.path .. ".toml", farm.define, def)
+	end
+end
 
 quest.commands()
 -- The player's farm in its Pip-Boy, beside its quests.
@@ -79,8 +194,22 @@ for _, b in cfg.boards or {} do
 	end
 end
 quest.boards(cfg.boards, cfg.jobs_command ~= false)
--- The notice board (board.luau): its terminal is its own, not one of `boards`.
-if cfg.notice ~= nil and cfg.notice.terminal ~= nil and cfg.notice.terminal ~= "" then
-	board.start(cfg.notice)
+
+-- The notice board (lib/board.luau): its terminal is its own, not one of `boards`. Its four
+-- files are one table to it; package.toml's `[config.notice]` goes before them.
+local notice = cfg.notice
+if notice == nil then
+	notice = try("board/board.toml", nvf.toml, "board/board")
+	if notice ~= nil and (notice.terminal or "") ~= "" then
+		for _, part in { "courier", "bring" } do
+			for k, v in try("board/" .. part .. ".toml", nvf.toml, "board/" .. part) or {} do
+				notice[k] = v
+			end
+		end
+		notice.warehouse = try("board/warehouses.toml", nvf.toml, "board/warehouses")
+	end
+end
+if notice ~= nil and (notice.terminal or "") ~= "" then
+	try("the notice board", board.start, notice)
 end
 farm.start()

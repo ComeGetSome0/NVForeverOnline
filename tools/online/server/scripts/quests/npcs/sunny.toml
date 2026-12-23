@@ -1,0 +1,22 @@
+key = "sunny"
+npc = "GSSunnySmiles"
+plugin = "FalloutNV.esm"
+npc_form = 1068676
+status = "MPQSunnyStatus"
+form = 3328296
+
+[name]
+en = "Sunny Smiles"
+ru = "Санни Смайлс"
+
+[greeting]
+en = "Looking for work? There's always something the town is short of."
+ru = "Ищешь работу? Городу всегда чего-нибудь не хватает."
+
+[status_say]
+en = "What did you need again?"
+ru = "Что тебе было нужно?"
+
+[status_answer]
+en = "Let me go over it. Bring the lot and you get paid."
+ru = "Давай напомню. Принесёшь всё, тогда и заплачу."

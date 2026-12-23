@@ -1,0 +1,22 @@
+key = "pete"
+npc = "GSEasyPete"
+plugin = "FalloutNV.esm"
+npc_form = 1068159
+status = "MPQPeteStatus"
+form = 5005936
+
+[name]
+en = "Easy Pete"
+ru = "Изи Пит"
+
+[greeting]
+en = "Well, howdy. Could use a hand, if you've got one to spare."
+ru = "Ну здравствуй. Помощь мне бы не помешала, если есть время."
+
+[status_say]
+en = "What was I bringing you?"
+ru = "Что я должен был принести?"
+
+[status_answer]
+en = "Memory's going, eh? Here's how we stand."
+ru = "Память подводит? Вот как обстоят дела."

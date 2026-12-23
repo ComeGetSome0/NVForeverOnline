@@ -1,0 +1,26 @@
+[package]
+name = "nvf-editor"
+description = "NVForever Online's quest editor: a form for each quest of the server's quests package, which writes the quest's file and the plugin with its dialogue (docs/design/online-server.md §26.254)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nvf-editor"
+path = "src/main.rs"
+
+[dependencies]
+# The game's plugins (NPCs, items, creatures) read, and the dialogue's plugin written.
+fnv-esm = { path = "../fnv-esm" }
+fnv-util = { path = "../fnv-util" }
+serde.workspace = true
+# The quests' files, read and written.
+toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std", "preserve_order"] }
+# The window, as the server's has it (crates/nvf-server/Cargo.toml).
+eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
+# The test aid's screenshot (NVF_EDITOR_TEST `shot`).
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# The folder and file pickers, as the launchers have them (Windows only: see nvf-launcher's Cargo.toml).
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["common-controls-v6"] }

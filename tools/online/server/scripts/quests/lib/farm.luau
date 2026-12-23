@@ -5,7 +5,7 @@
 -- the server has no instances yet, so the farm is busy for everyone else until it is done
 -- and has rested.
 --
---   local farm = require("farm")
+--   local farm = require("lib/farm")
 --   farm.define({
 --     id = "goodsprings", name = "The farm by Goodsprings",
 --     cell = "MPFarm01",             -- the closed cell, by Editor ID; or, for a farm

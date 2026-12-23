@@ -162,7 +162,7 @@ items = [
   'RadX 1-3 50%',
 ]
 
-# The notice board's warehouses (scripts/quests, `[config.notice.warehouse]`, sections 26.231
+# The notice board's warehouses (scripts/quests/board/warehouses.toml, sections 26.231
 # and 26.242): one preset a kind and difficulty (1 Easy, 2 Medium, 3 Hard, 4 Deadly), put into
 # the place's containers (up to 14) when a player takes it, one roll a container. No
 # `containers` here: the board says which it fills with what. The Editor IDs are FalloutNV.esm's

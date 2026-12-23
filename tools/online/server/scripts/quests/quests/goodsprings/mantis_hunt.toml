@@ -1,0 +1,35 @@
+id = "mantis_hunt"
+kind = "fetch"
+giver = "pete"
+item = "MantisLeg"
+count = 6
+cooldown = 1800
+caps = 70
+xp = 120
+offer = "MPQMantisHuntOffer"
+done = "MPQMantisHuntDone"
+form = 3229416
+
+[name]
+en = "Mantis forelegs"
+ru = "Лапы богомолов"
+
+[item_name]
+en = "mantis foreleg"
+ru = "лапа богомола"
+
+[offer_say]
+en = "Any pests around?"
+ru = "Вредители завелись?"
+
+[offer_answer]
+en = "Mantises, up by the old schoolhouse. Bring me six of their forelegs, if you would."
+ru = "Богомолы, у старой школы. Принеси шесть их лап, будь добр."
+
+[done_say]
+en = "Six mantis forelegs."
+ru = "Вот шесть лап богомолов."
+
+[done_answer]
+en = "Folks can walk by the schoolhouse again. Here."
+ru = "Мимо школы снова можно ходить. Держи."
