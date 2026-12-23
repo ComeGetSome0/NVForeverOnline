@@ -53,7 +53,7 @@ use crate::game::Game;
 use fnv_script::vm::Value;
 use fnv_sim::forms::{ArmorClass, ItemKind};
 use fnv_sim::FormId;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub const INVISIBILITY: u16 = 48;
 pub const CHAMELEON: u16 = 49;
@@ -514,6 +514,11 @@ pub struct Detections {
     /// measurement; off without one, and under the `tdetect` toggle or the test aid
     /// that leaves the player unseen, where no pair to the player is measured).
     pub measures_player: bool,
+    /// An online player's game: who knows of its player, by its server's word (the actors
+    /// that detect it there or fought it lately), as this game's actors measure nothing of
+    /// their own; `None` off a server. Read by what tells the player it is hidden and by its
+    /// sneak attacks ([`Detections::knows_of_player`]); no actor of this game acts on it.
+    pub server_word: Option<BTreeSet<FormId>>,
 }
 
 impl Detections {
@@ -550,6 +555,16 @@ impl Detections {
             .map(|((d, _), (det, _))| (*d, *det))
     }
 
+    /// Whether `actor` knows of the player: on a server, the server's word
+    /// ([`Detections::server_word`]); else its latest detection of the player, one not
+    /// measured being none.
+    pub fn knows_of_player(&self, actor: FormId) -> bool {
+        match &self.server_word {
+            Some(w) => w.contains(&actor),
+            None => self.get(actor, FormId::PLAYER_REF).is_some_and(|d| d.band == Band::Detected),
+        }
+    }
+
     /// Forget every pair one of whose actors is `r` (it unloaded, died or was disabled).
     pub fn forget(&mut self, r: FormId) {
         self.pairs.retain(|(d, t), _| *d != r && *t != r);
@@ -569,6 +584,9 @@ impl Game<'_> {
     /// and alive that have the player in the detected band, the most sure first (the
     /// player's Detected by Whom tweak, `nvf_play::hud`).
     pub fn player_detectors_for_sneak(&self) -> Vec<FormId> {
+        if let Some(w) = &self.detection.server_word {
+            return w.iter().copied().filter(|&d| !self.with_player(d) && !self.is_dead(d)).collect();
+        }
         self.detection.detected_by(FormId::PLAYER_REF, |d| !self.with_player(d) && !self.is_dead(d))
     }
 
@@ -599,6 +617,9 @@ impl Game<'_> {
     }
 
     pub fn player_detected_for_sneak(&self) -> bool {
+        if self.detection.server_word.is_some() {
+            return !self.player_detectors_for_sneak().is_empty();
+        }
         self.detection.highest_among(FormId::PLAYER_REF, |d| !self.with_player(d)).is_some_and(|(_, d)| d.band == Band::Detected)
     }
 

@@ -2068,6 +2068,9 @@ pub fn unpack_notice(item: &[u8]) -> Option<String> {
     (text.len() == n as usize && text.len() <= NOTICE_MAX).then(|| String::from_utf8_lossy(text).into_owned())
 }
 
+/// The actors one [`Effect::Noticed`] names at most.
+pub const NOTICED_MAX: usize = u8::MAX as usize;
+
 /// A visible side effect of a host script (§7), played by each guest.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
@@ -2117,6 +2120,12 @@ pub enum Effect {
     /// An online server to one player (online-server.md §26.160): items its game puts on
     /// (weapons, armour), each once it holds it (a script's `p:equip`, an arena's kit).
     Equip { items: Vec<u32> },
+    /// An online server to one player (online-server.md §26.252): every actor that knows of
+    /// it now, detecting it or having fought it lately: no hit on one is a sneak attack. Its
+    /// game measures no actor's detection of its own. The whole list each time (at most
+    /// [`NOTICED_MAX`]), when it changes and now and then while the player sneaks, in an item
+    /// of its own (a game before it drops it).
+    Noticed { by: Vec<u32> },
     /// A script played animation group `group` (the bytecode's code) on reference `on`
     /// with start flag `flag`. `settled`: what the host's scripts last asked of it before
     /// this guest's stream started, shown as a draw shows it, not played anew.
@@ -2214,6 +2223,14 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                 rec.push(n as u8);
                 for i in &items[..n] {
                     rec.extend_from_slice(&i.to_le_bytes());
+                }
+            }
+            Effect::Noticed { by } => {
+                rec.push(21);
+                let n = by.len().min(NOTICED_MAX);
+                rec.push(n as u8);
+                for r in &by[..n] {
+                    rec.extend_from_slice(&r.to_le_bytes());
                 }
             }
             Effect::Voice { on, range } => {
@@ -2330,6 +2347,10 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
                 };
                 let key = t()?;
                 Effect::Setting { key, value: t()? }
+            }
+            21 => {
+                let n = r.u8()?;
+                Effect::Noticed { by: (0..n).map(|_| r.u32()).collect::<Option<Vec<u32>>>()? }
             }
             4 => Effect::Anim { on: r.u32()?, group: r.u16()?, flag: r.u8()?, settled: r.u8()? != 0 },
             5 => Effect::AnimReset { on: r.u32()? },
@@ -3192,6 +3213,8 @@ mod tests {
             Effect::Admin { fly: 5, hidden: true },
             Effect::Admin { fly: 0, hidden: false },
             Effect::Equip { items: vec![0x0000_4336, 0x0002_0423] },
+            Effect::Noticed { by: vec![0x0010_4C79, 0xFF00_0001] },
+            Effect::Noticed { by: Vec::new() },
             Effect::Anim { on: 0x0008_D36C, group: 0x10, flag: 1, settled: false },
             Effect::Anim { on: 0xFF00_0001, group: 0x2A, flag: 0, settled: true },
             Effect::AnimReset { on: 0x0010_4C16 },

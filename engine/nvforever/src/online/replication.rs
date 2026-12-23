@@ -1526,6 +1526,8 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                                 Effect::TagRange { units } => pres.tag_range = Some(units),
                                 // An aid item's AP from a quick slot, the healing items' wait (`standing`, §26.141).
                                 Effect::QuickUse { ap, cooldown_ms } => pres.quick_use = Some((ap, cooldown_ms)),
+                                // Who knows of this player (`server::noticed`, §26.252).
+                                Effect::Noticed { by } => pres.noticed = Some(by),
                                 // The server's voice chat (`voice`, §26.145).
                                 Effect::Voice { on, range } => pres.voice = Some((on, range)),
                                 // An admin's flying and invisibility (`standing`, §26.154).

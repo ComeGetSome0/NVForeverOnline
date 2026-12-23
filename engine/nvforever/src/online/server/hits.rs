@@ -29,8 +29,10 @@
 //!   (the target's own, else the most of that location), a power attack's multiplier when
 //!   the state shows one and the swing is fresh (one power swing each [`POWER_GAP`], its
 //!   hits within a second), a sneak attack's when the player sneaked a while
-//!   ([`SNEAK_SETTLE`]) and its target does not know of it (the server's detection of an
-//!   NPC; a player that fought it lately or faces it, it not cloaked, does), §26.37. The
+//!   ([`SNEAK_SETTLE`]) and its target does not know of it ([`Hits::knows_of`]: the server's
+//!   detection, or a fight lately; the player's game is told the same, `noticed`), §26.37,
+//!   and is no player: another player is never sneak attacked (owner, 2026-12-23,
+//!   §26.252). The
 //!   weapon's figures are with the mods the stand-in's unit has (`intent::MODS`), the
 //!   ammunition the kind spent last unless the player reloaded since. The client's hit before
 //!   armour, body part multiplier, DT ignored and limb damage are taken up to that, with
@@ -93,10 +95,10 @@ pub const SNEAK_SETTLE: f32 = 0.5;
 /// A player who struck the other or was struck by it this lately knows of it: no sneak
 /// attack on it (seconds) [design].
 const FIGHT_MEMORY: f32 = 10.0;
-/// A player sees another in front of it within this half-angle and distance, its body not
-/// walled off, unless that one is cloaked [design: a rough cone, not the game's detection].
-const VIEW_HALF: f32 = 60.0;
-const SEE_FAR: f32 = 3000.0;
+/// The hits on one target this soon after a sneak attack on it are of the same shot (a
+/// shotgun's pellets, which come one by one): sneak attacks too (seconds) [design: under the
+/// time between two shots of most guns].
+const SAME_SHOT: f32 = 0.15;
 /// Power attacks: one swing's hits come within [`SAME_SWING`] of its first; swings at most
 /// one each [`POWER_GAP`]; a power hit within [`POWER_FRESH`] of its swing's beginning
 /// (seconds) [design: about a power swing's length].
@@ -126,6 +128,8 @@ pub struct Hits {
     power: BTreeMap<SessionId, (u16, f32, f32, Vec<u32>)>,
     /// Hits taken, by (attacker, target) actor: when last.
     struck: BTreeMap<(u32, u32), f32>,
+    /// Sneak attacks taken, by (attacker, target) actor: when the last began ([`SAME_SHOT`]).
+    sneaked: BTreeMap<(u32, u32), f32>,
 }
 
 impl Hits {
@@ -201,6 +205,28 @@ impl Hits {
     /// Whether `a` struck `b` or `b` struck `a` within [`FIGHT_MEMORY`] of `now`.
     pub(in crate::online) fn fighting(&self, a: FormId, b: FormId, now: f32) -> bool {
         [(a, b), (b, a)].iter().any(|(x, y)| self.struck.get(&(x.0, y.0)).is_some_and(|t| now - t <= FIGHT_MEMORY))
+    }
+
+    /// Whether NPC `target` knows of player actor `by`, so that no hit of its on it is a
+    /// sneak attack: why, if so.
+    pub(in crate::online) fn knows_of(&self, g: &fnv_game::Game, target: FormId, by: FormId, now: f32) -> Option<String> {
+        if self.fighting(by, target, now) {
+            Some(format!("{target} fought the player in the last {FIGHT_MEMORY:.0} s"))
+        } else if g.detection.get(target, by).is_some_and(|d| d.band == fnv_game::detection::Band::Detected) {
+            Some(format!("{target} detects the player"))
+        } else {
+            None
+        }
+    }
+
+    /// The actors `a` struck or was struck by within [`FIGHT_MEMORY`] of `now`.
+    pub(in crate::online) fn foes(&self, a: FormId, now: f32) -> impl Iterator<Item = FormId> + '_ {
+        self.struck.iter().filter(move |(_, t)| now - **t <= FIGHT_MEMORY).filter_map(move |(&(x, y), _)| if x == a.0 { Some(FormId(y)) } else { (y == a.0).then_some(FormId(x)) })
+    }
+
+    /// Whether a hit at `now` belongs to a sneak attack taken already ([`SAME_SHOT`]).
+    fn same_shot(&self, by: FormId, target: FormId, now: f32) -> bool {
+        self.sneaked.get(&(by.0, target.0)).is_some_and(|t| now - t <= SAME_SHOT)
     }
 
     /// Whether `a` struck anyone or was struck by a player within [`FIGHT_MEMORY`] of `now`
@@ -281,14 +307,6 @@ impl Hits {
     }
 }
 
-/// What the server knows of a hit's target for a sneak attack (module notes): another
-/// player's newest state, and whether the shooter is cloaked by the server's word.
-#[derive(Clone, Copy, Default)]
-pub(in crate::online) struct Seen {
-    pub target_player: Option<nvf_net::net::PlayerState>,
-    pub shooter_cloaked: bool,
-}
-
 /// Judge player `id`'s hit `h` by the server's rules (module notes), `by` its actor here,
 /// `state` its newest state, `history` its states lately (oldest first), `space` the
 /// physics space it is in here, `past` where its target stood lately: `Ok` taken (`h` cut
@@ -304,7 +322,6 @@ pub(in crate::online) fn judge(
     parts: Option<&nvf_play::hitvol::ActorParts>,
     space: Option<u8>,
     (session, by, history): (SessionId, FormId, &[(f32, nvf_net::net::PlayerState)]),
-    seen: Seen,
     h: &mut RelayedHit,
     past: &[[f32; 3]],
     now: f32,
@@ -354,7 +371,7 @@ pub(in crate::online) fn judge(
                 }
             }
         }
-    } else if let (Some(phys), Some(space), Some(from)) = (phys.as_deref_mut(), space, shooter_at) {
+    } else if let (Some(phys), Some(space), Some(from)) = (phys, space, shooter_at) {
         // Sight: from its eyes to the target's body, now or lately.
         if !places.is_empty() && out_of_sight(phys, space, from, &places) {
             return Err(("hit", format!("{} with {name}: a wall between the player and it", h.target)));
@@ -401,6 +418,7 @@ pub(in crate::online) fn judge(
         }
     }
     hits.struck.retain(|_, t| now - *t <= FIGHT_MEMORY);
+    hits.sneaked.retain(|_, t| now - *t <= SAME_SHOT);
     // Damage by the game's rules on its character (not a blast's: its explosion's damage
     // is bounded by `authority`).
     if blast {
@@ -408,28 +426,26 @@ pub(in crate::online) fn judge(
         return Ok(());
     }
     let side = nvf_play::combat::remote_side(c, parts, sim, by, weapon, h.target, h.location);
-    // A sneak attack (§26.37): sneaking a while, on a target that does not know of the
-    // player (the server's detection of an NPC; for a player, not fighting it lately and
-    // not facing it, unless it is cloaked).
-    let sneaking = if state.is_some_and(|s| s.has(flag::SNEAKING)) {
+    // A sneak attack (§26.37, §26.252): on an NPC, never on a player; sneaking a while, on
+    // one that does not know of the player.
+    let sneaking = if !rt.game.is_online_actor(h.target) && state.is_some_and(|s| s.has(flag::SNEAKING)) {
         let why = if hits.sneaking_for(session, now) < SNEAK_SETTLE {
             Some(format!("sneaking {:.2} s, at least {SNEAK_SETTLE} s", hits.sneaking_for(session, now)))
-        } else if hits.fighting(by, h.target, now) {
-            Some(format!("{} fought the player in the last {FIGHT_MEMORY:.0} s", h.target))
-        } else if rt.game.detection.get(h.target, by).is_some_and(|d| d.band == fnv_game::detection::Band::Detected) {
-            Some(format!("{} detects the player", h.target))
-        } else if let (Some(t), false, Some(from)) = (seen.target_player, seen.shooter_cloaked, shooter_at) {
-            facing(t.yaw, t.feet, from).filter(|_| phys.take().zip(space).is_none_or(|(phys, space)| !out_of_sight(phys, space, t.feet, &[from]))).map(|deg| format!("{} faces the player ({deg:.0}° off its sight)", h.target))
-        } else {
+        } else if hits.same_shot(by, h.target, now) {
             None
-        };
-        match why {
-            Some(why) => {
-                hits.refuse(kept.store(), session, &kept.name_of(id), "sneak attack", &format!("on {} with {name}: {why}", h.target), now);
-                false
+        } else {
+            let why = hits.knows_of(&rt.game, h.target, by, now);
+            if why.is_none() {
+                hits.sneaked.insert((by.0, h.target.0), now);
             }
-            None => true,
+            why
+        };
+        // Nothing refused: a hit made crouched is no claim of a sneak attack. One whose
+        // damage is above the rules' for it is cut and said so below (`recrit`).
+        if let Some(why) = &why {
+            debug!("hits: player {}'s hit on {} with {name}, crouched, is no sneak attack: {why}", id.slot() + 1, h.target);
         }
+        why.is_none()
     } else {
         false
     };
@@ -536,22 +552,6 @@ pub(in crate::online) fn blast_walled(phys: &mut nvf_play::phys::PhysState, spac
             !super::authority::walled(phys, space, from, aim, SIGHT_SLACK, false)
         })
     })
-}
-
-/// How far off its sight a player facing `yaw` at `feet` sees one at `other` (degrees),
-/// if within [`VIEW_HALF`] and [`SEE_FAR`] (module notes; compass yaw: 0 north, +y).
-pub fn facing(yaw: f32, feet: [f32; 3], other: [f32; 3]) -> Option<f32> {
-    let (dx, dy) = (other[0] - feet[0], other[1] - feet[1]);
-    let d = (dx * dx + dy * dy).sqrt();
-    if d > SEE_FAR {
-        return None;
-    }
-    if d < 1.0 {
-        return Some(0.0);
-    }
-    let (fx, fy) = (yaw.sin(), yaw.cos());
-    let deg = ((fx * dx + fy * dy) / d).clamp(-1.0, 1.0).acos().to_degrees();
-    (deg <= VIEW_HALF).then_some(deg)
 }
 
 /// The server's limb hit (`rules`, its rules' at the part) for a hit taken at `share` of
@@ -826,11 +826,16 @@ mod tests {
         s.flags = 0;
         h.observe(who(1), &s, 11.0);
         assert_eq!(h.sneaking_for(who(1), 11.0), 0.0);
-        // Facing: north is +y; one behind is not seen, one in front is.
-        assert!(facing(0.0, [0.0; 3], [0.0, 500.0, 0.0]).is_some());
-        assert!(facing(0.0, [0.0; 3], [0.0, -500.0, 0.0]).is_none());
-        assert!(facing(std::f32::consts::FRAC_PI_2, [0.0; 3], [500.0, 0.0, 0.0]).is_some(), "east");
-        assert!(facing(0.0, [0.0; 3], [0.0, SEE_FAR + 10.0, 0.0]).is_none(), "too far");
+        // The pellets of one shot, one by one: the first makes its target know of the
+        // player, and the rest are the same sneak attack.
+        let (by, npc) = (FormId(0xFF00_0010), FormId(0x0010_4C79));
+        h.struck.insert((by.0, npc.0), 20.0);
+        h.sneaked.insert((by.0, npc.0), 20.0);
+        assert!(h.fighting(by, npc, 20.05) && h.same_shot(by, npc, 20.05));
+        assert!(!h.same_shot(by, npc, 20.5), "the next shot");
+        assert_eq!(h.foes(by, 25.0).collect::<Vec<_>>(), [npc]);
+        assert_eq!(h.foes(npc, 25.0).collect::<Vec<_>>(), [by], "whoever struck");
+        assert_eq!(h.foes(by, 31.0).count(), 0);
     }
 
     /// The kind loaded: the one spent last, unknown after a reload since (§26.37).

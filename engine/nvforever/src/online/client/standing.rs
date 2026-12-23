@@ -33,6 +33,15 @@ pub fn standing_client(
         admin_modes(*flying, admin, noclip, fly_speed, phys, player);
         *flying = admin;
     }
+    // Who knows of this player (§26.252): the server's word once it said one, off it none.
+    if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+        if !online_state.server_heard() {
+            pres.noticed = None;
+            rt.game.detection.server_word = None;
+        } else if let Some(by) = pres.noticed.take() {
+            rt.game.detection.server_word = Some(by.into_iter().map(fnv_sim::FormId).collect());
+        }
+    }
     // The server's name-tag range (§26.38), off the server this game's setting alone.
     let range = pres.tag_range.filter(|_| online_state.server_heard()).map(f32::from);
     if let Some(mut t) = tag_range.filter(|t| t.0 != range) {
