@@ -14532,8 +14532,8 @@ tests (16); clippy of both with `-D warnings`, `nvf-editor`'s for Windows too. T
 with a mouse on Linux over a folder like a server's and made-up game data: a new kill quest, the
 search, a refused and a good save, two authors on one quest, export, import, closing with work unsaved.
 
-**Not checked**: the editor on Windows and over the real FalloutNV.esm; the plugin's lines in the game
-(only its likeness to the sample's, which was); the server reading the new folders outside the tests.
+**Not checked** in this branch: the editor on Windows and over the real FalloutNV.esm; the plugin's lines
+in the game; the server reading the new folders outside the tests. Batch 37 did all three (26.256).
 
 **Not in it** [design]: quests of several steps and branching dialogue; sending quests to a server from
 afar (each author will need a key of their own, not the server's update key); farms, the notice board
@@ -14547,6 +14547,54 @@ and loot in forms. An NPC with a quest greets with the editor's greeting in plac
    `farm.luau` and `board.luau` beside `main.luau` are deleted. nvfo-publish does not replace files under
    `server\` that are there, so the remote server's folder is changed by hand.
 2. `nvf-editor.exe` is built and put beside `nvf-server.exe`.
-3. `OnlineQuestsSample.esp` leaves `home-server\mods`; one save in the editor writes `OnlineQuests.esp`.
+3. `OnlineQuestsSample.esp` leaves `home-server\mods`; one save in the editor writes `OnlineQuests.esp`. A
+   server.toml with a `plugins` list names the new one in the sample's place.
 4. Live: take and turn in one of Sunny's quests; make a kill and a talk quest in the editor over the real
    data, restart, do both; change a reward and `lua reload quests`.
+
+### 26.256 Batch 37: the quest editor on Windows and in the game (2026-12-23, online/batch-37)
+
+`online/p1-server` a2aacf887 with PR 52 merged (26.255) and the fixes below. **Protocol 212 and schema 16 are
+unchanged.** The new `quests` package needs the new `nvforever.exe` (`nvf.toml`, `nvf.files`): with an older one it
+says `not loaded: quests/main.luau:27: attempt to call a nil value`, and no quest, farm or board runs. So on a
+remote server the build goes first and the folders after it.
+
+**Found in the live check and fixed**:
+
+- **A server.toml that lists `plugins`** (the owner's does) left the editor's plugin out without a word. The editor now says to
+  name `OnlineQuests.esp`, in the place of the sample when that is listed.
+- **An NPC whom another plugin gives a greeting** showed none of the editor's topics: Chet has one from
+  `OnlineDailySample.esp`, of the same priority and loaded before. Each topic's line now has GREETING in its Link From
+  (`TCLF`), which offers it after any greeting of that NPC.
+- **A kill by the name shown** (`names`, what the editor writes) never counted: the `kill` event gave the Editor ID as the name.
+  A script now gets the name the reference is shown by, a levelled creature's too; the same for a
+  topic's speaker and `nvf.world.where`. The tests had passed a shown name in by hand.
+- **"You have it all, turn it in"** was said of kills and talks too: they are "done, turn it in".
+- **A new quest** was given an id before it had a name; "not saved" stayed after what was wrong was put right; a space
+  after an Editor ID was kept and then not found. The first window stays until an author is written.
+- **`nvf-editor --write`** failed on a plugin the running server holds; it now puts it in place as the window's save does.
+- **An author's own files** (`nvf-editor.toml`, `quests-editor\`) would have gone to the players with a build: `nvfo-publish`, the
+  update and the server's file list leave them out.
+
+**Checked beside the live check**: clippy of `nvf-editor`, `nvf-lua`, `nvf-online-launcher` and `nvforever` with `-D warnings`;
+the tests of `nvf-editor` (16), `nvf-lua` and `nvf-online-launcher`, and `nvforever`'s `content_http`, all pass.
+
+**Live check** (Windows, the real data and the owner's plugins; the server on a copy of the owner's server.toml with its own port
+and database; one windowed client over the agent bridge; the build is 52b03a43c, bring, deliver, talk and the old rows on the
+build before the last fix):
+
+- **The editor: pass.** A bring, a deliver, a kill and a talk quest made with NPCs, items and a creature picked from the data, saved
+  as files and as the plugin; a save with something wrong writes nothing; a changed reward asks for `lua reload
+  quests`, changed lines for a restart; saved with the server running.
+- **Two authors: pass.** Export and import between two copies; a file both changed asks whose stays.
+- **The four quests in the game: pass**, each taken and turned in: Chet, Sunny to Easy Pete, a gecko for Pete, Trudy to Sunny and back.
+- **The sample's quests from the new folders: pass**: offered by Sunny and Pete, Ten gecko hides turned in with a reward changed in its file
+  and `lua reload quests`.
+- **The older `package.toml`: pass**, with the files there (a file wins for a quest, a row for the farm) and with its rows alone.
+- **The notice board: pass**: a meat job taken and paid, a warehouse entered with its loot.
+- **The farm: taken, but nobody is moved in**: the owner's MPFarm.esp of 2026-12-21 has no `MPFarm02Enter` (nor `MPFarm02Exit`); the server says
+  `no reference "MPFarm02Enter"`. The row was the same before this batch. For the owner: place both markers in MPFarm.esp.
+
+**Not checked**: several players on one quest of the editor's; the editor over a server elsewhere.
+
+**Seen, not changed**: the item list shows odd records too, such as the "Cass's Whiskey Challenge" one; "Saved" stays in the bar after Reload.
