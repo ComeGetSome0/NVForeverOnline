@@ -1,6 +1,6 @@
 [package]
 name = "nvf-editor"
-description = "NVForever Online's quest editor: a form for each quest of the server's quests package, which writes the quest's file and the plugin with its dialogue (docs/design/online-server.md §26.248)"
+description = "NVForever Online's quest editor: a form for each quest of the server's quests package, which writes the quest's file and the plugin with its dialogue (docs/design/online-server.md §26.254)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 --!nonstrict
 -- Quests, farms and the notice board kept by the server (tools/online/server/scripts/
--- README.md, online-server.md §26.205, §26.248). This file only reads what there is and
+-- README.md, online-server.md §26.205, §26.254). This file only reads what there is and
 -- hands it to the modules in lib/: each quest, NPC and farm is a file of its own in
 -- quests/, npcs/ and farms/, the notice board's are in board/. Rows of the older layout,
 -- all in package.toml, still work beside them.

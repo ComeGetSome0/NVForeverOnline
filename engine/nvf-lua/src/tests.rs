@@ -1225,7 +1225,7 @@ fn the_shipped_notice_board_fits_its_window() {
     }
 }
 
-/// The `quests` package's folders (§26.248): a file a quest, in folders of any name; what
+/// The `quests` package's folders (§26.254): a file a quest, in folders of any name; what
 /// each file's row says; a file that cannot be read, a second one of the same id and a draft
 /// are left out with the others loaded; a quest written in Lua lies among them; a quest
 /// taken out of the server is forgotten by who had it.

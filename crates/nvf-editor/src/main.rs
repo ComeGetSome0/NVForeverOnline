@@ -1,4 +1,4 @@
-//! NVForever Online's quest editor (docs/design/online-server.md §26.248): a window with a
+//! NVForever Online's quest editor (docs/design/online-server.md §26.254): a window with a
 //! form for each quest of the server's `quests` package. It writes the quest's own file,
 //! which the server's Lua reads, and the plugin with the dialogue (`OnlineQuests.esp`),
 //! both from the same form, and says what is wrong before the server would.

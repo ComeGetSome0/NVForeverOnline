@@ -68,7 +68,7 @@ pub struct Package {
     pub there: bool,
     pub on: bool,
     pub lang: Option<Lang>,
-    /// Its main.luau reads a file a quest (§26.248); an older one does not.
+    /// Its main.luau reads a file a quest (§26.254); an older one does not.
     pub reads_files: bool,
     /// The topics of the quests that are rows of package.toml, by quest.
     pub rows: BTreeMap<String, usize>,

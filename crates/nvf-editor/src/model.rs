@@ -1,6 +1,6 @@
 //! What the editor edits: quests and the NPCs who give and take them, a TOML file each in
 //! the server's `quests` package (tools/online/server/scripts/README.md, "Quests and
-//! farms"; docs/design/online-server.md §26.248). The server's Lua reads the same files, so
+//! farms"; docs/design/online-server.md §26.254). The server's Lua reads the same files, so
 //! the fields' names are its own.
 //!
 //! **FormIDs.** Each quest and each NPC keeps eight numbers in a row of the plugin for its

@@ -12521,7 +12521,7 @@ The owner (2026-12-19): "а ты сможешь сам несколько кве
 topics were in no plugin. Now its rows are six quests of two people of Goodsprings, and a
 script writes the plugin with their topics.
 
-- **tools/online/make_quests_sample.py** (gone since 26.248: `nvf-editor` writes the plugin)
+- **tools/online/make_quests_sample.py** (gone since 26.254: `nvf-editor` writes the plugin)
   writes `OnlineQuestsSample.esp` (one master,
   FalloutNV.esm; a QUST for the lines, 12 DIAL with one INFO each, two INFO added to the
   master's GREETING) and `quests-rows.toml`. It names two NPC_ records of the master
@@ -14253,7 +14253,7 @@ one, the doctors' heal and cure and the netbots in the last.
 - **A terminal opened while the world loads stays on the screen** [observed]: the job board used in the
   moment a teleport began kept "NO ANSWER FROM THE SERVER" up in play, and Tab and Esc did not shut it.
 
-### 26.248 A quest editor, and a file for each quest (2026-12-23, claude/project-thread-uazmhy)
+### 26.254 A quest editor, and a file for each quest (2026-12-23, claude/project-thread-uazmhy)
 
 The owner (2026-12-23) asked how hard a quest editor would be, chose its first stage (simple
 quests in a form), and added two wishes: "буду не только я" (several authors), and "надо как то
