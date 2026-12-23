@@ -14251,3 +14251,42 @@ one, the doctors' heal and cure and the netbots in the last.
   however far off.
 - **A terminal opened while the world loads stays on the screen** [observed]: the job board used in the
   moment a teleport began kept "NO ANSWER FROM THE SERVER" up in play, and Tab and Esc did not shut it.
+
+### 26.252 Sneak attacks: on NPCs only, and the player's game knows who knows of it (2026-12-23, claude/project-thread-8p83v4-sneak)
+
+**Asked** (the owner, 2026-12-23): sneak attacks work on NPCs only, not on players.
+
+**Seen** in the server logs [observed]: 142 `sneak attack refused` lines. The number on the player's screen was the
+sneak attack's, the damage taken was not.
+
+**Cause** [from the code]: a player's game runs no actor's AI, so none of its actors measures the player
+(`detection.rs` leaves out every detector whose AI is off), and an actor not measured counts as not knowing of the player:
+there every hit made crouched was a sneak attack, and the HUD said `[HIDDEN]` before an enemy's eyes. And on the server
+the pellets of one shot are judged one by one: the first made its target one that "fought the player lately", so the
+others of the same sneak attack were refused.
+
+**Change**:
+
+- Another player is never sneak attacked, on the server (`hits::judge`) or in the player's game (`combat::sneak_attack`).
+  The rough cone a player was seen by (26.37) is gone with it.
+- `server/noticed.rs`: each player is told which living NPCs know of it (`repl::Effect::Noticed`, tag 21): those that
+  detect its stand-in, and those it fought in the last 10 s, the rule of the server's own judgement. Looked at every 0.25 s,
+  told when it changes and every 5 s while the player sneaks. Its game keeps it apart from its own detection
+  (`Detections::server_word`), so that nothing there acts on it: its sneak attacks and the HUD's
+  `[HIDDEN]`/`[DETECTED]` read it. An NPC it hits is on the list at once, before the server's word.
+- The hits on one target within 0.15 s of a sneak attack taken are of the same shot, and sneak attacks too.
+- A crouched hit that is no sneak attack is no refusal any more: a debug line, not a warning and an audit row.
+  One whose damage is above the rules' is still cut and said (`damage`).
+
+The new effect goes in an item of its own, which a game before it drops: no protocol number of its own (212), no schema
+change. Server and clients are to be updated together to agree.
+
+**Known**: the server wants half a second of sneaking before the hit (`SNEAK_SETTLE`), the player's game does not know of
+that. An NPC that lost the player reads `[DETECTED]` for the 10 s after a fight, as the rule has it.
+
+**Checked**: clippy of `nvf-net`, `nvf-play`, `nvforever` and `fnv-game` with `-D warnings`. **Not checked**: the new unit
+tests were not run, nor the game.
+
+**For the batch's live check**: crouch in front of a hostile NPC: `[DETECTED]`; behind one that has not seen the
+player: `[HIDDEN]`, and a shot there is a sneak attack once, with a shotgun for all its pellets. Then the other player from
+behind, crouched: a plain hit, the same number on the screen as in the server's log.

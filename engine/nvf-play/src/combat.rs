@@ -3507,7 +3507,8 @@ fn companion_nerve(script: Option<&mut ScriptState>, sim: &mut SimState, actor: 
 /// always a critical, docs/spec-notes/combat-rules.md §4): the player's, made sneaking
 /// (`sneaking`: as a swing lands, as a shot left), on a target that does not have the
 /// player in its Detected band now; a pair detection has not measured counts as unseen,
-/// as does every target without a script runtime.
+/// as does every target without a script runtime. On a server never another player, and
+/// whether the target knows of the player is the server's word (online-server.md §26.252).
 fn sneak_attack(script: Option<&ScriptState>, attacker: FormId, sneaking: bool, target: FormId) -> bool {
     use fnv_game::detection::Band;
     // The player's tweak: an NPC the player has not detected sneak-attacks the player
@@ -3522,7 +3523,7 @@ fn sneak_attack(script: Option<&ScriptState>, attacker: FormId, sneaking: bool, 
     attacker == FormId::PLAYER_REF
         && (sneaking || standing)
         && !script.and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.no_sneak_criticals)
-        && script.and_then(|s| s.rt.as_ref()).is_none_or(|rt| rt.game.detection.get(target, FormId::PLAYER_REF).is_none_or(|d| d.band != Band::Detected))
+        && script.and_then(|s| s.rt.as_ref()).is_none_or(|rt| !rt.game.is_online_actor(target) && !rt.game.detection.knows_of_player(target))
 }
 
 /// The hit log's note on a critical: a sneak attack's says so.

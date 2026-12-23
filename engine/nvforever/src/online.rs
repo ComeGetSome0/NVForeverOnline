@@ -2494,17 +2494,11 @@ fn take_events(
                         if !accounts::is_netbot(&sessions, session, link.peer_addr(id)) {
                             if let (Some(c), Some(sim), Some(rt)) = (combat.as_deref(), sim.as_deref_mut(), rt.as_deref_mut()) {
                                 let history: Vec<(f32, PlayerState)> = online_state.peers.slot(id).map(|p| p.samples.iter().copied().collect()).unwrap_or_default();
-                                // A sneak attack's target (§26.37): another player's newest
-                                // state, and whether the shooter is cloaked by the server.
-                                let seen = hits::Seen {
-                                    target_player: online_state.peers.values().find(|p| p.actor == Some(h.target)).and_then(|p| p.samples.back()).map(|&(_, s)| s),
-                                    shooter_cloaked: chars.cloaked.contains(&id),
-                                };
                                 let space = match (phys.as_deref(), loc.as_deref(), vet.authority.last(session)) {
                                     (Some(phys), Some(loc), Some((place, _))) => space_for(phys, place_of(loc), place),
                                     _ => None,
                                 };
-                                match hits::judge(&mut vet.hits, &mut chars.characters, c, sim, rt, phys.as_deref_mut(), parts.as_deref(), space, (session, by, &history), seen, &mut h, &past, now) {
+                                match hits::judge(&mut vet.hits, &mut chars.characters, c, sim, rt, phys.as_deref_mut(), parts.as_deref(), space, (session, by, &history), &mut h, &past, now) {
                                     Ok(()) => by_rules = true,
                                     Err((kind, why)) => {
                                         let who = chars.characters.name_of(session);

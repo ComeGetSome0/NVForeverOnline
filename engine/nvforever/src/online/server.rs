@@ -63,6 +63,7 @@ pub(super) mod creation;
 pub(super) mod wagers;
 mod blackjack;
 mod travel_points;
+mod noticed;
 
 /// The server's systems, each in its phase ([`OnlineSet`], stage 5, online-server.md
 /// §26.47). Within a phase the order is said where one system needs another's work.
@@ -85,6 +86,9 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, replication::receive.after(take_events).in_set(Receive))
         // Its players hear only those near them (P4, [`share_interest`]).
         .add_systems(Update, share_interest.after(take_events))
+        // Who knows of each player, for its sneak attacks (`noticed`, §26.252): once the
+        // hits of this frame are judged.
+        .add_systems(Update, noticed::tell_noticed.after(take_events))
         // And by voice, those within its voice range (`voice`, §26.145).
         .add_systems(Update, voice::share_voice.after(take_events))
         // A player's movement run on the server (`predict`, §18.2), before its stand-in is

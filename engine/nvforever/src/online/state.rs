@@ -202,6 +202,9 @@ pub(crate) struct ClientPresentation {
     /// A player's: an aid item's AP from a quick slot and the healing items' wait (ms), as
     /// the server last said (`standing`, §26.141).
     pub(in crate::online) quick_use: Option<(u16, u32)>,
+    /// A player's: the actors that know of it, as the server last said (`server::noticed`,
+    /// §26.252), not yet given to its game.
+    pub(in crate::online) noticed: Option<Vec<u32>>,
     /// A player's: the server's voice chat (on, range in game units), as it last said
     /// (`voice`, §26.145).
     pub(in crate::online) voice: Option<(bool, u16)>,
