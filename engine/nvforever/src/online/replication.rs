@@ -59,6 +59,18 @@ const PERF_EVERY: f32 = 5.0;
 const REACH: f32 = 9000.0;
 /// A standing actor's pose goes again this often, so the guest keeps it.
 const KEEP_ALIVE: f32 = 1.0;
+
+/// How long after an actor came back in the host's world a guest takes its death from the
+/// reliable word alone (seconds): a pose of its corpse, sent before and late on the way (the
+/// poses are not in one order with that word), would have it die again here [design: well past
+/// the delay of any link a game is played over].
+const BACK_SETTLE: f32 = 1.0;
+
+/// Whether a guest takes an actor's pose as a dead one's: `flags` the pose's own, `dead` the
+/// host's reliable word, `back` just come back ([`BACK_SETTLE`]).
+fn pose_dead(flags: u8, dead: bool, back: bool) -> bool {
+    dead || (!back && flags & npc_flag::DEAD != 0)
+}
 /// How often a guest sends the pose of what it carries (seconds).
 const CARRY_EVERY: f32 = 0.05;
 /// A dropped or thrown object is followed at most this long before its last pose goes.
@@ -266,6 +278,8 @@ pub(super) struct Repl {
     /// The guest's: actors the host had dead and now has alive (a respawn, online-server.md
     /// §26.28), for `respawned_npcs` to make anew here.
     pub(in crate::online) revived: Vec<u32>,
+    /// A guest's: when each actor last came back in the host's world ([`pose_dead`]).
+    back_at: HashMap<u32, f32>,
     last_digest: f32,
     applied: u64,
     corrections: u64,
@@ -1359,6 +1373,13 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                         // Dead on the host before, alive now: it came back (§26.28).
                         if matches!(c.value, Value::Life { dead: false }) && r.slow.get(&c.reference).is_some_and(|s| s.dead) {
                             r.revived.push(c.reference);
+                            // What was heard of it so far is the corpse's: its last pose is
+                            // from before, or came ahead of this word and was taken as a dead
+                            // one's (`Event::Actors` below). Left in, `follow_npcs` had it die
+                            // here again, and nothing brought it back a second time
+                            // (online-server.md §26.250).
+                            crepl.npcs.remove(&c.reference);
+                            r.back_at.insert(c.reference, now);
                         }
                         if apply(sim, &mut r.slow, &c, residents.as_deref_mut(), commands) {
                             // A thing made while its cell is loaded here (built in a
@@ -1533,10 +1554,11 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
             Event::Actors { ms, here_ms, poses } => {
                 r.lag.push(snapshot_lag(&mut r.lag_floor, here_ms, ms));
                 r.poses_heard += poses.len() as u64;
+                r.back_at.retain(|_, at| now - *at < BACK_SETTLE);
                 for p in poses {
                     r.npc_health.insert(p.reference, p.health);
                     let s = r.slow.get(&p.reference).cloned().unwrap_or_default();
-                    let flags = p.flags | if s.dead { npc_flag::DEAD } else { 0 };
+                    let flags = if pose_dead(p.flags, s.dead, r.back_at.contains_key(&p.reference)) { p.flags | npc_flag::DEAD } else { p.flags & !npc_flag::DEAD };
                     let n = NpcState {
                         reference: p.reference,
                         feet: p.feet,
@@ -2069,6 +2091,16 @@ mod tests {
 
     /// The snapshot lag over a host started again: its clock counts from zero, so without
     /// the reset every round reads the old run's lead (ship19: 124204 ms).
+    #[test]
+    fn a_corpses_late_pose_does_not_kill_who_just_came_back() {
+        let corpse = npc_flag::DEAD;
+        assert!(pose_dead(corpse, false, false), "a death seen in its pose first");
+        assert!(pose_dead(0, true, false), "the word first");
+        assert!(!pose_dead(corpse, false, true), "sent before it came back");
+        assert!(pose_dead(0, true, true), "killed again at once: the reliable word");
+        assert!(!pose_dead(0, false, true));
+    }
+
     #[test]
     fn the_snapshot_lag_starts_again_with_the_host() {
         let mut floor = None;
