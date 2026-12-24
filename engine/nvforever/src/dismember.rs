@@ -16,6 +16,8 @@
 //!   redrawn shape a mesh again ([`CutMesh`]): the moving face (`crate::lips`) hands a
 //!   dying actor's head, eyes and hair their own meshes back as it lets the face go,
 //!   which put an exploded head back on the body (the owner's playtest list 7 item 26).
+//!   An actor that has its parts again (alive after a respawn) is drawn whole
+//!   ([`make_whole`]).
 //! - **Ragdolls** ([`cut_ragdolls`]): a severed part's ragdoll bodies are cut from the rest.
 //! - **Gore** ([`throw_gore`], [`move_pieces`]): at an exploded part's gore bone, its
 //!   explosion and blood, and the pieces of its limb replacement model and its debris
@@ -68,7 +70,36 @@ type Piece = (Option<usize>, Affine3A, Vec<(Affine3A, usize)>);
 /// The mesh [`apply_skins`] drew a shape with; a shape whose mesh is no longer this one
 /// was given another by some other system and is drawn again.
 #[derive(Component)]
-struct CutMesh(AssetId<Mesh>);
+struct CutMesh {
+    drawn: AssetId<Mesh>,
+    /// The mesh it was drawn with whole (a face's or an outfit's own, not always
+    /// `LimbShape::cpu`), for an actor whose parts come back ([`make_whole`]).
+    whole: Handle<Mesh>,
+}
+
+impl CutMesh {
+    /// `drawn` in the place of `now`, the shape's mesh until then: `now` is the whole one,
+    /// unless it is what this system drew itself (`before`).
+    fn new(drawn: &Handle<Mesh>, now: &Handle<Mesh>, before: Option<&CutMesh>) -> CutMesh {
+        let whole = before.filter(|b| b.drawn == now.id()).map_or(now, |b| &b.whole);
+        CutMesh { drawn: drawn.id(), whole: whole.clone() }
+    }
+}
+
+/// A cut shape of an actor that has all its parts again (a respawn, ResurrectActor): the
+/// whole mesh unless another system gave it one since, and its own joints without the
+/// anchors [`anchor_slots`] added.
+fn make_whole(shape: &LimbShape, cut: &CutMesh, mesh: &mut Handle<Mesh>, skin: Option<&mut SkinnedMesh>) {
+    if mesh.id() == cut.drawn {
+        *mesh = cut.whole.clone();
+    }
+    if let (Some(skin), Some(binds)) = (skin, &shape.binds) {
+        if skin.joints.len() > shape.bones.len() {
+            skin.joints.truncate(shape.bones.len());
+            skin.inverse_bindposes = binds.clone();
+        }
+    }
+}
 
 /// A flying piece of gore.
 #[derive(Component)]
@@ -432,7 +463,7 @@ fn apply_skins(
     let mut respawned: HashSet<u32> = added.iter().map(|r| r.0).collect();
     // A redrawn shape given another mesh since (`CutMesh`): its actor is drawn again.
     for (_, r, _, mesh, cut, _) in &shapes {
-        if cut.is_some_and(|c| c.0 != mesh.0.id()) && respawned.insert(r.0) {
+        if cut.is_some_and(|c| c.drawn != mesh.0.id()) && respawned.insert(r.0) {
             info!("dismember: {:08X}'s shape was given its whole mesh back: drawn without its gone parts again", r.0);
         }
     }
@@ -464,8 +495,18 @@ fn apply_skins(
         let torso_gone = exploded.contains(&0);
         let mut redrawn = 0;
         let mut cut = (0, 0, 0);
-        for (e, r, shape, mut mesh, _, skin) in &mut shapes {
+        let mut whole = 0;
+        for (e, r, shape, mut mesh, before, skin) in &mut shapes {
             if r.0 != rig.reference {
+                continue;
+            }
+            // Its parts are back (online, a killed NPC comes back in the same shapes).
+            if gone.is_empty() {
+                if let Some(c) = before {
+                    make_whole(shape, c, &mut mesh.0, skin.map(Mut::into_inner));
+                    commands.entity(e).try_remove::<CutMesh>();
+                    whole += 1;
+                }
                 continue;
             }
             if let Some((groups, side, fallback, above, dropped)) = sever_groups(rig, shape, &sides, &exploded, &severed).filter(|_| !torso_gone) {
@@ -489,8 +530,9 @@ fn apply_skins(
                         skin.joints = joints;
                     }
                 }
-                mesh.0 = meshes.add(sever_mesh(&shape.cpu, &groups, &side, &fallback, &above, &anchors));
-                commands.entity(e).try_insert(CutMesh(mesh.0.id()));
+                let new = meshes.add(sever_mesh(&shape.cpu, &groups, &side, &fallback, &above, &anchors));
+                commands.entity(e).try_insert(CutMesh::new(&new, &mesh.0, before));
+                mesh.0 = new;
                 redrawn += 1;
                 continue;
             }
@@ -509,13 +551,17 @@ fn apply_skins(
                 }
                 dismember_mesh(&shape.cpu, &shape.partitions, keep)
             };
-            mesh.0 = meshes.add(new);
-            commands.entity(e).try_insert(CutMesh(mesh.0.id()));
+            let new = meshes.add(new);
+            commands.entity(e).try_insert(CutMesh::new(&new, &mesh.0, before));
+            mesh.0 = new;
             redrawn += 1;
         }
         if cut.0 > 0 {
             let undrawn = if cut.2 > 0 { format!(", {} triangles of shapes without partitions of a severed part not drawn", cut.2) } else { String::new() };
             info!("dismember: {:08X} cut apart for severed {:?}: {} shapes, {} triangles leave with the pieces{undrawn}", rig.reference, severed.iter().collect::<Vec<_>>(), cut.0, cut.1);
+        }
+        if whole > 0 {
+            info!("dismember: {:08X} has its parts again: {whole} shapes drawn whole", rig.reference);
         }
         gore.shapes_redrawn += redrawn;
         debug!("dismember: {:08X} drawn without {:?}, with stumps for {:?}: {redrawn} shapes", rig.reference, exploded, severed);
@@ -984,6 +1030,32 @@ mod tests {
         assert_eq!(lost_piece(true, Some(5400.0), 5300.0), None, "100 under: not yet");
         assert_eq!(lost_piece(true, Some(5400.0), 5410.0), None);
         assert_eq!(lost_piece(true, None, -100_000.0), None, "an interior has no terrain to fall through");
+    }
+
+    /// An NPC back alive in the shapes its corpse was cut in (online-server.md §26.258):
+    /// each gets the mesh it had, however often it was cut, and its own joints.
+    #[test]
+    fn a_cut_shape_is_drawn_whole_again() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut binds = Assets::<SkinnedMeshInverseBindposes>::default();
+        let mut mesh = || meshes.add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default()));
+        let (face, cut, cut_again, given) = (mesh(), mesh(), mesh(), mesh());
+        let first = CutMesh::new(&cut, &face, None);
+        assert_eq!((first.drawn, &first.whole), (cut.id(), &face));
+        let second = CutMesh::new(&cut_again, &cut, Some(&first));
+        assert_eq!((second.drawn, &second.whole), (cut_again.id(), &face), "cut again: still the face's own");
+        assert_eq!(CutMesh::new(&cut_again, &given, Some(&first)).whole, given, "another system's mesh since");
+
+        let (own, anchored) = (binds.add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY])), binds.add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY; 2])));
+        let cpu = Arc::new(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default()));
+        let shape = LimbShape { cap: false, partitions: Arc::new(Vec::new()), cpu, bones: vec!["Bip01".into()], binds: Some(own.clone()) };
+        let mut skin = SkinnedMesh { inverse_bindposes: anchored, joints: vec![Entity::PLACEHOLDER; 2] };
+        let mut now = cut_again.clone();
+        make_whole(&shape, &second, &mut now, Some(&mut skin));
+        assert_eq!((&now, skin.joints.len(), &skin.inverse_bindposes), (&face, 1, &own));
+        let mut now = given.clone();
+        make_whole(&shape, &second, &mut now, None);
+        assert_eq!(now, given, "what another system gave stays");
     }
 
     #[test]
