@@ -158,8 +158,8 @@ npc-schedule = 'on'
 # NPC, each container players changed and each lock that was opened has its own clock, in
 # game hours, and comes back once its clock has run out. NPCs, containers and loose items
 # come back whoever stands by; a lock locks again only when no player can see it. Who comes
-# back follows the plugins: NPCs and creatures whose base has Respawn, locks placed locked;
-# a zone that never resets keeps them as they are. Containers: see containers below.
+# back follows the plugins: NPCs and creatures whose base has Respawn, locks placed locked.
+# Containers: see containers below; zones that never reset: see zones below.
 # Merchants and quest NPCs die like anyone. Empty: the plugins' iHoursToRespawnCell (72).
 # The server's command `respawn` lists the clocks; `time +<hours>` moves the clock on.
 npc-hours = ''
@@ -170,6 +170,10 @@ container-hours = ''
 # contents. Never: empty containers (storage), merchants', players' houses', and those of
 # quests (a script, a quest item).
 containers = 'all'
+# Where NPCs, taken items, bodies and locks follow their clocks: all (everywhere) or plugin (not in
+# the encounter zones the plugins mark "Never Resets", as the original: Vaults 3, 11, 19, 22
+# and 34, HELIOS One, REPCONN and others stay empty and open for good).
+zones = 'all'
 lock-hours = ''
 # Units within which a player outdoors sees an object (an exterior cell is 4096 units);
 # indoors any player in the same interior sees it. For locks, bodies and dropped items only.

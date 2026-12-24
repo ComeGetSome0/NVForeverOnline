@@ -2695,7 +2695,7 @@ pub(crate) fn run_scripts(
         effects.extend(ctx.enable_children(r).into_iter().map(|c| ScriptEffect::RefChanged(c.0)));
     }
     for r in culled {
-        info!("script: {} {} by its critical stage", rt.game.data.name(r), if rt.game.culled(r) { "culled" } else { "drawn again" });
+        info!("script: {} {} by its critical stage", rt.game.data.name(r), if rt.game.culled(r) { "culled" } else if sim.present(r.0) { "drawn again" } else { "gone" });
         effects.push(ScriptEffect::RefChanged(r.0));
     }
     for (r, fade_in) in move_fades {
