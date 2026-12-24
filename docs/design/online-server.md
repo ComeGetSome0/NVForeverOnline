@@ -14643,9 +14643,46 @@ clocks bring back what it would have.
 brought in comes back at its authored place, enabled if it was when it died.
 
 **Checked**: clippy (`-D warnings`) of `fnv-game`, `nvf-play` and `nvforever`, but for `manual_range_contains` in `pool.rs` and `armwrestle_arm.rs`, there
-before; `fnv-game`'s respawn tests, with a new one for this. Not run live.
+before; `fnv-game`'s respawn tests, with a new one for this. Run live with batch 38 (26.258).
 
 **For the batch's live check**: kill ghouls in Vault 34 and spore carriers in Vault 22, stay inside, `time +73`: `respawn: ... back
 alive at its place` in the server's log, and they are there for a second player too; `respawn` lists no "its zone never
 resets". One killed to ash by a laser's critical
 comes back seen, without its pile. Pick a door in Vault 22, leave the vault, `time +73`: it is to be picked again. With `zones = 'plugin'` they wait.
+
+### 26.258 Batch 38: the dead in zones that never reset, and bodies whole again (2026-12-24, online/batch-38)
+
+`online/batch-37` (26.255, 26.256) with PR 53 merged (26.257, written there as 26.255) and the fix below. **Protocol 212 and
+schema 16 are unchanged.** The server decides who comes back; the players' games need the build only for the fix.
+
+**Found in the live check and fixed** (older than this batch: batch 37's build does the same, everywhere):
+
+- **An NPC blown apart came back as nothing, or as a head in the air**, alive on the server and shooting. A body that lost parts is drawn
+  from a cut copy of its mesh (`dismember.rs`), and when the parts were back nothing gave the shapes their whole mesh again. A
+  plasma weapon's goo mostly blows the body apart too, so 26.257's "drawn again" did not hold for it. Now each shape keeps its whole
+  mesh and gets it back, with its own joints: `dismember: ... has its parts again: N shapes drawn whole`.
+
+**Checked beside the live check**: clippy of `fnv-game`, `nvf-play` and `nvforever` with `-D warnings`; `fnv-game`'s respawn tests
+pass. The fix's unit test is compiled, not run; the whole engine suite was not run.
+
+**Live check** (Windows, the real data and the owner's plugins; the server on a copy of the owner's server.toml with its own port
+and database; two windowed clients over the agent bridge. Rows with * on the merge before the fix, 140d728417; the others on c846587a18):
+
+- **Batch 37's build first**: in Vaults 34, 22 and 11 0 of 13 come back, each "due, waits: its zone never resets".*
+- **A world saved by it: pass.** On the new build its dead were back 2 seconds after the server's start, and the door picked there was locked.*
+- **The vaults: pass.** Vault 34 6 of 6, Vault 22 5 of 5, Vault 11 5 of 5 after `time +73` with both players inside; seen and
+  attacking on both screens; no "never resets" line.*
+- **Ash: pass.** Easy Pete and a spore carrier are drawn again for both players and the pile is gone.*
+- **Blown apart: pass.** Easy Pete without a torso, without a head, and shot into goo with a plasma rifle, is back whole for both
+  players and the goo is gone; on batch 37's build he was undrawn, or a head in the air. Vault 34 once more, 6 of 6.
+- **Locks: pass.** Vault 22's 000F3D90 (level 50) stays open while a player is inside, is locked after they left, and is picked a second
+  time; Vault 34's armoury (level 255) opens without a key.*
+- **`zones = 'plugin'`: pass**: 0 of 4 back, waiting as before.*
+- **Batch 37 again: pass.** The editor starts with no errors on ten quests; its "A word for Pete" taken from Sunny and turned in to
+  Easy Pete (45 caps).
+- **10 netbots and two players for a minute**: 30 fps, 11.3 ms of work a frame as before they came, no panic or error.
+
+**Not checked**: more than two real players in a vault; HELIOS One, REPCONN and the other zones of the table (the same rule).
+
+**Seen, not changed** (old): a player's game keeps the body drawn beside its ash pile until the NPC is back; the pieces of a blown-apart body
+stay on the ground after it is back; a pile left by an older build's respawn stays.
