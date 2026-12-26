@@ -122,12 +122,29 @@ pub struct Admin {
 
 /// A new build's countdown (`server::update`).
 struct Countdown {
-    /// The build's name.
+    /// The build's name; for quests with new dialogue (`server::quests`), who asked.
     id: String,
+    quests: bool,
     /// When the server restarts for it (the commands' clock, seconds).
     at: f32,
     /// The warnings still to give, seconds before `at`, most first.
     left: Vec<u32>,
+}
+
+impl Countdown {
+    fn new(id: String, quests: bool, now: f32) -> Countdown {
+        let warn = super::update::warn_seconds();
+        Countdown { id, quests, at: now + warn as f32, left: super::update::warnings(warn) }
+    }
+
+    /// What the server restarts for.
+    fn what(&self) -> String {
+        if self.quests {
+            format!("the quests' new dialogue (asked by {})", self.id)
+        } else {
+            format!("build {}", self.id)
+        }
+    }
 }
 
 /// Tell every player a text of the server's (`server::lang`), in each one's language.
@@ -268,6 +285,9 @@ const HELP: &str = "commands:
   save                              keep the world in the database now
   update                            a new build put on the server (nvfo-publish.exe): whether one waits
   update now|cancel                 restart for it now, or drop it (no restart)
+  quests                            who may put quests on the server from nvf-editor.exe
+  quests add|remove <name>          give an author a key of their own (into quest-authors.toml), or take it back
+  quests restarts <name> on|off     whether that author may have the server restart for new dialogue (off at first)
   bank <player>                     a character's bank account: its balance and last lines (also a kept character's name, or #<id>)
   bank log <player> [N]             its journal's last N lines (10), from the database
   bank give|take <player> <caps> [reason]  put caps in or take them out of an account (kept, with the reason)
@@ -491,9 +511,15 @@ pub(in crate::online) fn admin(
     }
     // A new build ready (§26.169): the players warned, then a restart, as `restart`.
     if let Some(id) = super::update::take_ready() {
-        let warn = super::update::warn_seconds();
-        reply(format!("update: build {id} is ready: the server restarts in {} (update now / update cancel)", super::update::time_text(warn)));
-        admin.update = Some(Countdown { id, at: now + warn as f32, left: super::update::warnings(warn) });
+        reply(format!("update: build {id} is ready: the server restarts in {} (update now / update cancel)", super::update::time_text(super::update::warn_seconds())));
+        admin.update = Some(Countdown::new(id, false, now));
+    }
+    // New dialogue from a quests' author who may ask for it (§26.264): the same, unless the
+    // server restarts already.
+    if let Some(who) = super::quests::take_restart().filter(|_| admin.update.is_none() && admin.restart.is_none()) {
+        let c = Countdown::new(who, true, now);
+        reply(format!("quests: the server restarts for {} in {} (update now / update cancel)", c.what(), super::update::time_text(super::update::warn_seconds())));
+        admin.update = Some(c);
     }
     if let Some(c) = admin.update.as_mut() {
         let remaining = (c.at - now).max(0.0);
@@ -506,14 +532,14 @@ pub(in crate::online) fn admin(
                 info!("update: the players are told the server restarts in {}", super::update::time_text(secs));
             }
         } else {
-            let id = c.id.clone();
+            let (what, quests) = (c.what(), c.quests);
             admin.update = None;
             if admin.restart.is_none() {
-                info!("update: build {id}: the server restarts for it now");
+                info!("update: {what}: the server restarts for it now");
                 super::scripting::stopping(true);
                 persist.snapshot.now = true;
                 admin.restart = Some((now, persist.snapshot.taken));
-                reply(format!("update: build {id}: the world is kept, then the server restarts and the window puts the new files in place"));
+                reply(format!("update: {what}: the world is kept, then the server restarts{}", if quests { "" } else { " and the window puts the new files in place" }));
             }
         }
     }
@@ -1020,7 +1046,7 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             reply(clear_orphans(online_state, chars, persist, sim.as_deref())?);
         }
         "update" if args.is_empty() => reply(match (&admin.update, super::update::on()) {
-            (Some(c), _) => format!("build {} waits: the server restarts for it (update now / update cancel)", c.id),
+            (Some(c), _) => format!("{} waits: the server restarts for it (update now / update cancel)", c.what()),
             (None, true) => format!("no new build waits; one may be put here (update-key set, players warned {} s before)", super::update::warn_seconds()),
             (None, false) => "updates are off (server.toml update-key)".to_string(),
         }),
@@ -1028,18 +1054,23 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             Some(c) => {
                 c.at = f32::NEG_INFINITY;
                 c.left.clear();
-                reply(format!("build {}: the server restarts for it now", c.id));
+                reply(format!("{}: the server restarts for it now", c.what()));
             }
             None => reply("no new build waits"),
         },
         "update" if args.first().is_some_and(|a| a.eq_ignore_ascii_case("cancel")) => match admin.update.take() {
             Some(c) => {
-                super::update::cancel();
                 tell_all(online_state, sessions, "update.cancelled", &[]);
-                reply(format!("build {} dropped: no restart (the files sent stay for the next publish)", c.id));
+                if c.quests {
+                    reply(format!("no restart: {} waits for the server's next start", c.what()));
+                } else {
+                    super::update::cancel();
+                    reply(format!("build {} dropped: no restart (the files sent stay for the next publish)", c.id));
+                }
             }
             None => reply("no new build waits"),
         },
+        "quests" => reply(super::quests::console(rest)?),
         "stop" | "quit" | "exit" => return Ok(Some(Stop { restart: false })),
         "restart" => return Ok(Some(Stop { restart: true })),
         w if super::scripting::command(w).is_some() => super::scripting::console(line),
@@ -1721,7 +1752,7 @@ mod tests {
 
     #[test]
     fn the_help_names_every_command_the_parser_takes() {
-        for word in ["help", "status", "players", "say", "tell", "kick", "mute", "unmute", "voice", "give", "tp", "spawn", "run", "time", "cells", "plugins", "bots", "save", "bank", "lang", "orphans", "suspects", "npc", "net", "lua", "restart", "update", "stop"] {
+        for word in ["help", "status", "players", "say", "tell", "kick", "mute", "unmute", "voice", "give", "tp", "spawn", "run", "time", "cells", "plugins", "bots", "save", "bank", "lang", "orphans", "suspects", "npc", "net", "lua", "restart", "update", "quests", "stop"] {
             assert!(HELP.lines().any(|l| l.trim_start().starts_with(word)), "{word} is not in the help");
         }
     }

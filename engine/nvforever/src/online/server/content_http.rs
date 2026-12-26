@@ -17,7 +17,8 @@ pub(super) const BUILD_MOST_FILES: usize = 20_000;
 /// the `server.ini` it was converted from with its backups, beside the game or in `server/`
 /// (§26.166), the Discord bot's settings with its token `discord.toml` and its message's id
 /// (§26.168), the launcher's settings, the owner's `nvfo-publish.ini` with its key, a quest
-/// author's `nvf-editor.toml` and `quests-editor/`, §26.255) and
+/// author's `nvf-editor.toml` and `quests-editor/`, §26.255, the quest authors' keys
+/// `quest-authors.toml`, wherever the scripts are, §26.264) and
 /// what is not the build (zips, half-fetched files, locks, logs, a new build's files in
 /// `update/` and the old builds in `backups/`, §26.169).
 pub fn build_keeps_out(rel: &str) -> bool {
@@ -30,6 +31,7 @@ pub fn build_keeps_out(rel: &str) -> bool {
         || lower == "server/server.toml"
         || matches!(lower.as_str(), "server/discord.toml" | "server/discord-message.txt")
         || lower.starts_with("server/server.ini")
+        || lower.rsplit('/').next().is_some_and(|f| f.starts_with(nvf_quests::authors::FILE))
         || [".zip", ".part", ".lock", ".log", ".old", ".tmp", ".pdb"].iter().any(|e| lower.ends_with(e))
 }
 
@@ -103,6 +105,7 @@ mod tests {
         assert!(build_keeps_out("server/server.toml") && build_keeps_out("Server/server.ini.bak") && !build_keeps_out("server/world/events.toml") && !build_keeps_out("server/examples/server.toml"));
         assert!(!build_keeps_out("nvforever.exe") && build_keeps_out("server/server.ini") && !build_keeps_out("schemas/fnv/a.json"));
         assert!(build_keeps_out("nvf-editor.toml") && build_keeps_out("quests-editor/quests/a.toml") && !build_keeps_out("server/scripts/quests/quests/a.toml"));
+        assert!(build_keeps_out("server/quest-authors.toml") && build_keeps_out("quest-authors.toml.new"));
         assert!(build_keeps_out("nvfo-publish.ini") && build_keeps_out("update/blobs/ab") && build_keeps_out("backups/2026-12-18_101010-abc/files/x.exe"));
         let dir = std::env::temp_dir().join(format!("nvf-build-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

@@ -49,6 +49,7 @@ pub fn left_out(rel: &str) -> bool {
         || (top && (matches!(lower.as_str(), "ads_sway.ini" | "server.toml" | "discord.toml" | "discord-message.txt" | "nvfo-launcher.ini" | "nvf-editor.toml" | SETTINGS) || lower.starts_with("server.ini")))
         || matches!(lower.as_str(), "server/server.toml" | "server/discord.toml" | "server/discord-message.txt")
         || lower.starts_with("server/server.ini")
+        || lower.rsplit('/').next().is_some_and(|f| f.starts_with("quest-authors.toml"))
         || [".zip", ".part", ".lock", ".log", ".old", ".tmp", ".pdb"].iter().any(|e| lower.ends_with(e))
 }
 
@@ -256,7 +257,7 @@ mod tests {
 
     #[test]
     fn the_owners_and_players_own_stay_here() {
-        for p in ["nvfo-publish.ini", "home-player/x", "update/blobs/x", "backups/x/y", "server.toml", "server/server.toml", "server/discord.toml", "discord.toml", "server/discord-message.txt", "x.zip", "nvfo-launcher.ini", "nvf-editor.toml", "quests-editor/quests/a.toml"] {
+        for p in ["nvfo-publish.ini", "home-player/x", "update/blobs/x", "backups/x/y", "server.toml", "server/server.toml", "server/discord.toml", "discord.toml", "server/discord-message.txt", "server/quest-authors.toml", "x.zip", "nvfo-launcher.ini", "nvf-editor.toml", "quests-editor/quests/a.toml"] {
             assert!(left_out(p), "{p}");
         }
         for p in ["nvforever.exe", "build-id.txt", "server/loot.toml", "server/examples/discord.toml", "schemas/a.json", "nvfo-publish.exe", "nvf-editor.exe", "server/scripts/quests/quests/a.toml"] {

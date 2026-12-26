@@ -5036,6 +5036,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nvf-quests"
+version = "0.8.1"
+dependencies = [
+ "fnv-esm",
+ "fnv-util",
+ "getrandom 0.3.4",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "nvf-rtgi"
 version = "0.8.1"
 
@@ -5132,6 +5143,7 @@ dependencies = [
  "nvf-lua",
  "nvf-net",
  "nvf-play",
+ "nvf-quests",
  "nvf-rtgi",
  "nvf-rtgi-live",
  "nvf-store",

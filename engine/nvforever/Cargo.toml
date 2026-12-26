@@ -65,6 +65,8 @@ uuid = { version = "1", features = ["v4"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 nvf-store = { path = "../nvf-store" }
 nvf-lua = { path = "../nvf-lua" }
+# The quests put on the server from the quest editor (online-server.md §26.264).
+nvf-quests = { path = "../../crates/nvf-quests" }
 png = "0.18"
 rayon = "1"
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }

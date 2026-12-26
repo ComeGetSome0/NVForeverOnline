@@ -27,6 +27,8 @@ pub struct Problem {
 struct Out {
     quest: Option<String>,
     list: Vec<Problem>,
+    /// This computer lacks a plugin the server has: a record not found may be in it.
+    unsure: bool,
 }
 
 impl Out {
@@ -38,6 +40,11 @@ impl Out {
     }
     fn warn(&mut self, en: impl Into<String>, ru: impl Into<String>) {
         self.add(false, en.into(), ru.into());
+    }
+
+    /// The game's data has no such thing.
+    fn unknown(&mut self, en: impl Into<String>, ru: impl Into<String>) {
+        self.add(!self.unsure, en.into(), ru.into());
     }
 
     /// A text players read: there, in the server's language, and writable in the plugin.
@@ -57,7 +64,17 @@ impl Out {
 
 /// Everything wrong in `book`; `game`: the records there are, once they are read.
 pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> Vec<Problem> {
-    let mut out = Out { quest: None, list: Vec::new() };
+    // A server's plugins that are not on this author's computer.
+    let ours = |n: &&String| !n.eq_ignore_ascii_case(plugin::NAME);
+    let lacks: Vec<&String> = match (&folder.place.remote, &folder.place.plugins, game) {
+        (Some(_), Some(named), Some(g)) => named.iter().filter(ours).filter(|n| !g.order.iter().any(|o| o.eq_ignore_ascii_case(n))).collect(),
+        _ => Vec::new(),
+    };
+    let mut out = Out { quest: None, list: Vec::new(), unsure: !lacks.is_empty() };
+    if !lacks.is_empty() {
+        let l = lacks.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ");
+        out.warn(format!("The server has plugins that are not on this computer, so their NPCs and items cannot be picked or checked here: {l}. The game fetches them when it joins the server"), format!("На сервере есть плагины, которых нет на этом компьютере, их NPC и предметы здесь не выбрать и не проверить: {l}. Игра скачает их, когда зайдёт на сервер"));
+    }
     for q in book.quests.values() {
         out.quest = Some(q.id.clone());
         let first = out.list.len();
@@ -83,7 +100,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
         }
         if let Some(g) = game {
             match g.npc(&n.plugin, n.npc_form) {
-                None => out.error(format!("{who}: {} has no such NPC, or that plugin is not on the server", n.plugin), format!("{who}: в {} нет такого NPC, или этого плагина нет на сервере", n.plugin)),
+                None => out.unknown(format!("{who}: {} has no such NPC, or that plugin is not on the server", n.plugin), format!("{who}: в {} нет такого NPC, или этого плагина нет на сервере", n.plugin)),
                 Some(e) if !e.placed => out.warn(format!("{who} is not placed in the world by hand: players may not meet this one"), format!("{who} не стоит в мире: игроки могут его не встретить")),
                 _ => {}
             }
@@ -98,7 +115,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
     if once > ONCE_MAX {
         out.warn(format!("{once} quests are done once: a character keeps each for good and has room for about {ONCE_MAX}"), format!("Разовых квестов {once}: персонаж помнит каждый навсегда, а места примерно на {ONCE_MAX}"));
     }
-    if folder.place.server {
+    if folder.place.server || folder.place.remote.is_some() {
         let p = &folder.package;
         if !p.there {
             out.error("The server has no scripts\\quests package: install the server's build first", "На сервере нет пакета scripts\\quests: сначала поставь сборку сервера");
@@ -107,7 +124,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
         } else if !p.on {
             out.warn("The quests package is turned off (package.toml): players see none of this", "Пакет квестов выключен (package.toml): игроки ничего из этого не увидят");
         }
-        if !folder.place.scripts {
+        if folder.place.server && !folder.place.scripts {
             out.warn("server.toml names no scripts folder (scripts = 'scripts'): the server runs no quests", "В server.toml не указана папка scripts (scripts = 'scripts'): сервер не запустит квесты");
         }
         if let Some(named) = &folder.place.plugins {
@@ -143,7 +160,7 @@ fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
             if q.item.is_empty() {
                 out.error("No item chosen", "Не выбран предмет");
             } else if !known(&q.item) {
-                out.error(format!("No item {} in the game", q.item), format!("В игре нет предмета {}", q.item));
+                out.unknown(format!("No item {} in the game", q.item), format!("В игре нет предмета {}", q.item));
             }
         }
         Kind::Kill => {
@@ -152,7 +169,7 @@ fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
             } else if q.part.iter().any(|p| p.len() < 3) {
                 out.error("A part of an Editor ID has three letters at least", "Часть Editor ID должна быть не короче трёх букв");
             } else if game.is_some_and(|g| g.targets(&q.target, &q.part, &q.names).is_empty()) {
-                out.error("Nobody in the game fits the goal", "Под цель не подходит никто в игре");
+                out.unknown("Nobody in the game fits the goal", "Под цель не подходит никто в игре");
             }
             if q.target_name.is_empty() {
                 out.warn("No words for the goal: the Pip-Boy shows an Editor ID", "Нет слов для цели: в Pip-Boy будет Editor ID");
@@ -162,7 +179,7 @@ fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
     }
     for (item, n) in &q.items {
         if !known(item) || item.is_empty() {
-            out.error(format!("Reward: no item {item:?} in the game"), format!("Награда: в игре нет предмета {item:?}"));
+            out.unknown(format!("Reward: no item {item:?} in the game"), format!("Награда: в игре нет предмета {item:?}"));
         }
         if *n < 1 {
             out.error("Reward: a count of 1 at least", "Награда: количество не меньше 1");

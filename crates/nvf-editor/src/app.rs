@@ -1,16 +1,19 @@
 //! The window's state and what its buttons do; the panels around the form.
 
-use crate::check::{check, Problem};
-use crate::data::{self, Game};
-use crate::folder::{Clash, Folder, Package, Place, Saved};
-use crate::model::{id_of, Book, Bundle, Kind, Lang, Quest, Words};
+use crate::remote::{self, Fail};
 use crate::windows::{Picker, Window};
 use eframe::egui::{self, Color32, RichText};
+use nvf_quests::check::{check, Problem};
+use nvf_quests::data::{self, Game};
+use nvf_quests::folder::{Clash, Folder, Package, Place, Saved, Thing};
+use nvf_quests::merge;
+use nvf_quests::model::{id_of, now, Book, Bundle, Kind, Lang, Quest, Words};
+use nvf_quests::wire::{Done, Put, There};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 pub const RED: Color32 = Color32::from_rgb(240, 100, 90);
 pub const AMBER: Color32 = Color32::from_rgb(235, 180, 80);
@@ -22,6 +25,10 @@ pub const GREEN: Color32 = Color32::from_rgb(120, 200, 120);
 pub struct Settings {
     /// The server's folder (nvf-server.exe's); empty: none, the quests are kept beside.
     pub server: String,
+    /// The address of a server reached over the network (as players join it) and the
+    /// author's own key there (§26.264); an address goes before `server`.
+    pub address: String,
+    pub key: String,
     /// The game's Data folder; empty: the one the server's settings name.
     pub data: String,
     pub author: String,
@@ -33,8 +40,31 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { server: String::new(), data: String::new(), author: String::new(), words: "ru".into(), lang: "ru".into() }
+        Settings { server: String::new(), address: String::new(), key: String::new(), data: String::new(), author: String::new(), words: "ru".into(), lang: "ru".into() }
     }
+}
+
+/// What the server answered.
+enum Heard {
+    There(Result<There, Fail>),
+    Done(Result<Done, Fail>),
+}
+
+/// Something asked of the server.
+pub struct Job {
+    rx: Receiver<Heard>,
+    /// What was taken is followed by the publishing window.
+    publish: bool,
+    /// It sends: it cannot be called back.
+    pub sends: bool,
+}
+
+/// The server's quests and the author's own together, while the author settles what both
+/// changed.
+struct Meeting {
+    there: There,
+    book: Book,
+    publish: bool,
 }
 
 pub struct App {
@@ -63,6 +93,12 @@ pub struct App {
     refused: bool,
     pub window: Option<Window>,
     pub clashes: Vec<Clash>,
+    pub job: Option<Job>,
+    meeting: Option<Meeting>,
+    /// The server's side as it was last seen (`remote`).
+    pub there: There,
+    /// How much is changed here and not on the server.
+    unsent: usize,
     /// Quests as they were taken in: one not touched since keeps its author.
     pub taken: BTreeMap<String, Quest>,
     /// How a kill's goal is told, while it is empty: by quest.
@@ -74,29 +110,11 @@ pub struct App {
     opened: Instant,
 }
 
-/// The time now as a quest's `edited` has it, in UTC.
-fn now() -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    stamp(secs)
-}
-
-fn stamp(secs: u64) -> String {
-    // The day's civil date (days from 1970, eras of 400 years from March).
-    let z = secs / 86_400 + 719_468;
-    let (era, doe) = (z / 146_097, z % 146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    let y = yoe + era * 400 + u64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", secs / 3600 % 24, secs / 60 % 60)
-}
-
 impl App {
     pub fn new(home: PathBuf) -> App {
         let mut settings: Settings = std::fs::read_to_string(home.join("nvf-editor.toml")).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default();
         let first = settings.author.is_empty();
-        if settings.server.is_empty() && Place::of_server(&home).is_some() {
+        if settings.server.is_empty() && settings.address.is_empty() && Place::of_server(&home).is_some() {
             settings.server = home.display().to_string();
         }
         let mut aid: Vec<(f32, String)> = std::env::var("NVF_EDITOR_TEST")
@@ -123,6 +141,10 @@ impl App {
             refused: false,
             window: None,
             clashes: Vec::new(),
+            job: None,
+            meeting: None,
+            there: There::default(),
+            unsent: 0,
             taken: BTreeMap::new(),
             goal_by: None,
             closing: false,
@@ -134,6 +156,8 @@ impl App {
         app.text_lang = app.lang();
         if first {
             app.window = Some(Window::settings(&app));
+        } else if app.can_ask() {
+            app.take(false);
         }
         app
     }
@@ -158,12 +182,22 @@ impl App {
 
     /// Read the folder the settings name, and the game's data.
     pub fn open(&mut self) {
-        let place = Some(self.settings.server.trim()).filter(|s| !s.is_empty()).and_then(|s| Place::of_server(s.as_ref()));
-        if place.is_none() && !self.settings.server.trim().is_empty() {
+        let address = self.settings.address.trim();
+        let place = if address.is_empty() {
+            Some(self.settings.server.trim()).filter(|s| !s.is_empty()).and_then(|s| Place::of_server(s.as_ref()))
+        } else {
+            remote::copy(&self.home, address).ok()
+        };
+        if place.is_none() && !address.is_empty() {
+            let text = self.t("The server's address is not one: the quests are kept beside the editor", "Адрес сервера неверный: квесты хранятся рядом с редактором").to_string();
+            self.said = Some((false, text));
+        } else if place.is_none() && !self.settings.server.trim().is_empty() {
             let text = self.t("There is no server in this folder (no server\\server.toml): the quests are kept beside the editor", "В этой папке нет сервера (нет server\\server.toml): квесты хранятся рядом с редактором").to_string();
             self.said = Some((false, text));
         }
         self.folder = Folder::read(place.unwrap_or_else(|| Place::beside(&self.home)));
+        self.there = if self.remote() { remote::base(&self.folder.place) } else { There::default() };
+        self.meeting = None;
         self.book = self.folder.kept.clone();
         self.selected = self.selected.take().filter(|s| self.book.quests.contains_key(s)).or_else(|| self.book.quests.keys().next().cloned());
         self.checked = None;
@@ -184,11 +218,13 @@ impl App {
         self.game = None;
         self.reading = None;
         let Some(dir) = self.data() else { return };
-        let (mods, named) = (self.folder.place.mods.clone(), self.folder.place.plugins.clone());
+        let named = self.folder.place.plugins.clone();
+        // A server's plugins on an author's computer are where the game fetched them.
+        let mods = if self.remote() { remote::fetched(&self.home, &self.settings.address) } else { Some(self.folder.place.mods.clone()) };
         let (tx, rx) = channel();
         self.reading = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(data::read(&data::plugins(&dir, Some(&mods), named.as_deref())));
+            let _ = tx.send(data::read(&data::plugins(&dir, mods.as_deref(), named.as_deref())));
         });
     }
 
@@ -221,6 +257,7 @@ impl App {
         }
         self.problems = check(&self.book, &self.folder, self.lang(), self.game.as_ref());
         self.checked = Some((self.book.clone(), self.game.is_some()));
+        self.unsent = if self.remote() { merge::differ(&self.there.book(), &self.book).len() } else { 0 };
         if self.refused && self.errors() == 0 {
             self.refused = false;
             self.said = self.said.take().filter(|(good, _)| *good);
@@ -250,7 +287,8 @@ impl App {
     pub fn save(&mut self) {
         self.name_ids();
         self.look();
-        if self.errors() > 0 {
+        // A copy of a server's may be kept unfinished: it is checked before it is published.
+        if self.errors() > 0 && !self.remote() {
             let text = self.t("Not saved: put right what is red below, or make those quests drafts", "Не сохранено: исправь красное внизу или сделай эти квесты черновиками").to_string();
             self.said = Some((false, text));
             self.refused = true;
@@ -278,6 +316,7 @@ impl App {
                 self.checked = None;
                 self.saved = true;
                 let what = match (self.folder.place.server, plugin) {
+                    _ if self.remote() => self.t("Saved on this computer. Publish sends it to the server", "Сохранено на этом компьютере. Publish отправит на сервер"),
                     (false, _) => self.t("Saved beside the editor", "Сохранено рядом с редактором"),
                     (true, true) => self.t("Saved. The dialogue changed: the server needs a restart", "Сохранено. Диалоги изменились: серверу нужен restart"),
                     (true, false) if files > 0 => self.t("Saved. The dialogue is the same: `lua reload quests` on the server is enough", "Сохранено. Диалоги те же: на сервере достаточно `lua reload quests`"),
@@ -286,6 +325,166 @@ impl App {
                 (true, what.to_string())
             }
         });
+    }
+
+    /// The quests are a copy of a server's, reached by its address.
+    pub fn remote(&self) -> bool {
+        self.folder.place.remote.is_some()
+    }
+
+    fn can_ask(&self) -> bool {
+        self.remote() && !self.settings.key.trim().is_empty() && self.job.is_none()
+    }
+
+    fn ask(&mut self, publish: bool, sends: bool, what: impl FnOnce(&str, &str) -> Heard + Send + 'static) {
+        let (address, key) = (self.settings.address.trim().to_string(), self.settings.key.trim().to_string());
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(what(&address, &key));
+        });
+        self.job = Some(Job { rx, publish, sends });
+    }
+
+    /// Take what the server has now; `publish`: then show what would be sent.
+    pub fn take(&mut self, publish: bool) {
+        self.ask(publish, false, |a, k| Heard::There(remote::take(a, k)));
+    }
+
+    /// Save, bring the server's quests in, then show what would be sent.
+    pub fn publish(&mut self) {
+        if self.changed() {
+            self.save();
+        }
+        if self.changed() {
+            return;
+        }
+        self.look();
+        if self.errors() > 0 {
+            let text = self.t("Not published: put right what is red below, or make those quests drafts", "Не опубликовано: исправь красное внизу или сделай эти квесты черновиками").to_string();
+            self.said = Some((false, text));
+            self.refused = true;
+            return;
+        }
+        self.take(true);
+    }
+
+    /// Send what differs from the server's; `restart`: have it restart for new dialogue.
+    pub fn send(&mut self, restart: bool) {
+        let what = Put { restart, ..Put::of(&self.there, &self.book) };
+        self.ask(true, true, move |a, k| Heard::Done(remote::publish(a, k, &what)));
+    }
+
+    fn say_fail(&mut self, w: &Words) {
+        self.saved = false;
+        self.said = Some((false, w.shown(self.words()).to_string()));
+    }
+
+    fn heard(&mut self) {
+        let Some(job) = &self.job else { return };
+        let Ok(heard) = job.rx.try_recv() else { return };
+        let publish = job.publish;
+        self.job = None;
+        match heard {
+            Heard::There(Ok(there)) => {
+                let (book, clashes) = merge::merge(&self.there.book(), &self.book, &there.book());
+                self.meeting = Some(Meeting { there, book, publish });
+                self.clashes = clashes;
+                if self.clashes.is_empty() {
+                    self.met();
+                }
+            }
+            Heard::Done(Ok(done)) => {
+                // What was sent is the server's now, with the author's name and the time in it.
+                let book = done.there.book();
+                if self.keep(&book, done.there) {
+                    let text = match (done.restart_in, self.there.waits) {
+                        (Some(s), _) => {
+                            let min = s.div_ceil(60);
+                            format!("{} {min} {}", self.t("Published. The server restarts for the new dialogue in", "Опубликовано. Сервер перезапустится ради новых диалогов через"), self.t("min at most, the players are warned", "мин или раньше, игроков предупредят"))
+                        }
+                        (None, true) => self.t("Published. There is new dialogue, so players see the changes after the server's next restart", "Опубликовано. Есть новые диалоги, поэтому игроки увидят изменения после следующего restart сервера").to_string(),
+                        (None, false) if done.now => self.t("Published: it is on the server already, no restart needed", "Опубликовано: на сервере уже работает, restart не нужен").to_string(),
+                        (None, false) => self.t("Published", "Опубликовано").to_string(),
+                    };
+                    self.said = Some((true, text));
+                    self.saved = true;
+                }
+            }
+            Heard::Done(Err(Fail::Changed)) => {
+                let text = self.t("Another author has published meanwhile: look at the list and publish again", "Пока ты отправлял, другой автор что-то опубликовал: проверь список и отправь ещё раз").to_string();
+                self.said = Some((false, text));
+                self.take(true);
+            }
+            Heard::There(Err(Fail::Changed)) => {}
+            Heard::There(Err(Fail::Say(w))) | Heard::Done(Err(Fail::Say(w))) => self.say_fail(&w),
+        }
+    }
+
+    /// Write `book` into the copy, and `there` as what the server has. In this order: cut
+    /// short between the two, the server's own changes are only taken once more.
+    fn keep(&mut self, book: &Book, there: There) -> bool {
+        let r = match self.folder.save(book, self.lang(), &[]) {
+            Ok(Saved::Done { .. }) => remote::keep_base(&self.folder.place, &there),
+            Ok(Saved::Clashes(_)) => Err(self.t("the files in quests-editor were changed meanwhile: read them again", "файлы в quests-editor тем временем изменились: перечитай их").to_string()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = r {
+            self.said = Some((false, e));
+            return false;
+        }
+        let order = self.folder.place.plugins.clone();
+        self.folder = remote::open(self.folder.place.clone(), &there);
+        self.there = there;
+        self.book = self.folder.kept.clone();
+        self.selected = self.selected.take().filter(|s| self.book.quests.contains_key(s)).or_else(|| self.book.quests.keys().next().cloned());
+        self.checked = None;
+        self.taken.clear();
+        if self.folder.place.plugins != order {
+            self.read_game();
+        }
+        true
+    }
+
+    /// The server's quests and the author's are settled: they are kept together.
+    fn met(&mut self) {
+        let Some(m) = self.meeting.take() else { return };
+        if !self.keep(&m.book, m.there) {
+            return;
+        }
+        let what = Put::of(&self.there, &self.book);
+        if m.publish && (!what.is_empty() || (self.there.waits && self.there.restart)) {
+            self.window = Some(Window::Publish(false));
+            return;
+        }
+        let text = match m.publish {
+            true => self.t("Nothing to publish: the server has the same", "Публиковать нечего: на сервере то же самое").to_string(),
+            false => format!("{}: {}", self.t("Taken from the server, quests", "Взято с сервера, квестов"), self.there.quests.len()),
+        };
+        self.said = Some((true, text));
+        self.saved = true;
+    }
+
+    /// One of the things both changed is settled, before anything is written.
+    pub fn settle(&mut self, thing: &Thing, mine: bool) {
+        match &mut self.meeting {
+            Some(m) if mine => merge::take(&mut m.book, &self.book, thing),
+            Some(_) => {}
+            None => self.folder.settle_clash(thing, mine, &mut self.book),
+        }
+    }
+
+    /// All of them are.
+    pub fn settled(&mut self) {
+        if self.meeting.is_some() {
+            self.met();
+        } else {
+            self.save();
+        }
+    }
+
+    pub fn settle_later(&mut self) {
+        self.clashes.clear();
+        self.meeting = None;
     }
 
     pub fn add_quest(&mut self, like: Option<&str>) {
@@ -398,6 +597,12 @@ impl App {
                 ("open", "pick") => self.window = Some(Window::Pick(Picker::item())),
                 ("add", _) => self.add_quest(None),
                 ("save", _) => self.save(),
+                ("take", _) => self.take(false),
+                ("publish", _) => self.publish(),
+                ("send", restart) => {
+                    self.window = None;
+                    self.send(restart == "restart");
+                }
                 ("close", _) => {
                     self.leave = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -419,7 +624,17 @@ impl App {
             if ui.add_enabled(changed, egui::Button::new(self.t("Undo all", "Отменить всё"))).on_hover_text(self.t("Read the files again and forget what was changed here", "Перечитать файлы и забыть всё, что изменено здесь")).clicked() {
                 self.window = Some(Window::Forget);
             }
-            if ui.add_enabled(!changed, egui::Button::new(self.t("Read again", "Перечитать"))).on_hover_text(self.t("See what other authors have saved", "Увидеть, что сохранили другие авторы")).clicked() {
+            if self.remote() {
+                let can = self.can_ask();
+                let no_key = self.t("Write the server's address and your key in the settings", "Впиши в настройках адрес сервера и свой ключ").to_string();
+                if ui.add_enabled(can && !changed, egui::Button::new(self.t("Take from the server", "Взять с сервера"))).on_hover_text(self.t("What other authors have published comes here; your own changes stay", "Сюда придёт то, что опубликовали другие авторы; твои правки останутся")).on_disabled_hover_text(if can { self.t("Save first", "Сначала сохрани") } else { &no_key }).clicked() {
+                    self.take(false);
+                }
+                let name = if self.unsent > 0 { format!("Publish ({})", self.unsent) } else { "Publish".to_string() };
+                if ui.add_enabled(can, egui::Button::new(RichText::new(name).strong())).on_hover_text(self.t("Send your changes to the server. You see the list first", "Отправить свои правки на сервер. Сначала увидишь список")).on_disabled_hover_text(&no_key).clicked() {
+                    self.publish();
+                }
+            } else if ui.add_enabled(!changed, egui::Button::new(self.t("Read again", "Перечитать"))).on_hover_text(self.t("See what other authors have saved", "Увидеть, что сохранили другие авторы")).clicked() {
                 self.open();
             }
             ui.separator();
@@ -456,7 +671,8 @@ impl App {
         if let Some((good, text)) = &self.said {
             ui.label(RichText::new(text).color(if *good { GREEN } else { RED }));
         }
-        let read: Vec<String> = self.folder.problems.iter().chain(self.game.iter().flat_map(|g| &g.problems)).cloned().collect();
+        let there = self.there.problems.iter().map(|p| format!("{}: {p}", self.t("On the server", "На сервере")));
+        let read: Vec<String> = there.collect::<Vec<_>>().iter().chain(&self.folder.problems).chain(self.game.iter().flat_map(|g| &g.problems)).cloned().collect();
         let words = self.words();
         let mut go = None;
         egui::ScrollArea::vertical().id_salt("problems").max_height(120.0).auto_shrink([false, true]).show(ui, |ui| {
@@ -557,6 +773,7 @@ impl eframe::App for App {
             self.game = Some(g);
             self.reading = None;
         }
+        self.heard();
         self.test_aid(ctx);
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
             self.take_in(&path);
@@ -566,7 +783,7 @@ impl eframe::App for App {
             self.closing = true;
         }
         self.look();
-        if self.reading.is_some() || !self.aid.is_empty() {
+        if self.reading.is_some() || self.job.is_some() || !self.aid.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
@@ -616,13 +833,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_time_in_words() {
-        assert_eq!(stamp(0), "1970-01-01 00:00");
-        assert_eq!(stamp(1_709_210_096), "2024-02-29 12:34");
-        assert_eq!(stamp(1_798_051_935), "2026-12-23 18:52");
-    }
-
-    #[test]
     fn a_quest_is_made_named_and_copied() {
         let dir = std::env::temp_dir().join(format!("nvf-editor-app-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -665,5 +875,134 @@ mod tests {
         a.save();
         assert!(a.book.retired.contains("desyat_shkur"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A server's file port in this process: its address as players join it, and its folder.
+    fn server(name: &str) -> (String, PathBuf) {
+        use nvf_quests::{authors::Authors, host::Host};
+        use std::io::BufRead;
+        let dir = std::env::temp_dir().join(format!("nvf-editor-server-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let place = Place { package: dir.join("quests"), mods: dir.join("mods"), server: true, scripts: true, ..Default::default() };
+        std::fs::create_dir_all(&place.package).unwrap();
+        std::fs::write(place.package.join("package.toml"), "enabled = true\n[config]\nlang = \"en\"\n").unwrap();
+        std::fs::write(place.package.join("main.luau"), "nvf.files").unwrap();
+        let mut a = Authors::default();
+        a.add("Anna").unwrap();
+        a.add("Bob").unwrap();
+        a.set_restart("Bob", true);
+        a.write(&dir.join("quest-authors.toml")).unwrap();
+        let mut host = Host::new(place, dir.join("quest-authors.toml"), vec!["FalloutNV.esm".into()], None, 90).unwrap();
+        host.wrong_wait = Duration::ZERO;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let mut r = std::io::BufReader::new(s.try_clone().unwrap());
+                let mut head = String::new();
+                while r.read_line(&mut head).unwrap() > 2 {}
+                host.answer(&head, "test", &mut r, &mut &s).unwrap();
+            }
+        });
+        (format!("127.0.0.1:{}", port - 1), dir)
+    }
+
+    /// An author's editor, with what the server has taken.
+    fn author(name: &str, address: &str, server: &std::path::Path) -> App {
+        let home = server.join(format!("editor-{name}"));
+        std::fs::create_dir_all(&home).unwrap();
+        let key = nvf_quests::authors::Authors::read(&server.join("quest-authors.toml")).unwrap().named(name).unwrap().key.clone();
+        let s = Settings { address: address.into(), key, author: name.into(), words: "en".into(), ..Default::default() };
+        std::fs::write(home.join("nvf-editor.toml"), toml::to_string(&s).unwrap()).unwrap();
+        let mut a = App::new(home);
+        answered(&mut a);
+        a
+    }
+
+    fn answered(a: &mut App) {
+        for _ in 0..500 {
+            a.heard();
+            if a.job.is_none() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no answer");
+    }
+
+    fn write(a: &mut App, name: &str) {
+        a.add_quest(None);
+        let id = a.selected.clone().unwrap();
+        a.rename(&id, name);
+        let id = a.selected.clone().unwrap();
+        let giver = a.book.npc_for("GSSunnySmiles", "FalloutNV.esm", 0x104E84, Words::new("Sunny", ""));
+        let q = a.book.quests.get_mut(&id).unwrap();
+        (q.off, q.giver, q.item) = (false, giver, "GeckoHide".into());
+        for w in [&mut q.name, &mut q.offer_say, &mut q.offer_answer, &mut q.done_say, &mut q.done_answer] {
+            *w = Words::new(name, "");
+        }
+    }
+
+    fn publish(a: &mut App, restart: bool) {
+        a.publish();
+        answered(a);
+        assert!(matches!(a.window, Some(Window::Publish(_))), "{:?}", a.said);
+        a.window = None;
+        a.send(restart);
+        answered(a);
+    }
+
+    fn said(a: &App) -> &str {
+        &a.said.as_ref().expect("something was said").1
+    }
+
+    #[test]
+    fn two_authors_publish_to_one_server() {
+        let (address, dir) = server("two");
+        let (mut anna, mut bob) = (author("Anna", &address, &dir), author("Bob", &address, &dir));
+        assert_eq!((said(&anna), anna.lang()), ("Taken from the server, quests: 0", Lang::En));
+        write(&mut anna, "Hides");
+        publish(&mut anna, true);
+        assert!(said(&anna).contains("after the server's next restart"), "{}", said(&anna));
+        assert!(dir.join("quests/quests/hides.toml").is_file() && dir.join("mods/OnlineQuests.esp.staged").is_file());
+        // Bob, who has not seen it, sends his: hers comes to him on the way and stays.
+        write(&mut bob, "Meat");
+        publish(&mut bob, true);
+        assert!(said(&bob).contains("in 2 min"), "{}", said(&bob));
+        assert_eq!(bob.book.quests.keys().collect::<Vec<_>>(), ["hides", "meat"]);
+        bob.look();
+        assert_eq!((bob.book.quests["hides"].author.as_str(), bob.unsent), ("Anna", 0));
+        anna.take(false);
+        answered(&mut anna);
+        assert_eq!(anna.book.quests.len(), 2);
+        // Both change one: Bob is asked, and Anna's stays until he says so.
+        anna.book.quests.get_mut("meat").unwrap().caps = 5;
+        publish(&mut anna, false);
+        bob.book.quests.get_mut("meat").unwrap().caps = 9;
+        bob.publish();
+        answered(&mut bob);
+        assert_eq!((bob.clashes.len(), bob.clashes[0].theirs.as_deref()), (1, Some("Anna")));
+        let c = bob.clashes.remove(0);
+        bob.settle(&c.thing, true);
+        bob.settled();
+        assert!(matches!(bob.window, Some(Window::Publish(_))));
+        bob.window = None;
+        // She sends once more before he does: he is not let over it, and looks again.
+        anna.book.quests.get_mut("meat").unwrap().xp = 7;
+        publish(&mut anna, false);
+        bob.send(false);
+        answered(&mut bob);
+        assert_eq!(bob.clashes.len(), 1);
+        let c = bob.clashes.remove(0);
+        bob.settle(&c.thing, false);
+        bob.settled();
+        assert_eq!((bob.book.quests["meat"].caps, bob.book.quests["meat"].xp), (5, 7));
+        assert!(said(&bob).contains("the server has the same") || matches!(bob.window, Some(Window::Publish(_))));
+        // A key taken back, and a server that is away: said, and the copy stays.
+        std::fs::write(dir.join("quest-authors.toml"), "[[author]]\nname = \"C\"\nkey = \"nvq-0000000000000000000000000000\"\n").unwrap();
+        anna.take(false);
+        answered(&mut anna);
+        assert!(said(&anna).contains("refused your key") && anna.book.quests.len() == 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

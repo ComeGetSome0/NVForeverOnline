@@ -1,8 +1,8 @@
 //! The form of the chosen quest: what it is, who gives it, its goal, terms, pay and lines.
 
 use crate::app::{App, AMBER};
-use crate::data::What;
-use crate::model::{good_folder, Kind, Lang, Part, Quest, Words, ID_MAX};
+use nvf_quests::data::What;
+use nvf_quests::model::{good_folder, Kind, Lang, Part, Quest, Words, ID_MAX};
 use crate::windows::{For, Picker, Window};
 use eframe::egui::{self, RichText};
 
@@ -389,7 +389,7 @@ impl App {
     }
 
     /// Put what was picked where it was asked for.
-    pub fn picked(&mut self, to: For, e: &crate::data::Entry) {
+    pub fn picked(&mut self, to: For, e: &nvf_quests::data::Entry) {
         let Some(id) = self.selected.clone() else { return };
         let words = game_words(&e.name);
         let npc = matches!(to, For::Giver | For::Receiver).then(|| self.book.npc_for(&e.edid, &e.plugin, e.form, words.clone()));
@@ -428,8 +428,8 @@ impl For {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::Entry;
-    use crate::model::Npc;
+    use nvf_quests::data::Entry;
+    use nvf_quests::model::Npc;
 
     #[test]
     fn what_is_picked_goes_in_its_place() {

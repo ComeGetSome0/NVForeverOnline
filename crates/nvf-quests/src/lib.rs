@@ -1,0 +1,21 @@
+//! The online server's quests: what the quest editor (`nvf-editor`) and the server
+//! (`engine/nvforever`, `online/server/quests.rs`) both do with them.
+//!
+//! - `model`: a quest and an NPC, and quests sent between authors.
+//! - `folder`: the files, and saving beside another author.
+//! - `plugin`: the plugin's bytes. `check`: what is wrong.
+//! - `data`: the game's NPCs, creatures and items to pick from (the editor's: it sets the
+//!   process's code page, so the server never calls it).
+//! - `wire`: what the editor and the server say to each other, and how it is signed.
+//! - `merge`: the server's quests and an author's put together.
+//! - `authors`: the server's list of authors and their keys. `host`: its answers.
+
+pub mod authors;
+pub mod check;
+pub mod data;
+pub mod folder;
+pub mod host;
+pub mod merge;
+pub mod model;
+pub mod plugin;
+pub mod wire;

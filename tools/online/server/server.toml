@@ -233,6 +233,9 @@ combat-timeout-seconds = 60
 # The server's Lua scripts (online-server.md 26.63): a folder of packages, a folder each
 # with its main.luau and package.toml (the examples and their README: tools/online/server/scripts).
 # The scripts run on the server only. Empty: none.
+# With the quests package there, authors with a key may put quests on the server from
+# nvf-editor.exe over the HTTP port: the console's quests add <name> writes
+# quest-authors.toml beside this folder (its README, "Publish"). None at first.
 scripts = ''
 # The scripts' time a frame, all packages together, in milliseconds; past it the rest wait
 # for the next frame.

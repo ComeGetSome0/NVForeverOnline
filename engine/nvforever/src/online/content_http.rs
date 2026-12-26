@@ -122,6 +122,10 @@ fn answer(mut s: TcpStream) -> std::io::Result<()> {
     if head.lines().next().and_then(|l| l.split_whitespace().nth(1)).is_some_and(|t| t.starts_with("/update/")) {
         return crate::online::server::update::answer(&head, &mut r, &mut s);
     }
+    // Quests from their authors' editors (§26.264): the server's own requests too.
+    if head.lines().next().and_then(|l| l.split_whitespace().nth(1)).is_some_and(|t| t.starts_with("/quests/")) {
+        return crate::online::server::quests::answer(&head, &mut r, &mut s);
+    }
     if head.lines().next().is_some_and(|l| l.split_whitespace().take(2).eq(["GET", "/build/manifest"])) {
         let text = build().read().map(|b| b.0.clone()).unwrap_or_default();
         if text.is_empty() {
