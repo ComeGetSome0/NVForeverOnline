@@ -612,8 +612,9 @@ fn fingerprint_masters(paths: &[(String, PathBuf)], list: &mut [Entry]) {
 /// The file in a server's folder of the home naming the plugins a game loaded there last
 /// (§26.16): a game joining that server starts with them, so it starts once.
 pub const REMEMBERED: &str = "load-order.txt";
-/// This run took its plugins from [`REMEMBERED`] (not started again by a server).
-static REMEMBERED_START: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Another list than this run's is the server's own change, which starting again follows:
+/// this run took its plugins from [`REMEMBERED`], or its server has let it in with them.
+static MAY_RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The plugins a game loaded last on the server whose folder is `dir`, if it noted them
 /// and every name is a plugin's.
@@ -623,15 +624,18 @@ pub fn remembered(dir: &Path) -> Option<Vec<String>> {
     (!names.is_empty() && names.len() <= MOST && names.iter().all(|n| valid_name(n))).then_some(names)
 }
 
-/// Note that this run's plugins are the remembered ones (main).
-pub fn set_remembered_start() {
-    REMEMBERED_START.store(true, std::sync::atomic::Ordering::Relaxed);
+/// Note that this run's plugins are the remembered ones (main), or were the server's as it
+/// logged in: a server that comes back with others (new quests' dialogue, §26.264) is
+/// followed once more.
+pub fn set_may_restart() {
+    MAY_RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// This run was started again by its server's plan (`--plugin-dir` given, not
-/// remembered): a list that still differs is not fixed by starting again.
+/// remembered) and has not been let in since: a list that still differs is not fixed by
+/// starting again.
 pub fn restarted() -> bool {
-    plugin_dir().is_some() && !REMEMBERED_START.load(std::sync::atomic::Ordering::Relaxed)
+    plugin_dir().is_some() && !MAY_RESTART.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// This run's plugins with their hashes, once they are ([`start_hashing`], started here

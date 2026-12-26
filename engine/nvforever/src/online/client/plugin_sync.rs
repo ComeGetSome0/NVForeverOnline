@@ -249,6 +249,7 @@ pub fn plugin_sync_client(
                 }
                 Ok(Plan::Same) => {
                     info!("plugins: this game loads the server's {} plugins, the same bytes: logging in", manifest.plugins.len());
+                    plugins::set_may_restart();
                     // Its next start for this server loads them at once (§26.16).
                     if let (Some(dir), Some(l)) = (dir.as_deref(), plugins::local()) {
                         let names: Vec<String> = l.iter().map(|e| e.name.clone()).collect();

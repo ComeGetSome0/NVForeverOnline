@@ -1770,7 +1770,7 @@ fn main() -> AppExit {
             eprintln!("setup: the plugins this game loaded last on {} ({}), from {}", at.trim(), list.len(), dir.display());
             args.plugins = list;
             args.plugin_dir = Some(dir);
-            online::plugins::set_remembered_start();
+            online::plugins::set_may_restart();
         }
     }
     // The run log and crash reports in NVForever's home (crash.rs).
