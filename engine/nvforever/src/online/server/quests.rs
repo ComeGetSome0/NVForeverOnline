@@ -13,14 +13,17 @@
 //!   ([`put_staged`]), since a running one hands the plugins it read to joining players.
 //! - **Restart**: an author whose row says `restart = true` may have the server restart for
 //!   it, with the countdown a new build has (`admin`, `update-warn-seconds`).
+//! - **Points** (§26.266): the places an admin marks in the game ([`point`]) are files of the
+//!   package too, written here alone; the editor reads them with the quests.
 //! - **Console**: [`console`]. A key is never printed: the log keeps what the console says.
 //!
 //! Log: `quests: ...`.
 
 use bevy::log::{info, warn};
 use nvf_quests::authors::{self, Authors};
-use nvf_quests::folder::Place;
+use nvf_quests::folder::{Folder, Place};
 use nvf_quests::host::Host;
+use nvf_quests::points::{self, Point};
 use std::io::BufReader;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -28,8 +31,8 @@ use std::sync::{Mutex, OnceLock};
 
 /// The package's folder in the scripts' one.
 const PACKAGE: &str = "quests";
-/// The package's folders whose files are the authors', as a build lists them.
-const AUTHORS_OWN: [&str; 2] = ["server/scripts/quests/quests", "server/scripts/quests/npcs"];
+/// The package's folders whose files are the authors' (and the admins'), as a build lists them.
+const AUTHORS_OWN: [&str; 3] = ["server/scripts/quests/quests", "server/scripts/quests/npcs", "server/scripts/quests/points"];
 
 static HOST: OnceLock<Host> = OnceLock::new();
 /// The author a restart was asked by, until the countdown takes it.
@@ -157,6 +160,54 @@ pub fn console(rest: &str) -> Result<String, String> {
         }
         _ => Err("quests | quests add <name> | quests remove <name> | quests restarts <name> on|off".into()),
     }
+}
+
+fn package() -> Result<&'static Path, String> {
+    HOST.get().map(|h| h.place.package.as_path()).ok_or_else(|| "this server has no quests package, or runs no scripts (server.toml's scripts)".into())
+}
+
+/// The package is read again when a quest of it goes by the point `id`; the words that say so.
+fn moved(package: &Path, id: &str) -> &'static str {
+    let used = Folder::read(Place { package: package.to_path_buf(), ..Default::default() }).kept.quests.values().any(|q| !q.off && q.nodes.iter().any(|n| n.point == id));
+    if used && super::scripting::on() {
+        super::scripting::console(&format!("lua reload {PACKAGE}"));
+        return "; the quests that use it know";
+    }
+    ""
+}
+
+/// Mark a place under `name` for the quest editor (`point`), or move the mark there: `cell`
+/// is an interior's or a worldspace's Editor ID, `yaw` in degrees, `by` the admin's name.
+pub fn point(name: &str, cell: String, place: String, at: [f32; 3], yaw: f32, by: String) -> Result<String, String> {
+    let dir = package()?;
+    let where_ = format!("{} ({:.0}, {:.0}, {:.0})", if place.is_empty() { &cell } else { &place }, at[0], at[1], at[2]);
+    let p = Point { name: name.to_string(), cell, place, x: at[0], y: at[1], z: at[2], yaw, author: by, made: nvf_quests::model::now(), ..Default::default() };
+    let (id, new) = points::keep(dir, p)?;
+    Ok(if new { format!("point {name} is marked: {where_}. The quest editor has it at its next refresh") } else { format!("point {name} is moved: {where_}{}", moved(dir, &id)) })
+}
+
+/// Take a mark away (`point remove`).
+pub fn point_remove(name: &str) -> Result<String, String> {
+    let dir = package()?;
+    let id = nvf_quests::model::id_of(name);
+    if let Some(q) = Folder::read(Place { package: dir.to_path_buf(), ..Default::default() }).kept.quests.values().find(|q| q.nodes.iter().any(|n| n.point == id)) {
+        return Err(format!("the quest {} goes by the point {name}: take it out there first", q.id));
+    }
+    points::remove(dir, name)?;
+    Ok(format!("point {name} is taken away"))
+}
+
+/// The marks there are (`points`).
+pub fn points() -> Result<String, String> {
+    let all = points::read(package()?);
+    let mut out = match all.len() {
+        0 => "no points: stand somewhere and type /point <name>".to_string(),
+        n => format!("{n} point(s)"),
+    };
+    for p in all.values() {
+        out.push_str(&format!("\n  {}: {} ({:.0}, {:.0}, {:.0})", p.name, if p.place.is_empty() { &p.cell } else { &p.place }, p.x, p.y, p.z));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

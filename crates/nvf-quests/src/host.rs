@@ -15,7 +15,8 @@
 
 use crate::authors::{Author, Authors};
 use crate::folder::{Folder, Place, Saved, Thing};
-use crate::model::{good_folder, good_id, now, Book, Lang, Words};
+use crate::graph::{Node, ANSWERS_MAX, NODES_MAX};
+use crate::model::{good_folder, good_id, now, Book, Lang, Quest, Words};
 use crate::wire::{self, Done, Put, Refused, There, VERSION};
 use crate::{check, plugin};
 use fnv_util::sha256;
@@ -309,7 +310,7 @@ impl Host {
             .collect();
         // An NPC of a plugin the server does not load would leave the quests' plugin, and
         // every quest with it, out at its next start.
-        let speaks: BTreeSet<&str> = book.live().flat_map(|q| q.topics().into_iter().map(|t| t.2)).collect();
+        let speaks: BTreeSet<&str> = book.live().flat_map(|q| q.topics().into_iter().map(|t| t.who)).collect();
         for n in book.npcs.values().filter(|n| speaks.contains(n.key.as_str())) {
             if !self.order.iter().any(|p| p.eq_ignore_ascii_case(&n.plugin)) {
                 out.push(Words { en: format!("{}: the server has no plugin {}", n.key, n.plugin), ru: format!("{}: на сервере нет плагина {}", n.key, n.plugin) });
@@ -352,6 +353,31 @@ fn changed(kept: &Book, put: &Put, name: &str) -> Book {
     book
 }
 
+/// Its topics' Editor IDs, those that are not used too.
+fn topics(q: &Quest) -> Vec<&String> {
+    [&q.offer, &q.to, &q.done].into_iter().chain(q.nodes.iter().flat_map(|n| std::iter::once(&n.topic).chain(n.answers.iter().map(|a| &a.topic)))).collect()
+}
+
+/// Whether the nodes of `q` can be nodes: their names, how many of each thing, the numbers.
+fn nodes_fit(q: &Quest) -> bool {
+    let short = |s: &String| s.chars().count() <= MOST_NAME && !s.chars().any(char::is_control);
+    let number = |n: i64| (0..=1_000_000_000).contains(&n);
+    let things = |l: &[(String, i64)]| l.len() <= 64 && l.iter().all(|(s, n)| short(s) && number(*n));
+    let list = |l: &[String]| l.len() <= 64 && l.iter().all(short);
+    let mut ids = BTreeSet::new();
+    q.nodes.len() <= NODES_MAX
+        && q.nodes.iter().all(|n| {
+            good_id(&n.id)
+                && ids.insert(&n.id)
+                && [&n.npc, &n.item, &n.next, &n.point].into_iter().all(short)
+                && [&n.target, &n.part, &n.names].into_iter().all(|l| list(l))
+                && [&n.spawn, &n.items].into_iter().all(|l| things(l))
+                && [n.count, n.radius, n.caps, n.xp].into_iter().all(number)
+                && n.answers.len() <= ANSWERS_MAX
+                && n.answers.iter().all(|a| [&a.next, &a.skill, &a.after].into_iter().all(short) && [&a.has, &a.take, &a.give].into_iter().all(|l| things(l)) && [a.level, a.skill_min, a.caps, a.xp].into_iter().all(number))
+        })
+}
+
 /// What cannot be a quest's or an NPC's whatever its author wants: names that are no file's,
 /// Editor IDs that are none, texts too long.
 fn shape(put: &Put, kept: &Book) -> Vec<Words> {
@@ -390,18 +416,22 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
         }
     }
     for q in &put.quests {
-        let ids = [&q.offer, &q.to, &q.done];
-        let names = [&q.giver, &q.receiver, &q.item, &q.after].into_iter().chain(&q.target).chain(&q.part).chain(&q.names).chain(q.items.iter().map(|i| &i.0));
+        let ids = topics(q);
+        let things = |l: &'_ [(String, i64)]| l.iter().map(|i| i.0.clone()).collect::<Vec<_>>();
+        let names = [&q.giver, &q.receiver, &q.item, &q.after].into_iter().chain(&q.target).chain(&q.part).chain(&q.names).cloned().chain(things(&q.items));
         let lists = [q.target.len(), q.part.len(), q.names.len(), q.items.len()];
-        if !ids.into_iter().all(|s| edid(s)) || !names.into_iter().all(|s| short(s)) || lists.iter().any(|n| *n > 64) {
+        if !nodes_fit(q) {
+            bad(&q.id, "its diagram is not as it should be", "неверная схема квеста");
+        }
+        if !ids.iter().copied().all(|s| edid(s)) || !names.into_iter().all(|s| short(&s)) || lists.iter().any(|n| *n > 64) {
             bad(&q.id, "a name in it is not as it should be", "неверное имя внутри квеста");
         }
-        if ![&q.name, &q.item_name, &q.target_name, &q.offer_say, &q.offer_answer, &q.to_say, &q.to_answer, &q.done_say, &q.done_answer].into_iter().all(text) {
+        if ![&q.name, &q.item_name, &q.target_name, &q.offer_say, &q.offer_answer, &q.to_say, &q.to_answer, &q.done_say, &q.done_answer].into_iter().chain(q.nodes.iter().flat_map(Node::texts)).all(text) {
             bad(&q.id, "a text is too long", "слишком длинный текст");
         }
         // Another quest's topic would do both at once.
         for topic in ids.into_iter().filter(|t| !t.is_empty()) {
-            let theirs = |o: &crate::model::Quest| o.id != q.id && [&o.offer, &o.to, &o.done].into_iter().any(|t| t.eq_ignore_ascii_case(topic));
+            let theirs = |o: &crate::model::Quest| o.id != q.id && topics(o).into_iter().any(|t| t.eq_ignore_ascii_case(topic));
             if kept.quests.values().filter(|o| !put.quests.iter().any(|p| p.id == o.id)).chain(&put.quests).any(theirs) {
                 bad(&q.id, "its topic is another quest's", "его тема диалога занята другим квестом");
             }

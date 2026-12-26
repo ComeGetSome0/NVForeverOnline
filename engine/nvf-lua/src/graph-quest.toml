@@ -1,0 +1,69 @@
+id = "drawn"
+name = { en = "Drawn" }
+kind = "graph"
+giver = "sunny"
+start = "n1"
+
+[[nodes]]
+id = "n1"
+kind = "talk"
+npc = "sunny"
+topic = "T0"
+ask = { en = "Any work?" }
+line = { en = "Maybe." }
+[[nodes.answers]]
+topic = "T1"
+next = "n2"
+say = { en = "Tell me." }
+[[nodes.answers]]
+topic = "T2"
+next = "n2"
+skill = "Speech"
+skill_min = 30
+say = { en = "You can trust me." }
+
+[[nodes]]
+id = "n2"
+kind = "talk"
+npc = "sunny"
+line = { en = "Geckos took the camp." }
+[[nodes.answers]]
+topic = "T3"
+next = "n3"
+say = { en = "I will go." }
+
+[[nodes]]
+id = "n3"
+kind = "go"
+point = "camp"
+next = "n4"
+
+[[nodes]]
+id = "n4"
+kind = "kill"
+point = "camp"
+count = 2
+spawn = [["NVCrGecko", 2]]
+text = { en = "Clear the camp" }
+next = "n5"
+
+[[nodes]]
+id = "n5"
+kind = "talk"
+npc = "pete"
+line = { en = "Well?" }
+[[nodes.answers]]
+topic = "T4"
+next = "n6"
+take = [["GeckoHide", 3]]
+caps = 10
+say = { en = "Here are the hides." }
+[[nodes.answers]]
+topic = "T5"
+say = { en = "Later." }
+
+[[nodes]]
+id = "n6"
+kind = "end"
+caps = 100
+xp = 50

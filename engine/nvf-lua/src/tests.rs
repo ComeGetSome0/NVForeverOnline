@@ -1340,3 +1340,112 @@ nvf.log("all read")
     assert!(log.iter().any(|l| l.text.contains("all read")), "{log:?}");
     assert!(log.iter().any(|l| l.warn && l.text.contains("data/read me is passed over")), "{log:?}");
 }
+
+/// A quest drawn as nodes (§26.266) by lib/graph.luau: talked through before it is taken,
+/// answers by their conditions, the goals at marked points, another NPC, and the ending.
+#[test]
+fn a_quest_of_nodes_goes_from_step_to_step() {
+    let dir = shipped_quests("graph");
+    let p = dir.join("quests");
+    std::fs::create_dir_all(p.join("points")).unwrap();
+    std::fs::write(p.join("points/camp.toml"), "id = 'camp'\nname = 'Camp'\ncell = 'WastelandNV'\nx = 1000.0\ny = 0.0\nz = 0.0\n").unwrap();
+    std::fs::write(p.join("quests/drawn.toml"), include_str!("graph-quest.toml")).unwrap();
+    let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+    assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+    let ann = who(7, "Ann");
+    let ann = Who { character: "ann-1".into(), ..ann };
+    let sunny = Victim { reference: 0x0A00_0001, base: 0x0A00_0002, edid: "GSSunnySmiles".into(), name: "Sunny".into() };
+    let pete = Victim { reference: 0x0A00_0003, base: 0x0A00_0004, edid: "GSEasyPete".into(), name: "Pete".into() };
+    let mut v = one_player();
+    v.players[0].place = "WastelandNV".into();
+    v.players[0].pos = [9000.0, 0.0, 0.0];
+    v.players[0].values.insert("speech".into(), 20.0);
+    h.set_view(v.clone());
+    let topics = ["T0", "T1", "T2", "T3", "T4", "T5"];
+    let listed = |h: &mut Host, npc: &Victim| -> Vec<&'static str> { topics.into_iter().filter(|t| h.gate(t, &ann, npc)).collect() };
+    let mut now = 1.0;
+    let mut say = |h: &mut Host, npc: &Victim, topic: &str| {
+        now += 0.2;
+        h.emit(Event::Dialogue { who: ann.clone(), topic: topic.into(), speaker: npc.clone() });
+        h.tick(clock(now), 8.0);
+        (acts(h), now)
+    };
+    h.tick(clock(1.0), 8.0);
+    // Only what opens the talk; then its answers, the one of the skill left out.
+    assert_eq!(listed(&mut h, &sunny), ["T0"], "{:?}", h.take_log());
+    say(&mut h, &sunny, "T0");
+    assert_eq!(listed(&mut h, &sunny), ["T1"]);
+    // On to the next node of hers: still not taken, and a new conversation begins anew.
+    let (a, at) = say(&mut h, &sunny, "T1");
+    assert_eq!(a, vec![]);
+    assert_eq!(listed(&mut h, &sunny), ["T3"]);
+    h.tick(clock(at + 5.0), 8.0);
+    assert_eq!(listed(&mut h, &sunny), ["T0"]);
+    v.players[0].values.insert("speech".into(), 40.0);
+    h.set_view(v.clone());
+    now = at + 5.0;
+    let mut say = |h: &mut Host, npc: &Victim, topic: &str| {
+        now += 0.2;
+        h.emit(Event::Dialogue { who: ann.clone(), topic: topic.into(), speaker: npc.clone() });
+        h.tick(clock(now), 8.0);
+        (acts(h), now)
+    };
+    say(&mut h, &sunny, "T0");
+    assert_eq!(listed(&mut h, &sunny), ["T1", "T2"]);
+    say(&mut h, &sunny, "T1");
+    let (a, at) = say(&mut h, &sunny, "T3");
+    assert!(a.contains(&Action::Notify { session: 7, text: "Quest taken: Drawn".into() }), "{a:?}");
+    assert!(a.contains(&Action::Notify { session: 7, text: "Drawn: go to: Camp".into() }), "{a:?}");
+    assert_eq!(listed(&mut h, &sunny), Vec::<&str>::new());
+    // Far from the point nothing; at it, the enemies of the next goal appear there.
+    h.tick(clock(at + 3.0), 8.0);
+    assert_eq!(acts(&mut h), vec![]);
+    v.players[0].pos = [1100.0, 0.0, 0.0];
+    h.set_view(v.clone());
+    h.tick(clock(at + 5.0), 8.0);
+    assert_eq!(acts(&mut h), vec![Action::Notify { session: 7, text: "Drawn: Clear the camp".into() }]);
+    h.tick(clock(at + 8.0), 8.0);
+    let a = acts(&mut h);
+    let tag = a.iter().find_map(|a| if let Action::Despawn { tag } = a { Some(tag.clone()) } else { None }).expect("those of before go first");
+    assert!(tag.starts_with("q:drawn:"));
+    assert!(a.contains(&Action::Spawn { form: "NVCrGecko".into(), count: 2, at: Target::Spot { cell: "WastelandNV".into(), pos: [1000.0, 0.0, 0.0], yaw: 0.0 }, tag: Some(tag.clone()) }), "{a:?}");
+    h.spawned("quests", &tag, &[0xFF00_0001, 0xFF00_0002]);
+    v.tagged.insert(("quests".into(), tag.clone()), 2);
+    h.set_view(v.clone());
+    // One of the world's own of the same kind does not count; hers do, whoever kills them.
+    let gecko = |reference| Victim { reference, base: 1, edid: "NVCrGecko".into(), name: "Gecko".into() };
+    h.emit(Event::Kill { killer: Some(ann.clone()), victim: gecko(0xFF00_0009) });
+    h.emit(Event::Kill { killer: None, victim: gecko(0xFF00_0001) });
+    h.tick(clock(at + 9.0), 8.0);
+    assert_eq!(acts(&mut h), vec![Action::Notify { session: 7, text: "Drawn: Clear the camp (1 of 2)".into() }]);
+    let j = {
+        h.emit(Event::PlayerReady { who: ann.clone() });
+        h.tick(clock(at + 12.0), 8.0);
+        journal_of(&mut h).unwrap()
+    };
+    let q = j.iter().find(|q| q.id == "drawn").unwrap();
+    assert_eq!(q.objectives, vec![("go to: Camp".to_string(), true), ("Clear the camp (1 of 2)".to_string(), false)]);
+    h.emit(Event::Kill { killer: Some(ann.clone()), victim: gecko(0xFF00_0002) });
+    h.tick(clock(at + 13.0), 8.0);
+    h.tick(clock(at + 15.0), 8.0);
+    assert!(acts(&mut h).contains(&Action::Notify { session: 7, text: "Drawn: talk to Easy Pete".into() }));
+    // Another NPC's: with no opening line his answers are listed at once, one of them for
+    // who has the hides; it takes them, pays and ends the quest.
+    assert_eq!(listed(&mut h, &pete), ["T5"]);
+    v.players[0].items.push(("GeckoHide".into(), 3));
+    h.set_view(v.clone());
+    assert_eq!(listed(&mut h, &pete), ["T4", "T5"]);
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "T4".into(), speaker: pete.clone() });
+    h.tick(clock(at + 15.2), 8.0);
+    let a = acts(&mut h);
+    assert!(a.contains(&Action::Take { session: 7, item: "GeckoHide".into(), count: 3, why: "quest drawn".into() }), "{a:?}");
+    assert!(a.contains(&Action::Reward { session: 7, xp: 0, caps: 10 }), "{a:?}");
+    assert!(a.contains(&Action::Reward { session: 7, xp: 50, caps: 100 }), "{a:?}");
+    // Done for good; the bodies go some minutes later.
+    assert_eq!(listed(&mut h, &pete), Vec::<&str>::new());
+    assert_eq!(listed(&mut h, &sunny), Vec::<&str>::new());
+    h.tick(clock(at + 400.0), 8.0);
+    assert!(acts(&mut h).contains(&Action::Despawn { tag }));
+    let log = h.take_log();
+    assert!(!log.iter().any(|l| l.warn), "{log:?}");
+}

@@ -14978,3 +14978,52 @@ game); `quests remove Test` (the editor says the key is refused). `server.toml`'
 
 **Seen, not changed**: a character kept at a place that has no floor under it (inside the General Store) is moved to the door by its own game and put back
 by the server every 17 seconds or so, without end. It is older than this batch.
+
+### 26.266 Dialogues and quests of steps as nodes, points marked in the game (2026-12-26, claude/project-thread-uazmhy)
+
+The owner chose "quests of steps + points" and asked for "a full dialogue editor, with nodes". Both are one thing here: a quest's file may
+hold a diagram, drawn in `nvf-editor`. **No change of the game's protocol or the schema.** The messages between the editor and the server
+have version 2 (`nvf-quests` `wire`), so an editor of 26.264 is told to update.
+
+**The diagram** (`crates/nvf-quests/src/graph.rs`). `kind = "graph"`, `start`, `[[nodes]]`: `talk`, `fetch`, `kill`, `go`, `end`. A talk has the NPC's
+`line` and the player's `answers`, each a topic of its own in the plugin (`MPE_<id>_T<n>`, its number kept in the file). An answer's INFO holds its
+`reply` and, where the same NPC goes on, the next node's `line`, so the talk flows with no word from the server; one with no wire has the Goodbye flag.
+One the NPC says nothing to has the subtitle "...". `ask` opens a talk that is come to from elsewhere; without it the answers are in the NPC's list at
+once. `to_graph` turns a simple quest into the same quest drawn, with its topics.
+
+**When it is taken.** From the start, while one NPC's talk goes from node to node, nothing is kept: a new conversation begins anew. The quest is taken as an
+answer leads to a goal, to another NPC or to an ending. A diagram that never does is a plain dialogue. `check` refuses an answer
+that pays before the quest is taken, as it could be had without end, and warns of one that can be come back to.
+
+**On the server** (`scripts/quests/lib/graph.luau`, a kind of `lib/quest.luau`). A character's place is `q.<id>.n = { n, k, p }`: the node, the kills
+there, the nodes behind. The dialogue gates show the topics of the node one is at and only read; what an answer asks for is looked at
+again when it is chosen. Goals are looked at once a second. A kill's own enemies (`spawn` at `point`) appear when the player is within 4000 units, for
+that player: whoever kills them, it counts for that one; the rest appear anew a minute later if they are gone, all go when the player is 12000 away or leaves, and the
+bodies go five minutes after the goal. A diagram changed while somebody is in it: a node that is gone is the beginning again.
+
+**Points.** `/point <name>`, `/point remove <name>`, `/points` in the chat for admins, `point <player> <name>` in the console. A file each in
+`quests/points`: the interior's or the worldspace's Editor ID, the place, who and when. The server alone writes them; they reach the editor with the quests. A point moved is read
+again at once when a quest uses it; one in use is not removed. A build adds none to a server that has its own (`AUTHORS_OWN`).
+
+**The Lua API** has for it: `nvf.world.spawn` at a spot (`{cell, x, y, z, yaw}`), `p:distance` to a spot, `p.place` (the space's Editor ID), `p:av(name)` (skills and
+attributes; only while the player talks), 1024 gated topics a package (was 128). The server asks the gates only of topics the NPC spoken with has a line for.
+
+**The editor** (`crates/nvf-editor/src/canvas.rs`): its own canvas on egui, with no new dependency. Nodes are dragged, wires drawn from an answer or a goal; let go over nothing, a wire
+offers a new node. The wheel zooms, Del deletes, Ctrl+Z and Ctrl+Y undo and redo. The panel beside it has the picked node's fields or, with none picked, the
+quest's own. "Try it" goes through it as a player; conditions are told, not checked. A fault in the list below picks its node.
+
+**Checked**: clippy of `nvf-quests`, `nvf-editor` (Windows' target too), `nvf-lua` and `nvforever`, where the cloud's newer clippy names only old lines in other files. Tests of
+`nvf-quests` (27: the lines in the plugin, the file read back, the faults, simple quests drawn), `nvf-editor` (7), `nvf-lua` (29: one goes through a diagram with the shipped scripts, from the first talk
+to the reward). The window by mouse under Xvfb on made-up data: a wire drawn, a node made and written in, moved, deleted, undone, saved, played through.
+
+**Not checked**: any of it in the game: the talk's flow and its end, `/point`, enemies at a point, the Pip-Boy; Windows; real game data; Publish of a diagram to a real server.
+
+**For the batch**: `nvf-editor.exe` and `nvforever.exe` in the build, and `scripts\quests\lib\*.luau`, `main.luau`, `nvf.d.luau` on the server; keep the owner's `package.toml`, quests, NPCs. Live, as an admin:
+1. `/point camp` some way from Goodsprings, `/points`; a restart keeps it.
+2. In the editor, "Take from the server", "+ New", a quest of steps: Sunny tells of the camp with two answers that go on and one that ends the talk; one asks for Speech above
+   the character's; go to `camp`; kill 2 geckos that appear there; Easy Pete pays, one answer for two gecko hides. "Try it", then Publish and restart.
+3. In the game: the answers are listed after her words, the one of Speech is not; the one with no wire ends the conversation; before a goal nothing is in the Pip-Boy, then the step is.
+4. At the camp the step changes and the geckos stand there; a second player who kills one counts it for the first; the step goes on after both.
+5. Leave and come back in the middle: the step is kept. Pete's answer with the hides is there only with the hides, takes them and pays.
+6. `/point camp` elsewhere: the quest goes there with no restart. `/point remove camp` is refused.
+7. The six shipped quests are taken and turned in as before.

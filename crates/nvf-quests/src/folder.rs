@@ -13,6 +13,7 @@
 
 use crate::model::{Book, Lang, Npc, Quest};
 use crate::plugin;
+use crate::points::{self, Point};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -134,15 +135,19 @@ pub struct Package {
     pub reads_files: bool,
     /// The topics of the quests that are rows of package.toml, by quest.
     pub rows: BTreeMap<String, usize>,
+    /// The places marked in the game (`points`).
+    pub points: BTreeMap<String, Point>,
 }
 
 impl Package {
     fn read(dir: &Path) -> Package {
-        let Ok(text) = std::fs::read_to_string(dir.join("package.toml")) else { return Package::default() };
+        let points = points::read(dir);
+        let Ok(text) = std::fs::read_to_string(dir.join("package.toml")) else { return Package { points, ..Default::default() } };
         let t: toml::Table = text.trim_start_matches('\u{feff}').parse().unwrap_or_default();
         let config = t.get("config").and_then(toml::Value::as_table).cloned().unwrap_or_default();
         let topics = |q: &toml::Table| ["offer", "done", "to"].iter().filter(|k| q.get(**k).and_then(toml::Value::as_str).is_some_and(|s| !s.is_empty())).count();
         Package {
+            points,
             there: true,
             on: t.get("enabled").and_then(toml::Value::as_bool).unwrap_or(true),
             lang: config.get("lang").and_then(toml::Value::as_str).and_then(Lang::from_code),

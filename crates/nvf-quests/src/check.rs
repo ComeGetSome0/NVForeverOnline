@@ -3,14 +3,17 @@
 
 use crate::data::{Game, What};
 use crate::folder::Folder;
-use crate::model::{Book, Kind, Lang, Quest, Words};
+use crate::graph::{Node, Step, ANSWERS_MAX, NODES_MAX, SKILLS};
+use crate::model::{Book, Kind, Lang, Part, Quest, Words};
 use crate::plugin;
 
 /// Topics one package may gate (engine/nvf-lua/src/api.rs, `TOPICS_MAX`).
-const TOPICS_MAX: usize = 128;
+const TOPICS_MAX: usize = 1024;
 /// Quests done once that a character may keep: each takes one of its 64 variables
 /// (`VARS_MAX`) for good, and those under way take two.
 const ONCE_MAX: usize = 40;
+/// Enemies that appear for one player's goal.
+const SPAWN_MAX: i64 = 20;
 /// The longest line that is read easily: a choice in the list, a subtitle [design].
 const SAY_LONG: usize = 80;
 const ANSWER_LONG: usize = 150;
@@ -19,6 +22,8 @@ const ANSWER_LONG: usize = 150;
 pub struct Problem {
     /// The quest it is of; none: of them all.
     pub quest: Option<String>,
+    /// The node of its diagram.
+    pub node: Option<String>,
     pub error: bool,
     /// In English and in Russian.
     pub text: Words,
@@ -26,6 +31,7 @@ pub struct Problem {
 
 struct Out {
     quest: Option<String>,
+    node: Option<String>,
     list: Vec<Problem>,
     /// This computer lacks a plugin the server has: a record not found may be in it.
     unsure: bool,
@@ -33,7 +39,7 @@ struct Out {
 
 impl Out {
     fn add(&mut self, error: bool, en: String, ru: String) {
-        self.list.push(Problem { quest: self.quest.clone(), error, text: Words { en, ru } });
+        self.list.push(Problem { quest: self.quest.clone(), node: self.node.clone(), error, text: Words { en, ru } });
     }
     fn error(&mut self, en: impl Into<String>, ru: impl Into<String>) {
         self.add(true, en.into(), ru.into());
@@ -70,7 +76,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
         (Some(_), Some(named), Some(g)) => named.iter().filter(ours).filter(|n| !g.order.iter().any(|o| o.eq_ignore_ascii_case(n))).collect(),
         _ => Vec::new(),
     };
-    let mut out = Out { quest: None, list: Vec::new(), unsure: !lacks.is_empty() };
+    let mut out = Out { quest: None, node: None, list: Vec::new(), unsure: !lacks.is_empty() };
     if !lacks.is_empty() {
         let l = lacks.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ");
         out.warn(format!("The server has plugins that are not on this computer, so their NPCs and items cannot be picked or checked here: {l}. The game fetches them when it joins the server"), format!("На сервере есть плагины, которых нет на этом компьютере, их NPC и предметы здесь не выбрать и не проверить: {l}. Игра скачает их, когда зайдёт на сервер"));
@@ -78,7 +84,8 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
     for q in book.quests.values() {
         out.quest = Some(q.id.clone());
         let first = out.list.len();
-        quest(&mut out, q, book, lang, game);
+        quest(&mut out, q, book, folder, lang, game);
+        out.node = None;
         // A draft goes nowhere: what it lacks stops nothing.
         if q.off {
             for p in &mut out.list[first..] {
@@ -89,7 +96,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
     out.quest = None;
     for n in book.npcs.values() {
         let gives = book.live().any(|q| q.giver == n.key);
-        if !book.live().any(|q| q.topics().iter().any(|t| t.2 == n.key)) {
+        if !book.live().any(|q| q.topics().iter().any(|t| t.who == n.key)) {
             continue;
         }
         let who = if n.name.is_empty() { &n.npc } else { n.name.shown(lang) };
@@ -111,7 +118,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
     if topics > TOPICS_MAX {
         out.error(format!("{topics} dialogue topics: the server takes {TOPICS_MAX}"), format!("Тем диалога {topics}, а сервер принимает не больше {TOPICS_MAX}"));
     }
-    let once = book.live().filter(|q| q.cooldown == 0).count();
+    let once = book.live().filter(|q| q.cooldown == 0 && !q.is_dialogue()).count();
     if once > ONCE_MAX {
         out.warn(format!("{once} quests are done once: a character keeps each for good and has room for about {ONCE_MAX}"), format!("Разовых квестов {once}: персонаж помнит каждый навсегда, а места примерно на {ONCE_MAX}"));
     }
@@ -146,8 +153,13 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
     out.list
 }
 
-fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>) {
+fn quest(out: &mut Out, q: &Quest, book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) {
     out.text(&q.name, lang, "Name", "Название");
+    if q.kind == Kind::Graph {
+        graph(out, q, book, folder, lang, game);
+        after(out, q, &q.after, book);
+        return;
+    }
     let person = |k: &str| book.npcs.contains_key(k);
     if !person(&q.giver) {
         out.error("Nobody gives the quest", "Не выбрано, кто даёт квест");
@@ -167,18 +179,12 @@ fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
             }
         }
         Kind::Kill => {
-            if q.target.is_empty() && q.part.is_empty() && q.names.is_empty() {
-                out.error("Nobody to kill is chosen", "Не выбрано, кого убивать");
-            } else if q.part.iter().any(|p| p.len() < 3) {
-                out.error("A part of an Editor ID has three letters at least", "Часть Editor ID должна быть не короче трёх букв");
-            } else if game.is_some_and(|g| g.targets(&q.target, &q.part, &q.names).is_empty()) {
-                out.unknown("Nobody in the game fits the goal", "Под цель не подходит никто в игре");
-            }
+            victims(out, &q.target, &q.part, &q.names, game);
             if q.target_name.is_empty() {
                 out.warn("No words for the goal: the Pip-Boy shows an Editor ID", "Нет слов для цели: в Pip-Boy будет Editor ID");
             }
         }
-        Kind::Talk => {}
+        Kind::Talk | Kind::Graph => {}
     }
     for (item, n) in &q.items {
         if !known(item) || item.is_empty() {
@@ -191,43 +197,208 @@ fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
     if q.caps == 0 && q.xp == 0 && q.items.is_empty() {
         out.warn("No reward", "Нет награды");
     }
-    if !q.after.is_empty() {
-        match book.quests.get(&q.after) {
-            None => out.error(format!("It comes after {}, which is no quest here", q.after), format!("Идёт после {}, а такого квеста нет", q.after)),
-            Some(a) if a.off => out.error(format!("It comes after {}, which is a draft", q.after), format!("Идёт после {}, а это черновик", q.after)),
-            Some(a) if a.cooldown > 0 => out.error(format!("It comes after {}, which can be taken again: only one done once is remembered", q.after), format!("Идёт после {}, а тот повторяется: сервер помнит только разовые", q.after)),
-            Some(_) => {
-                let mut at = &q.after;
-                for _ in 0..book.quests.len() {
-                    if *at == q.id {
-                        out.error("It comes after itself", "Квест идёт после самого себя");
-                        break;
-                    }
-                    match book.quests.get(at) {
-                        Some(next) if !next.after.is_empty() => at = &next.after,
-                        _ => break,
-                    }
+    after(out, q, &q.after, book);
+    lines(out, q, lang);
+}
+
+/// Whether `q` can wait for the quest `name`.
+fn after(out: &mut Out, q: &Quest, name: &str, book: &Book) {
+    if name.is_empty() {
+        return;
+    }
+    match book.quests.get(name) {
+        None => out.error(format!("It comes after {name}, which is no quest here"), format!("Идёт после {name}, а такого квеста нет")),
+        Some(a) if a.off => out.error(format!("It comes after {name}, which is a draft"), format!("Идёт после {name}, а это черновик")),
+        Some(a) if a.is_dialogue() => out.error(format!("It comes after {name}, which is only a dialogue: it is never done"), format!("Идёт после {name}, а это просто диалог, его нельзя выполнить")),
+        Some(a) if a.cooldown > 0 => out.error(format!("It comes after {name}, which can be taken again: only one done once is remembered"), format!("Идёт после {name}, а тот повторяется: сервер помнит только разовые")),
+        Some(_) => {
+            let mut at = name;
+            for _ in 0..book.quests.len() {
+                if at == q.id {
+                    out.error("It comes after itself", "Квест идёт после самого себя");
+                    break;
+                }
+                match book.quests.get(at) {
+                    Some(next) if !next.after.is_empty() => at = &next.after,
+                    _ => break,
                 }
             }
         }
     }
-    for (part, _, _, say, answer) in q.topics() {
-        let (en, ru) = match part {
-            crate::model::Part::Offer => ("Taking it", "Взять квест"),
-            crate::model::Part::To => ("The talk", "Разговор"),
-            crate::model::Part::Done => ("Turning it in", "Сдать квест"),
+}
+
+/// The lines of its topics.
+fn lines(out: &mut Out, q: &Quest, lang: Lang) {
+    for t in q.topics() {
+        let n;
+        let (en, ru) = match t.part {
+            Part::Offer => ("Taking it", "Взять квест"),
+            Part::To => ("The talk", "Разговор"),
+            Part::Done => ("Turning it in", "Сдать квест"),
+            Part::Ask(_) => ("Opening the talk", "Начало разговора"),
+            Part::Answer(_, k) => {
+                n = (format!("Answer {}", k + 1), format!("Ответ {}", k + 1));
+                (n.0.as_str(), n.1.as_str())
+            }
         };
-        out.text(say, lang, &format!("{en}, the player's line"), &format!("{ru}, реплика игрока"));
-        out.text(answer, lang, &format!("{en}, the answer"), &format!("{ru}, ответ NPC"));
-        if say.shown(lang).lines().count() > 1 {
+        out.node = match t.part {
+            Part::Ask(i) | Part::Answer(i, _) => Some(q.nodes[i].id.clone()),
+            _ => None,
+        };
+        out.text(t.say, lang, &format!("{en}, the player's line"), &format!("{ru}, реплика игрока"));
+        for w in &t.answer {
+            out.text(w, lang, &format!("{en}, the answer"), &format!("{ru}, ответ NPC"));
+        }
+        let say = t.say.shown(lang);
+        if say.lines().count() > 1 {
             out.error(format!("{en}: the player's line is one line"), format!("{ru}: реплика игрока должна быть в одну строку"));
         }
-        if say.shown(lang).chars().count() > SAY_LONG {
+        if say.chars().count() > SAY_LONG {
             out.warn(format!("{en}: the player's line is long for the list"), format!("{ru}: реплика игрока длинная для списка"));
         }
-        if plugin::responses(answer.shown(lang)).iter().any(|l| l.chars().count() > ANSWER_LONG) {
+        if t.answer.iter().flat_map(|w| plugin::responses(w.shown(lang))).any(|l| l.chars().count() > ANSWER_LONG) {
             out.warn(format!("{en}: a long subtitle, over {ANSWER_LONG} letters: break the answer into lines"), format!("{ru}: длинный субтитр, больше {ANSWER_LONG} букв: разбей ответ на строки"));
         }
+    }
+    out.node = None;
+}
+
+/// Things with their counts: each known and at least one.
+fn things(out: &mut Out, list: &[(String, i64)], game: Option<&Game>, en: &str, ru: &str) {
+    for (item, n) in list {
+        if item.is_empty() {
+            out.error(format!("{en}: no item chosen"), format!("{ru}: не выбран предмет"));
+        } else if game.is_some_and(|g| g.find(item).is_none_or(|e| e.what != What::Item)) {
+            out.unknown(format!("{en}: no item {item} in the game"), format!("{ru}: в игре нет предмета {item}"));
+        }
+        if *n < 1 {
+            out.error(format!("{en}: a count of 1 at least"), format!("{ru}: количество не меньше 1"));
+        }
+    }
+}
+
+fn graph(out: &mut Out, q: &Quest, book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) {
+    if q.nodes.len() > NODES_MAX {
+        out.error(format!("{} nodes: {NODES_MAX} at most", q.nodes.len()), format!("Нод {}, а можно не больше {NODES_MAX}", q.nodes.len()));
+    }
+    let Some(start) = q.node(&q.start) else {
+        return out.error("The diagram is empty", "Схема пуста");
+    };
+    out.node = Some(start.id.clone());
+    if start.kind != Step::Talk {
+        out.error("It begins with a talk", "Начинаться должно с разговора");
+    }
+    let before = q.before();
+    let mut reached = q.reached(&q.start);
+    reached.insert(&q.start);
+    for n in &q.nodes {
+        out.node = Some(n.id.clone());
+        if !reached.contains(n.id.as_str()) {
+            out.warn("Nothing leads here", "Сюда ничего не ведёт");
+        }
+        if q.nodes.iter().filter(|o| o.id == n.id).count() > 1 {
+            out.error("Another node has the same id", "У другой ноды такой же id");
+        }
+        node(out, q, n, folder, game);
+        let (warm, _) = q.comes(&n.id);
+        if n.kind == Step::Talk {
+            if !book.npcs.contains_key(&n.npc) {
+                out.error("No NPC chosen", "Не выбран NPC");
+            }
+            if !n.line.is_empty() && !warm && n.ask.is_empty() {
+                out.warn("Nobody hears the NPC's line: write what the player opens the talk with", "Реплику NPC никто не услышит: напиши, с чего игрок начинает разговор");
+            }
+        }
+        for (k, a) in n.answers.iter().enumerate() {
+            let (en, ru) = (format!("Answer {}", k + 1), format!("Ответ {}", k + 1));
+            things(out, &a.has, game, &en, &ru);
+            things(out, &a.take, game, &en, &ru);
+            things(out, &a.give, game, &en, &ru);
+            if !a.skill.is_empty() && !SKILLS.iter().any(|s| s.0 == a.skill) {
+                out.error(format!("{en}: no skill {}", a.skill), format!("{ru}: нет навыка {}", a.skill));
+            }
+            after(out, q, &a.after, book);
+            if !a.next.is_empty() && q.node(&a.next).is_none() {
+                out.error(format!("{en}: there is no node {}", a.next), format!("{ru}: нет ноды {}", a.next));
+            }
+            if a.pays() {
+                let stays = a.next.is_empty() || (before.contains(a.next.as_str()) && q.goes_on(n, &a.next));
+                if before.contains(n.id.as_str()) && stays {
+                    out.error(format!("{en}: gives something before the quest is taken, so it could be had without end. Lead it to a goal or an ending"), format!("{ru}: даёт награду, когда квест ещё не взят, её можно получать бесконечно. Веди ответ к цели или финалу"));
+                } else if a.next.is_empty() || a.next == n.id || q.reached(&a.next).contains(n.id.as_str()) {
+                    out.warn(format!("{en}: gives something, and the player can come back to it and have it again"), format!("{ru}: даёт награду, а игрок может вернуться сюда и получить её снова"));
+                }
+            }
+        }
+    }
+    out.node = None;
+    if !q.is_dialogue() && !q.nodes.iter().any(|n| n.kind == Step::End && reached.contains(n.id.as_str())) {
+        out.error("The quest has no ending to come to", "У квеста нет финала, к которому можно прийти");
+    }
+    lines(out, q, lang);
+}
+
+/// What a node asks for or gives.
+fn node(out: &mut Out, q: &Quest, n: &Node, folder: &Folder, game: Option<&Game>) {
+    let points = &folder.package.points;
+    let point = |out: &mut Out| {
+        if n.point.is_empty() {
+            out.error("No point chosen", "Не выбрана точка");
+        } else if !points.contains_key(&n.point) {
+            out.error(format!("There is no point {} on the server: an admin marks it in the game with /point", n.point), format!("На сервере нет точки {}: админ ставит её в игре командой /point", n.point));
+        }
+    };
+    if matches!(n.kind, Step::Fetch | Step::Kill | Step::Go) && q.node(&n.next).is_none() {
+        out.error("It leads nowhere once it is done", "После выполнения идти некуда: протяни связь дальше");
+    }
+    match n.kind {
+        Step::Talk => {
+            if n.answers.is_empty() {
+                out.error("The player has nothing to answer", "Игроку нечего ответить");
+            } else if n.answers.len() > ANSWERS_MAX {
+                out.error(format!("{} answers: {ANSWERS_MAX} at most", n.answers.len()), format!("Ответов {}, а можно не больше {ANSWERS_MAX}", n.answers.len()));
+            } else if n.answers.iter().all(|a| a.level > 0 || !a.skill.is_empty() || !a.after.is_empty() || !a.has.is_empty() || !a.take.is_empty()) {
+                out.warn("Every answer has a condition: a player who meets none has nothing to say", "У каждого ответа есть условие: игроку, который не подходит ни под одно, нечего ответить");
+            }
+        }
+        Step::Fetch => things(out, &[(n.item.clone(), n.count)], game, "The goal", "Цель"),
+        Step::Kill if !n.spawn.is_empty() => {
+            point(out);
+            for (who, k) in &n.spawn {
+                if who.is_empty() {
+                    out.error("Nobody chosen to appear", "Не выбрано, кто появится");
+                } else if game.is_some_and(|g| g.find(who).is_none_or(|e| e.what == What::Item)) {
+                    out.unknown(format!("Nobody called {who} in the game"), format!("В игре нет никого с Editor ID {who}"));
+                }
+                if *k < 1 {
+                    out.error("Who appears: a count of 1 at least", "Кто появится: количество не меньше 1");
+                }
+            }
+            if n.count > SPAWN_MAX {
+                out.error(format!("{} enemies: {SPAWN_MAX} at most", n.count), format!("Врагов {}, а можно не больше {SPAWN_MAX}", n.count));
+            }
+        }
+        Step::Kill => victims(out, &n.target, &n.part, &n.names, game),
+        Step::Go => point(out),
+        Step::End => {
+            things(out, &n.items, game, "Reward", "Награда");
+            if n.caps == 0 && n.xp == 0 && n.items.is_empty() {
+                out.warn("This ending has no reward", "У этого финала нет награды");
+            }
+        }
+    }
+    if n.kind == Step::Kill && n.target_name.is_empty() && n.text.is_empty() {
+        out.warn("No words for the goal: the Pip-Boy shows an Editor ID", "Нет слов для цели: в Pip-Boy будет Editor ID");
+    }
+}
+
+fn victims(out: &mut Out, target: &[String], part: &[String], names: &[String], game: Option<&Game>) {
+    if target.is_empty() && part.is_empty() && names.is_empty() {
+        out.error("Nobody to kill is chosen", "Не выбрано, кого убивать");
+    } else if part.iter().any(|p| p.len() < 3) {
+        out.error("A part of an Editor ID has three letters at least", "Часть Editor ID должна быть не короче трёх букв");
+    } else if game.is_some_and(|g| g.targets(target, part, names).is_empty()) {
+        out.unknown("Nobody in the game fits the goal", "Под цель не подходит никто в игре");
     }
 }
 

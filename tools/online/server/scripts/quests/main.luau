@@ -8,6 +8,7 @@
 local quest = require("lib/quest")
 local farm = require("lib/farm")
 local board = require("lib/board")
+local graph = require("lib/graph")
 local cfg = nvf.config
 local lang = cfg.lang or "en"
 
@@ -59,6 +60,13 @@ for _, f in files("npcs") do
 	people[key] = { name = words(f.row, "name"), status = f.row.status }
 end
 
+-- The places admins marked in the game (`/point`), for the diagrams' goals.
+local points = {}
+for _, f in files("points") do
+	points[string.match(f.path, "[^/]+$")] = f.row
+end
+graph.set(points, people)
+
 -- The quests' rows: the files, then those of package.toml that no file has.
 local rows, from = {}, {}
 for _, f in files("quests") do
@@ -95,6 +103,21 @@ local function define(row)
 	for _, k in { "name", "about", "item_name", "target_name" } do
 		def[k] = words(row, k)
 	end
+	-- A diagram's nodes, their texts in the server's language (none: nil).
+	if def.nodes ~= nil then
+		local nodes = {}
+		for i, row_node in def.nodes do
+			local node = {}
+			for k, v in row_node do
+				node[k] = given(v)
+			end
+			for _, k in { "text", "item_name", "target_name", "ask", "line" } do
+				node[k] = words(row_node, k)
+			end
+			nodes[i] = node
+		end
+		def.nodes = nodes
+	end
 	-- A row's conditions: `level` (the least level) and `after` (a quest done before).
 	def.need = {}
 	if def.level then
@@ -128,6 +151,8 @@ end
 for _, name in nvf.files("quests", "luau") do
 	try("quests/" .. name .. ".luau", require, "quests/" .. name)
 end
+
+graph.run()
 
 -- A giver's topic on how its quests stand, for a giver that names one.
 for key, who in people do

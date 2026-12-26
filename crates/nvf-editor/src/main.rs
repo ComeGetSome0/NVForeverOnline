@@ -4,7 +4,8 @@
 //! both from the same form, and says what is wrong before the server would.
 //!
 //! The quests themselves, their files, their checks and their plugin are the `nvf-quests`
-//! crate's, which the server has too. Here are the window (`app`, `form`, `windows`) and
+//! crate's, which the server has too. Here are the window (`app`, `form`, `windows`), the
+//! diagram of a quest or a dialogue drawn as nodes (`canvas`, §26.266) and
 //! `remote`: a server reached by its address, whose quests are taken and published with the
 //! author's own key (§26.264).
 //!
@@ -15,12 +16,14 @@
 //! quests without a window (exit code 1: what is wrong is told).
 //!
 //! Test aid: `NVF_EDITOR_TEST="<seconds>:<what>;…"`, each at its time after the window
-//! opens: `shot <file.png>`, `quest <id>`, `open settings|export|import|pick`, `add`, `save`, `take`,
+//! opens: `shot <file.png>`, `quest <id>`, `open settings|export|import|pick`, `add [quest|dialogue]`,
+//! `node <id>`, `play`, `save`, `take`,
 //! `publish`, `send [restart]`, `close`.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod canvas;
 mod form;
 mod remote;
 mod windows;
@@ -67,7 +70,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    let mut viewport = egui::ViewportBuilder::default().with_title("NVForever Quest Editor").with_inner_size([1240.0, 820.0]).with_min_inner_size([900.0, 560.0]);
+    let mut viewport = egui::ViewportBuilder::default().with_title("NVForever Quest Editor").with_inner_size([1440.0, 880.0]).with_min_inner_size([900.0, 560.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(ICON) {
         viewport = viewport.with_icon(icon);
     }
