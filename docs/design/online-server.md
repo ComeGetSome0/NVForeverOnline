@@ -14686,3 +14686,36 @@ and database; two windowed clients over the agent bridge. Rows with * on the mer
 
 **Seen, not changed** (old): a player's game keeps the body drawn beside its ash pile until the NPC is back; the pieces of a blown-apart body
 stay on the ground after it is back; a pile left by an older build's respawn stays.
+
+### 26.259 A Take All goes through whole (2026-12-26, claude/project-thread-vt8a0z)
+
+(The number is provisional: sibling branches of the same day may have it too.)
+
+**Reported** (the client logs of 2026-12-22, batch 33's build on netcup): after a Take All of a container of more than about 30
+stacks the rest came back: 21 of 51 stacks were left in one, 38 of 67 in another [observed: the client's log].
+
+**Cause** [from the code]: the player's game tells a Take All stack by stack, two messages each since 26.200 (`Stash::Units`, which
+units, then `Stash::Take`), all in one frame. The gate's row `container` was from before that: 60 messages at once, then 30 a
+second, so 30 stacks passed and the others' messages were dropped as "too often". The server never heard of those stacks, and its
+next view showed them in the container again.
+
+**Change** (`gate.rs`): the row is **100 a second, 1,200 at once**. A full bucket takes 600 stacks in one frame, more than any
+container of the game or a player's store is expected to hold [hypothesis]; after that 50 stacks a second, so going from one full
+container to the next is not cut either. It is still a limit: a flood is cut at 1,200 and held to 100 a second, each move is checked
+by the server as before (reach, lock, owner, what is there), and only the sender's bucket is spent. The size limit is the same. A Store
+All and the moves of Quick Loot go by the same row.
+
+Server only, no protocol or schema change; the players' games need no new build. server.toml's template names the new numbers.
+**A server.toml whose own `[gate]` has a `container` line keeps that line's numbers**: take it out, or set it to `[100, 1200]`.
+
+**Cost, not measured**: each stack taken is one operation of the server, kept in the database with the container's and the player's
+rows (26.44), so a very large Take All is a burst of work in one frame. The live check should watch it.
+
+**Checked**: clippy (`-D warnings`) of `nvforever`, all targets, but for `manual_range_contains`, there before. The gate's 13 tests
+pass, run in the cloud in a small crate of their own (gate.rs and `nvf-net` as they are): the new `a_whole_take_all_is_taken` sends
+500 stacks at once, then 30 containers of 60 stacks two seconds apart, then a flood, which is cut. No build and no live check:
+they wait for a batch.
+
+**For the batch's live check**: a container of 70 stacks or more, Take All: it is empty for the player, for a second player who opens
+it and after it is opened again; no `gate: ... container: too often` in the server's log; Store All of the same puts it all back. The
+server's frame time in the `NVF-STATUS` line as it happens.
