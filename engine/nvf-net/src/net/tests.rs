@@ -1819,12 +1819,15 @@ fn sessions_a_game_started_again_is_a_new_session() {
         run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[0].contains(&Event::Reliable { id, item: vec![1] }));
         log_in(&mut table, old, "Cass");
         let Role::Guest { token, .. } = a.role else { unreachable!() };
+        // Bound before the old socket closes: other tests opening sockets at the same time
+        // can be what hands the port just freed to this one, and from the old address it is
+        // the old game's Hello, late.
+        let mut again = Session::join(&[addr], "Cass", token).unwrap();
         drop(a);
         if restarted_stream {
             let p = host.peers.iter_mut().find(|p| p.id == id).unwrap();
             (p.epoch, p.rel, p.spoken) = (next_epoch(p.epoch), Lanes::new(), false);
         }
-        let mut again = Session::join(&[addr], "Cass", token).unwrap();
         let seen = run(&mut [&mut host, &mut again], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
         let heard = hear_all(&mut table, &seen[0], clock);
         assert!(heard.iter().any(|h| matches!(h, Heard::Closed(e, _) if e.id == old)), "{heard:?}");
@@ -1853,8 +1856,8 @@ fn a_game_started_again_leaves_its_body_as_a_goodbye_does() {
     run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[0].contains(&Event::Reliable { id, item: vec![1] }));
     host.set_bodies(HashMap::from([(id, (old.generation, Duration::from_secs(180)))]));
     let Role::Guest { token, .. } = a.role else { unreachable!() };
-    drop(a);
     let mut again = Session::join(&[addr], "G0", token).unwrap();
+    drop(a);
     let seen = run(&mut [&mut host, &mut again], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
     assert!(seen[0].contains(&Event::Lost(PlayerId::from(id))) && !seen[0].contains(&Event::Left(PlayerId::from(id))), "{:?}", seen[0]);
     let new = joined(&seen[0], again.id().unwrap());
