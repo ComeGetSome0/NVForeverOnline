@@ -16,7 +16,7 @@
 use crate::authors::{Author, Authors};
 use crate::folder::{Folder, Place, Saved, Thing};
 use crate::graph::{Node, ANSWERS_MAX, NODES_MAX};
-use crate::model::{good_folder, good_id, now, Book, Lang, Quest, Words};
+use crate::model::{good_folder, good_id, now, Book, Kind, Lang, Quest, Words};
 use crate::wire::{self, Done, Put, Refused, There, VERSION};
 use crate::{check, plugin};
 use fnv_util::sha256;
@@ -308,6 +308,15 @@ impl Host {
                 None => p.text,
             })
             .collect();
+        // A new build of the server leaves the scripts it has as they are: those older than
+        // the diagrams (§26.266) would leave such a quest out with a line in the log alone.
+        let main = std::fs::read_to_string(self.place.package.join("main.luau"));
+        if main.is_ok_and(|m| !m.contains("lib/graph")) && book.live().any(|q| q.kind == Kind::Graph) {
+            out.push(Words::new(
+                "The server's scripts are older than quests of nodes: its owner copies scripts\\quests\\main.luau and lib of the new build and restarts it",
+                "Скрипты сервера старее квестов на нодах: владелец сервера копирует scripts\\quests\\main.luau и lib из новой сборки и перезапускает сервер",
+            ));
+        }
         // An NPC of a plugin the server does not load would leave the quests' plugin, and
         // every quest with it, out at its next start.
         let speaks: BTreeSet<&str> = book.live().flat_map(|q| q.topics().into_iter().map(|t| t.who)).collect();
@@ -629,7 +638,12 @@ mod tests {
             p.quests.push(twin);
         })
         .contains("another quest's"));
+        // Scripts older than the diagrams.
+        assert!(refused(&|p| p.quests[0].to_graph()).contains("scripts are older"));
         assert!(all(&h, &anna).quests.is_empty() && !h.place.staged().exists());
-        assert_eq!(put(&h, &anna, &good).0, 200);
+        std::fs::write(h.place.package.join("main.luau"), "nvf.files require(\"lib/graph\")").unwrap();
+        let mut drawn = good.clone();
+        drawn.quests[0].to_graph();
+        assert_eq!(put(&h, &anna, &drawn).0, 200);
     }
 }
