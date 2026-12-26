@@ -14943,3 +14943,38 @@ connection over the internet.
 package's reload; the new reward in the game with no restart); a new quest and Publish (`OnlineQuests.esp.staged` appears, a player can still join);
 `quests restarts Test on`, Publish with the tick (countdown on the players' screens, `the dialogue published since the last start is in ...`, the topic in the
 game); `quests remove Test` (the editor says the key is refused). `server.toml`'s `plugins` line, where there is one, must name `OnlineQuests.esp`.
+
+### 26.265 Batch 40: Publish from the quest editor, live (2026-12-26, online/batch-40)
+
+`online/p1-server` 2e82a8905 with PR 58 merged (26.264) and the fixes below. **Protocol 212 and schema 16 are unchanged.**
+
+**Found in the live check and fixed**:
+
+- **A second change of the server's plugins in one sitting threw every player out** to the main menu ("the server's plugins did not load
+  as the server has them"). Older than this batch: a game that its server had started again with other plugins took any further difference
+  for a list that starting again does not mend. New dialogue is such a change at each restart, so two of them in an evening were enough.
+  Now a game let in once with the server's plugins (`plugins::set_may_restart`) follows the next list as well; one
+  that still differs right after its own restart is refused as before.
+- **The editor read another server's plugins** when the author's game had joined two servers of one host: the folder is now the one of
+  this address and port.
+- **"The server has no scripts\quests package"** was said of a server that had not answered yet, or had refused the key. It is said no
+  more of a server at an address.
+
+**Checked**: clippy (`-D warnings`, all targets) of `nvf-quests`, `nvf-editor`, `nvf-online-launcher`, `nvf-net`, `nvf-play` and `nvforever`; the tests of
+`nvf-quests`, `nvf-editor` (one new: the plugins are those of this server) and `nvf-online-launcher`; a `--release` build of b67fa0cf0.
+
+**Live** (Windows, the owner's plugins, a server, two windowed games, editors of several authors in folders of their own):
+
+- `quests add` (Cyrillic names too), a name twice, an unknown name, `quests restarts`, `quests remove`; no key is in a log. `/quests add` typed in the
+  game's chat is the scripts' `/quests`: no author is added.
+- The editor takes the ten quests; a wrong key, a key taken back, a server that is off and a server older than Publish each get a message of their own.
+- A reward published while a player had the quest: the package is read again with no restart, and the player is paid the new reward.
+- Two authors change one quest: the second is refused and asked; both "keep mine" and "take theirs" do as they say.
+- A new quest: the plugin waits as `.staged`, a player can still join, `update cancel` calls the restart off, the countdown restarts the server by itself,
+  the plugin is put in place, both games fetch it, start again and come back; the quest is taken and turned in (130 caps, 120 XP).
+- With the fixes: two restarts in a row, each with new dialogue, and both players came back both times.
+
+**Not checked**: the unit tests of `nvforever` (compiled by clippy, not run), Publish over the internet, more than two players at a restart.
+
+**Seen, not changed**: a character kept at a place that has no floor under it (inside the General Store) is moved to the door by its own game and put back
+by the server every 17 seconds or so, without end. It is older than this batch.
