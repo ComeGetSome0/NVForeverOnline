@@ -130,7 +130,16 @@ pub fn accounts_server(mut online_state: ResMut<OnlineState>, chars: Res<crate::
                 // One session an account, held from now until the answer (module notes).
                 let ticket = match sessions.reserve(sid, &name) {
                     Ok(t) => t,
-                    // Logged in already, or a check of its own under way.
+                    // Logged in to it already (its answer lost with a stream, a form sent
+                    // twice): said again, never left without a word: a game that hears no
+                    // answer waits for it for good (§26.260).
+                    Err(nvf_net::sessions::Refusal::Busy) if sessions.account(sid) == Some(&nvf_net::sessions::AccountId::new(&name)) => {
+                        let known = sessions.name(sid).unwrap_or(&name).to_string();
+                        info!("accounts: player {} logs in as {known} again: it is logged in already, told so (session {})", sid.slot(), sid.generation);
+                        link.send_to(sid, repl::pack_account(&Account::Answer { name: known, why: String::new() }));
+                        continue;
+                    }
+                    // A check of its own under way (its answer comes), or its session over.
                     Err(nvf_net::sessions::Refusal::Busy | nvf_net::sessions::Refusal::NoSession) => continue,
                     Err(nvf_net::sessions::Refusal::Taken) => {
                         // The account's own player back after its game ended without a

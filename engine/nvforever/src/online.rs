@@ -101,7 +101,8 @@
 //! **Dropouts.** A player whose link goes quiet stays where it was last seen, frozen,
 //! while the link reconnects (net.rs); only a player who quit or stayed away past
 //! `net::GRACE` is removed. A player's token is kept in [`TOKEN_ENV`] and in its home, so
-//! a game started again after a crash comes back as the same player.
+//! the server knows a game started again after a crash for the one that ended: it ends the
+//! old one's session at once and the new one logs in as any (online-server.md §26.260).
 
 use crate::actors::ActorWorld;
 use crate::attack_anims::{Move, PlayAttack, Power, SwingPick};
@@ -800,8 +801,8 @@ fn guest_session(at: &str, name: &str) -> Result<Link, String> {
     if candidates.is_empty() {
         return Err(format!("Cannot find {:?}: it is not an address this PC can reach.", at.trim()));
     }
-    // The token is kept in the home too, so a game started again by hand (after a crash)
-    // is the same player to the host, not a second one beside its frozen self.
+    // The token is kept in the home too, so the host knows a game started again by hand
+    // (after a crash) and ends its frozen self at once, instead of a second beside it.
     let file = fnv_install::EngineHome::default_root().map(|h| h.join(TOKEN_FILE));
     let parse = |t: &str| u64::from_str_radix(t.trim(), 16).ok();
     let token = std::env::var(TOKEN_ENV)
