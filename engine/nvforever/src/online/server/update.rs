@@ -15,7 +15,8 @@
 //!   out what changes ([`plan`]): a file whose path and hash it has already stays; any other
 //!   must be a file sent or one of the build's files with that hash (copied); a file of
 //!   the old build the new one does not list goes. A file under `server/` the server
-//!   already has is never replaced: those are its owner's settings (a new one is added).
+//!   already has is never replaced: those are its owner's settings (a new one is added, but
+//!   for quests where the server has its own, `server::quests::keeps`).
 //!   The plan is written to `update/ready.txt` and the countdown starts
 //!   ([`take_ready`], `admin`).
 //! - **Countdown** (`admin`): every player is told when the server restarts
@@ -347,7 +348,7 @@ fn apply(root: &Path, text: &str) -> Result<String, String> {
     let old: BTreeMap<String, String> = old_entries.iter().map(|e| (e.path.clone(), e.sha256.clone())).collect();
     let blobs = root.join(DIR).join("blobs");
     let sent: BTreeSet<String> = std::fs::read_dir(&blobs).map(|rd| rd.flatten().filter_map(|e| e.file_name().to_str().filter(|n| is_hash(n)).map(str::to_ascii_lowercase)).collect()).unwrap_or_default();
-    let p = plan(&new, &old, &sent, |path| root.join(path).is_file());
+    let p = plan(&new, &old, &sent, |path| root.join(path).is_file() || super::quests::keeps(root, path));
     if !p.missing.is_empty() {
         return Err(format!("{} files were not sent: {}", p.missing.len(), p.missing.iter().take(5).cloned().collect::<Vec<_>>().join(", ")));
     }

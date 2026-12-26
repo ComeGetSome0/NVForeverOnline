@@ -3,7 +3,8 @@
 //! With a **server's folder** (the one nvf-server.exe is in) they are its `quests` package's,
 //! `server\scripts\quests`, and the plugin goes to `home-server\mods`. Without one the same
 //! folders are made in `quests-editor` beside the editor, for an author who sends the
-//! quests to whoever has the server.
+//! quests to whoever has the server, or the copy of a server's reached by its address
+//! (`quests-editor/<address>`, [`Place::copy_of`]): there the server writes the plugin.
 //!
 //! **Two authors.** Only the files of what was changed here are written, and only if they
 //! still say what they said when they were read: one that another wrote since is a
@@ -30,7 +31,17 @@ pub struct Place {
     /// The load order server.toml names (`plugins`); `None`: it names none, and the server
     /// loads what lies in `mods`.
     pub plugins: Option<Vec<String>>,
+    /// A copy of a server's quests on an author's computer: what that server said of its
+    /// package.
+    pub remote: Option<Package>,
+    /// The plugin is written beside its place ([`STAGED`]): a running server hands its
+    /// plugins to joining players as it read them, so it changes one only at its next start
+    /// ([`Place::put_staged`]).
+    pub aside: bool,
 }
+
+/// The plugin that waits for the server's next start; empty: none is wanted any more.
+pub const STAGED: &str = "OnlineQuests.esp.staged";
 
 /// The value of `key` in `t` or in a table of it.
 fn setting<'a>(t: &'a toml::Table, key: &str) -> Option<&'a str> {
@@ -64,6 +75,7 @@ impl Place {
             server: true,
             scripts: named.is_some(),
             plugins: named_plugins(&table),
+            ..Default::default()
         })
     }
 
@@ -72,13 +84,47 @@ impl Place {
         Place { package: at.clone(), mods: at, ..Default::default() }
     }
 
+    /// The copy an author at `dir` has of the quests of the server `name` (a folder's name).
+    pub fn copy_of(dir: &Path, name: &str) -> Place {
+        let at = dir.join("quests-editor").join(name);
+        Place { package: at.clone(), mods: at, remote: Some(Package::default()), ..Default::default() }
+    }
+
     pub fn plugin(&self) -> PathBuf {
         self.mods.join(plugin::NAME)
+    }
+
+    pub fn staged(&self) -> PathBuf {
+        self.mods.join(STAGED)
+    }
+
+    /// Put the plugin that waits in its place (a server's start, before it reads its
+    /// plugins). `Ok(true)`: there was one.
+    pub fn put_staged(&self) -> Result<bool, String> {
+        let staged = self.staged();
+        let Ok(bytes) = std::fs::read(&staged) else { return Ok(false) };
+        let path = self.plugin();
+        if !bytes.is_empty() {
+            put(&path, &bytes)?;
+        } else if path.exists() {
+            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        std::fs::remove_file(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+        Ok(true)
+    }
+
+    /// The plugin the server has after its next start.
+    pub fn plugin_bytes(&self) -> Option<Vec<u8>> {
+        match std::fs::read(self.staged()) {
+            Ok(b) => Some(b).filter(|b| !b.is_empty()),
+            Err(_) => std::fs::read(self.plugin()).ok(),
+        }
     }
 }
 
 /// What the package's own file and code say, for the checks.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Package {
     /// There is a package.toml.
     pub there: bool,
@@ -234,7 +280,7 @@ fn toml_files(dir: &Path) -> Vec<(String, PathBuf)> {
 
 impl Folder {
     pub fn read(place: Place) -> Folder {
-        let mut f = Folder { package: Package::read(&place.package), place, ..Default::default() };
+        let mut f = Folder { package: place.remote.clone().unwrap_or_else(|| Package::read(&place.package)), place, ..Default::default() };
         fn one<T: DeserializeOwned>(path: &Path, problems: &mut Vec<String>) -> Option<(String, T)> {
             let text = match std::fs::read_to_string(path) {
                 Ok(t) => t,
@@ -343,7 +389,9 @@ impl Folder {
             return Ok(Saved::Clashes(clashes));
         }
         // The plugin that these quests make must be writable before a file is touched.
-        plugin::write(book, lang, order)?;
+        if self.place.remote.is_none() {
+            plugin::write(book, lang, order)?;
+        }
         let mut files = 0;
         for (thing, to) in &changes {
             let was = self.seen.get(thing).map(|s| s.path.clone());
@@ -382,24 +430,34 @@ impl Folder {
         Ok(Saved::Done { files, plugin })
     }
 
-    /// Write the plugin of what the folder has; whether it changed.
+    /// Write the plugin of what the folder has; whether it changed. A copy of a server's
+    /// has none: that server writes it.
     pub fn write_plugin(&self, lang: Lang, order: &[String]) -> Result<bool, String> {
-        let path = self.place.plugin();
-        let was = std::fs::read(&path).ok();
-        let bytes = plugin::write(&self.kept, lang, order)?;
-        if was == bytes {
+        if self.place.remote.is_some() {
             return Ok(false);
         }
-        match bytes {
-            Some(b) => put(&path, &b)?,
-            None => std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?,
+        let (path, staged) = (self.place.plugin(), self.place.staged());
+        let was = self.place.plugin_bytes();
+        let bytes = plugin::write(&self.kept, lang, order)?;
+        let gone = |p: &Path| if p.exists() { std::fs::remove_file(p).map_err(|e| format!("{}: {e}", p.display())) } else { Ok(()) };
+        let there = std::fs::read(&path).ok();
+        if there == bytes {
+            gone(&staged)?;
+        } else if self.place.aside {
+            put(&staged, bytes.as_deref().unwrap_or_default())?;
+        } else {
+            match &bytes {
+                Some(b) => put(&path, b)?,
+                None => gone(&path)?,
+            }
+            gone(&staged)?;
         }
-        Ok(true)
+        Ok(was != bytes)
     }
 
     /// Whether the plugin in place is the one these quests make.
     pub fn plugin_is_right(&self, lang: Lang, order: &[String]) -> bool {
-        plugin::write(&self.kept, lang, order).is_ok_and(|b| b == std::fs::read(self.place.plugin()).ok())
+        self.place.remote.is_some() || plugin::write(&self.kept, lang, order).is_ok_and(|b| b == self.place.plugin_bytes())
     }
 
     /// After a clash: `mine` stays (the next save writes over the other's), or the other's

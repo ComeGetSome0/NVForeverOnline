@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The languages a text is kept in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Lang {
     En,
     #[default]
@@ -194,9 +195,14 @@ pub enum Part {
 /// The longest id: a character keeps `q.<id>.n`, and the topics' Editor IDs hold it.
 pub const ID_MAX: usize = 32;
 
+/// Names Windows keeps for its devices: no file can have one, with any extension.
+fn device(id: &str) -> bool {
+    matches!(id, "con" | "prn" | "aux" | "nul") || id.strip_prefix("com").or_else(|| id.strip_prefix("lpt")).is_some_and(|n| n.len() == 1 && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Whether `id` can name a quest or an NPC, and its file.
 pub fn good_id(id: &str) -> bool {
-    (1..=ID_MAX).contains(&id.len()) && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') && !id.starts_with('_')
+    !device(id) && (1..=ID_MAX).contains(&id.len()) && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') && !id.starts_with('_')
 }
 
 /// An id made of any text: `GSSunnySmiles` is `gssunnysmiles`, `Ten hides!` is `ten_hides`.
@@ -445,6 +451,24 @@ impl Book {
     }
 }
 
+/// The time now as a quest's `edited` has it, in UTC.
+pub fn now() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    stamp(secs)
+}
+
+fn stamp(secs: u64) -> String {
+    // The day's civil date (days from 1970, eras of 400 years from March).
+    let z = secs / 86_400 + 719_468;
+    let (era, doe) = (z / 146_097, z % 146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let y = yoe + era * 400 + u64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", secs / 3600 % 24, secs / 60 % 60)
+}
+
 /// Quests sent to another author in one file, with their NPCs.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -571,6 +595,13 @@ mod tests {
         q.form = b.free_form("quest:hides");
         b.quests.insert("hides".into(), q);
         b
+    }
+
+    #[test]
+    fn a_time_in_words() {
+        assert_eq!(stamp(0), "1970-01-01 00:00");
+        assert_eq!(stamp(1_709_210_096), "2024-02-29 12:34");
+        assert_eq!(stamp(1_798_051_935), "2026-12-23 18:52");
     }
 
     #[test]

@@ -1,0 +1,16 @@
+[package]
+name = "nvf-quests"
+description = "The online server's quests as files: read, checked, written with their plugin, and sent between the quest editor and the server (docs/design/online-server.md §26.255, §26.263)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# The game's plugins (NPCs, items, creatures) read, and the dialogue's plugin written.
+fnv-esm = { path = "../fnv-esm" }
+fnv-util = { path = "../fnv-util" }
+serde.workspace = true
+# The quests' files, read and written.
+toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std", "preserve_order"] }
+# An author's key and a request's one-use word, from the system.
+getrandom = "0.3"

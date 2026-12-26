@@ -1795,6 +1795,12 @@ fn main() -> AppExit {
         }
         None => fnv_install::EngineHome::user().map(|h| h.mods()).into_iter().collect(),
     };
+    // An online server's quests with new dialogue, published since its last start (§26.263).
+    if args.server && mo2.is_none() {
+        if let Some(line) = online::quests::put_staged(args.scripts.as_deref(), mods.first()) {
+            eprintln!("server: {line}");
+        }
+    }
     // Test aid (reflections, #2981): the PBR reflection field's generated sets written into a
     // fresh folder of this run under an explicit NVFOREVER_HOME, every file created new, then
     // mounted over every other loose layer for this run only, so the mount has authored sets
@@ -1931,6 +1937,9 @@ fn main() -> AppExit {
         eprintln!("server: voice chat {} (heard out to {} units)", args.voice, args.voice_range);
         online::roles::set_admins(&args.admins);
         if let Some(line) = online::update::set(args.update_key.as_deref(), args.update_warn_seconds) {
+            eprintln!("{line}");
+        }
+        if let Some(line) = online::quests::set(args.scripts.as_deref(), mods.first().filter(|_| mo2.is_none()), &args.plugins, plugins_given, args.update_warn_seconds) {
             eprintln!("{line}");
         }
         online::set_server_rules(args.hardcore, args.xp_multiplier);

@@ -238,6 +238,26 @@ keeps the quests beside the editor and sends them with Export; whoever has the s
 them in with Import. Two who save in the same folder keep each other's work: a file another
 changed meanwhile is written only after the choice between the two.
 
+**Publish: authors on their own computers.** Each author has a key of their own; nothing is
+carried by hand and nobody gets the server's `update-key`.
+
+1. In the server's console: `quests add Anna`. The key is in `quest-authors.toml`, beside this
+   scripts folder (`server\quest-authors.toml`); give it to Anna alone. `quests` lists the
+   authors, `quests remove Anna` takes the key back at once, `quests restarts Anna on` lets Anna
+   have the server restart for new dialogue (off at first).
+2. Anna writes the server's address, as players join it, and the key in the editor's Settings.
+   The server's quests come into a copy beside the editor (`quests-editor\<address>`), and Save
+   keeps the work there.
+3. **Publish** first brings in what others have published, asks where both changed the same, shows
+   the list of what goes, and sends it. Rewards, goals and terms are there for the players at
+   once. New or changed lines are in the plugin, which waits for the server's next start: the
+   players' games fetch it as they join. While it waits, later changes wait with it.
+
+It goes over the server's HTTP port (the game's port + 1, the one the launcher uses), which must be open. The
+server checks everything again and writes the files and the plugin itself; an author can put
+nothing but quests and their NPCs there. Once the server has a `quests\quests` folder, a new
+build put with `nvfo-publish.exe` adds no quests or NPCs to it.
+
 **A quest** is a variable of the character and a template that moves it:
 
 ```lua

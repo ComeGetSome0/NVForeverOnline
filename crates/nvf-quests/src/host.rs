@@ -1,0 +1,605 @@
+//! The server's side of an author's work (`wire`, docs/design/online-server.md §26.263): it
+//! says what it has, and takes what an author changed. The game's server gives it the
+//! connections of its HTTP port and does what [`Then`] asks.
+//!
+//! - **Who**: a request signed with a key of `quest-authors.toml`. The word it is signed
+//!   over is the server's own, good for [`NONCE_LIVES`] and once. A wrong signature waits
+//!   [`Host::wrong_wait`] before its refusal.
+//! - **What**: quests and NPCs only, as their fields; the files' names, the plugin and the
+//!   author's name in a quest are the server's own doing, so a key gives no way to write
+//!   anything else here.
+//! - **Another's work**: each change names what it was made from ([`wire::mark`]); one that
+//!   is something else by now is refused whole, and so is one with an error in it.
+//! - **The plugin** waits beside its place for the server's next start ([`Place::aside`]);
+//!   while the one the quests need is the one loaded, the quests change at once.
+
+use crate::authors::{Author, Authors};
+use crate::folder::{Folder, Place, Saved, Thing};
+use crate::model::{good_folder, good_id, now, Book, Lang, Words};
+use crate::wire::{self, Done, Put, Refused, There, VERSION};
+use crate::{check, plugin};
+use fnv_util::sha256;
+use serde::Serialize;
+use std::collections::{BTreeSet, HashMap};
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// How long a word for a request is good, in seconds.
+const NONCE_LIVES: u64 = 60;
+/// The most quests and NPCs a server keeps for its authors, drafts too.
+const MOST_THINGS: usize = 1000;
+/// The longest text of a quest, in letters.
+const MOST_TEXT: usize = 4000;
+/// The longest Editor ID or name of a record.
+const MOST_NAME: usize = 128;
+
+pub struct Host {
+    /// Its quests ([`Place::aside`] set).
+    pub place: Place,
+    /// `quest-authors.toml`.
+    pub authors: PathBuf,
+    /// The plugins the server runs, in its load order.
+    pub order: Vec<String>,
+    /// The SHA-256 of the quests' plugin it runs; `None`: it runs none.
+    pub loaded: Option<[u8; 32]>,
+    /// The restart's countdown, in seconds.
+    pub warn_seconds: u32,
+    /// How long a wrong signature waits.
+    pub wrong_wait: Duration,
+    secret: [u8; 32],
+    /// The words used, and until when each would be good.
+    used: Mutex<HashMap<String, u64>>,
+    /// One change at a time.
+    busy: Mutex<()>,
+}
+
+/// What the game's server does after an answer.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Then {
+    /// Lines for its log: whether each is a warning.
+    pub log: Vec<(bool, String)>,
+    /// The quests' package is read again (`lua reload quests`).
+    pub reload: bool,
+    /// The server restarts for the dialogue: asked by this author.
+    pub restart: Option<String>,
+}
+
+impl Then {
+    fn say(warn: bool, text: impl Into<String>) -> Then {
+        Then { log: vec![(warn, text.into())], ..Default::default() }
+    }
+}
+
+/// An answer: its code, its text, and the key it is signed with.
+struct Reply {
+    code: u16,
+    text: String,
+    key: Option<(String, String)>,
+}
+
+impl Reply {
+    fn plain(code: u16, text: impl Into<String>) -> Reply {
+        Reply { code, text: text.into(), key: None }
+    }
+}
+
+fn secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().skip(1).find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim()))
+}
+
+fn toml_of(v: &impl Serialize) -> Result<String, String> {
+    toml::to_string(v).map_err(|e| e.to_string())
+}
+
+impl Host {
+    pub fn new(place: Place, authors: PathBuf, order: Vec<String>, loaded: Option<[u8; 32]>, warn_seconds: u32) -> Result<Host, String> {
+        let mut secret = [0u8; 32];
+        getrandom::fill(&mut secret).map_err(|e| format!("no random numbers from the system: {e}"))?;
+        Ok(Host { place: Place { aside: true, ..place }, authors, order, loaded, warn_seconds, wrong_wait: Duration::from_secs(2), secret, used: Mutex::default(), busy: Mutex::default() })
+    }
+
+    /// Answer the request `head` (its lines, no body); `r` holds what follows it.
+    pub fn answer(&self, head: &str, from: &str, r: &mut impl Read, s: &mut impl Write) -> std::io::Result<Then> {
+        let len = header(head, "content-length").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        // A refusal is read by its sender only when all it was sending has been taken.
+        let mut body = Vec::new();
+        r.by_ref().take(len.min(wire::MOST)).read_to_end(&mut body)?;
+        let (reply, then) = if len > wire::MOST {
+            std::io::copy(&mut r.take(len - wire::MOST), &mut std::io::sink())?;
+            (Reply::plain(413, "too big\n"), Then::default())
+        } else {
+            self.reply(head, from, &body)
+        };
+        let reason = match reply.code {
+            200 => "OK",
+            403 => "Forbidden",
+            404 => "Not Found",
+            409 => "Conflict",
+            413 => "Content Too Large",
+            422 => "Unprocessable Content",
+            _ => "Internal Server Error",
+        };
+        write!(s, "HTTP/1.1 {} {reason}\r\nContent-Length: {}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n", reply.code, reply.text.len())?;
+        if let Some((key, nonce)) = &reply.key {
+            write!(s, "{}: {}\r\n", wire::SIGN_HEADER, wire::sign_answer(key, nonce, reply.code, reply.text.as_bytes()))?;
+        }
+        write!(s, "\r\n{}", reply.text)?;
+        s.flush()?;
+        Ok(then)
+    }
+
+    fn reply(&self, head: &str, from: &str, body: &[u8]) -> (Reply, Then) {
+        let mut parts = head.lines().next().unwrap_or("").split_whitespace();
+        let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        if (method, path) == ("GET", wire::NONCE) {
+            return match self.nonce() {
+                Ok(n) => (Reply::plain(200, n), Then::default()),
+                Err(e) => (Reply::plain(500, "no word for a request\n"), Then::say(true, e)),
+            };
+        }
+        let authors = match Authors::read(&self.authors) {
+            Ok(a) => a,
+            Err(e) => return (Reply::plain(500, "the server cannot read its authors\n"), Then::say(true, e)),
+        };
+        if authors.author.is_empty() {
+            return (Reply::plain(404, "this server takes no quests: it has no authors\n"), Then::default());
+        }
+        let nonce = header(head, wire::NONCE_HEADER).unwrap_or("");
+        let author = match self.author(&authors, head, nonce, method, path, body) {
+            Ok(a) => a,
+            Err((code, why)) => {
+                std::thread::sleep(self.wrong_wait);
+                return (Reply::plain(code, format!("{why}\n")), Then::say(true, format!("a request from {from} is refused: {why}")));
+            }
+        };
+        let (code, text, then) = match (method, path) {
+            ("GET", wire::ALL) => match toml_of(&self.there(&Folder::read(self.place.clone()), author)) {
+                Ok(t) => (200, t, Then::say(false, format!("{} ({from}) reads the quests", author.name))),
+                Err(e) => (500, "the quests cannot be sent\n".into(), Then::say(true, e)),
+            },
+            ("POST", wire::PUT) => self.put(author, from, body),
+            _ => (404, "no such request\n".into(), Then::default()),
+        };
+        (Reply { code, text, key: Some((author.key.trim().into(), nonce.into())) }, then)
+    }
+
+    /// A word for a request: when it was given, chance, and the server's own mark on both,
+    /// so nothing is kept for it until it is used.
+    fn nonce(&self) -> Result<String, String> {
+        let mut chance = [0u8; 12];
+        getrandom::fill(&mut chance).map_err(|e| format!("no random numbers from the system: {e}"))?;
+        let word = format!("{:x}-{}", secs(), sha256::to_hex(&chance));
+        Ok(format!("{word}-{}", self.stamp(&word)))
+    }
+
+    fn stamp(&self, word: &str) -> String {
+        sha256::to_hex(&wire::hmac(&self.secret, word.as_bytes())[..16])
+    }
+
+    /// Whose request it is.
+    fn author<'a>(&self, authors: &'a Authors, head: &str, nonce: &str, method: &str, path: &str, body: &[u8]) -> Result<&'a Author, (u16, &'static str)> {
+        let author = header(head, wire::KEY_HEADER).and_then(|id| authors.of_key(id)).ok_or((403, "this key is not one of this server's"))?;
+        let signed = header(head, wire::SIGN_HEADER).unwrap_or("");
+        if !wire::equal(signed, &wire::sign_request(author.key.trim(), nonce, method, path, body)) {
+            return Err((403, "the request is not signed with its key"));
+        }
+        let old = (403, "the request came too late or a second time");
+        let (word, mark) = nonce.rsplit_once('-').ok_or(old)?;
+        let given = word.split('-').next().and_then(|t| u64::from_str_radix(t, 16).ok()).ok_or(old)?;
+        let now = secs();
+        if !wire::equal(mark, &self.stamp(word)) || now > given + NONCE_LIVES {
+            return Err(old);
+        }
+        let mut used = self.used.lock().map_err(|_| old)?;
+        used.retain(|_, until| *until >= now);
+        if used.insert(nonce.to_string(), given + NONCE_LIVES).is_some() {
+            return Err(old);
+        }
+        Ok(author)
+    }
+
+    fn lang(folder: &Folder) -> Lang {
+        // As the package's Lua has it.
+        folder.package.lang.unwrap_or(Lang::En)
+    }
+
+    /// Whether the quests' plugin is another than the one the server runs.
+    fn waits(&self) -> bool {
+        self.place.plugin_bytes().map(|b| sha256::digest(&b)) != self.loaded
+    }
+
+    fn there(&self, folder: &Folder, author: &Author) -> There {
+        let book = &folder.kept;
+        let root = self.place.package.display().to_string();
+        There {
+            version: VERSION,
+            author: author.name.clone(),
+            restart: author.restart,
+            waits: self.waits(),
+            order: self.order.clone(),
+            named: self.place.plugins.is_some(),
+            // Paths as the package has them, not where the server keeps it.
+            problems: folder.problems.iter().map(|p| p.replace(&root, "").trim_start_matches(['/', '\\']).to_string()).collect(),
+            package: crate::folder::Package { lang: Some(Self::lang(folder)), ..folder.package.clone() },
+            retired: book.retired.clone(),
+            folders: book.folders.clone(),
+            marks: wire::marks(book),
+            npcs: book.npcs.values().cloned().collect(),
+            quests: book.quests.values().cloned().collect(),
+        }
+    }
+
+    /// Take an author's changes: the answer's code and text.
+    fn put(&self, author: &Author, from: &str, body: &[u8]) -> (u16, String, Then) {
+        let who = format!("{} ({from})", author.name);
+        let refuse = |code: u16, r: Refused, why: String| (code, toml_of(&r).unwrap_or_default(), Then::say(true, format!("{who}: not taken: {why}")));
+        let wrong = |why: Vec<Words>| {
+            let text = why.iter().map(|w| w.en.as_str()).collect::<Vec<_>>().join("; ");
+            refuse(422, Refused { why, ..Default::default() }, text)
+        };
+        let put: Put = match std::str::from_utf8(body).ok().and_then(|t| toml::from_str(t).ok()) {
+            Some(p) => p,
+            None => return wrong(vec![Words::new("The server cannot read what the editor sent", "Сервер не может прочитать то, что прислал редактор")]),
+        };
+        if put.version != VERSION {
+            return wrong(vec![Words::new("The editor and the server are of different builds: update the editor", "Редактор и сервер из разных сборок: обнови редактор")]);
+        }
+        let Ok(_one) = self.busy.lock() else { return (500, "the server is busy\n".into(), Then::say(true, "a change before this one failed: restart the server")) };
+        let mut folder = Folder::read(self.place.clone());
+        let bad = shape(&put, &folder.kept);
+        if !bad.is_empty() {
+            return wrong(bad);
+        }
+        let clashes: Vec<String> = put.things().iter().filter(|t| wire::mark(&folder.kept, t) != put.marks.get(&wire::name_of(t)).cloned()).map(wire::name_of).collect();
+        if !clashes.is_empty() {
+            let why = format!("another author changed {} since", clashes.join(", "));
+            return refuse(409, Refused { clashes, ..Default::default() }, why);
+        }
+        let book = changed(&folder.kept, &put, &author.name);
+        let lang = Self::lang(&folder);
+        let bad = self.errors(&book, &folder, lang);
+        if !bad.is_empty() {
+            return wrong(bad);
+        }
+        let files = match folder.save(&book, lang, &self.order) {
+            Ok(Saved::Done { files, .. }) => files,
+            // A file there that could not be read, or one written this moment.
+            Ok(Saved::Clashes(c)) => {
+                let clashes: Vec<String> = c.iter().map(|c| wire::name_of(&c.thing)).collect();
+                let why = format!("files in the way: {}", clashes.join(", "));
+                return refuse(409, Refused { clashes, ..Default::default() }, why);
+            }
+            Err(e) => return (500, "the server could not write the quests: its log says why\n".into(), Then::say(true, format!("{who}: {e}"))),
+        };
+        let waits = self.waits();
+        let then = Then { reload: files > 0 && !waits && folder.package.on, restart: (put.restart && author.restart && waits).then(|| author.name.clone()), log: Vec::new() };
+        let done = Done { files, now: then.reload, restart_in: then.restart.as_ref().map(|_| self.warn_seconds), there: self.there(&folder, author) };
+        let names = |l: Vec<String>| if l.is_empty() { "nothing".to_string() } else { l.join(", ") };
+        let line = format!(
+            "{who} publishes {}{}; {files} files written; {}",
+            names(put.quests.iter().map(|q| q.id.clone()).chain(put.npcs.iter().map(|n| format!("npc {}", n.key))).collect()),
+            if put.gone.is_empty() { String::new() } else { format!(", takes out {}", put.gone.join(", ")) },
+            match (&then.restart, waits) {
+                (Some(_), _) => "the server restarts for the new dialogue",
+                (None, true) => "the new dialogue waits for the server's next start",
+                (None, false) => "no restart needed",
+            }
+        );
+        match toml_of(&done) {
+            Ok(t) => (200, t, Then { log: vec![(false, line)], ..then }),
+            Err(e) => (500, "the quests are kept, but the answer cannot be sent\n".into(), Then { log: vec![(false, line), (true, e)], ..then }),
+        }
+    }
+
+    /// What keeps `book` off the server.
+    fn errors(&self, book: &Book, folder: &Folder, lang: Lang) -> Vec<Words> {
+        let mut out: Vec<Words> = check::check(book, folder, lang, None)
+            .into_iter()
+            .filter(|p| p.error)
+            .map(|p| match p.quest {
+                Some(q) => Words { en: format!("{q}: {}", p.text.en), ru: format!("{q}: {}", p.text.ru) },
+                None => p.text,
+            })
+            .collect();
+        // An NPC of a plugin the server does not load would leave the quests' plugin, and
+        // every quest with it, out at its next start.
+        let speaks: BTreeSet<&str> = book.live().flat_map(|q| q.topics().into_iter().map(|t| t.2)).collect();
+        for n in book.npcs.values().filter(|n| speaks.contains(n.key.as_str())) {
+            if !self.order.iter().any(|p| p.eq_ignore_ascii_case(&n.plugin)) {
+                out.push(Words { en: format!("{}: the server has no plugin {}", n.key, n.plugin), ru: format!("{}: на сервере нет плагина {}", n.key, n.plugin) });
+            }
+        }
+        out
+    }
+}
+
+/// `kept` with an author's changes in it, in `name`'s name.
+fn changed(kept: &Book, put: &Put, name: &str) -> Book {
+    let mut book = kept.clone();
+    for n in &put.npcs {
+        let form = kept.npcs.get(&n.key).map_or(n.form, |old| old.form);
+        book.npcs.insert(n.key.clone(), crate::model::Npc { form, ..n.clone() });
+    }
+    let when = now();
+    for q in &put.quests {
+        let mut q = q.clone();
+        q.trim();
+        q.settle();
+        match put.folders.get(&q.id) {
+            Some(f) if !f.is_empty() => book.folders.insert(q.id.clone(), f.clone()),
+            _ => book.folders.remove(&q.id),
+        };
+        if let Some(old) = kept.quests.get(&q.id) {
+            q.form = old.form;
+        }
+        q.author = name.into();
+        q.edited.clone_from(&when);
+        book.retired.remove(&q.id);
+        book.quests.insert(q.id.clone(), q);
+    }
+    let gone: Vec<Thing> = put.gone.iter().filter_map(|n| wire::thing_of(n)).collect();
+    for t in gone.iter().filter(|t| matches!(t, Thing::Quest(_))).chain(gone.iter().filter(|t| matches!(t, Thing::Npc(_)))) {
+        crate::merge::take(&mut book, &Book::default(), t);
+    }
+    // The numbers are the server's to give: two of one number get their own here.
+    book.settle_forms();
+    book
+}
+
+/// What cannot be a quest's or an NPC's whatever its author wants: names that are no file's,
+/// Editor IDs that are none, texts too long.
+fn shape(put: &Put, kept: &Book) -> Vec<Words> {
+    let mut out = Vec::new();
+    let mut bad = |what: &str, en: &str, ru: &str| {
+        let what: String = what.chars().take(40).collect();
+        out.push(Words { en: format!("{what:?}: {en}"), ru: format!("{what:?}: {ru}") });
+    };
+    let edid = |s: &str| s.len() <= MOST_NAME && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let short = |s: &str| s.chars().count() <= MOST_NAME && !s.chars().any(char::is_control);
+    let text = |w: &Words| [&w.en, &w.ru].iter().all(|t| t.chars().count() <= MOST_TEXT);
+    let ids = put.npcs.iter().map(|n| &n.key).chain(put.quests.iter().map(|q| &q.id)).cloned();
+    let mut seen = BTreeSet::new();
+    for (id, name) in ids.map(|i| (i.clone(), i)).chain(put.gone.iter().map(|n| (n.split_once(':').map_or("", |x| x.1).to_string(), n.clone()))) {
+        if !good_id(&id) {
+            bad(&name, "not a name for a file", "не подходит для имени файла");
+        }
+    }
+    for t in put.things() {
+        if !seen.insert(wire::name_of(&t)) {
+            bad(&wire::name_of(&t), "it comes twice", "прислано дважды");
+        }
+    }
+    for (id, f) in &put.folders {
+        if !good_folder(f) {
+            bad(id, "its folder's name is no folder's", "имя папки не подходит");
+        }
+    }
+    for n in &put.npcs {
+        let plugin = n.plugin.to_ascii_lowercase();
+        if !short(&n.npc) || !edid(&n.status) || !short(&n.plugin) || n.plugin.contains(['/', '\\', ':']) || !(plugin.ends_with(".esm") || plugin.ends_with(".esp")) || plugin == plugin::NAME.to_ascii_lowercase() {
+            bad(&n.key, "its record's names are not as they should be", "неверные имена записи NPC");
+        }
+        if ![&n.name, &n.greeting, &n.status_say, &n.status_answer].into_iter().all(text) {
+            bad(&n.key, "a text is too long", "слишком длинный текст");
+        }
+    }
+    for q in &put.quests {
+        let ids = [&q.offer, &q.to, &q.done];
+        let names = [&q.giver, &q.receiver, &q.item, &q.after].into_iter().chain(&q.target).chain(&q.part).chain(&q.names).chain(q.items.iter().map(|i| &i.0));
+        let lists = [q.target.len(), q.part.len(), q.names.len(), q.items.len()];
+        if !ids.into_iter().all(|s| edid(s)) || !names.into_iter().all(|s| short(s)) || lists.iter().any(|n| *n > 64) {
+            bad(&q.id, "a name in it is not as it should be", "неверное имя внутри квеста");
+        }
+        if ![&q.name, &q.item_name, &q.target_name, &q.offer_say, &q.offer_answer, &q.to_say, &q.to_answer, &q.done_say, &q.done_answer].into_iter().all(text) {
+            bad(&q.id, "a text is too long", "слишком длинный текст");
+        }
+        // Another quest's topic would do both at once.
+        for topic in ids.into_iter().filter(|t| !t.is_empty()) {
+            let theirs = |o: &crate::model::Quest| o.id != q.id && [&o.offer, &o.to, &o.done].into_iter().any(|t| t.eq_ignore_ascii_case(topic));
+            if kept.quests.values().filter(|o| !put.quests.iter().any(|p| p.id == o.id)).chain(&put.quests).any(theirs) {
+                bad(&q.id, "its topic is another quest's", "его тема диалога занята другим квестом");
+            }
+        }
+        if [q.count, q.level, q.cooldown, q.caps, q.xp].into_iter().chain(q.items.iter().map(|i| i.1)).any(|n| !(0..=1_000_000_000).contains(&n)) {
+            bad(&q.id, "a number is below 0 or too big", "число меньше нуля или слишком большое");
+        }
+    }
+    if kept.quests.len() + put.quests.len() > MOST_THINGS || kept.npcs.len() + put.npcs.len() > MOST_THINGS {
+        bad("quests", "too many for one server", "слишком много для одного сервера");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Quest, Words};
+
+    const PACKAGE: &str = "enabled = true\n[config]\nlang = \"ru\"\n";
+
+    fn host(test: &str) -> Host {
+        let dir = std::env::temp_dir().join(format!("nvf-quests-host-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let place = Place { package: dir.join("quests"), mods: dir.join("mods"), server: true, scripts: true, ..Default::default() };
+        std::fs::create_dir_all(&place.package).unwrap();
+        std::fs::write(place.package.join("package.toml"), PACKAGE).unwrap();
+        std::fs::write(place.package.join("main.luau"), "nvf.files").unwrap();
+        let authors = dir.join("quest-authors.toml");
+        let mut a = Authors::default();
+        a.add("Anna").unwrap();
+        a.add("Bob").unwrap();
+        a.set_restart("Bob", true);
+        a.write(&authors).unwrap();
+        let mut h = Host::new(place, authors, vec!["FalloutNV.esm".into()], None, 300).unwrap();
+        h.wrong_wait = Duration::ZERO;
+        h
+    }
+
+    fn key(h: &Host, name: &str) -> String {
+        Authors::read(&h.authors).unwrap().named(name).unwrap().key.clone()
+    }
+
+    fn send(h: &Host, head: &str, body: &[u8]) -> (u16, String, String, Then) {
+        let mut out = Vec::new();
+        let then = h.answer(&format!("{head}Content-Length: {}\r\n", body.len()), "test", &mut &body[..], &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        (head.split(' ').nth(1).unwrap().parse().unwrap(), body.into(), header(head, wire::SIGN_HEADER).unwrap_or("").into(), then)
+    }
+
+    fn head(key: &str, nonce: &str, method: &str, path: &str, body: &[u8]) -> String {
+        format!("{method} {path} HTTP/1.1\r\n{}: {}\r\n{}: {nonce}\r\n{}: {}\r\n", wire::KEY_HEADER, wire::key_id(key), wire::NONCE_HEADER, wire::SIGN_HEADER, wire::sign_request(key, nonce, method, path, body))
+    }
+
+    /// A request as the editor makes it.
+    fn ask(h: &Host, key: &str, method: &str, path: &str, body: &str) -> (u16, String, Then) {
+        let nonce = send(h, "GET /quests/nonce HTTP/1.1\r\n", b"").1;
+        let (code, text, sign, then) = send(h, &head(key, &nonce, method, path, body.as_bytes()), body.as_bytes());
+        if code != 403 {
+            assert_eq!(sign, wire::sign_answer(key, &nonce, code, text.as_bytes()));
+        }
+        (code, text, then)
+    }
+
+    fn all(h: &Host, key: &str) -> There {
+        let (code, text, _) = ask(h, key, "GET", wire::ALL, "");
+        assert_eq!(code, 200, "{text}");
+        toml::from_str(&text).unwrap()
+    }
+
+    fn put(h: &Host, key: &str, p: &Put) -> (u16, String, Then) {
+        ask(h, key, "POST", wire::PUT, &toml::to_string(p).unwrap())
+    }
+
+    fn with_quest(there: &There, id: &str) -> Book {
+        let mut b = there.book();
+        let k = b.npc_for("GSSunnySmiles", "FalloutNV.esm", 0x104E84, Words::new("Sunny", "Санни"));
+        let mut q = Quest::new(id, &k);
+        q.off = false;
+        q.item = "GeckoHide".into();
+        q.author = "somebody else".into();
+        for w in [&mut q.name, &mut q.offer_say, &mut q.offer_answer, &mut q.done_say, &mut q.done_answer] {
+            *w = Words::new("Text", "Текст");
+        }
+        q.form = b.free_form(&format!("quest:{id}"));
+        b.quests.insert(id.into(), q);
+        b
+    }
+
+    #[test]
+    fn quests_come_from_two_authors() {
+        let mut h = host("two");
+        let (anna, bob) = (key(&h, "Anna"), key(&h, "Bob"));
+        let there = all(&h, &anna);
+        assert_eq!((there.author.as_str(), there.restart, there.waits, there.package.lang), ("Anna", false, false, Some(Lang::Ru)));
+        let mut p = Put::of(&there, &with_quest(&there, "hides"));
+        p.restart = true;
+        let (code, text, then) = put(&h, &anna, &p);
+        assert_eq!(code, 200, "{text}");
+        let done: Done = toml::from_str(&text).unwrap();
+        // Its author is who sent it. New dialogue waits, and Anna may not restart the server.
+        assert_eq!(done.there.quests[0].author, "Anna");
+        assert!(done.there.waits && !done.now && !then.reload && then.restart.is_none());
+        assert!(h.place.package.join("quests/hides.toml").is_file() && h.place.staged().is_file() && !h.place.plugin().exists());
+        // Bob, who may, has it restart with a quest of his.
+        let mut p = Put::of(&done.there, &with_quest(&done.there, "meat"));
+        assert_eq!((p.quests.len(), p.npcs.len()), (1, 0));
+        p.restart = true;
+        let (_, text, then) = put(&h, &bob, &p);
+        assert_eq!(then.restart.as_deref(), Some("Bob"));
+        assert_eq!(toml::from_str::<Done>(&text).unwrap().restart_in, Some(300));
+        // The server starts with it: a change of a reward is there at once.
+        assert!(h.place.put_staged().unwrap() && !h.place.staged().exists());
+        h.loaded = std::fs::read(h.place.plugin()).ok().map(|b| sha256::digest(&b));
+        let there = all(&h, &anna);
+        assert!(!there.waits);
+        let mut book = there.book();
+        book.quests.get_mut("meat").unwrap().caps = 50;
+        let p = Put::of(&there, &book);
+        let (_, text, then) = put(&h, &anna, &p);
+        let done: Done = toml::from_str(&text).unwrap();
+        assert!(done.now && then.reload && !done.there.waits);
+        assert_eq!(done.there.book().quests["meat"].author, "Anna");
+        // The same once more was made from what is no longer there.
+        let (code, text, _) = put(&h, &bob, &p);
+        assert_eq!((code, toml::from_str::<Refused>(&text).unwrap().clashes), (409, vec!["quest:meat".to_string()]));
+        // Taken out: its id is not given again, and the dialogue goes with the next start.
+        let mut book = done.there.book();
+        book.remove("meat");
+        book.remove("hides");
+        let (_, text, _) = put(&h, &bob, &Put::of(&done.there, &book));
+        let done: Done = toml::from_str(&text).unwrap();
+        assert!(done.there.quests.is_empty() && done.there.retired.len() == 2 && done.there.waits);
+        assert!(h.place.put_staged().unwrap() && !h.place.plugin().exists());
+    }
+
+    #[test]
+    fn only_a_signed_request_is_answered_and_once() {
+        let h = host("signed");
+        let anna = key(&h, "Anna");
+        let nonce = send(&h, "GET /quests/nonce HTTP/1.1\r\n", b"").1;
+        let good = head(&anna, &nonce, "GET", wire::ALL, b"");
+        // Another path, another body, no signature, a key that is nobody's: refused.
+        assert_eq!(send(&h, &good.replace("/all", "/put"), b"").0, 403);
+        assert_eq!(send(&h, &good, b"x").0, 403);
+        assert_eq!(send(&h, "GET /quests/all HTTP/1.1\r\n", b"").0, 403);
+        assert_eq!(send(&h, &head("nvq-0123456789012345678901234567", &nonce, "GET", wire::ALL, b""), b"").0, 403);
+        assert_eq!(send(&h, &good, b"").0, 200);
+        assert_eq!(send(&h, &good, b"").0, 403);
+        // A word that is not the server's, or an old one of its own.
+        for word in [format!("{:x}-00", secs()), format!("{:x}-00", secs() - 100)] {
+            assert_eq!(send(&h, &head(&anna, &format!("{word}-{}", "0".repeat(32)), "GET", wire::ALL, b""), b"").0, 403);
+        }
+        let old = format!("{:x}-00", secs() - 100);
+        assert_eq!(send(&h, &head(&anna, &format!("{old}-{}", h.stamp(&old)), "GET", wire::ALL, b""), b"").0, 403);
+        // The key taken back: refused from then on, the others' stay.
+        let mut a = Authors::read(&h.authors).unwrap();
+        a.remove("Anna");
+        a.write(&h.authors).unwrap();
+        assert_eq!(ask(&h, &anna, "GET", wire::ALL, "").0, 403);
+        assert_eq!(ask(&h, &key(&h, "Bob"), "GET", wire::ALL, "").0, 200);
+        std::fs::remove_file(&h.authors).unwrap();
+        assert_eq!(send(&h, &good, b"").0, 404);
+    }
+
+    #[test]
+    fn what_is_wrong_is_not_taken() {
+        let h = host("wrong");
+        let anna = key(&h, "Anna");
+        let there = all(&h, &anna);
+        let good = Put::of(&there, &with_quest(&there, "hides"));
+        let refused = |change: &dyn Fn(&mut Put)| {
+            let mut p = good.clone();
+            change(&mut p);
+            let (code, text, then) = put(&h, &anna, &p);
+            assert_eq!((code, &then.reload, &then.restart), (422, &false, &None), "{text}");
+            assert!(then.log[0].0);
+            toml::from_str::<Refused>(&text).unwrap().why.iter().map(|w| w.en.clone()).collect::<Vec<_>>().join("; ")
+        };
+        for id in ["../../evil", "", "nul", "A", "a/b"] {
+            assert!(refused(&|p| p.quests[0].id = id.into()).contains("not a name for a file"));
+        }
+        refused(&|p| p.npcs[0].key = "..".into());
+        refused(&|p| p.gone.push("quest:../x".into()));
+        refused(&|p| p.folders = [("hides".to_string(), "../x".to_string())].into());
+        refused(&|p| p.quests[0].offer = "a b".into());
+        refused(&|p| p.quests[0].caps = -5);
+        refused(&|p| p.quests[0].offer_answer.ru = "я".repeat(5000));
+        refused(&|p| p.version = 99);
+        assert!(refused(&|p| p.npcs[0].plugin = "Other.esm".into()).contains("no plugin Other.esm"));
+        assert!(refused(&|p| p.quests[0].item.clear()).contains("hides: No item"));
+        assert!(refused(&|p| {
+            let twin = Quest { id: "twin".into(), ..p.quests[0].clone() };
+            p.quests.push(twin);
+        })
+        .contains("another quest's"));
+        assert!(all(&h, &anna).quests.is_empty() && !h.place.staged().exists());
+        assert_eq!(put(&h, &anna, &good).0, 200);
+    }
+}

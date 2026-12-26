@@ -14686,3 +14686,57 @@ and database; two windowed clients over the agent bridge. Rows with * on the mer
 
 **Seen, not changed** (old): a player's game keeps the body drawn beside its ash pile until the NPC is back; the pieces of a blown-apart body
 stay on the ground after it is back; a pile left by an older build's respawn stays.
+
+### 26.263 Publish: quests on the server straight from the editor (2026-12-26, claude/project-thread-uazmhy)
+
+The owner's "да" to stage 2 of the quest editor (26.255): several authors, each on their own computer, put quests on the
+server without carrying files over RDP, and each with a key that can be taken back alone. Stage 1's ways (the server's own folder,
+Export and Import) stay. **No change of the protocol or the schema**; the HTTP port has new requests.
+
+**One crate for both sides.** The quests, their files, checks and plugin moved from `nvf-editor` to `crates/nvf-quests`, which
+the server uses too. New there: `wire` (the messages and signatures), `merge` (the server's quests and an author's together),
+`authors` (the keys' file), `host` (the server's answers, with no game in it, so its tests run without the engine).
+
+**The keys.** `quest-authors.toml` beside the scripts' folder: `[[author]]`, `name`, `key`, `restart`. The console writes it:
+`quests`, `quests add <name>`, `quests remove <name>`, `quests restarts <name> on|off` (not from the game's chat). It is read at
+every request, so a key taken back is refused from the next one on. The console names the file and never the key, as its answers are in the log. The build's list
+(`build_keeps_out`) and `nvfo-publish` leave the file out wherever it is.
+
+**The requests.** `GET /quests/nonce`, `GET /quests/all`, `POST /quests/put`, handled beside `/update/`. The port is plain HTTP, so
+the key does not travel: a request names its key by a hash and is signed with it (HMAC-SHA-256) over a word of the server's, good
+for a minute and once, the method, the path and the body; the answers are signed too. Somebody on the way can read the quests' texts
+but not send, change or repeat anything. A wrong signature waits 2 s and is logged. This does not use `update-key` at all.
+
+**What the server takes.** Fields of quests and NPCs, never a file: it names the files, writes the plugin and puts the author's name (the key's, not
+what the editor says) and the time itself. Refused whole, with the reasons in both languages: a name that is no file's (Windows' device names too),
+an Editor ID or number out of bounds, a topic that is another quest's, whatever `check` calls an error, and an NPC of a plugin the
+server does not load (the quests' plugin would be left out at the next start, and every quest with it). Items and creatures are
+not looked up on the server; the editor does that over the author's own game data.
+
+**Another author's work.** Each change names what it was made from. If that is something else by now, nothing is written (409). The
+editor takes the server's quests before each Publish: what only one side changed comes together, what both changed is asked, as in 26.255. The copy is `quests-editor/<address>` beside the editor, with the
+server's side as last seen in `from-server.toml`; Save works there with no server, and with quests unfinished.
+
+**At once or at the next start.** While the dialogue is the one the server runs, a change is followed by `lua reload quests`, by the server
+itself. New dialogue is a new plugin, and a running server hands joining players the plugin it read at its start, by its hash: a file changed under it
+would stop them. So the new one waits as `OnlineQuests.esp.staged` in the mods folder and is put in place as the server starts,
+before the plugins are listed. The package is not read again until then either, as its quests would name topics nobody has. An author with
+`restart` may tick a restart in the Publish window: it is the countdown of a new build (`update-warn-seconds`; `update now`, `update cancel`).
+
+**Builds and quests.** `nvfo-publish` used to add files of `server\` that the server lacks: a sample quest an author had deleted would have come back
+with the next build. Once the server has `scripts\quests\quests` (or `npcs`), a build adds nothing to that folder.
+
+**Checked**: clippy (`-D warnings`) of `nvf-quests`, `nvf-editor` and `nvf-online-launcher`, the editor for `x86_64-pc-windows-gnu` too, and of
+`nvforever`, where the cloud's newer clippy (Rust 1.101) names only old lines in other files. `nvf-quests` 22 tests, among them the signatures against RFC 4231, a
+request sent twice, late or changed, a key taken back, file names with `..`; `nvf-editor` 3, one with two authors' editors and the server's side over a real local
+connection; `nvf-online-launcher`'s. The window under Xvfb with the shipped quests: taken, one changed and one new, published with a restart asked. The new tests in
+`nvforever` (the help, the files kept out, `keeps`) are compiled, not run
+
+**Not checked**: a real server and game (the countdown, the reload after a Publish, the plugin put in place at a start, players fetching it), Windows, a
+connection over the internet.
+
+**For the batch**: put `nvf-editor.exe`, `nvforever.exe`, `nvfo-publish.exe` in the build. Live: `quests add Test`; the editor in
+*another* folder with `127.0.0.1` and the key; the shipped quests come; change a reward and Publish (server's log: `quests: Test (...) publishes ...`, then the
+package's reload; the new reward in the game with no restart); a new quest and Publish (`OnlineQuests.esp.staged` appears, a player can still join);
+`quests restarts Test on`, Publish with the tick (countdown on the players' screens, `the dialogue published since the last start is in ...`, the topic in the
+game); `quests remove Test` (the editor says the key is refused). `server.toml`'s `plugins` line, where there is one, must name `OnlineQuests.esp`.

@@ -2627,12 +2627,12 @@ name = "nvf-editor"
 version = "0.8.1"
 dependencies = [
  "eframe",
- "fnv-esm",
- "fnv-util",
  "image",
+ "nvf-quests",
  "rfd",
  "serde",
  "toml",
+ "ureq",
 ]
 
 [[package]]
@@ -2671,6 +2671,17 @@ dependencies = [
  "rfd",
  "sha2",
  "ureq",
+]
+
+[[package]]
+name = "nvf-quests"
+version = "0.8.1"
+dependencies = [
+ "fnv-esm",
+ "fnv-util",
+ "getrandom 0.3.4",
+ "serde",
+ "toml",
 ]
 
 [[package]]

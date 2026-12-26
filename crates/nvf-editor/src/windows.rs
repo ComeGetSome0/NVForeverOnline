@@ -2,10 +2,11 @@
 //! taken in, and the questions before work is lost.
 
 use crate::app::{App, Settings, AMBER, GREEN, RED};
-use crate::data::Entry;
-use crate::folder::{Place, Thing};
-use crate::model::{Book, Bundle, Incoming, Lang};
 use eframe::egui::{self, RichText};
+use nvf_quests::data::Entry;
+use nvf_quests::folder::{Place, Thing};
+use nvf_quests::model::{Book, Bundle, Incoming, Lang};
+use nvf_quests::{merge, wire};
 use std::path::{Path, PathBuf};
 
 /// What a pick from the game's data is for.
@@ -47,6 +48,8 @@ pub enum Window {
     Delete(String),
     /// Read the files again and lose what was changed.
     Forget,
+    /// What goes to the server; whether it restarts for new dialogue.
+    Publish(bool),
 }
 
 impl Window {
@@ -55,7 +58,7 @@ impl Window {
     }
 
     pub fn send(app: &App) -> Window {
-        let name = match crate::model::id_of(app.settings.author.as_str()).as_str() {
+        let name = match nvf_quests::model::id_of(app.settings.author.as_str()).as_str() {
             "" => "quests.toml".to_string(),
             a => format!("quests-{a}.toml"),
         };
@@ -117,6 +120,10 @@ impl App {
             self.ask_clash(ctx);
             return;
         }
+        if let Some(sends) = self.job.as_ref().map(|j| j.sends) {
+            self.wait_window(ctx, sends);
+            return;
+        }
         let Some(mut w) = self.window.take() else { return };
         let r = egui::Modal::new(egui::Id::unique("window")).show(ctx, |ui| {
             ui.set_width(520.0);
@@ -128,6 +135,7 @@ impl App {
                 Window::TakeIn(b, rows) => self.take_window(ui, b, rows),
                 Window::Delete(id) => self.delete_window(ui, id),
                 Window::Forget => self.forget_window(ui),
+                Window::Publish(restart) => self.publish_window(ui, restart),
             }
         });
         // The first settings stay until there is a name: a click beside them is no answer.
@@ -167,6 +175,22 @@ impl App {
             };
         }
         ui.add_space(6.0);
+        ui.label(self.t("Or a server on the network: its address, as players join it, and your own key (its owner gives you one)", "Или сервер в сети: его адрес, как для входа в игру, и твой личный ключ (его даёт владелец сервера)"));
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut s.address).hint_text(self.t("address", "адрес")).desired_width(180.0));
+            ui.add(egui::TextEdit::singleline(&mut s.key).password(true).hint_text(self.t("key", "ключ")).desired_width(250.0));
+        });
+        let address = s.address.trim();
+        if let Err(e) = wire::address(address) {
+            if !address.is_empty() {
+                ui.label(RichText::new(e).small().color(RED));
+            }
+        } else if s.key.trim().is_empty() {
+            ui.label(RichText::new(self.t("without a key nothing is taken or published", "без ключа нельзя ни взять квесты, ни опубликовать")).small().color(AMBER));
+        } else if !s.server.trim().is_empty() {
+            ui.label(RichText::new(self.t("the quests of this server are edited, not those of the folder above", "редактируются квесты этого сервера, а не папки выше")).small().color(AMBER));
+        }
+        ui.add_space(6.0);
         ui.label(self.t("The game's Data folder, to pick NPCs and items from (it is only read)", "Папка Data игры, чтобы выбирать NPC и предметы (только чтение)"));
         let hint = place.as_ref().and_then(|p| p.data.as_ref()).map(|d| d.display().to_string()).unwrap_or_default();
         let title = self.t("The game's Data folder", "Папка Data игры").to_string();
@@ -186,7 +210,7 @@ impl App {
                     }
                 }
             });
-        } else {
+        } else if !self.remote() {
             ui.horizontal(|ui| {
                 ui.label(self.t("The plugin beside the editor is in", "Язык ESP рядом с редактором"));
                 for l in [Lang::Ru, Lang::En] {
@@ -199,14 +223,17 @@ impl App {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let named = !s.author.trim().is_empty();
-            let moves = s.server != self.settings.server || s.data != self.settings.data;
+            let moves = s.server != self.settings.server || s.data != self.settings.data || s.address.trim() != self.settings.address || s.key.trim() != self.settings.key;
             let lost = moves && self.changed();
             if ui.add_enabled(named && !lost, egui::Button::new(self.t("Done", "Готово"))).clicked() {
-                self.settings = Settings { author: s.author.trim().into(), ..s.clone() };
+                self.settings = Settings { author: s.author.trim().into(), address: s.address.trim().into(), key: s.key.trim().into(), ..s.clone() };
                 self.keep_settings();
                 if moves {
                     self.said = None;
                     self.open();
+                    if self.remote() && !self.settings.key.is_empty() && self.job.is_none() {
+                        self.take(false);
+                    }
                 }
                 open = false;
             }
@@ -400,6 +427,74 @@ impl App {
         open
     }
 
+    fn publish_window(&mut self, ui: &mut egui::Ui, restart: &mut bool) -> bool {
+        let mut open = true;
+        let there = self.there.book();
+        let things = merge::differ(&there, &self.book);
+        ui.heading(self.t("Publish to the server", "Опубликовать на сервер"));
+        ui.label(RichText::new(format!("{}, {}: {}", self.settings.address, self.t("you there", "ты там"), self.there.author)).weak());
+        ui.add_space(4.0);
+        egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(320.0).show(ui, |ui| {
+            for t in &things {
+                let (name, here, was, off) = match t {
+                    Thing::Quest(id) => {
+                        let q = self.book.quests.get(id).or_else(|| there.quests.get(id));
+                        let name = q.map(|q| q.name.shown(self.text_lang)).filter(|n| !n.is_empty()).map_or_else(|| id.clone(), |n| format!("{n} ({id})"));
+                        (name, self.book.quests.contains_key(id), there.quests.contains_key(id), self.book.quests.get(id).is_some_and(|q| q.off))
+                    }
+                    Thing::Npc(k) => (format!("NPC {k}"), self.book.npcs.contains_key(k), there.npcs.contains_key(k), false),
+                    Thing::Retired => continue,
+                };
+                let (note, colour) = match (here, was) {
+                    (true, false) => (self.t("new", "новый"), GREEN),
+                    (true, true) => (self.t("changed", "изменён"), AMBER),
+                    _ => (self.t("deleted", "удалён"), RED),
+                };
+                ui.horizontal(|ui| {
+                    ui.label(name);
+                    ui.label(RichText::new(note).color(colour));
+                    if off {
+                        ui.label(RichText::new(self.t("a draft: players do not see it", "черновик: игроки его не увидят")).weak());
+                    }
+                });
+            }
+        });
+        if things.is_empty() {
+            ui.label(self.t("Your quests are on the server, but its new dialogue waits for a restart.", "Твои квесты уже на сервере, но новые диалоги ждут restart."));
+        }
+        ui.add_space(6.0);
+        if self.there.restart {
+            ui.checkbox(restart, self.t("Restart the server if the dialogue changed (the players are warned first)", "Сделать restart сервера, если изменились диалоги (игроков предупредят заранее)"));
+        } else if self.there.waits {
+            ui.label(RichText::new(self.t("New dialogue waits on the server already: all changes are seen after its next restart", "На сервере уже ждут новые диалоги: все изменения будут видны после его следующего restart")).weak());
+        } else {
+            ui.label(RichText::new(self.t("Rewards, goals and terms change at once. New or changed lines wait for the server's next restart", "Награды, цели и условия поменяются сразу. Новые и изменённые реплики ждут следующего restart сервера")).weak());
+        }
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!things.is_empty() || *restart, egui::Button::new(RichText::new("Publish").strong())).clicked() {
+                self.send(*restart);
+                open = false;
+            }
+            if ui.button(self.t("Cancel", "Отмена")).clicked() {
+                open = false;
+            }
+        });
+        open
+    }
+
+    /// While the server is asked: nothing is changed meanwhile.
+    fn wait_window(&mut self, ctx: &egui::Context, sends: bool) {
+        egui::Modal::new(egui::Id::unique("wait")).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(if sends { self.t("Sending to the server", "Отправляю на сервер") } else { self.t("Asking the server", "Спрашиваю сервер") });
+                if !sends && ui.button(self.t("Cancel", "Отмена")).clicked() {
+                    self.job = None;
+                }
+            });
+        });
+    }
+
     fn ask_close(&mut self, ctx: &egui::Context) {
         egui::Modal::new(egui::Id::unique("close")).show(ctx, |ui| {
             ui.heading(self.t("Some quests are not saved", "Есть несохранённые квесты"));
@@ -451,13 +546,13 @@ impl App {
             }
             if let Some((i, mine)) = settled {
                 let c = self.clashes.remove(i);
-                self.folder.settle_clash(&c.thing, mine, &mut self.book);
+                self.settle(&c.thing, mine);
                 if self.clashes.is_empty() {
-                    self.save();
+                    self.settled();
                 }
             }
             if ui.button(self.t("Not now", "Не сейчас")).clicked() {
-                self.clashes.clear();
+                self.settle_later();
             }
         });
     }

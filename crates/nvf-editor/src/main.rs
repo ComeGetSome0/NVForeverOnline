@@ -3,10 +3,10 @@
 //! which the server's Lua reads, and the plugin with the dialogue (`OnlineQuests.esp`),
 //! both from the same form, and says what is wrong before the server would.
 //!
-//! - `model`: a quest and an NPC, and quests sent between authors.
-//! - `folder`: the files, and saving beside another author.
-//! - `plugin`: the plugin's bytes. `data`: the game's NPCs, creatures and items to pick from.
-//! - `check`: what is wrong. `app`, `form`, `windows`: the window.
+//! The quests themselves, their files, their checks and their plugin are the `nvf-quests`
+//! crate's, which the server has too. Here are the window (`app`, `form`, `windows`) and
+//! `remote`: a server reached by its address, whose quests are taken and published with the
+//! author's own key (§26.263).
 //!
 //! Its settings are in `nvf-editor.toml` beside it. It reads the game's Data folder and
 //! never writes there.
@@ -15,20 +15,18 @@
 //! quests without a window (exit code 1: what is wrong is told).
 //!
 //! Test aid: `NVF_EDITOR_TEST="<seconds>:<what>;…"`, each at its time after the window
-//! opens: `shot <file.png>`, `quest <id>`, `open settings|export|import|pick`, `close`.
+//! opens: `shot <file.png>`, `quest <id>`, `open settings|export|import|pick`, `add`, `save`, `take`,
+//! `publish`, `send [restart]`, `close`.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
-mod check;
-mod data;
-mod folder;
 mod form;
-mod model;
-mod plugin;
+mod remote;
 mod windows;
 
 use eframe::egui;
+use nvf_quests::{check, folder, model, plugin};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 

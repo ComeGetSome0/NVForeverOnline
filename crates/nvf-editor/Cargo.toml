@@ -10,12 +10,13 @@ name = "nvf-editor"
 path = "src/main.rs"
 
 [dependencies]
-# The game's plugins (NPCs, items, creatures) read, and the dialogue's plugin written.
-fnv-esm = { path = "../fnv-esm" }
-fnv-util = { path = "../fnv-util" }
+# The quests, their files and their plugin, shared with the server that takes them.
+nvf-quests = { path = "../nvf-quests" }
 serde.workspace = true
-# The quests' files, read and written.
+# Its settings and quests in one file.
 toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std", "preserve_order"] }
+# Plain HTTP to the server's file port, as the online launcher has it (§26.263).
+ureq = { version = "3", default-features = false }
 # The window, as the server's has it (crates/nvf-server/Cargo.toml).
 eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
 # The test aid's screenshot (NVF_EDITOR_TEST `shot`).
