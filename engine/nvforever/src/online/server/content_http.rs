@@ -18,7 +18,7 @@ pub(super) const BUILD_MOST_FILES: usize = 20_000;
 /// (§26.166), the Discord bot's settings with its token `discord.toml` and its message's id
 /// (§26.168), the launcher's settings, the owner's `nvfo-publish.ini` with its key, a quest
 /// author's `nvf-editor.toml` and `quests-editor/`, §26.255, the quest authors' keys
-/// `quest-authors.toml`, wherever the scripts are, §26.263) and
+/// `quest-authors.toml`, wherever the scripts are, §26.264) and
 /// what is not the build (zips, half-fetched files, locks, logs, a new build's files in
 /// `update/` and the old builds in `backups/`, §26.169).
 pub fn build_keeps_out(rel: &str) -> bool {

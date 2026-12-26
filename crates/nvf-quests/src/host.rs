@@ -1,4 +1,4 @@
-//! The server's side of an author's work (`wire`, docs/design/online-server.md §26.263): it
+//! The server's side of an author's work (`wire`, docs/design/online-server.md §26.264): it
 //! says what it has, and takes what an author changed. The game's server gives it the
 //! connections of its HTTP port and does what [`Then`] asks.
 //!

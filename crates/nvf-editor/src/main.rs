@@ -6,7 +6,7 @@
 //! The quests themselves, their files, their checks and their plugin are the `nvf-quests`
 //! crate's, which the server has too. Here are the window (`app`, `form`, `windows`) and
 //! `remote`: a server reached by its address, whose quests are taken and published with the
-//! author's own key (§26.263).
+//! author's own key (§26.264).
 //!
 //! Its settings are in `nvf-editor.toml` beside it. It reads the game's Data folder and
 //! never writes there.

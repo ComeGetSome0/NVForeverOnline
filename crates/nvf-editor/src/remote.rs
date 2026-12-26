@@ -1,4 +1,4 @@
-//! The server reached by its address (docs/design/online-server.md §26.263): what it has is
+//! The server reached by its address (docs/design/online-server.md §26.264): what it has is
 //! taken into a copy beside the editor (`quests-editor/<address>`), where the author works
 //! as in any folder, and what the author changed is published from there.
 //!

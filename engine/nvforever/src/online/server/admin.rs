@@ -514,7 +514,7 @@ pub(in crate::online) fn admin(
         reply(format!("update: build {id} is ready: the server restarts in {} (update now / update cancel)", super::update::time_text(super::update::warn_seconds())));
         admin.update = Some(Countdown::new(id, false, now));
     }
-    // New dialogue from a quests' author who may ask for it (§26.263): the same, unless the
+    // New dialogue from a quests' author who may ask for it (§26.264): the same, unless the
     // server restarts already.
     if let Some(who) = super::quests::take_restart().filter(|_| admin.update.is_none() && admin.restart.is_none()) {
         let c = Countdown::new(who, true, now);

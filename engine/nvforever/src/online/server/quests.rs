@@ -1,4 +1,4 @@
-//! Quests put on the server from the quest editor (docs/design/online-server.md §26.263):
+//! Quests put on the server from the quest editor (docs/design/online-server.md §26.264):
 //! each author with a key of their own sends what they changed over the server's HTTP port,
 //! and the server writes it into its `quests` package. What is asked, how it is signed and
 //! what is refused is the `nvf-quests` crate's (`host`, `wire`); here it is joined to the

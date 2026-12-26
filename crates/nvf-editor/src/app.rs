@@ -26,7 +26,7 @@ pub struct Settings {
     /// The server's folder (nvf-server.exe's); empty: none, the quests are kept beside.
     pub server: String,
     /// The address of a server reached over the network (as players join it) and the
-    /// author's own key there (§26.263); an address goes before `server`.
+    /// author's own key there (§26.264); an address goes before `server`.
     pub address: String,
     pub key: String,
     /// The game's Data folder; empty: the one the server's settings name.

@@ -4977,8 +4977,8 @@ guest's first snapshot went to it as its Exists and its delete.
 No message was removed.
 
 **Generations.** A Welcome carries the stream's number (`Welcome { id, epoch }`) and a
-Hello the one the guest follows (`Hello { token, epoch, name }`, 0 when it wants a new
-one). The guest (`Session::follow`) starts its side again only for a number new to it;
+Hello the one the guest follows (`Hello { token, epoch, name }`, 0 when it follows
+none yet). The guest (`Session::follow`) starts its side again only for a number new to it;
 the one it follows, or one of the last 8 (late on the way), changes nothing. The first
 number heard (a Welcome or a frame before it) is followed and what came on it kept. The
 host answers a Hello naming the peer's current stream with the same Welcome, no reset.
@@ -4988,7 +4988,7 @@ Each `RelReset` on a guest is a new generation (`Repl::generation`).
 acknowledgement moving on. Past `STALL` (6 s) while the peer is still heard (a peer
 lost does not count, `fresh`), the host starts a new generation for it and names it in a
 Welcome (the layer above sends the whole area again, as at any `RelReset`); a guest asks
-for one (a Hello with epoch 0). Both report `Event::Stalled`, logged as a warning.
+for one (a Hello naming another stream; epoch 0 until §26.260). Both report `Event::Stalled`, logged as a warning.
 
 **Snapshot revisions.** The host's answer to an ask is `SyncStart{serial}`, the changes,
 `Here`, then `Sync{serial, done, count}` on the one stream, in one frame. The guest counts
@@ -14687,7 +14687,210 @@ and database; two windowed clients over the agent bridge. Rows with * on the mer
 **Seen, not changed** (old): a player's game keeps the body drawn beside its ash pile until the NPC is back; the pieces of a blown-apart body
 stay on the ground after it is back; a pile left by an older build's respawn stays.
 
-### 26.263 Publish: quests on the server straight from the editor (2026-12-26, claude/project-thread-uazmhy)
+### 26.259 A Take All goes through whole (2026-12-26, claude/project-thread-vt8a0z)
+
+(The number is provisional: sibling branches of the same day may have it too.)
+
+**Reported** (the client logs of 2026-12-22, batch 33's build on netcup): after a Take All of a container of more than about 30
+stacks the rest came back: 21 of 51 stacks were left in one, 38 of 67 in another [observed: the client's log].
+
+**Cause** [from the code]: the player's game tells a Take All stack by stack, two messages each since 26.200 (`Stash::Units`, which
+units, then `Stash::Take`), all in one frame. The gate's row `container` was from before that: 60 messages at once, then 30 a
+second, so 30 stacks passed and the others' messages were dropped as "too often". The server never heard of those stacks, and its
+next view showed them in the container again.
+
+**Change** (`gate.rs`): the row is **100 a second, 1,200 at once**. A full bucket takes 600 stacks in one frame, more than any
+container of the game or a player's store is expected to hold [hypothesis]; after that 50 stacks a second, so going from one full
+container to the next is not cut either. It is still a limit: a flood is cut at 1,200 and held to 100 a second, each move is checked
+by the server as before (reach, lock, owner, what is there), and only the sender's bucket is spent. The size limit is the same. A Store
+All and the moves of Quick Loot go by the same row.
+
+Server only, no protocol or schema change; the players' games need no new build. server.toml's template names the new numbers.
+**A server.toml whose own `[gate]` has a `container` line keeps that line's numbers**: take it out, or set it to `[100, 1200]`.
+
+**Cost, not measured**: each stack taken is one operation of the server, kept in the database with the container's and the player's
+rows (26.44), so a very large Take All is a burst of work in one frame. The live check should watch it.
+
+**Checked**: clippy (`-D warnings`) of `nvforever`, all targets, but for `manual_range_contains`, there before. The gate's 13 tests
+pass, run in the cloud in a small crate of their own (gate.rs and `nvf-net` as they are): the new `a_whole_take_all_is_taken` sends
+500 stacks at once, then 30 containers of 60 stacks two seconds apart, then a flood, which is cut. No build and no live check:
+they wait for a batch.
+
+**For the batch's live check**: a container of 70 stacks or more, Take All: it is empty for the player, for a second player who opens
+it and after it is opened again; no `gate: ... container: too often` in the server's log; Store All of the same puts it all back. The
+server's frame time in the `NVF-STATUS` line as it happens.
+
+### 26.260 A game killed and started again joins again (2026-12-26, claude/project-thread-2itlkh)
+
+Seen once on 2026-12-20 (26.217, "not checked"): a game closed while its character was being made and started again 8 seconds
+later stood at "Syncing with the server", 76 %, for good. The same fault was found in batch 11 (26.134: a black picture after a crash).
+
+**Why** [from the code; the log of 2026-12-20 is gone]:
+
+- A game keeps its link's token in its home (`online-token.txt`). Killed without a goodbye and started again within the link's two
+  minutes, it was given its old slot and its old **session** back, which was logged in already.
+- The server left the new game's log-in without any answer (`Sessions::reserve`: `Busy`). The path meant for a crash ("its account
+  logged in again from its address", `accounts`) starts from a new session, which the token never let it be.
+- The game waits for that answer in `Joining::Backdrop`, where the give-up clock stands (26.176). In the old session the server still
+  wanted its character, so the creator opened and the character was made and placed; the bar went to the step "Syncing with the
+  server" (68 %, and up to 9 more while it waits: 76 % on the screen) and stayed. A game killed in the world stood at an earlier step.
+
+**Now** [design] (`nvf-net`, `net`):
+
+- **A Hello that follows no stream (`epoch` 0) from another address than a guest's that had spoken is that guest's game started again.**
+  The old one is over as by a goodbye: its session closes and its character is kept as its stand-in has it, or its body stays (26.132) until the
+  log-in, a moment later, ends it. The new game is a new guest and logs in as any; the password is checked again.
+- **A dropout is told from it**: a game that rides one out names the stream it follows, from whatever address, and keeps its session as before.
+  One that asks for a new stream after a stall names another number, no more 0 (`other_epoch`).
+- **A log-in to the account the session already has is answered** "logged in" again, not left without a word.
+
+No packet changed shape: protocol 212 stays. The fix is mostly the server's; an older game meets it as before, but for a stall and a change of its
+address at one time, after which it logs in again.
+
+**Known**: with a body that stays, the new game needs a free slot until its log-in, as after a goodbye: on a full server it is told so.
+
+**Checked**: `nvf-net`'s tests, with two new ones that fail without the fix (a game started again after it had logged in, also when the
+server had meanwhile started its stream again; the same with a body that stays); clippy of `nvf-net` and `nvforever` (`-D warnings`).
+Not run live.
+
+**For the batch's live check**: (1) a new account, the game killed (Task Manager) in the creator and started again within 10 s: the creator
+opens, the character is made, the player is in the world. (2) Killed in the world and started again at once, with `offline-body-seconds`
+180 and 0: in the world where it stood, its items there; the server's log has the old session's end and a new one. (3) Main menu, Join
+Server: joined as before. (4) The cable out for 10 s: "Reconnected", no new log-in.
+
+### 26.261 A bought box of ammunition gives its rounds (2026-12-26, claude/project-thread-6xk5sp)
+
+The bug of 26.236: the player paid for a box, its game opened it, and the rounds were gone some seconds later. **Protocol 212 and
+schema 16 are unchanged.** The server and the players' games both need the build: the server gives the rounds, the game's part
+makes the word of the box sure.
+
+**Why** [from the code and the data]: a box's own script gives the player the rounds and takes the box away, and an item's script runs in
+the player's own game alone. The box's fall was told and taken as spent; the rounds were a rise the server had no word of
+(`holdings::Tracker::observe`), so its next whole inventory took them back.
+
+**Which items** [observed: FalloutNV.esm and its nine official plugins, `fnvtool script decompile`]: 41 whose script both gives the player
+something and removes the item. 17 open in the GameMode after their OnAdd (the bulk boxes of rounds, the primers, the jars of powder,
+Lonesome Road's rocket canister), 13 boxes of cases and hulls at once in OnAdd, and 11 others alike: Old World Blues' reloading pack, the four
+DLCs' snow globes (2,000 caps or chips), a few quest and trap items. Every count is a plain number; none gives a leveled list. All lost
+what they gave in the same way.
+
+**Now** (`fnv_game::online::unpack`):
+
+- **The server gives what the script gives.** A player's spent item whose script takes itself away puts that script's AddItem counts on the
+  stand-in, times how many were spent; the character's rows are saved at once (`holdings: <player> opened 1 of ...: 100 of ...`, operation
+  `open`). The counts are read off the server's own data, never told by the client, and only for a box the stand-in holds.
+- **Nothing guessed**: a mod's box that gives a leveled list, a random count or one of several things gives nothing on the server, as
+  before.
+- **The player's game tells of the box by its script** (RemoveMe), not by the fall in its count: a box of cases opens in the frame it
+  arrives, between two looks at the items, so the server kept the box and would have sent it back. It goes a second later, after the trade
+  or the take that brought it, and no checksum goes before it.
+- **Several boxes at once all open.** OnAdd ran once for a stack bought in one go, so of three boxes of cases one opened. An item that takes
+  itself away in its OnAdd now runs it once for each [documented: GECK wiki AddItem, once per item in the count]; others run it once for the
+  lot, as before. This holds in a game off a server too.
+
+**Known**: the reloading pack gives its goods in OnAdd and leaves only once the menus are closed; with the barter menu left open some ten
+seconds the server's inventory may take the goods back until the menu closes, and the next one gives them again. Boxes lost
+before this are not given back. Three Van Graff bags of caps and three Dead Money and Fisto cards give the player something and stay: what
+they give is still lost.
+
+**Checked**: clippy (`-D warnings`) of `fnv-game`, `nvf-play` and `nvforever`; two new tests of `fnv-game` (`online_unpack`) run and pass; the
+new test of the tracker (`an_opened_box_is_told_once`) is compiled, not run. Not run live.
+
+**For the batch's live check**: buy "Ammo Box, Electron Charge Pack, Bulk" (`give` 00166653 does as well), close the menu: 100 rounds, still
+there after 30 s, the server's `opened` line, no `the server's items taken`. Buy three boxes of cases (00166D4E) at once: 75 cases, no box
+left. Take a snow globe. Drop a box from a container's menu before it opens (put it back): no rounds. Rejoin: the counts hold.
+
+### 26.262 No false "The server moved you back" (2026-12-26, claude/project-thread-8fdsrb)
+
+The owner, 2026-12-26: the notice still comes to honest players after 26.222's wider numbers. The number is provisional (a batch may
+renumber it). The server's logs of 2026-12-16 and 17 (13 pull backs) and a client's of 2026-12-23 (2) say why. The server's log of the
+netcup machine was not at hand.
+
+**What was found**
+
+| Cause | Seen |
+| --- | --- |
+| **An edge taken for the air.** `floor_below` looks down from the player's centre alone, while the game's character stands on whatever is under its body: on a crate's edge its centre may be 20 units past it | 5 of the 13: "2.0 s in the air, 52 to 158 units above the ground" of a player heard all along [observed]; that it stood on an edge is [hypothesis], as is the first of 2026-12-23, where the player's own arrival at the spot, a ray at its centre, found only the ground. Rebuilt in the physics: a 57-unit crate, the character at rest and grounded with its centre up to 20 units past the edge [observed] |
+| **A frozen player judged again and again.** Behind a loading screen its game repeats its last state; a player who lost the link says nothing; a menu stops its physics in mid-jump. The server went on counting time in the air | 4 of the 13: a player not heard at all (0.00 KB/s), its last state 57 units up [observed]. 2 more after a reconnect, the way since its last state (1555 units) taken as one step's [observed]. Menus: [from the code] |
+| **A pull back followed by another.** The first state after a pull back, still on the way from the old spot, was taken as the arrival (`ARRIVE`, 700 units), so the player was judged from there again | "the server put it there" 30 ms after the pull back, 115 units off [observed]; a second pull back 5.6 s after the first, under its loading screen, to the spot it was taken from [observed, 2026-12-23] |
+| **A seat's own collision as a wall** | 1 of the 13: "85 units through a wall" 0.1 s after "uses furniture" [observed] |
+| **A corner cut by a late state.** The line from where the player last was right went through a building's corner or a ledge, and stayed there however it walked on | 1 of the 13: "11 units through a wall", 133 units higher than where it was pulled back to [observed]; the staying: [from the code] |
+
+**What was done** (`online/server/authority.rs`; no limit was widened, a flight, a hover and a rush are refused as before)
+
+- `propped`: a player whose centre is over nothing is held by any surface facing up under its body's footprint (24 units), another actor
+  too, never its own. Passing an edge in a fall is no landing (the fall's damage is still counted from its top).
+- `pause`: time in which nothing new is heard (`SILENT`, 0.5 s, or a lost link) counts neither as time in the air nor as refused.
+  New bit `more_flag::STILL` in the player's state: its game stands still (a menu, a conversation, or no newer state for half a second:
+  a loading screen, a stall). The server takes it only where it has judged the player already (a move is judged as ever), and for a
+  minute in all before the player stands on the ground again.
+- `awaited`: a player put somewhere in its own place is not judged until it is nearer to there than to where it was, for at most 15 s.
+- `through_wall`: a move is through a wall only when no way round it (beside it, or over or under a ledge's edge) fits in the
+  distance the player may have run since it last was right.
+- A player in a seat within 256 units of it, and 1.5 s after, is not refused for walls or for the air.
+- A refused move's log line now says where it was and from where, so a next case can be looked up.
+
+**Protocol 212 and schema 16 are unchanged**: the new bit is in a byte the state has already. The server needs the build; a client of an
+older build only lacks the bit (its menus and loading screens are judged as before).
+
+**Known**: where the server's collision itself lacks what the player stands on (loose clutter lying elsewhere in the player's game) a
+false "in the air" is still possible; the log line gives the place.
+
+**Checked**: clippy (`-D warnings`, `--all-targets`) of `nvf-net` and `nvforever`; `nvf-net`'s tests and `authority`'s 14 pass, five of
+them new (the game's own character on a crate's edge among them). Two of `authority`'s had failed since 26.222, whose 2 s and 200 units
+they did not know: their times and distances now follow it. 7 other `online::` tests fail with and without this change (4 in `holdings`,
+1 in `ownership`, 2 in `online.rs`). Nothing was run live.
+
+**For the batch's live check**: stand on a counter's, a crate's and a railing's edge for 10 s; sit down and get up; jump and open the
+pause menu in mid-air for 10 s; fast travel and pull a client's cable for 10 s: no notice, no `pulled back` line. Then
+`NVF_ONLINE_TEST_FORGE=rise:300` and `speed:3000`: refused and pulled back as before, once per arrival.
+
+### 26.263 Batch 39: Take All, a game started again, boxes of rounds, no false pull back (2026-12-26, online/batch-39)
+
+`online/p1-server` b98e2bb24 with the branches of PRs 54 to 57 merged (26.259 to 26.262, each written there as 26.259).
+**Protocol 212 and schema 16 are unchanged.** Server and players both need the build: boxes (26.261) are mended on both sides.
+
+**Fixed in the batch** (tests only): two of `nvf-net`'s restart tests closed the old game's socket before the new one was bound, so
+now and then the new one got the same port and was no new session. They bind the new one first.
+
+**Checked beside the live check**
+
+- Clippy (`-D warnings`, `--all-targets`) of `fnv-game`, `nvf-net`, `nvf-play` and `nvforever`.
+- `nvf-net`: 121 of 121, then 45 whole runs more without a failure.
+- `fnv-game`: all pass but 2 of `integration`, `player_ref_guard` (its list lacks uses in 12 files from before the batch, and the 2 that
+  26.261's `unpack.rs` adds) and `save_pairs` (`care_line`, in `online/p1-server` already). The lists were not touched, and the
+  two were not run on the base: that they are older is read from its source.
+- `nvforever`'s `online::` tests: 285 of 286 pass, those of `gate`, `authority` and `holdings` among them, the same in four runs. The one that fails,
+  `a_command_heard_while_the_world_loads_waits_for_it`, sets its world up without the `Factions` resource the stash's system asks for
+  since 2026-12-16; the batch changed neither. The other 6 that 26.262 names pass here; why they failed there was not looked into.
+
+**Live check** (Windows, the real data; the server on a copy of the owner's server.toml with its own port and database, windowed
+clients over the agent bridge; the release build of 7e57c2cb0)
+
+- **26.259, Take All: pass.** 171 stacks put in a fridge and taken back, twice, with a second player looking on: both see it full, then
+  empty, no count changed. Then 497 kinds held, 358 stacks through the fridge: all back. The server's frames averaged 33.6 to 36.1 ms
+  a second (33.3 is its tick), one of about 69 ms in the 5 seconds of the big Take All.
+- **26.260, started again: pass.** Killed in the world and started at once: in the same place in 10 s (`offline-body-seconds = 180`) and
+  14 s (0), 179 of 179 kinds unchanged. A new account killed in the character creator gets the creator again, and its character
+  reaches the world. From the main menu, Join Server and the log-in form: in the world. The link cut for 10 s: "Reconnected", no new log-in.
+- **26.261, boxes: pass.** Given, bought from Chet (50 rounds of .38 for 67 caps) and taken from a cabinet, a bulk box, case boxes and a DLC snow
+  globe give what is in them; it is still there 30 s later and after a killed game is back. A box put back at once had been opened
+  already: the rounds stay with the player, the box is gone from the cabinet, nothing is doubled.
+- **26.262, no false pull back: pass.** 12 s on a table's edge and on a crate's, two chairs, the pause menu in mid-jump for 11 s twice, the link
+  cut for 10 s while walking and in mid-jump, and for 8 s in the loading of a far `tp`: no notice. `rise:300` and `speed:3000` are refused, and
+  pulled back every 5 s for as long as they go on.
+
+**Seen, not changed**
+
+- An admin's `tp` to a container's own reference puts the player inside its solid; once the menu closes it is pushed out, and that is one
+  pull back ("41 units through a wall").
+- An item of a plugin no longer in the load order (one, left on the test character) is refused by a container, as 26.232 has it. The
+  player's game stops showing it after Store All; the server still keeps it on the character.
+- The DLC snow globe's message shows again at each log-in, on batch 38's build too.
+
+**Not checked**: a railing's edge outdoors, fast travel from the Pip-Boy's map (a far `tp` stood in for it), many players at once.
+
+### 26.264 Publish: quests on the server straight from the editor (2026-12-26, claude/project-thread-uazmhy)
 
 The owner's "да" to stage 2 of the quest editor (26.255): several authors, each on their own computer, put quests on the
 server without carrying files over RDP, and each with a key that can be taken back alone. Stage 1's ways (the server's own folder,

@@ -1,6 +1,6 @@
 [package]
 name = "nvf-quests"
-description = "The online server's quests as files: read, checked, written with their plugin, and sent between the quest editor and the server (docs/design/online-server.md §26.255, §26.263)"
+description = "The online server's quests as files: read, checked, written with their plugin, and sent between the quest editor and the server (docs/design/online-server.md §26.255, §26.264)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -301,6 +301,9 @@ pub fn remove_me(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let n = g.world.remove_item(holder, item, 1).map_err(|e| e.to_string())?;
     if n > 0 {
         g.emit(EventKind::ItemRemoved { from: holder, item, count: n, silent: true });
+        if a.opt_form(0).is_none() {
+            g.note_unpacked(holder, item);
+        }
     }
     if let Some(to) = a.opt_form(0) {
         for (i, c) in g.world.add_item(to, item, 1).map_err(|e| e.to_string())? {

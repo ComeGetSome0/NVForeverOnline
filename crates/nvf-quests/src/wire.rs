@@ -1,5 +1,5 @@
 //! What the quest editor and the server say to each other over the server's HTTP port
-//! (docs/design/online-server.md §26.263).
+//! (docs/design/online-server.md §26.264).
 //!
 //! - `GET /quests/nonce`: a word for one request, good for a minute.
 //! - `GET /quests/all`: everything the server has ([`There`]).

@@ -54,7 +54,7 @@ impl Authors {
 
     pub fn write(&self, path: &Path) -> Result<(), String> {
         let text = format!(
-            "# Who may put quests on this server with nvf-editor.exe (online-server.md §26.263).\n# Each author's own key: give it to that author alone. A row taken out is a key taken back,\n# at once. The console writes this file: quests add <name>, quests remove <name>,\n# quests restarts <name> on|off.\n\n{}",
+            "# Who may put quests on this server with nvf-editor.exe (online-server.md §26.264).\n# Each author's own key: give it to that author alone. A row taken out is a key taken back,\n# at once. The console writes this file: quests add <name>, quests remove <name>,\n# quests restarts <name> on|off.\n\n{}",
             toml::to_string(self).map_err(|e| e.to_string())?
         );
         put(path, text.as_bytes())

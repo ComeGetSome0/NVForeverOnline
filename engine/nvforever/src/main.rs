@@ -1795,7 +1795,7 @@ fn main() -> AppExit {
         }
         None => fnv_install::EngineHome::user().map(|h| h.mods()).into_iter().collect(),
     };
-    // An online server's quests with new dialogue, published since its last start (§26.263).
+    // An online server's quests with new dialogue, published since its last start (§26.264).
     if args.server && mo2.is_none() {
         if let Some(line) = online::quests::put_staged(args.scripts.as_deref(), mods.first()) {
             eprintln!("server: {line}");
