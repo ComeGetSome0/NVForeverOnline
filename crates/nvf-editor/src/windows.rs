@@ -1,6 +1,7 @@
 //! The windows over the form: settings, the search in the game's data, quests sent and
 //! taken in, and the questions before work is lost.
 
+use crate::canvas::Play;
 use crate::app::{App, Settings, AMBER, GREEN, RED};
 use eframe::egui::{self, RichText};
 use nvf_quests::data::Entry;
@@ -18,6 +19,12 @@ pub enum For {
     Reward,
     KillName,
     KillId,
+    /// A diagram's: its picked node's NPC, who appears, and the things of an answer.
+    Talk,
+    Spawn,
+    Has(usize),
+    Take(usize),
+    Give(usize),
 }
 
 pub struct Picker {
@@ -50,6 +57,8 @@ pub enum Window {
     Forget,
     /// What goes to the server; whether it restarts for new dialogue.
     Publish(bool),
+    /// A diagram talked through: its quest, and where it is.
+    Play(String, Play),
 }
 
 impl Window {
@@ -63,6 +72,10 @@ impl Window {
             a => format!("quests-{a}.toml"),
         };
         Window::Send(app.book.quests.keys().map(|k| (k.clone(), app.selected.as_ref() == Some(k))).collect(), app.home.join(name).display().to_string())
+    }
+
+    pub fn play(quest: String) -> Window {
+        Window::Play(quest, Play::default())
     }
 
     pub fn choose_file() -> Window {
@@ -136,6 +149,7 @@ impl App {
                 Window::Delete(id) => self.delete_window(ui, id),
                 Window::Forget => self.forget_window(ui),
                 Window::Publish(restart) => self.publish_window(ui, restart),
+                Window::Play(quest, p) => self.play_window(ui, quest, p),
             }
         });
         // The first settings stay until there is a name: a click beside them is no answer.
@@ -248,9 +262,10 @@ impl App {
 
     fn pick_window(&mut self, ui: &mut egui::Ui, p: &mut Picker) -> bool {
         ui.heading(match p.to {
-            For::Giver | For::Receiver => self.t("An NPC", "NPC"),
-            For::Item | For::Reward => self.t("An item", "Предмет"),
+            For::Giver | For::Receiver | For::Talk => self.t("An NPC", "NPC"),
+            For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) => self.t("An item", "Предмет"),
             For::KillName | For::KillId => self.t("Whom to kill", "Кого убить"),
+            For::Spawn => self.t("Who appears", "Кто появится"),
         });
         let hint = self.t("name or Editor ID", "имя или Editor ID");
         let field = ui.add(egui::TextEdit::singleline(&mut p.text).hint_text(hint).desired_width(f32::INFINITY));
@@ -272,7 +287,7 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(420.0).show_rows(ui, height, p.found.len(), |ui, range| {
             for i in range {
                 let e = &p.found[i];
-                let away = !e.placed && matches!(p.to, For::Giver | For::Receiver);
+                let away = !e.placed && matches!(p.to, For::Giver | For::Receiver | For::Talk);
                 let mut text = RichText::new(format!("{}   {}   {}", if e.name.is_empty() { "-" } else { &e.name }, e.edid, e.plugin));
                 if away {
                     text = text.weak();

@@ -2,6 +2,7 @@
 
 use crate::app::{App, AMBER};
 use nvf_quests::data::What;
+use nvf_quests::graph::{Answer, Node, Step};
 use nvf_quests::model::{good_folder, Kind, Lang, Part, Quest, Words, ID_MAX};
 use crate::windows::{For, Picker, Window};
 use eframe::egui::{self, RichText};
@@ -13,31 +14,45 @@ const BY_PART: usize = 2;
 
 /// Where the fields begin, so that they stand under each other.
 const LABEL: f32 = 150.0;
+/// The same in the panel beside a diagram.
+const NARROW: f32 = 96.0;
 
-fn row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(egui::vec2(LABEL, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.set_min_width(LABEL);
+pub fn row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let wide = if ui.max_rect().width() < 520.0 { NARROW } else { LABEL };
+    let show = |ui: &mut egui::Ui| {
+        ui.allocate_ui_with_layout(egui::vec2(wide, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_min_width(wide);
             ui.add(egui::Label::new(label).truncate());
         });
         add(ui)
-    })
-    .inner
+    };
+    // In the narrow panel what does not fit goes on the next line.
+    if wide < LABEL {
+        ui.horizontal_wrapped(show).inner
+    } else {
+        ui.horizontal(show).inner
+    }
 }
 
-fn head(ui: &mut egui::Ui, text: &str) {
+/// A field's width: `width`, or what there is.
+fn fits(ui: &egui::Ui, width: f32) -> f32 {
+    if width.is_finite() { width.min((ui.available_width() - 8.0).max(80.0)) } else { width }
+}
+
+pub fn head(ui: &mut egui::Ui, text: &str) {
     ui.add_space(10.0);
     ui.label(RichText::new(text).strong().size(15.0));
     ui.separator();
 }
 
 /// A line of text in `lang`; what the other language says stands in it, weak, while empty.
-fn line(ui: &mut egui::Ui, w: &mut Words, lang: Lang, width: f32) {
+pub fn line(ui: &mut egui::Ui, w: &mut Words, lang: Lang, width: f32) {
     let hint = w.shown(lang).to_string();
+    let width = fits(ui, width);
     ui.add(egui::TextEdit::singleline(w.of_mut(lang)).hint_text(hint).desired_width(width));
 }
 
-fn lines(ui: &mut egui::Ui, w: &mut Words, lang: Lang, rows: usize) {
+pub fn lines(ui: &mut egui::Ui, w: &mut Words, lang: Lang, rows: usize) {
     let hint = w.shown(lang).to_string();
     ui.add(egui::TextEdit::multiline(w.of_mut(lang)).hint_text(hint).desired_rows(rows).desired_width(f32::INFINITY));
 }
@@ -53,7 +68,7 @@ pub fn game_words(name: &str) -> Words {
 
 impl App {
     /// An NPC as it is told in the form.
-    fn person(&self, key: &str) -> String {
+    pub fn person(&self, key: &str) -> String {
         match self.book.npcs.get(key) {
             None if key.is_empty() => self.t("nobody", "не выбран").into(),
             None => format!("{key}?"),
@@ -63,11 +78,12 @@ impl App {
     }
 
     /// The choice of an NPC: one that is here already, or another of the game's.
-    fn who(&mut self, ui: &mut egui::Ui, label: &str, key: &mut String, to: For) {
+    pub fn who(&mut self, ui: &mut egui::Ui, label: &str, key: &mut String, to: For) {
         let people: Vec<(String, String)> = self.book.npcs.keys().map(|k| (k.clone(), self.person(k))).collect();
         let now = self.person(key);
         row(ui, label, |ui| {
-            egui::ComboBox::from_id_salt(label).width(320.0).selected_text(now).show_ui(ui, |ui| {
+            let width = fits(ui, 320.0);
+            egui::ComboBox::from_id_salt(label).width(width).selected_text(now).show_ui(ui, |ui| {
                 for (k, text) in people {
                     ui.selectable_value(key, k, text);
                 }
@@ -84,6 +100,9 @@ impl App {
             ui.centered_and_justified(|ui| ui.label(self.t("Choose a quest on the left, or make a new one", "Выбери квест слева или создай новый")));
             return;
         };
+        if self.book.quests[&id].kind == Kind::Graph {
+            return self.diagram(ui, &id);
+        }
         let was = self.book.quests[&id].clone();
         let mut q = was.clone();
         let mut folder = self.book.folders.get(&id).cloned().unwrap_or_default();
@@ -100,6 +119,12 @@ impl App {
             ui.add_space(20.0);
         });
         if q != was {
+            if q.kind == Kind::Graph {
+                // Made one here: its lines get numbers of their own.
+                self.book.quests.insert(id.clone(), q);
+                self.book.settle_forms();
+                return;
+            }
             if q.kind == Kind::Talk && was.kind != Kind::Talk {
                 q.set_back(false);
             }
@@ -109,25 +134,28 @@ impl App {
             q.settle();
             self.book.quests.insert(id.clone(), q);
         }
+        self.changed_form(&id, folder, rename);
+    }
+
+    /// What the fields around a quest's own did: its folder, its new id, who is in no quest
+    /// any more.
+    pub fn changed_form(&mut self, id: &str, folder: String, rename: Option<String>) {
         if folder.is_empty() {
-            self.book.folders.remove(&id);
+            self.book.folders.remove(id);
         } else if good_folder(&folder) {
-            self.book.folders.insert(id.clone(), folder);
+            self.book.folders.insert(id.into(), folder);
         }
         // Who gives and takes no quest any more needs no file.
-        let used: std::collections::BTreeSet<String> = self.book.quests.values().flat_map(|q| [q.giver.clone(), q.receiver.clone()]).collect();
-        self.book.npcs.retain(|k, _| used.contains(k) || self.folder.kept.npcs.contains_key(k));
+        let used: std::collections::BTreeSet<&str> = self.book.quests.values().flat_map(Quest::people).collect();
+        self.book.npcs.retain(|k, _| used.contains(k.as_str()) || self.folder.kept.npcs.contains_key(k));
         if let Some(to) = rename {
-            self.rename(&id, &to);
+            self.rename(id, &to);
         }
     }
 
-    /// Its names, kind and people. A new id, if one was typed.
-    fn what(&mut self, ui: &mut egui::Ui, q: &mut Quest, folder: &mut String) -> Option<String> {
-        let lang = self.text_lang;
+    /// Its id and folder. A new id, if one was typed.
+    pub fn ident(&mut self, ui: &mut egui::Ui, q: &Quest, folder: &mut String) -> Option<String> {
         let mut rename = None;
-        ui.add_space(4.0);
-        row(ui, self.t("Name", "Название"), |ui| line(ui, &mut q.name, lang, 420.0));
         let kept = self.folder.kept.quests.contains_key(&q.id);
         row(ui, "id", |ui| {
             if kept {
@@ -153,6 +181,15 @@ impl App {
                 *folder = folder.to_ascii_lowercase().trim_start_matches('_').to_string();
             }
         });
+        rename
+    }
+
+    /// Its names, kind and people. A new id, if one was typed.
+    fn what(&mut self, ui: &mut egui::Ui, q: &mut Quest, folder: &mut String) -> Option<String> {
+        let lang = self.text_lang;
+        ui.add_space(4.0);
+        row(ui, self.t("Name", "Название"), |ui| line(ui, &mut q.name, lang, 420.0));
+        let rename = self.ident(ui, q, folder);
         row(ui, "", |ui| {
             let mut on = !q.off;
             ui.checkbox(&mut on, self.t("On: players can take it", "Включён: игроки могут его взять"));
@@ -168,8 +205,13 @@ impl App {
                     Kind::Deliver => self.t("Deliver to another", "Доставить другому"),
                     Kind::Kill => self.t("Kill", "Убить"),
                     Kind::Talk => self.t("Talk to another", "Поговорить с другим"),
+                    Kind::Graph => continue,
                 };
                 ui.selectable_value(&mut q.kind, k, name);
+            }
+            let about = self.t("Several steps, answers to choose from, branches. There is no way back to the form but Undo all", "Несколько шагов, выбор ответов, ветки. Обратно в форму вернуть можно только кнопкой «Отменить всё»");
+            if ui.button(self.t("Turn into nodes", "Разобрать на ноды")).on_hover_text(about).clicked() {
+                q.to_graph();
             }
         });
         self.who(ui, self.t("Who gives it", "Кто даёт"), &mut q.giver, For::Giver);
@@ -184,12 +226,12 @@ impl App {
                     }
                 });
             }
-            Kind::Fetch | Kind::Kill => {}
+            Kind::Fetch | Kind::Kill | Kind::Graph => {}
         }
         rename
     }
 
-    fn goal(&mut self, ui: &mut egui::Ui, q: &mut Quest) {
+    pub fn goal(&mut self, ui: &mut egui::Ui, q: &mut Quest) {
         let lang = self.text_lang;
         if q.kind == Kind::Talk {
             return;
@@ -197,7 +239,8 @@ impl App {
         head(ui, self.t("Goal", "Цель"));
         if q.kind != Kind::Kill {
             row(ui, self.t("Item", "Предмет"), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut q.item).hint_text("Editor ID").desired_width(220.0));
+                let width = fits(ui, 220.0);
+                ui.add(egui::TextEdit::singleline(&mut q.item).hint_text("Editor ID").desired_width(width));
                 if ui.add_enabled(self.game.is_some(), egui::Button::new(self.t("Find in the game…", "Найти в игре…"))).clicked() {
                     self.window = Some(Window::Pick(Picker::item()));
                 }
@@ -261,14 +304,14 @@ impl App {
         row(ui, "", |ui| ui.checkbox(&mut q.party, self.t("The party's kills count too", "Убийства группы тоже считаются")));
     }
 
-    fn terms(&mut self, ui: &mut egui::Ui, q: &mut Quest) {
+    pub fn terms(&mut self, ui: &mut egui::Ui, q: &mut Quest) {
         head(ui, self.t("Who may take it", "Кто может взять"));
         row(ui, self.t("Level, at least", "Уровень не ниже"), |ui| ui.add(egui::DragValue::new(&mut q.level).range(0..=100)));
         let name = |o: &Quest| format!("{} ({})", o.name.shown(self.text_lang), o.id);
         row(ui, self.t("After the quest", "После квеста"), |ui| {
             let none = self.t("any time", "без условия");
             let now = if q.after.is_empty() { none.to_string() } else { self.book.quests.get(&q.after).map_or_else(|| format!("{}?", q.after), name) };
-            egui::ComboBox::from_id_salt("after").width(320.0).selected_text(now).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("after").width(fits(ui, 320.0)).selected_text(now).show_ui(ui, |ui| {
                 ui.selectable_value(&mut q.after, String::new(), none);
                 for o in self.book.quests.values().filter(|o| o.id != q.id && o.cooldown == 0) {
                     ui.selectable_value(&mut q.after, o.id.clone(), name(o));
@@ -296,7 +339,7 @@ impl App {
         });
     }
 
-    fn pay(&mut self, ui: &mut egui::Ui, q: &mut Quest) {
+    pub fn pay(&mut self, ui: &mut egui::Ui, q: &mut Quest) {
         head(ui, self.t("Reward", "Награда"));
         row(ui, self.t("Caps", "Крышки"), |ui| {
             ui.add(egui::DragValue::new(&mut q.caps).range(0..=1_000_000));
@@ -334,19 +377,15 @@ impl App {
         head(ui, self.t("Dialogue", "Диалог"));
         ui.label(RichText::new(self.t("Each line of an answer is a subtitle of its own.", "Каждая строка ответа станет отдельным субтитром.")).weak());
         let mut people: Vec<&str> = Vec::new();
-        for (part, _, who, _, _) in now.topics() {
+        for (part, who) in now.topics().into_iter().map(|t| (t.part, t.who)) {
             if !who.is_empty() && !people.contains(&who) {
                 people.push(who);
             }
-            let title = match part {
-                Part::Offer => self.t("The player takes the quest", "Игрок берёт квест"),
-                Part::To => self.t("The player comes to talk", "Игрок пришёл поговорить"),
-                Part::Done => self.t("The player turns the quest in", "Игрок сдаёт квест"),
-            };
-            let (say, answer) = match part {
-                Part::Offer => (&mut q.offer_say, &mut q.offer_answer),
-                Part::To => (&mut q.to_say, &mut q.to_answer),
-                Part::Done => (&mut q.done_say, &mut q.done_answer),
+            let (title, say, answer) = match part {
+                Part::Offer => (self.t("The player takes the quest", "Игрок берёт квест"), &mut q.offer_say, &mut q.offer_answer),
+                Part::To => (self.t("The player comes to talk", "Игрок пришёл поговорить"), &mut q.to_say, &mut q.to_answer),
+                Part::Done => (self.t("The player turns the quest in", "Игрок сдаёт квест"), &mut q.done_say, &mut q.done_answer),
+                Part::Ask(_) | Part::Answer(..) => continue,
             };
             ui.add_space(6.0);
             ui.push_id(title, |ui| {
@@ -362,12 +401,12 @@ impl App {
     }
 
     /// What an NPC says whatever the quest: the same in all of its quests.
-    fn manner(&mut self, ui: &mut egui::Ui, key: &str) {
+    pub fn manner(&mut self, ui: &mut egui::Ui, key: &str) {
         let Some(was) = self.book.npcs.get(key).cloned() else { return };
         let mut n = was.clone();
         let lang = self.text_lang;
         ui.add_space(6.0);
-        let title = format!("{}: {}", self.person(key), self.t("name, greeting, talk of the jobs (for all of its quests)", "имя, приветствие, разговор о поручениях (для всех его квестов)"));
+        let title = if ui.max_rect().width() < 520.0 { self.t("This NPC's name and greeting", "Имя и приветствие этого NPC").to_string() } else { format!("{}: {}", self.person(key), self.t("name, greeting, talk of the jobs (for all of its quests)", "имя, приветствие, разговор о поручениях (для всех его квестов)")) };
         egui::CollapsingHeader::new(title).id_salt(("npc", key)).show(ui, |ui| {
             row(ui, self.t("Name", "Имя"), |ui| line(ui, &mut n.name, lang, 320.0));
             row(ui, self.t("Greeting", "Приветствие"), |ui| lines(ui, &mut n.greeting, lang, 2));
@@ -392,11 +431,30 @@ impl App {
     pub fn picked(&mut self, to: For, e: &nvf_quests::data::Entry) {
         let Some(id) = self.selected.clone() else { return };
         let words = game_words(&e.name);
-        let npc = matches!(to, For::Giver | For::Receiver).then(|| self.book.npc_for(&e.edid, &e.plugin, e.form, words.clone()));
-        let Some(q) = self.book.quests.get_mut(&id) else { return };
+        let npc = matches!(to, For::Giver | For::Receiver | For::Talk).then(|| self.book.npc_for(&e.edid, &e.plugin, e.form, words.clone()));
+        let picked = self.view.picked(&id).map(str::to_string);
+        let Some(whole) = self.book.quests.get_mut(&id) else { return };
+        let mut one = String::new();
+        std::mem::swap(&mut one, &mut whole.id);
+        let node = picked.filter(|_| whole.kind == Kind::Graph).and_then(|n| whole.nodes.iter().position(|o| o.id == n));
+        // A step's goal and an ending's pay are a quest's.
+        let mut q = match node {
+            Some(i) => step(&whole.nodes[i]),
+            None => std::mem::take(whole),
+        };
+        let answer = |k: usize, whole: &mut Quest, list: fn(&mut Answer) -> &mut Vec<(String, i64)>| {
+            if let Some(a) = node.and_then(|i| whole.nodes[i].answers.get_mut(k)) {
+                list(a).push((e.edid.clone(), 1));
+            }
+        };
         match to {
             For::Giver => q.giver = npc.unwrap_or_default(),
             For::Receiver => q.receiver = npc.unwrap_or_default(),
+            For::Talk => {
+                if let Some(i) = node {
+                    whole.nodes[i].npc = npc.unwrap_or_default();
+                }
+            }
             For::Item => {
                 q.item = e.edid.clone();
                 q.item_name = words;
@@ -411,16 +469,68 @@ impl App {
                     q.target_name = words;
                 }
             }
+            For::Spawn => {
+                if let Some(i) = node {
+                    let list = &mut whole.nodes[i].spawn;
+                    list.retain(|s| !s.0.is_empty());
+                    list.push((e.edid.clone(), 1));
+                }
+                if q.target_name.is_empty() {
+                    q.target_name = words;
+                }
+            }
+            For::Has(k) => answer(k, whole, |a| &mut a.has),
+            For::Take(k) => answer(k, whole, |a| &mut a.take),
+            For::Give(k) => answer(k, whole, |a| &mut a.give),
+        }
+        match node {
+            Some(i) => {
+                unstep(q, &mut whole.nodes[i]);
+                whole.id = one;
+                whole.settle();
+            }
+            None => {
+                *whole = q;
+                whole.id = one;
+            }
         }
     }
+}
+
+/// A node's goal and pay as a simple quest's, for the fields and the picks that both have.
+pub fn step(n: &Node) -> Quest {
+    let n = n.clone();
+    Quest {
+        kind: if n.kind == Step::Kill { Kind::Kill } else { Kind::Fetch },
+        item: n.item,
+        item_name: n.item_name,
+        target: n.target,
+        part: n.part,
+        names: n.names,
+        target_name: n.target_name,
+        count: n.count,
+        party: n.party,
+        caps: n.caps,
+        xp: n.xp,
+        items: n.items,
+        ..Default::default()
+    }
+}
+
+/// And back.
+pub fn unstep(q: Quest, n: &mut Node) {
+    (n.item, n.item_name) = (q.item, q.item_name);
+    (n.target, n.part, n.names, n.target_name) = (q.target, q.part, q.names, q.target_name);
+    (n.count, n.party) = (q.count, q.party);
+    (n.caps, n.xp, n.items) = (q.caps, q.xp, q.items);
 }
 
 impl For {
     pub fn whats(self) -> &'static [What] {
         match self {
-            For::Giver | For::Receiver => &[What::Npc],
-            For::Item | For::Reward => &[What::Item],
-            For::KillName | For::KillId => &[What::Creature, What::Npc],
+            For::Giver | For::Receiver | For::Talk => &[What::Npc],
+            For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) => &[What::Item],
+            For::KillName | For::KillId | For::Spawn => &[What::Creature, What::Npc],
         }
     }
 }

@@ -670,7 +670,9 @@ fn topics(host: &mut nvf_lua::Host, kept: TopicsKept<'_>, online_state: &OnlineS
         let Some(&s) = actors.get(&p) else { continue };
         kept.asked.insert(p, (actor, now));
         let (w, sp) = (who(online_state, sessions, s), speaker(game, actor));
-        let open: Vec<FormId> = kept.gated.iter().filter(|(_, n)| host.gate(n, &w, &sp)).map(|(f, _)| *f).collect();
+        // Only of the topics this actor has a line for: a server's quests may have hundreds.
+        let base = FormId(sp.base);
+        let open: Vec<FormId> = kept.gated.iter().filter(|(f, _)| speaks(game, *f, base)).filter(|(_, n)| host.gate(n, &w, &sp)).map(|(f, _)| *f).collect();
         if let Some(r) = game.line_rules.as_mut() {
             r.open.retain(|(q, _)| *q != p);
             r.open.extend(open.into_iter().map(|t| (p, t)));
@@ -684,9 +686,47 @@ fn topics(host: &mut nvf_lua::Host, kept: TopicsKept<'_>, online_state: &OnlineS
     !talking.is_empty()
 }
 
+/// Whether `topic` may have a line for an actor of `base`: false when every line of it is
+/// some other actor's own (INFO's speaker). An actor made of a levelled list or a template
+/// may say its source's lines, so only a plain NPC is told apart.
+fn speaks(game: &fnv_game::Game<'_>, topic: FormId, base: FormId) -> bool {
+    if game.data.sig(base) != Some(*b"NPC_") {
+        return true;
+    }
+    game.data.lines_tried(topic).iter().any(|i| game.data.infos.get(i).and_then(|d| d.speaker).is_none_or(|s| s == base || game.data.sig(s) != Some(*b"NPC_")))
+}
+
+/// The skills and attributes a script reads (`p:av`), by name.
+const VALUES: [(&str, u16); 20] = {
+    use fnv_game::actor_values::*;
+    [
+        ("strength", STRENGTH),
+        ("perception", PERCEPTION),
+        ("endurance", ENDURANCE),
+        ("charisma", CHARISMA),
+        ("intelligence", INTELLIGENCE),
+        ("agility", AGILITY),
+        ("luck", LUCK),
+        ("barter", BARTER),
+        ("energyweapons", ENERGY_WEAPONS),
+        ("explosives", EXPLOSIVES),
+        ("lockpick", LOCKPICK),
+        ("medicine", MEDICINE),
+        ("meleeweapons", MELEE_WEAPONS),
+        ("repair", REPAIR),
+        ("science", SCIENCE),
+        ("guns", GUNS),
+        ("sneak", SNEAK),
+        ("speech", SPEECH),
+        ("survival", SURVIVAL),
+        ("unarmed", UNARMED),
+    ]
+};
+
 /// The frame's view of the world (module notes).
 fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, game_hour: f32) -> nvf_lua::View {
     let mut players = Vec::new();
+    let talking = rt.game.personal_talkers();
     for e in sessions.iter().filter(|e| e.closing.is_none() && e.name.is_some()) {
         let s = e.id;
         let Some(p) = online_state.peers.of(s) else { continue };
@@ -703,6 +743,12 @@ fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::onli
             nvf_net::net::Place::Interior(c) => c,
             nvf_net::net::Place::Exterior(w) => w,
         });
+        // What a talk's answers may ask for (`p:av`).
+        let values: BTreeMap<String, f32> = match p.actor.filter(|a| talking.contains(a) && sim.world.peek(*a).is_some()) {
+            Some(a) => nvf_play::script::with_world(rt, sim, |rt| VALUES.iter().filter_map(|(n, c)| Some((n.to_string(), fnv_game::functions::actor_value(&mut rt.game, a, *c).ok()? as f32))).collect()),
+            None => BTreeMap::new(),
+        };
+        let place = if space == 0 { String::new() } else { edid(&rt.game, FormId(space)) };
         let items: Vec<(String, i32)> = match chars.characters.inventory_mut(&mut sim.world, s, p.actor) {
             Some(inv) => inv.iter().collect::<Vec<_>>().into_iter().map(|(f, n)| (edid(&rt.game, f), n)).collect(),
             None => Vec::new(),
@@ -726,6 +772,8 @@ fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::onli
             interior,
             pos,
             space,
+            place,
+            values,
             items,
             party: p.actor.and_then(|a| rt.game.party_of(a)).unwrap_or(0),
             party_leader: p.actor.is_some_and(|a| rt.game.party_leader(a) == Some(a)),
@@ -1037,7 +1085,11 @@ fn act(
                     let r = reference(rt, r)?.0;
                     run(rt, sim, &format!("{r:08X}.PlaceAtMe {base} {count}"))?;
                 }
-                Target::Spot { .. } => return Err("a spawn goes beside a player or a reference, not at a spot".into()),
+                Target::Spot { .. } => {
+                    let (world, interior, pos, yaw) = spot_of(online_state, rt, at)?;
+                    let place = FormId(if interior != 0 { interior } else { world });
+                    nvf_play::script::with_world(rt, sim, |rt| rt.game.place_at_spot(base, *count, place, pos, yaw))?;
+                }
             }
         }
         // The host's own rows are taken in `scripts_server`, before this.

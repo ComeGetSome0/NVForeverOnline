@@ -33,6 +33,11 @@ local M = {}
 local quests = {}
 local order = {}
 
+-- Kinds of other modules (lib/graph.luau), by name: `define(def)`, `begin(p, def)`,
+-- `left(p, def)` as it is dropped, `progress(p, def)` (how far: have, of) and
+-- `objectives(p, def)` for the Pip-Boy.
+M.kinds = {}
+
 local WORDS = {
 	en = {
 		unknown = "No such quest",
@@ -76,6 +81,9 @@ local WORDS = {
 		goal_fetch = "%d x %s",
 		goal_kill = "kill %d x %s",
 		goal_talk = "talk to %s",
+		goal_go = "go to: %s",
+		goal_end = "finish it",
+		row_step = "%s: %s",
 		take = "Take",
 		turn_in = "Turn in",
 		drop = "Drop",
@@ -128,6 +136,9 @@ local WORDS = {
 		goal_fetch = "%d x %s",
 		goal_kill = "убить %d x %s",
 		goal_talk = "поговорить: %s",
+		goal_go = "дойти: %s",
+		goal_end = "закончить",
+		row_step = "%s: %s",
 		take = "Взять",
 		turn_in = "Сдать",
 		drop = "Бросить",
@@ -144,6 +155,7 @@ local W = WORDS[nvf.config.lang or "en"] or WORDS.en
 local function say(key, ...)
 	return string.format(W[key] or key, ...)
 end
+M.say = say
 
 -- Seconds as words: "45 s", "12 min", "3 h 20 min".
 function M.time_words(secs)
@@ -331,6 +343,9 @@ end
 
 -- Whether the goal of a taken quest is met, and how far it is: have, of.
 local function goal(p, def)
+	if def.own then
+		return false, def.own.progress(p, def)
+	end
 	if def.kind == "fetch" or def.kind == "deliver" then
 		local have = math.min(p:count(def.item), def.count)
 		return have >= def.count, have, def.count
@@ -405,6 +420,9 @@ function M.start(p, id)
 	if def.text and def.text.taken then
 		p:tell(def.text.taken)
 	end
+	if def.own then
+		def.own.begin(p, def)
+	end
 	if def.on_start then
 		def.on_start(p)
 	end
@@ -421,10 +439,17 @@ function M.finish(p, id)
 	if state ~= "ready" then
 		return false, if state == "taken" then W.not_ready else W.not_taken
 	end
-	local v = p:vars()
 	if def.kind == "fetch" or def.kind == "deliver" then
 		p:take(def.item, def.count, "quest " .. id)
 	end
+	M.complete(p, def, reward_of(def, p))
+	return true
+end
+
+-- The quest is done: its cooldown runs, or it is done for good; `r` is paid.
+function M.complete(p, def, r)
+	local id = def.id
+	local v = p:vars()
 	v[count_key(id)] = nil
 	if def.cooldown and def.cooldown > 0 then
 		v[stage_key(id)] = nil
@@ -432,7 +457,6 @@ function M.finish(p, id)
 	else
 		v[stage_key(id)] = "done"
 	end
-	local r = reward_of(def, p)
 	if (r.caps or 0) > 0 or (r.xp or 0) > 0 then
 		p:reward(r.xp or 0, r.caps or 0)
 	end
@@ -451,7 +475,6 @@ function M.finish(p, id)
 		def.on_done(p)
 	end
 	nvf.log(p.name .. " finished the quest " .. id)
-	return true
 end
 
 -- Give a taken quest up (what `deliver` gave is taken back, as far as it is still held).
@@ -469,6 +492,9 @@ function M.drop(p, id)
 		if have > 0 then
 			p:take(def.item, have, "quest " .. id .. " dropped")
 		end
+	end
+	if def.own then
+		def.own.left(p, def)
 	end
 	v[stage_key(id)] = nil
 	v[count_key(id)] = nil
@@ -498,6 +524,9 @@ function M.forget(p, id)
 	end
 end
 
+M.stage_key = stage_key
+M.count_key = count_key
+
 local function matches(def, victim)
 	if def.tag ~= nil then
 		return victim.tag == def.tag
@@ -523,6 +552,27 @@ local function matches(def, victim)
 		end
 	end
 	return false
+end
+
+M.matches = matches
+
+-- What is killed, in the letters `matches` compares.
+function M.victims(def)
+	local t = if type(def.target) == "table" then def.target else { def.target }
+	def.targets = {}
+	for _, e in t do
+		table.insert(def.targets, string.lower(e))
+	end
+	local m = if type(def.match) == "table" then def.match else { def.match }
+	def.matches = {}
+	for _, part in m do
+		assert(type(part) == "string" and #part >= 3, "quest.define: " .. def.id .. ": a match of 3 letters at least")
+		table.insert(def.matches, string.lower(part))
+	end
+	def.names_lower = {}
+	for _, n in def.names or {} do
+		table.insert(def.names_lower, string.lower(n))
+	end
 end
 
 local function credit(p, def)
@@ -603,25 +653,16 @@ function M.define(def)
 		assert(type(def.item) == "string", "quest.define: " .. def.id .. " names its item")
 	elseif def.kind == "kill" then
 		assert(def.target ~= nil or def.tag ~= nil or def.match ~= nil or def.names ~= nil, "quest.define: " .. def.id .. " names its target, match, names or tag")
-		local t = if type(def.target) == "table" then def.target else { def.target }
-		def.targets = {}
-		for _, e in t do
-			table.insert(def.targets, string.lower(e))
-		end
-		local m = if type(def.match) == "table" then def.match else { def.match }
-		def.matches = {}
-		for _, part in m do
-			assert(type(part) == "string" and #part >= 3, "quest.define: " .. def.id .. ": a match of 3 letters at least")
-			table.insert(def.matches, string.lower(part))
-		end
-		def.names_lower = {}
-		for _, n in def.names or {} do
-			table.insert(def.names_lower, string.lower(n))
-		end
+		M.victims(def)
+	elseif M.kinds[def.kind] ~= nil then
+		def.own = M.kinds[def.kind]
 	elseif def.kind == "talk" then
 		assert(type(def.to) == "string", "quest.define: " .. def.id .. " names the topic `to`")
 	else
-		error("quest.define: " .. def.id .. " is of no kind: fetch, deliver, kill or talk")
+		error("quest.define: " .. def.id .. " is of no kind: fetch, deliver, kill, talk or graph")
+	end
+	if def.own then
+		def.own.define(def)
 	end
 	quests[def.id] = def
 	table.insert(order, def.id)
@@ -674,7 +715,9 @@ function M.lines(p)
 	for _, id in order do
 		local def = quests[id]
 		local state, a, b = M.state(p, id)
-		if state == "taken" then
+		if state == "taken" and def.own then
+			table.insert(out, say("row_step", def.name, def.own.words(p, def)))
+		elseif state == "taken" then
 			table.insert(out, say("row_taken", def.name, a, b))
 		elseif state == "ready" then
 			table.insert(out, say("row_ready", def.name))
@@ -703,6 +746,8 @@ end
 local function goal_words(def)
 	if def.about then
 		return def.about
+	elseif def.own then
+		return def.name
 	elseif def.kind == "fetch" or def.kind == "deliver" then
 		return say("goal_fetch", def.count, def.item_name or def.item)
 	elseif def.kind == "kill" then
@@ -818,7 +863,9 @@ function M.status_topic(topic, ids)
 			local def = quests[id]
 			local state, a, b = M.state(p, id)
 			local line = nil
-			if state == "taken" then
+			if state == "taken" and def.own then
+				line = say("row_step", def.name, def.own.words(p, def))
+			elseif state == "taken" then
 				line = say("progress", def.name, a, b)
 			elseif state == "ready" then
 				line = ready_words(def)
@@ -907,7 +954,9 @@ function M.pipboy(p)
 		local def = quests[id]
 		local state, a, b = M.state(p, id)
 		local text = if def.place then say("pip_where", def.place) else ""
-		if state == "taken" or state == "ready" then
+		if state == "taken" and def.own then
+			table.insert(out, { id = id, name = def.name, text = "", state = "running", objectives = def.own.objectives(p, def) })
+		elseif state == "taken" or state == "ready" then
 			local objectives = { { text = say("pip_goal", goal_words(def), a, b), done = state == "ready" } }
 			if state == "ready" then
 				table.insert(objectives, { text = if def.place then say("pip_back_at", def.place) else W.pip_back, done = false })

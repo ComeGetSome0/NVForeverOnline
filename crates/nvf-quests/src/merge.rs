@@ -40,7 +40,7 @@ pub fn take(book: &mut Book, from: &Book, thing: &Thing) {
                 book.npcs.insert(k.clone(), Npc { form, ..n.clone() });
             }
             // Someone's quest may still be this one's.
-            None if book.quests.values().any(|q| q.giver == *k || q.receiver == *k) => {}
+            None if book.quests.values().any(|q| q.people().any(|p| p == k)) => {}
             None => {
                 book.npcs.remove(k);
             }

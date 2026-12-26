@@ -120,6 +120,27 @@ pub fn place_at_me(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     Ok(last.map(|r| Value::Ref(r.0)).unwrap_or(Value::NONE))
 }
 
+impl Game<'_> {
+    /// `count` references of `base` at `pos` of `place`, a worldspace or an interior cell, as
+    /// PlaceAtMe makes them of what stands there (an online server's script,
+    /// `nvf.world.spawn` at a spot). An actor's own first step off the spot is
+    /// `nvf_play::created_spots`.
+    pub fn place_at_spot(&mut self, base: FormId, count: u32, place: FormId, pos: [f32; 3], yaw: f32) -> Result<(), String> {
+        let cell = match self.data.sig(place) {
+            Some(s) if s == *b"WRLD" => self.world.placed.world_grid.get(&place).and_then(|g| g.get(&((pos[0] / 4096.0).floor() as i32, (pos[1] / 4096.0).floor() as i32))).copied(),
+            Some(s) if s == *b"CELL" => Some(place),
+            _ => None,
+        }
+        .ok_or("no cell there")?;
+        let (refs, each) = if is_item(self, base) { (1, count as i32) } else { (count, 1) };
+        for _ in 0..refs {
+            let r = self.place_scene_base(base, Some(cell), pos, [0.0, 0.0, yaw], each)?;
+            note_created(self, r);
+        }
+        Ok(())
+    }
+}
+
 /// `PlaceAtReticle object count [minDistance] [maxDistance]`: places the object at the
 /// spot the crosshair points at [documented: GECK wiki PlaceAtReticle; minDistance is
 /// marked unused there and is ignored]. The spot is where the crosshair's ray (told by the

@@ -9,7 +9,10 @@
 //! (§1.1, §2.1) and esm.md's; only names and numbers of the game's own records are written,
 //! none of its content.
 
-use crate::model::{Book, Lang, Npc, Words};
+use crate::model::{Book, Lang, Npc, Part, Words};
+
+/// The subtitle of an answer in a diagram that the NPC says nothing to.
+const SILENCE: &str = "...";
 use fnv_util::text::CodePage;
 
 pub const NAME: &str = "OnlineQuests.esp";
@@ -38,6 +41,22 @@ fn sub(out: &mut Vec<u8>, sig: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(sig);
     out.extend_from_slice(&(data.len() as u16).to_le_bytes());
     out.extend_from_slice(data);
+}
+
+/// What follows a line: a choice of topics, or the conversation's end.
+enum Says<'a> {
+    Offers(&'a [u32]),
+    Leaves,
+}
+
+/// A topic to write: whose (its place among the people), its number and its lines.
+struct Line<'a> {
+    at: usize,
+    form: u32,
+    edid: &'a str,
+    say: String,
+    answer: String,
+    leaves: bool,
 }
 
 /// The plugin's bytes as they are put together, with the count of records and groups.
@@ -82,12 +101,17 @@ impl Writer {
         out
     }
 
-    /// A line of `speaker` that offers the topics `choices` after it. A topic's line is also
+    /// A line of `speaker` and what comes after it. A topic's line is also
     /// linked from GREETING (Link From): it is offered after another plugin's greeting of
     /// that NPC too, which may be the one said.
-    fn info(&mut self, form: u32, speaker: u32, text: &str, choices: &[u32], topic: bool) -> Result<Vec<u8>, String> {
+    fn info(&mut self, form: u32, speaker: u32, text: &str, says: Says<'_>, topic: bool) -> Result<Vec<u8>, String> {
         let mut b = Vec::new();
-        sub(&mut b, b"DATA", &[0; 4]);
+        // Its third byte: Goodbye, the actor leaves the dialogue after the line.
+        let (goodbye, choices) = match says {
+            Says::Offers(choices) => (0, choices),
+            Says::Leaves => (1, &[][..]),
+        };
+        sub(&mut b, b"DATA", &[0, 0, goodbye, 0]);
         sub(&mut b, b"QSTI", &(self.own << 24 | TALK).to_le_bytes());
         for (i, line) in responses(text).into_iter().enumerate() {
             // Emotion neutral at 50, the response's number, no sound.
@@ -139,14 +163,21 @@ pub fn write(book: &Book, lang: Lang, order: &[String]) -> Result<Option<Vec<u8>
     let mut people: Vec<(&Npc, Vec<u32>)> = Vec::new();
     let mut lines = Vec::new();
     for q in book.live() {
-        for (part, topic, who, say, answer) in q.topics() {
-            let npc = book.npcs.get(who).ok_or_else(|| format!("the quest {} has an NPC that is not here: {who:?}", q.id))?;
+        for t in q.topics() {
+            let npc = book.npcs.get(t.who).ok_or_else(|| format!("the quest {} has an NPC that is not here: {:?}", q.id, t.who))?;
             let at = people.iter().position(|(n, _)| n.key == npc.key).unwrap_or_else(|| {
                 people.push((npc, Vec::new()));
                 people.len() - 1
             });
-            people[at].1.push(q.topic_form(part));
-            lines.push((at, q.topic_form(part), topic.to_string(), said(say, format!("the quest {}: what the player says", q.id))?, said(answer, format!("the quest {}: the answer", q.id))?));
+            people[at].1.push(t.form);
+            let answer = t.answer.iter().map(|w| w.shown(lang)).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("\n");
+            let answer = match (t.part, answer.is_empty()) {
+                (_, false) => answer,
+                // Every line has a subtitle: the NPC only looks.
+                (Part::Answer(..), true) => SILENCE.to_string(),
+                _ => return Err(format!("the quest {}: the answer has no text", q.id)),
+            };
+            lines.push(Line { at, form: t.form, edid: t.edid, say: said(t.say, format!("the quest {}: what the player says", q.id))?, answer, leaves: t.leaves });
         }
     }
     if people.is_empty() {
@@ -177,18 +208,20 @@ pub fn write(book: &Book, lang: Lang, order: &[String]) -> Result<Option<Vec<u8>
         .collect();
 
     let mut topics = Vec::new();
-    for (at, form, edid, say, answer) in &lines {
-        let line = w.info(own | (form + 1), speaker(people[*at].0), answer, &choices[*at], true)?;
-        topics.extend(w.topic(own | form, edid, say, &line)?);
+    for l in &lines {
+        // After a line that ends the conversation nothing is offered.
+        let after = if l.leaves { Says::Leaves } else { Says::Offers(&choices[l.at]) };
+        let line = w.info(own | (l.form + 1), speaker(people[l.at].0), &l.answer, after, true)?;
+        topics.extend(w.topic(own | l.form, l.edid, &l.say, &line)?);
     }
     let mut hellos = Vec::new();
     for (at, (n, _)) in people.iter().enumerate() {
         let hello = said(&n.greeting, format!("{}'s greeting", n.npc))?;
-        hellos.extend(w.info(own | n.form, speaker(n), &hello, &choices[at], false)?);
+        hellos.extend(w.info(own | n.form, speaker(n), &hello, Says::Offers(&choices[at]), false)?);
         if gives[at] {
             let say = said(&n.status_say, format!("{}'s topic on how the quests stand", n.npc))?;
             let answer = said(&n.status_answer, format!("{}'s answer on how the quests stand", n.npc))?;
-            let line = w.info(own | (n.form + 2), speaker(n), &answer, &choices[at], true)?;
+            let line = w.info(own | (n.form + 2), speaker(n), &answer, Says::Offers(&choices[at]), true)?;
             topics.extend(w.topic(own | (n.form + 1), &n.status, &say, &line)?);
         }
     }
@@ -205,7 +238,7 @@ pub fn write(book: &Book, lang: Lang, order: &[String]) -> Result<Option<Vec<u8>
     body.extend(w.group(*b"DIAL", 0, &dial));
 
     // HEDR counts the records and groups after it [observed: esm.md].
-    let next = book.live().map(|q| q.form).chain(people.iter().map(|(n, _)| n.form)).max().unwrap_or(TALK) + 8;
+    let next = book.live().map(|q| q.form).chain(lines.iter().map(|l| l.form)).chain(people.iter().map(|(n, _)| n.form)).max().unwrap_or(TALK) + 8;
     let mut h = Vec::new();
     let mut hedr = 1.34f32.to_le_bytes().to_vec();
     hedr.extend_from_slice(&w.count.to_le_bytes());
