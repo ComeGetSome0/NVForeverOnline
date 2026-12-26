@@ -15027,3 +15027,36 @@ to the reward). The window by mouse under Xvfb on made-up data: a wire drawn, a 
 5. Leave and come back in the middle: the step is kept. Pete's answer with the hides is there only with the hides, takes them and pays.
 6. `/point camp` elsewhere: the quest goes there with no restart. `/point remove camp` is refused.
 7. The six shipped quests are taken and turned in as before.
+
+### 26.267 Batch 41: dialogues and quests of nodes, live (2026-12-26, online/batch-41)
+
+`online/p1-server` 4572caad0 with PR 59 merged (26.266) and the fixes below. **Protocol 212, schema 16 and the editor's version 2 are as in 26.266.**
+
+**Found in the live check and fixed**:
+
+- **A node's answers stood among all that the NPC has**: every line of `OnlineQuests.esp` listed all of its NPC's topics, so "Tell me about it" and "Never mind" came
+  with the offers of other quests around them. A line after which a diagram's talk goes on now has that node's answers as its choices (TCLT) and nothing else; one that leads to a
+  goal still lists all, so the next quest can be taken in the same talk. With so short a list a gate a quarter of a second old would end the talk: a player's gates
+  are asked again in the frame after a choice is heard (`server::scripting::topics`).
+- **A server updated by `nvfo-publish` keeps its old scripts** (files under `server/` are its owner's), and an old `main.luau` left a published diagram out with a line in the
+  log alone. Publish now refuses it and tells the author what the server's owner has to copy (`host::errors`).
+- **Nodes moved under the pointer** when the list of faults below the canvas grew or shrank, so a wire could miss its pin. They stay where they are.
+- A fault in that list names its node. A node that asks nothing no longer warns that each of its answers has a condition (every simple quest taken apart had it).
+
+**Checked**: clippy (`-D warnings`, all targets) of `nvf-quests`, `nvf-editor`, `nvf-online-launcher`, `fnv-game`, `nvf-lua`, `nvf-net`, `nvf-play` and `nvforever`; the tests of
+`nvf-quests`, `nvf-editor`, `nvf-online-launcher` and `nvf-lua` (new: the choices of each line, a diagram refused by old scripts); a `--release` build.
+
+**Live** (Windows, the game's own data and the owner's plugins, a server, two windowed games, the editor by mouse):
+
+- The editor: a quest of seven nodes drawn with the mouse, conditions and actions, "Try it" to the end, saved, read again the same; a simple quest taken apart; Export in one editor, Import in another.
+- `/point` marks, moves and lists (a Cyrillic name too), is kept over a restart, is refused to who is no admin, and a point in use is not removed. "Take from the server" brings them.
+- Publish with a restart: both games fetch the new plugin and come back.
+- The quest from the first talk to the reward: an answer by skill is listed only with the skill, one with no wire ends the talk, nothing is in the Pip-Boy before the quest is taken and each step is after;
+  the geckos appear at the point, one killed by the second player counts for the first, the count is kept as the player leaves and as the server restarts, with no geckos left twice;
+  the last answer is listed only with the items, takes them and pays once.
+- A point moved while a quest goes there: its enemies stand at the new place at once, with no restart. A quest dropped takes them away.
+- A dialogue that goes round in a circle, with an answer above the character's level hidden. The simple quest taken apart and an old one are taken and turned in as before.
+
+**Not checked**: Publish over the internet, more than two players, a party's shared kills in a diagram, a point inside a building.
+
+**Seen, not changed**: a goal "go to" has no marker on the map, so the author's words have to say where it is. A plain dialogue shows the fields of a quest (level, again) in its panel.
