@@ -1078,7 +1078,7 @@ fn a_stalled_stream_starts_again_and_the_guest_converges() {
 }
 
 /// The guest's side of a stopped stream: its items unacknowledged while the host is heard
-/// ask, after STALL, for a new stream (a Hello with no stream named).
+/// ask, after STALL, for a new stream (a Hello naming another).
 #[test]
 fn a_guest_whose_stream_stopped_asks_for_a_new_one() {
     let host: SocketAddr = "127.0.0.1:9".parse().unwrap();
@@ -1094,6 +1094,7 @@ fn a_guest_whose_stream_stopped_asks_for_a_new_one() {
         stalled |= g.take_events().contains(&Event::Stalled { id: 0 });
     }
     assert!(stalled && g.restream, "asks for a new stream");
+    assert!((0..=u16::MAX).all(|e| ![0, e].contains(&other_epoch(e))), "never as a game that follows none, nor its own stream again");
     // The host's new stream ends the ask.
     g.guest_handle(Msg::Welcome { id: 1, epoch: 8 }, host, now);
     assert!(!g.restream);
@@ -1796,4 +1797,68 @@ fn a_goodbye_leaves_the_body_until_its_time() {
     // Its fight is over, and its three minutes were up long ago.
     host.set_bodies(HashMap::from([(ida, (sa.generation, Duration::from_secs(180)))]));
     run(&mut [&mut host], &mut clock, step, |seen| seen[0].contains(&Event::Left(PlayerId::from(ida))));
+}
+
+/// A game killed without a goodbye and started again within the grace (the same token, a
+/// new socket; online-server.md §26.259): the old session closes and a new one opens, in
+/// one round of events, logged in to nothing, so the new game's log-in is taken. Before,
+/// it was given the old session, which was logged in already: its log-in was never
+/// answered, and it waited behind the syncing screen for good. The host having started the
+/// stream again meanwhile (nobody took it) changes nothing.
+#[test]
+fn sessions_a_game_started_again_is_a_new_session() {
+    for restarted_stream in [false, true] {
+        let (mut host, mut g, addr) = host_and(1);
+        let mut a = g.pop().unwrap();
+        let (mut clock, step) = (Instant::now(), Duration::from_millis(10));
+        let mut table = Sessions::default();
+        let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+        hear_all(&mut table, &seen[0], clock);
+        let (id, old) = (a.id().unwrap(), joined(&seen[0], a.id().unwrap()));
+        a.send_reliable(None, vec![1]);
+        run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[0].contains(&Event::Reliable { id, item: vec![1] }));
+        log_in(&mut table, old, "Cass");
+        let Role::Guest { token, .. } = a.role else { unreachable!() };
+        drop(a);
+        if restarted_stream {
+            let p = host.peers.iter_mut().find(|p| p.id == id).unwrap();
+            (p.epoch, p.rel, p.spoken) = (next_epoch(p.epoch), Lanes::new(), false);
+        }
+        let mut again = Session::join(&[addr], "Cass", token).unwrap();
+        let seen = run(&mut [&mut host, &mut again], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+        let heard = hear_all(&mut table, &seen[0], clock);
+        assert!(heard.iter().any(|h| matches!(h, Heard::Closed(e, _) if e.id == old)), "{heard:?}");
+        let new = joined(&seen[0], again.id().unwrap());
+        assert_ne!(new, old);
+        assert_eq!(table.phase(new), Some(Phase::Connected), "it logs in as any new player");
+        log_in(&mut table, new, "Cass");
+        again.send_reliable(None, vec![2]);
+        let id = again.id().unwrap();
+        run(&mut [&mut host, &mut again], &mut clock, step, |seen| seen[0].contains(&Event::Reliable { id, item: vec![2] }));
+    }
+}
+
+/// The same with a body that stays ([`Session::set_bodies`]): the old session is lost as by
+/// a goodbye, from its address, and the new game has a slot of its own; its log-in is the
+/// one that ends the old session (`accounts`).
+#[test]
+fn a_game_started_again_leaves_its_body_as_a_goodbye_does() {
+    let (mut host, mut g, addr) = host_and(1);
+    let mut a = g.pop().unwrap();
+    let (mut clock, step) = (Instant::now(), Duration::from_millis(10));
+    let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    let id = a.id().unwrap();
+    let old = joined(&seen[0], id);
+    a.send_reliable(None, vec![1]);
+    run(&mut [&mut host, &mut a], &mut clock, step, |seen| seen[0].contains(&Event::Reliable { id, item: vec![1] }));
+    host.set_bodies(HashMap::from([(id, (old.generation, Duration::from_secs(180)))]));
+    let Role::Guest { token, .. } = a.role else { unreachable!() };
+    drop(a);
+    let mut again = Session::join(&[addr], "G0", token).unwrap();
+    let seen = run(&mut [&mut host, &mut again], &mut clock, step, |seen| seen[1].iter().any(|e| matches!(e, Event::Welcomed(_))));
+    assert!(seen[0].contains(&Event::Lost(PlayerId::from(id))) && !seen[0].contains(&Event::Left(PlayerId::from(id))), "{:?}", seen[0]);
+    let new = joined(&seen[0], again.id().unwrap());
+    assert_ne!(new.slot(), old.slot());
+    assert!(host.is_session(old) && host.is_session(new));
+    assert_eq!(host.peer_addr(id).map(|a| a.ip()), Some(addr.ip()), "the address it left from is kept");
 }

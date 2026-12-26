@@ -4977,8 +4977,8 @@ guest's first snapshot went to it as its Exists and its delete.
 No message was removed.
 
 **Generations.** A Welcome carries the stream's number (`Welcome { id, epoch }`) and a
-Hello the one the guest follows (`Hello { token, epoch, name }`, 0 when it wants a new
-one). The guest (`Session::follow`) starts its side again only for a number new to it;
+Hello the one the guest follows (`Hello { token, epoch, name }`, 0 when it follows
+none yet). The guest (`Session::follow`) starts its side again only for a number new to it;
 the one it follows, or one of the last 8 (late on the way), changes nothing. The first
 number heard (a Welcome or a frame before it) is followed and what came on it kept. The
 host answers a Hello naming the peer's current stream with the same Welcome, no reset.
@@ -4988,7 +4988,7 @@ Each `RelReset` on a guest is a new generation (`Repl::generation`).
 acknowledgement moving on. Past `STALL` (6 s) while the peer is still heard (a peer
 lost does not count, `fresh`), the host starts a new generation for it and names it in a
 Welcome (the layer above sends the whole area again, as at any `RelReset`); a guest asks
-for one (a Hello with epoch 0). Both report `Event::Stalled`, logged as a warning.
+for one (a Hello naming another stream; epoch 0 until §26.259). Both report `Event::Stalled`, logged as a warning.
 
 **Snapshot revisions.** The host's answer to an ask is `SyncStart{serial}`, the changes,
 `Here`, then `Sync{serial, done, count}` on the one stream, in one frame. The guest counts
@@ -14686,3 +14686,41 @@ and database; two windowed clients over the agent bridge. Rows with * on the mer
 
 **Seen, not changed** (old): a player's game keeps the body drawn beside its ash pile until the NPC is back; the pieces of a blown-apart body
 stay on the ground after it is back; a pile left by an older build's respawn stays.
+
+### 26.259 A game killed and started again joins again (2026-12-26, claude/project-thread-2itlkh)
+
+Seen once on 2026-12-20 (26.217, "not checked"): a game closed while its character was being made and started again 8 seconds
+later stood at "Syncing with the server", 76 %, for good. The same fault was found in batch 11 (26.134: a black picture after a crash).
+
+**Why** [from the code; the log of 2026-12-20 is gone]:
+
+- A game keeps its link's token in its home (`online-token.txt`). Killed without a goodbye and started again within the link's two
+  minutes, it was given its old slot and its old **session** back, which was logged in already.
+- The server left the new game's log-in without any answer (`Sessions::reserve`: `Busy`). The path meant for a crash ("its account
+  logged in again from its address", `accounts`) starts from a new session, which the token never let it be.
+- The game waits for that answer in `Joining::Backdrop`, where the give-up clock stands (26.176). In the old session the server still
+  wanted its character, so the creator opened and the character was made and placed; the bar went to the step "Syncing with the
+  server" (68 %, and up to 9 more while it waits: 76 % on the screen) and stayed. A game killed in the world stood at an earlier step.
+
+**Now** [design] (`nvf-net`, `net`):
+
+- **A Hello that follows no stream (`epoch` 0) from another address than a guest's that had spoken is that guest's game started again.**
+  The old one is over as by a goodbye: its session closes and its character is kept as its stand-in has it, or its body stays (26.132) until the
+  log-in, a moment later, ends it. The new game is a new guest and logs in as any; the password is checked again.
+- **A dropout is told from it**: a game that rides one out names the stream it follows, from whatever address, and keeps its session as before.
+  One that asks for a new stream after a stall names another number, no more 0 (`other_epoch`).
+- **A log-in to the account the session already has is answered** "logged in" again, not left without a word.
+
+No packet changed shape: protocol 212 stays. The fix is mostly the server's; an older game meets it as before, but for a stall and a change of its
+address at one time, after which it logs in again.
+
+**Known**: with a body that stays, the new game needs a free slot until its log-in, as after a goodbye: on a full server it is told so.
+
+**Checked**: `nvf-net`'s tests, with two new ones that fail without the fix (a game started again after it had logged in, also when the
+server had meanwhile started its stream again; the same with a body that stays); clippy of `nvf-net` and `nvforever` (`-D warnings`).
+Not run live.
+
+**For the batch's live check**: (1) a new account, the game killed (Task Manager) in the creator and started again within 10 s: the creator
+opens, the character is made, the player is in the world. (2) Killed in the world and started again at once, with `offline-body-seconds`
+180 and 0: in the world where it stood, its items there; the server's log has the old session's end and a new one. (3) Main menu, Join
+Server: joined as before. (4) The cable out for 10 s: "Reconnected", no new log-in.

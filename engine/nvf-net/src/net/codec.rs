@@ -6,10 +6,11 @@ use super::*;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Msg {
-    /// `epoch`: the host's stream this guest still follows (0: none, or it wants a new one:
-    /// a game started again, or a stream seen stopped). A Hello naming the stream the host
-    /// has for it is answered with that stream's Welcome again and changes nothing
-    /// (online-server.md §26.50).
+    /// `epoch`: the host's stream this guest still follows. A Hello naming the stream the
+    /// host has for it is answered with that stream's Welcome again and changes nothing; one
+    /// naming another asks for a new one (a stream seen stopped; online-server.md §26.50).
+    /// 0: it follows none, a game that just started; with the token of a guest that had
+    /// spoken from another address, that guest's game ended and this is a new one (§26.259).
     Hello { token: u64, epoch: u16, name: String },
     /// `epoch`: the host's number for this guest's reliable stream (its generation): a
     /// guest follows a new one at once, and a Welcome for the one it follows changes nothing.

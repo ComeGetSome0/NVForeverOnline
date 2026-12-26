@@ -15,7 +15,11 @@
 //! *lost*: its slot, id and player stay, and it is dropped only after [`GRACE`]. A guest
 //! that stops hearing the host keeps sending Hello with its session token, and the host
 //! gives a known token its old id back, from whatever address it now comes from (a
-//! Wi-Fi blip, a router that changed the port). Only a deliberate Bye drops a peer at once.
+//! Wi-Fi blip, a router that changed the port). Only a deliberate Bye drops a peer at once,
+//! or its game started again: a Hello that follows no stream (`epoch` 0) from another
+//! address than a guest's that had spoken is a new game with the old one's token (a crash,
+//! a stopped process), and what the old one was in the middle of went with it. The old one
+//! is over as by its goodbye and the new one is a new guest (online-server.md §26.259).
 //!
 //! **The host runs the world.** The host's NPCs are the only ones that think: it sends
 //! each one it draws ([`NpcState`]) [`NPC_HZ`] times a second, and the guests draw
@@ -357,6 +361,9 @@ struct Peer {
     /// Whether a frame of the guest's came on this stream (`epoch`): until one does, a
     /// Hello naming another is one that crossed this stream's Welcome on the way.
     spoken: bool,
+    /// Whether it ever said something on a stream of its own (`spoken` starts again with
+    /// each stream): its game is past the greeting, and has something to lose.
+    talked: bool,
     /// The host's number for this player among all it took (`crate::sessions`): kept
     /// through a dropout, never given again.
     generation: u32,
@@ -381,7 +388,7 @@ struct Peer {
 
 impl Peer {
     fn new(id: u8, now: Instant) -> Self {
-        Self { pid: 0, id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Lanes::new(), over_at: None, stalled_at: None, doomed: None, high: [false; 3], epoch: 0, spoken: false, generation: 0, left: false, was: None, state: None, relayed: 0, shown: None, look_shown: None }
+        Self { pid: 0, id, addr: None, token: 0, last_heard: now, last_seq: None, lost: false, look: None, name: String::new(), named: false, hits: VecDeque::new(), rel: Lanes::new(), over_at: None, stalled_at: None, doomed: None, high: [false; 3], epoch: 0, spoken: false, talked: false, generation: 0, left: false, was: None, state: None, relayed: 0, shown: None, look_shown: None }
     }
 
     /// Keep `look`; whether it is new.
@@ -1424,8 +1431,9 @@ impl Session {
             if (id.is_none() || *host_lost || *asked) && last_hello.is_none_or(|t| now - t >= HELLO_EVERY) {
                 *asked = false;
                 // The stream it follows, so a Hello again (the host lost a while, the
-                // answer lost on the way) keeps it; none when it wants a new one.
-                let epoch = if self.restream { 0 } else { self.host_epoch.unwrap_or(0) };
+                // answer lost on the way) keeps it; another when it wants a new one.
+                // 0 only from a game that follows none yet (one that just started).
+                let epoch = self.host_epoch.map_or(0, |e| if self.restream { other_epoch(e) } else { e });
                 let hello = Msg::Hello { token: *token, epoch, name: name.clone() };
                 // Until one answers, every address the name gave; then that one. Sealed once
                 // the link with it is ready; until then the handshake is asked (again).
@@ -1680,9 +1688,38 @@ impl Session {
         }
     }
 
+    /// The host: guest `i` of the peers is gone for good (its goodbye, or its game started
+    /// again without one).
+    fn says_bye(&mut self, i: usize, now: Instant) {
+        // Its body stays in the world ([`Session::set_bodies`]): lost from now on, with no
+        // address to hear it from or to send to, and the others are not told it left.
+        if self.bodies.get(&self.peers[i].id).is_some_and(|(g, _)| *g == self.peers[i].generation) {
+            let p = &mut self.peers[i];
+            p.left = true;
+            p.was = p.addr.take();
+            p.last_heard = now;
+            p.rel = Lanes::new();
+            if !std::mem::replace(&mut p.lost, true) {
+                self.events.push(Event::Lost(PlayerId::from(p.id)));
+            }
+            return;
+        }
+        let p = self.peers.remove(i);
+        self.relay_bye(p.pid);
+        self.events.push(Event::Left(PlayerId::from(p.id)));
+    }
+
     fn host_handle(&mut self, msg: Msg, from: SocketAddr, now: Instant) {
         match msg {
             Msg::Hello { token, epoch: theirs, name } => {
+                // The game of a guest that had spoken, started again (module notes): the
+                // old one never said goodbye, so it is said for it, and this is a new guest.
+                // From the old address it is that same game's, late on the way.
+                if let Some(i) = self.peers.iter().position(|p| p.token == token && !p.left).filter(|_| theirs == 0) {
+                    if self.peers[i].talked && self.peers[i].addr != Some(from) {
+                        self.says_bye(i, now);
+                    }
+                }
                 // A known token is a guest coming back, from wherever it now is.
                 if let Some(p) = self.peers.iter_mut().find(|p| p.token == token && !p.left) {
                     p.addr = Some(from);
@@ -1826,23 +1863,7 @@ impl Session {
             }
             Msg::Bye { .. } => {
                 if let Some(i) = self.peers.iter().position(|p| p.addr == Some(from)) {
-                    // Its body stays in the world ([`Session::set_bodies`]): lost from now
-                    // on, with no address to hear it from or to send to, and the others
-                    // are not told it left.
-                    if self.bodies.get(&self.peers[i].id).is_some_and(|(g, _)| *g == self.peers[i].generation) {
-                        let p = &mut self.peers[i];
-                        p.left = true;
-                        p.was = p.addr.take();
-                        p.last_heard = now;
-                        p.rel = Lanes::new();
-                        if !std::mem::replace(&mut p.lost, true) {
-                            self.events.push(Event::Lost(PlayerId::from(p.id)));
-                        }
-                        return;
-                    }
-                    let p = self.peers.remove(i);
-                    self.relay_bye(p.pid);
-                    self.events.push(Event::Left(PlayerId::from(p.id)));
+                    self.says_bye(i, now);
                 }
             }
             Msg::Hit { id: hit_id, hit } => {
@@ -1932,6 +1953,7 @@ impl Session {
                     return;
                 }
                 p.spoken = true;
+                p.talked = true;
                 p.last_heard = now;
                 let id = p.id;
                 for item in p.rel.get_mut(lane).receive(frame) {
@@ -2374,6 +2396,15 @@ impl Session {
 /// The host's next number for a guest's stream (never 0: a Hello's "none").
 fn next_epoch(e: u16) -> u16 {
     e.wrapping_add(1).max(1)
+}
+
+/// The number a guest following stream `e` asks for a new one with: no stream it could be
+/// following now, and not 0 (a game that follows none yet, [`Msg::Hello`]).
+fn other_epoch(e: u16) -> u16 {
+    match e.wrapping_sub(1) {
+        0 => u16::MAX,
+        n => n,
+    }
 }
 
 /// A [`Session`] on its own thread, so the link keeps beating while the game's frame
@@ -2838,8 +2869,9 @@ impl Link {
         })
     }
 
-    /// Stop without saying Bye: the game starts again (to load a save) and comes back
-    /// with the same token before the host even marks it lost.
+    /// Stop without saying Bye: the game starts again (joined from the main menu) and comes
+    /// back with the same token before the host even marks it lost. The host keeps its slot
+    /// if this run said nothing yet, else takes the new run for a new guest (module notes).
     pub fn abandon(mut self) {
         self.quiet = true;
     }
