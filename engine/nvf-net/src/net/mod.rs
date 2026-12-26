@@ -253,6 +253,9 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// (`intent::CARE` after `intent::CARE_BY`); a server of 211 would drop the whole message of
 /// intents.
 pub const VERSION: u16 = 212;
+/// A game's state sent for this long with none newer is its last again: it is behind a
+/// loading screen, or stalled ([`more_flag::STILL`]) [design: longer than a slow frame].
+const STATE_OLD: Duration = Duration::from_millis(500);
 
 /// A player whose state lane runs over again within this of the last time is sent away.
 const OVER_AGAIN: Duration = Duration::from_secs(60);
@@ -431,6 +434,8 @@ pub struct Session {
     /// The host's guests, or the other peers a guest has heard of (the host among them).
     peers: Vec<Peer>,
     state: Option<PlayerState>,
+    /// When [`Session::state`] was first sent.
+    state_at: Option<Instant>,
     seq: u32,
     last_send: Option<Instant>,
     look: Option<Vec<u8>>,
@@ -643,7 +648,7 @@ impl Session {
     }
 
     fn on(net: Transport, role: Role) -> Self {
-        Self { net, role, peers: Vec::new(), state: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, server_word: HashMap::new(), per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None, me: None, other_builds: 0, last_other_build: None, wrong_way: (0, None), bodies: HashMap::new(), voice: VoiceWire::default() }
+        Self { net, role, peers: Vec::new(), state: None, state_at: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, server_word: HashMap::new(), per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None, me: None, other_builds: 0, last_other_build: None, wrong_way: (0, None), bodies: HashMap::new(), voice: VoiceWire::default() }
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -1134,9 +1139,11 @@ impl Session {
         self.net.local_addr()
     }
 
-    /// This game's newest player state; [`Session::tick`] sends it at [`SEND_HZ`].
+    /// This game's newest player state; [`Session::tick`] sends it at [`SEND_HZ`], as one
+    /// that stands still ([`more_flag::STILL`]) once none newer came for [`STATE_OLD`].
     pub fn set_state(&mut self, state: PlayerState) {
         self.state = Some(state);
+        self.state_at = None;
     }
 
     /// This game's player's look, sent every [`LOOK_EVERY`] (and at once when it changes);
@@ -1444,7 +1451,10 @@ impl Session {
         if let (true, Some(_)) = (due, self.id()) {
             let id = self.me().unwrap_or(NOBODY);
             let msg = match self.state {
-                Some(state) => {
+                Some(mut state) => {
+                    if now - *self.state_at.get_or_insert(now) >= STATE_OLD {
+                        state.more |= more_flag::STILL;
+                    }
                     self.seq = self.seq.wrapping_add(1);
                     Msg::State { id, seq: self.seq, state }
                 }

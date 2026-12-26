@@ -1947,6 +1947,11 @@ fn send(online_state: Res<OnlineState>, mut crepl: ResMut<crate::online::ClientR
     if held || state.as_ref().is_some_and(|s| *s.get() == PlayState::Dialogue) {
         s.more |= nvf_net::net::more_flag::NO_TRAVEL;
     }
+    // A menu or a conversation stops this game's physics, in mid-jump too: the server does
+    // not take that for hanging in the air (§26.259).
+    if state.as_ref().is_some_and(|s| *s.get() != PlayState::Playing) {
+        s.more |= nvf_net::net::more_flag::STILL;
+    }
     // A Stealth Boy's field on this player (Chameleon 1 or more, `stealth_field`): the
     // others draw it see-through (an online server passes on its own word, §26.37).
     if doing.script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| fnv_game::functions::actor_value_temporary(&rt.game, FormId::PLAYER_REF, fnv_game::detection::CHAMELEON) >= 1.0) {
@@ -3158,7 +3163,7 @@ fn stand_ins(
     let present: Vec<SessionId> = online_state.peers.slots().filter_map(|(id, _)| sessions.session(id)).collect();
     vet.authority.keep(|s| present.contains(&s));
     for (&id, p) in online_state.peers.iter_mut() {
-        let (Some((place, feet, yaw, _)), Some(&(_, newest))) = (p.pose(now - DELAY), p.samples.back()) else { continue };
+        let (Some((place, feet, yaw, _)), Some(&(heard_at, newest))) = (p.pose(now - DELAY), p.samples.back()) else { continue };
         let r = match p.actor {
             Some(r) => r,
             None => match sim.world.place(FormId(PLAYER_BASE), cell, feet, [0.0, 0.0, yaw], 1) {
@@ -3214,8 +3219,8 @@ fn stand_ins(
             && held.is_none()
             && phys.as_deref_mut().is_some_and(|phys| {
                 let space = space_for(phys, here, place);
-                match (space, u8::try_from(id).ok().and_then(|slot| sessions.session(slot)).and_then(|s| vet.authority.last(s))) {
-                    (Some(space), Some((was, from))) if was == place => authority::through_wall(phys, space, from, feet),
+                match (space, u8::try_from(id).ok().and_then(|slot| sessions.session(slot)).and_then(|s| Some((vet.authority.last(s)?, vet.authority.room(s, now))))) {
+                    (Some(space), Some(((was, from), room))) if was == place => authority::through_wall(phys, space, from, feet, room),
                     _ => false,
                 }
             });
@@ -3225,6 +3230,18 @@ fn stand_ins(
         } else {
             None
         };
+        // What else holds it (`authority`, §26.259): an edge, someone, its seat.
+        let propped = floor.is_some_and(|f| f > authority::GROUND_GAP)
+            && phys.as_deref_mut().is_some_and(|phys| space_for(phys, here, place).is_some_and(|space| authority::propped(phys, space, feet, &[r.0, p.reference()], now)));
+        let seated = newest.furniture != 0
+            && {
+                let f = FormId(newest.furniture);
+                sim.world.peek(f).map(|s| s.pos).or_else(|| sim.world.placed.get(f).map(|x| x.pos)).is_some_and(|at| (at[0] - feet[0]).hypot(at[1] - feet[1]).hypot(at[2] - feet[2]) <= authority::SEAT_REACH)
+            };
+        let footing = authority::Footing { floor, propped, seated };
+        // Nothing new heard from it: silent, or its game says its player stands still.
+        let silent = p.lost || now - heard_at > authority::SILENT;
+        let still = newest.more & nvf_net::net::more_flag::STILL != 0;
         // An admin flying (§26.154): every move taken, through walls and up in the air.
         let taken = !server()
             || nvf_play::online_aid("NVF_SERVER_TEST_ANY_MOVE").is_some()
@@ -3233,7 +3250,13 @@ fn stand_ins(
                     vet.authority.fly_move(s, place, feet, now);
                     return true;
                 }
-                vet.authority.check_move(s, place, feet, now, walled, floor)
+                if vet.authority.awaited(s, place, now) {
+                    return false;
+                }
+                if let Some(taken) = (silent || still).then(|| vet.authority.pause(s, place, feet, time.delta_secs(), !silent)).flatten() {
+                    return taken;
+                }
+                vet.authority.check_move(s, place, feet, now, walled, footing)
             });
         if let Ok(s) = sim.world.get(r).map_err(|_| ()).and_then(|s| if taken { Ok(s) } else { Err(()) }) {
             s.pos = feet;

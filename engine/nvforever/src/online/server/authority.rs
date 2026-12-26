@@ -29,6 +29,16 @@
 //!   the server where it last was right (its hits and reach are judged from there), and
 //!   refused for [`PULL_AFTER`] seconds on end, the player is put back there on its own
 //!   screen too ([`Authority::pull_backs`], P8), with a notice.
+//!   **What is not a player's doing is not held against it** (§26.259):
+//!   its feet are on something when anything stands under its body's footprint
+//!   ([`propped`]), not under its centre alone (a ledge's or a crate's edge, another
+//!   actor); a move is through a wall only when no way round that wall fits in the time it
+//!   took ([`through_wall`]); a player in a seat, or just off it, goes through the seat's
+//!   own collision ([`Footing::seated`]); and the time in which nothing new is heard from
+//!   its game (a loading screen, a menu that stops its world, a lost link) does not count
+//!   ([`Authority::pause`]). A player put somewhere is judged again once it has arrived,
+//!   which its game's states still on the way from where it was are not
+//!   ([`Authority::awaited`]).
 //! - **Changes of place** (§26.6, [`Authority::judge_place`]): a state in another place, or
 //!   a jump of more than [`TELEPORT`] units that a run does not explain, is taken only by a
 //!   way the world has (`passages`: a door, a fast travel, a script's move) or where the
@@ -114,6 +124,32 @@ const WALL_SLACK: f32 = 40.0;
 /// The collision layers that stop a player walking [design: the solid ones; doors
 /// (animated statics), clutter, props and the rest may stand otherwise on the server].
 const WALL_LAYERS: [u8; 4] = [fnv_phys::layers::STATIC, fnv_phys::layers::TREES, fnv_phys::layers::INVISIBLE_WALL, fnv_phys::layers::COLLISION_BOX];
+/// A player's body for [`propped`]: what lies under it within this of its centre holds it
+/// (units) [design: the character's radius, 22 (`fnv_phys` `CharacterParams`), and a
+/// little for the pose's blending], looked for from this far above its feet [design: a
+/// body whose rounded bottom rests on an edge has its feet up to 30 below that edge].
+const FOOTPRINT: f32 = 24.0;
+const PROP_ABOVE: f32 = 40.0;
+/// The least upward part of the normal of a surface that holds a player [design: a wall
+/// beside it does not].
+const PROP_NORMAL: f32 = 0.5;
+/// A propped player rising or falling slower than this stands (units a second) [design: a
+/// fall passes it in a tenth of a second, a walk along a ledge stays under it].
+const PROP_STILL: f32 = 120.0;
+/// How far aside of a wall a way round it is looked for (units, [`through_wall`]) [design].
+const ROUND: [f32; 4] = [48.0, 96.0, 192.0, 384.0];
+/// How far from its feet the furniture a player says it uses may be (units) [design].
+pub const SEAT_REACH: f32 = 256.0;
+/// A player not heard for this long (seconds) is silent: its last state is not judged
+/// again [design: ten states at `net::SEND_HZ`].
+pub const SILENT: f32 = 0.5;
+/// How long on end a player's own word that its game stands still
+/// (`net::more_flag::STILL`) is taken for (seconds) [design: a menu left open in mid-jump;
+/// longer, it is judged as anyone in the air].
+const STILL_MOST: f32 = 60.0;
+/// How long the server waits for a player it put somewhere to arrive before its moves are
+/// judged again (seconds) [design: a loading screen; 6.7 s was seen].
+const AWAIT: f32 = 15.0;
 /// How much a hit may be above the weapon's damage and critical damage, for skills,
 /// perks, ammunition and sneak criticals [design: generous; it stops a forged hit, not a
 /// rounding].
@@ -171,6 +207,49 @@ struct Move {
     at: f32,
     /// Moves are taken until then: it came after a jump (or a change of space).
     settle_until: f32,
+    /// Until then it is in a seat or getting off it ([`Footing::seated`]).
+    seat_until: f32,
+}
+
+/// Where the server put a player ([`Authority::expect`]): there, when, and where it stood
+/// then if that was in the same place.
+#[derive(Clone, Copy)]
+struct Put {
+    place: Place,
+    feet: [f32; 3],
+    at: f32,
+    from: Option<[f32; 3]>,
+}
+
+impl Put {
+    /// Whether feet at `feet` in `place` are the arrival, not a state still on the way
+    /// from where the player was: nearer to where it was put than to there (§26.259: such
+    /// states were taken as the arrival, and the player judged from the spot it had just
+    /// been taken from, and pulled back there again).
+    fn arrived(&self, place: Place, feet: [f32; 3]) -> bool {
+        let off = |a: [f32; 3]| (a[0] - feet[0]).hypot(a[1] - feet[1]).hypot(a[2] - feet[2]);
+        // Not one that arrives higher than a jump above where it was put (§26.31: a flight
+        // up is not taken as an arrival).
+        near((self.place, self.feet), (place, feet), ARRIVE) && feet[2] - self.feet[2] <= JUMP_RISE && self.from.is_none_or(|f| off(self.feet) <= off(f))
+    }
+}
+
+/// What holds a player's feet, for [`Authority::check_move`].
+#[derive(Clone, Copy, Default)]
+pub(in crate::online) struct Footing {
+    /// How far above the ground its feet are ([`floor_below`]), `None` in water or where
+    /// that is not known.
+    pub floor: Option<f32>,
+    /// Something holds it beside its centre ([`propped`]).
+    pub propped: bool,
+    /// It is in a seat ([`SEAT_REACH`] of its feet), or getting on it.
+    pub seated: bool,
+}
+
+impl From<Option<f32>> for Footing {
+    fn from(floor: Option<f32>) -> Footing {
+        Footing { floor, ..Default::default() }
+    }
 }
 
 /// A player in the air: since when, its feet's height when it left the ground, and the
@@ -196,7 +275,7 @@ pub struct Authority {
     /// Each player's last state taken (§26.6), where the server last put it and when, and
     /// those whose state is refused: since when, and when last put back.
     at: BTreeMap<SessionId, (Place, [f32; 3], f32)>,
-    expected: BTreeMap<SessionId, (Place, [f32; 3], f32)>,
+    expected: BTreeMap<SessionId, Put>,
     astray: BTreeMap<SessionId, (f32, f32)>,
     /// Refusals by player and kind: how many, and when last logged.
     refused: BTreeMap<(SessionId, &'static str), (u32, f32)>,
@@ -209,6 +288,11 @@ pub struct Authority {
     landed: Vec<(SessionId, f32)>,
     /// Admins flying, or flying until then ([`FLY_GRACE`]).
     fly_until: BTreeMap<SessionId, f32>,
+    /// How long each player's word that its game stands still was taken for since it last
+    /// stood on the ground ([`STILL_MOST`]).
+    stilled: BTreeMap<SessionId, f32>,
+    /// Where each player last was when nothing new was heard from it ([`Authority::pause`]).
+    paused: BTreeMap<SessionId, (Place, [f32; 3])>,
 }
 
 impl Authority {
@@ -224,6 +308,8 @@ impl Authority {
         self.air.retain(|id, _| here(*id));
         self.landed.retain(|(id, _)| here(*id));
         self.fly_until.retain(|id, _| here(*id));
+        self.stilled.retain(|id, _| here(*id));
+        self.paused.retain(|id, _| here(*id));
     }
 
     /// Whether player `id`'s moves are a flight's now (module notes): `flies`, whether the
@@ -249,7 +335,7 @@ impl Authority {
     /// after it are judged from there, on the ground (no fall from where it flew).
     pub(in crate::online) fn fly_move(&mut self, id: SessionId, place: Place, feet: [f32; 3], now: f32) {
         self.air.remove(&id);
-        self.moves.insert(id, Move { place, feet, at: now, settle_until: now });
+        self.moves.insert(id, Move { place, feet, at: now, settle_until: now, seat_until: now });
         if let Some(h) = self.held.get_mut(&id) {
             h.0 = f32::MAX;
         }
@@ -267,7 +353,55 @@ impl Authority {
     /// The server puts player `id` at `feet` in `place` (module notes): its arrival there
     /// is right.
     pub(in crate::online) fn expect(&mut self, id: SessionId, place: Place, feet: [f32; 3], now: f32) {
-        self.expected.insert(id, (place, feet, now));
+        let from = self.at.get(&id).filter(|a| a.0 == place).map(|a| a.1);
+        self.expected.insert(id, Put { place, feet, at: now, from });
+    }
+
+    /// Whether the server waits for player `id`, now in `place`, to arrive where it put it
+    /// in that same place ([`Put::arrived`]), for at most [`AWAIT`] seconds: its states are
+    /// the ones of before, and are not judged; it is held where it last was right.
+    pub(in crate::online) fn awaited(&mut self, id: SessionId, place: Place, now: f32) -> bool {
+        if !self.expected.get(&id).is_some_and(|e| e.place == place && e.from.is_some() && now - e.at < AWAIT) {
+            return false;
+        }
+        if let Some(m) = self.moves.get_mut(&id) {
+            m.at = now;
+        }
+        self.air.remove(&id);
+        if let Some(h) = self.held.get_mut(&id) {
+            h.0 = f32::MAX;
+        }
+        true
+    }
+
+    /// Player `id`, at `feet` in `place`, was not heard anew for `dt` more seconds (module
+    /// notes): they count neither as time in the air nor as time its moves were refused, and
+    /// what was judged there stands: whether it was taken. `said`: only its own game says so
+    /// (`net::more_flag::STILL`), which is taken for [`STILL_MOST`] seconds. `None`: it is to
+    /// be judged ([`Authority::check_move`]), as it is somewhere new or said so for too long.
+    pub(in crate::online) fn pause(&mut self, id: SessionId, place: Place, feet: [f32; 3], dt: f32, said: bool) -> Option<bool> {
+        if self.paused.insert(id, (place, feet)) != Some((place, feet)) {
+            return None;
+        }
+        if said {
+            let t = self.stilled.entry(id).or_insert(0.0);
+            if *t >= STILL_MOST {
+                return None;
+            }
+            *t += dt;
+        }
+        if let Some(a) = self.air.get_mut(&id) {
+            a.since += dt;
+        }
+        if let Some(h) = self.held.get_mut(&id).filter(|h| h.0 != f32::MAX) {
+            h.0 += dt;
+        }
+        Some(self.last(id) == Some((place, feet)))
+    }
+
+    /// How far (units) player `id` may have come since it last was right.
+    pub(in crate::online) fn room(&self, id: SessionId, now: f32) -> f32 {
+        self.moves.get(&id).map_or(0.0, |m| MAX_SPEED * (now - m.at).max(1e-3) + SPEED_SLACK)
     }
 
     /// Whether the server takes player `id`'s state at `feet` in `place` (module notes).
@@ -281,12 +415,10 @@ impl Authority {
         }
         let to = (place, feet);
         let mut how = None;
-        // Not one that arrives higher than a jump above where it was put (§26.31: a
-        // flight up is not taken as an arrival).
-        if self.expected.get(&id).is_some_and(|e| near((e.0, e.1), to, ARRIVE) && feet[2] - e.1[2] <= JUMP_RISE) {
+        if self.expected.get(&id).is_some_and(|e| e.arrived(place, feet)) {
             self.expected.remove(&id);
             // The trip's own settling, also a short one in the same place (a pull back).
-            self.moves.insert(id, Move { place, feet, at: now, settle_until: now + SETTLE });
+            self.moves.insert(id, Move { place, feet, at: now, settle_until: now + SETTLE, seat_until: now });
             how = Some("the server put it there");
         }
         let ok = how.is_some()
@@ -336,7 +468,7 @@ impl Authority {
             // A joining player's game says where it started until the trip is made.
             let (wait, to) = match (self.at.get(&id), self.expected.get(&id)) {
                 (Some(a), _) => (PULL_AFTER, (a.0, a.1)),
-                (None, Some(e)) => (FIRST_PLACE, (e.0, e.1)),
+                (None, Some(e)) => (FIRST_PLACE, (e.place, e.feet)),
                 (None, None) => continue,
             };
             if now - *since >= wait && now - *put >= RETURN_EVERY {
@@ -345,7 +477,7 @@ impl Authority {
             }
         }
         for (id, place, feet) in &out {
-            self.expected.insert(*id, (*place, *feet, now));
+            self.expect(*id, *place, *feet, now);
         }
         out
     }
@@ -399,15 +531,20 @@ impl Authority {
     /// Whether player `id`'s move to `feet` in `place` at `now` may be taken (module
     /// notes); a refused one leaves its actor where it last was right.
     /// `walled`: whether the move goes through a wall from where the player last was
-    /// right ([`through_wall`], [`Authority::last`]); `floor`: how far above the ground
-    /// its feet are in the server's physics space ([`floor_below`]), `None` in water or
-    /// where that is not known.
-    pub(in crate::online) fn check_move(&mut self, id: SessionId, place: Place, feet: [f32; 3], now: f32, walled: bool, floor: Option<f32>) -> bool {
+    /// right ([`through_wall`], [`Authority::last`]); `footing`: what holds its feet in
+    /// the server's physics space.
+    pub(in crate::online) fn check_move(&mut self, id: SessionId, place: Place, feet: [f32; 3], now: f32, walled: bool, footing: impl Into<Footing>) -> bool {
+        let Footing { floor, propped, seated: in_seat } = footing.into();
         let last = self.moves.get(&id).copied();
+        let seated = in_seat || last.is_some_and(|m| m.place == place && now < m.seat_until);
+        // On an edge or on someone: on the ground when it keeps its height there; passing
+        // it in a fall it is not, and only its time in the air starts over.
+        let stands = propped && last.is_some_and(|m| m.place == place && (feet[2] - m.feet[2]).abs() <= PROP_STILL * (now - m.at).max(1e-3));
         // In the air since when (the place's own, a jump or change of place starts over).
-        let aloft = floor.is_some_and(|f| f > GROUND_GAP);
+        let aloft = !seated && !stands && floor.is_some_and(|f| f > GROUND_GAP);
         let air = match (self.air.get(&id).copied(), aloft) {
             (_, false) => None,
+            (Some(a), true) if propped && last.is_some_and(|m| m.place == place) => Some(Air { since: now, from: feet[2], top: a.top.max(feet[2]), ground: feet }),
             (Some(a), true) if last.is_some_and(|m| m.place == place && now >= m.settle_until) => Some(Air { top: a.top.max(feet[2]), ..a }),
             (_, true) => Some(Air { since: now, from: feet[2], top: feet[2], ground: last.filter(|m| m.place == place).map_or(feet, |m| m.feet) }),
         };
@@ -418,6 +555,7 @@ impl Authority {
             Some(m) => {
                 let d = (feet[0] - m.feet[0]).hypot(feet[1] - m.feet[1]);
                 let dt = (now - m.at).max(1e-3);
+                let walled = walled && !seated;
                 let free = d >= TELEPORT || now < m.settle_until;
                 let fast = d > MAX_SPEED * dt + SPEED_SLACK;
                 // A rise is judged while settling too (only a teleport's jump is free of
@@ -449,8 +587,12 @@ impl Authority {
                 Some(a) if !jump => self.air.insert(id, a),
                 _ => self.air.remove(&id),
             };
+            if air.is_none() {
+                self.stilled.remove(&id);
+            }
             let settle_until = if jump { now + SETTLE } else { last.map_or(0.0, |m| m.settle_until) };
-            self.moves.insert(id, Move { place, feet, at: now, settle_until });
+            let seat_until = if in_seat { now + SETTLE } else { last.map_or(0.0, |m| m.seat_until) };
+            self.moves.insert(id, Move { place, feet, at: now, settle_until, seat_until });
             if let Some(h) = self.held.get_mut(&id) {
                 h.0 = f32::MAX;
             }
@@ -466,6 +608,8 @@ impl Authority {
                 "hang" => format!("{:.1} s in the air, {:.0} units above the ground, not falling", air.map_or(0.0, |a| now - a.since), floor.unwrap_or(0.0)),
                 _ => format!("{d:.0} units in {:.2} s, faster than {MAX_SPEED}", now - m.at),
             };
+            // Where, so a log says what stands there (§26.259).
+            let what = format!("{what}; {place:?} ({:.0}, {:.0}, {:.0}) from ({:.0}, {:.0}, {:.0})", feet[0], feet[1], feet[2], m.feet[0], m.feet[1], m.feet[2]);
             self.refuse(id, "move", &what, now);
             // Hanging: what was taken while it rose is not right either, so it goes back
             // to where it left the ground (a flight up taken bit by bit is undone whole).
@@ -510,10 +654,36 @@ impl Authority {
 
 /// Whether a move from `from` to `to` goes through a wall of the server's collision in
 /// physics space `space` (module notes): a ray at [`CHEST`] height between them, against
-/// [`WALL_LAYERS`] alone, meets one short of the end by more than [`WALL_SLACK`]. Where
-/// the server has no collision loaded, nothing is in the way.
-pub(in crate::online) fn through_wall(phys: &mut nvf_play::phys::PhysState, space: u8, from: [f32; 3], to: [f32; 3]) -> bool {
-    walled(phys, space, [from[0], from[1], from[2] + CHEST], [to[0], to[1], to[2] + CHEST], WALL_SLACK, true)
+/// [`WALL_LAYERS`] alone, meets one short of the end by more than [`WALL_SLACK`], and so
+/// does every way round ([`ways_round`]) no longer than `room`, how far the player may
+/// have come ([`Authority::room`]). Where the server has no collision loaded, nothing is
+/// in the way.
+pub(in crate::online) fn through_wall(phys: &mut nvf_play::phys::PhysState, space: u8, from: [f32; 3], to: [f32; 3], room: f32) -> bool {
+    let up = |p: [f32; 3]| [p[0], p[1], p[2] + CHEST];
+    let (a, b) = (up(from), up(to));
+    let mut clear = |a, b, slack| !walled(phys, space, a, b, slack, true);
+    // To a corner next to no slack: the way goes on from it.
+    !clear(a, b, WALL_SLACK) && !ways_round(a, b, room).into_iter().any(|c| clear(a, c, 1.0) && clear(c, b, WALL_SLACK))
+}
+
+/// The corners a player may have turned between `a` and `b`, the way over each no longer
+/// than `room` across: above or below one of the ends (a drop off a ledge, a jump onto
+/// one: straight between them the ledge itself is in the way), and beside the way at its
+/// start, middle and end ([`ROUND`]): a state late or lost, or one refused before, leaves a
+/// building's corner between where the player last was right and where it is now, and it
+/// was refused from then on however it went (§26.259).
+fn ways_round(a: [f32; 3], b: [f32; 3], room: f32) -> Vec<[f32; 3]> {
+    let across = |p: [f32; 3], q: [f32; 3]| (p[0] - q[0]).hypot(p[1] - q[1]);
+    let d = across(a, b);
+    let mut out = vec![[b[0], b[1], a[2]], [a[0], a[1], b[2]]];
+    if d >= 1.0 {
+        let side = [(a[1] - b[1]) / d, (b[0] - a[0]) / d];
+        for off in ROUND.into_iter().flat_map(|r| [r, -r]) {
+            out.extend([0.0, 0.5, 1.0].map(|t| [a[0] + (b[0] - a[0]) * t + side[0] * off, a[1] + (b[1] - a[1]) * t + side[1] * off, a[2] + (b[2] - a[2]) * t]));
+        }
+    }
+    out.retain(|c| across(a, *c) + across(*c, b) <= room.max(d));
+    out
 }
 
 /// Whether a wall of the server's collision in physics space `space` stands between `a`
@@ -548,6 +718,37 @@ pub(in crate::online) fn floor_below(phys: &mut nvf_play::phys::PhysState, space
     }
     const ABOVE: f32 = 20.0;
     q.ray([feet[0], feet[1], feet[2] + ABOVE], [0.0, 0.0, -1.0], GROUND_LOOK, &filter).map(|h| (h.distance - ABOVE).max(0.0))
+}
+
+/// Whether something holds a player at `feet` in physics space `space` beside its centre
+/// (module notes): a surface facing up ([`PROP_NORMAL`]) within [`GROUND_GAP`] under its
+/// feet, or up to [`PROP_ABOVE`] over them, anywhere in its [`FOOTPRINT`]; another actor
+/// counts, its own (`own`: the references it is known by here) does not. A character
+/// stands on an edge with its centre in the air, where the ray of [`floor_below`] goes past
+/// what it stands on [observed: `tests::a_character_on_an_edge_is_held`]. `turn`
+/// (radians) turns the rays, so one frame's gaps between them are not the next's.
+pub(in crate::online) fn propped(phys: &mut nvf_play::phys::PhysState, space: u8, feet: [f32; 3], own: &[u32], turn: f32) -> bool {
+    let exclude = own.iter().flat_map(|&r| [fnv_phys::Key::Character(r), fnv_phys::Key::Actor(r)]).collect();
+    let filter = fnv_phys::Filter { exclude, exclude_layers: fnv_phys::layers::character_ignores(), space, ..Default::default() };
+    phys.world.update_queries();
+    let q = phys.world.queries();
+    footprint(turn).any(|[x, y]| {
+        // A hit at the ray's start is a solid it starts in (a wall beside the player).
+        q.ray([feet[0] + x, feet[1] + y, feet[2] + PROP_ABOVE], [0.0, 0.0, -1.0], PROP_ABOVE + GROUND_GAP, &filter).is_some_and(|h| h.distance > 0.01 && h.normal[2] >= PROP_NORMAL)
+    })
+}
+
+/// Points over a player's [`FOOTPRINT`], from its centre: the centre and three rings.
+fn footprint(turn: f32) -> impl Iterator<Item = [f32; 2]> {
+    const AROUND: u8 = 16;
+    let rings = (1..=3u8).flat_map(move |ring| {
+        let r = FOOTPRINT * f32::from(ring) / 3.0;
+        (0..AROUND).map(move |i| {
+            let (s, c) = (turn + std::f32::consts::TAU * f32::from(i) / f32::from(AROUND)).sin_cos();
+            [r * c, r * s]
+        })
+    });
+    std::iter::once([0.0, 0.0]).chain(rings)
 }
 
 /// The most damage the explosion of a shot or throw of `w` does, with any ammunition it
@@ -694,11 +895,12 @@ mod tests {
         // Elsewhere with no way: refused, and put back where it was.
         assert!(!a.judge_place(Some(&ways), &|_| true, true, who(0), Place::Interior(9), [0.0; 3], 13.0));
         assert!(!a.judge_place(Some(&ways), &|_| true, true, who(0), Place::Interior(9), [0.0; 3], 14.0));
-        assert_eq!(a.returns(14.0), vec![(who(0), shop, [50.0, 0.0, 0.0])]);
-        assert!(a.returns(15.0).is_empty(), "not again so soon");
-        assert!(a.judge_place(Some(&ways), &|_| true, true, who(0), shop, [55.0, 0.0, 0.0], 15.0), "back");
+        assert!(a.returns(14.0).is_empty(), "not yet (PULL_AFTER)");
+        assert_eq!(a.returns(15.0), vec![(who(0), shop, [50.0, 0.0, 0.0])]);
+        assert!(a.returns(16.0).is_empty(), "not again so soon");
+        assert!(a.judge_place(Some(&ways), &|_| true, true, who(0), shop, [55.0, 0.0, 0.0], 16.0), "back");
         // A jump in one place, then one long silence a run explains.
-        assert!(!a.judge_place(Some(&ways), &|_| true, true, who(0), shop, [9_000.0, 0.0, 0.0], 15.1));
+        assert!(!a.judge_place(Some(&ways), &|_| true, true, who(0), shop, [9_000.0, 0.0, 0.0], 16.1));
         assert!(a.judge_place(Some(&ways), &|_| true, true, who(0), shop, [9_000.0, 0.0, 0.0], 25.0));
         assert!(!a.judge_place(Some(&ways), &|_| true, true, who(0), shop, [f32::NAN, 0.0, 0.0], 26.0));
     }
@@ -781,11 +983,139 @@ mod tests {
         assert!(a.pull_backs(3.5).is_empty(), "not yet: a refusal of 1.4 s is a lag spike's (§26.222)");
         assert!(!a.check_move(who(0), p, [3200.0, 0.0, 0.0], 4.0, false, None));
         assert_eq!(a.pull_backs(4.1), vec![(who(0), p, [100.0, 0.0, 0.0])]);
-        assert!(!a.check_move(who(0), p, [3400.0, 0.0, 0.0], 5.0, false, None));
+        assert!(!a.check_move(who(0), p, [4050.0, 0.0, 0.0], 5.0, false, None), "farther than a run of 3 s");
         assert!(a.pull_backs(7.5).is_empty(), "not again so soon");
         // Back where it was right: taken, and nothing to pull.
         assert!(a.check_move(who(0), p, [110.0, 0.0, 0.0], 8.0, false, None));
         assert!(a.pull_backs(14.0).is_empty());
+    }
+
+    /// Standing on an edge is standing, falling past one is not (§26.259).
+    #[test]
+    fn a_player_on_an_edge_does_not_hang() {
+        let mut a = Authority::default();
+        let p = Place::Exterior(1);
+        let edge = Footing { floor: Some(57.0), propped: true, seated: false };
+        assert!(a.check_move(who(0), p, [0.0; 3], 0.0, false, Some(0.0)));
+        for i in 1..200 {
+            assert!(a.check_move(who(0), p, [10.0, 0.0, 57.0], 0.5 + i as f32 * 0.05, false, edge), "{i}");
+        }
+        assert!(a.pull_backs(20.0).is_empty() && a.falls().is_empty());
+        // Off it, past another edge at a fall's speed: one fall, from the first edge.
+        assert!(a.check_move(who(0), p, [40.0, 0.0, 57.0], 10.5, false, Some(557.0)));
+        assert!(a.check_move(who(0), p, [40.0, 0.0, -200.0], 11.0, false, edge));
+        assert!(a.check_move(who(0), p, [40.0, 0.0, -500.0], 11.3, false, Some(0.0)));
+        assert_eq!(a.falls(), vec![(who(0), 557.0)]);
+        // In a seat, its own collision is no wall, nor just after it.
+        let seat = Footing { floor: Some(60.0), propped: false, seated: true };
+        assert!(a.check_move(who(0), p, [100.0, 0.0, -500.0], 11.5, true, seat));
+        assert!(a.check_move(who(0), p, [130.0, 0.0, -500.0], 12.0, true, Some(0.0)), "getting off");
+        assert!(!a.check_move(who(0), p, [160.0, 0.0, -500.0], 14.0, true, Some(0.0)), "a wall again");
+    }
+
+    /// The time nothing new is heard in is no time in the air, but not for ever on the
+    /// player's own word (§26.259).
+    #[test]
+    fn a_silent_player_does_not_hang() {
+        let mut a = Authority::default();
+        let p = Place::Exterior(1);
+        assert!(a.check_move(who(0), p, [0.0; 3], 0.0, false, Some(0.0)));
+        assert!(a.check_move(who(0), p, [0.0, 0.0, 57.0], 0.4, false, Some(57.0)));
+        let up = [0.0, 0.0, 57.0];
+        assert_eq!(a.pause(who(0), p, up, 0.05, true), None, "judged once more, as the pose may be new");
+        for _ in 0..200 {
+            assert_eq!(a.pause(who(0), p, up, 0.05, true), Some(true));
+        }
+        assert!(a.check_move(who(0), p, [0.0, 0.0, 50.0], 10.5, false, Some(50.0)), "the jump goes on");
+        let taken = (0..2000).filter(|_| a.pause(who(0), p, up, 0.05, true).is_some()).count();
+        assert!((990..=1010).contains(&taken), "a minute in all: {taken}");
+        assert_eq!(a.pause(who(0), p, up, 0.05, false), Some(false), "silent: nothing to judge");
+        assert_eq!(a.pause(who(0), p, [900.0, 0.0, 0.0], 0.05, false), None, "somewhere new is judged");
+    }
+
+    /// A player pulled back is judged again where it arrives, not by its states still on
+    /// the way (§26.259).
+    #[test]
+    fn states_on_the_way_are_no_arrival() {
+        let mut a = Authority::default();
+        let p = Place::Exterior(1);
+        let judge = |a: &mut Authority, feet, now| a.judge_place(None, &|_| true, true, who(0), p, feet, now);
+        let (edge, ground) = ([130.0, 0.0, 57.0], [0.0, 0.0, 0.0]);
+        assert!(judge(&mut a, edge, 0.0));
+        assert!(a.check_move(who(0), p, ground, 0.0, false, Some(0.0)));
+        a.expect(who(0), p, ground, 1.0);
+        assert!(judge(&mut a, edge, 1.1), "heard, but no arrival");
+        assert!(a.awaited(who(0), p, 1.1) && a.awaited(who(0), p, 7.0));
+        assert_eq!(a.last(who(0)), Some((p, ground)));
+        assert!(judge(&mut a, [5.0, 0.0, 0.0], 7.5));
+        assert!(!a.awaited(who(0), p, 7.5), "arrived");
+        // One that never goes there is judged again.
+        a.expect(who(0), p, [500.0, 0.0, 0.0], 10.0);
+        assert!(a.awaited(who(0), p, 10.0 + AWAIT - 0.1) && !a.awaited(who(0), p, 10.0 + AWAIT));
+    }
+
+    /// A physics world of upright boxes standing on a floor at 0: each its centre across,
+    /// its half width and depth, and its height.
+    fn boxes(of: &[([f32; 2], [f32; 2], f32)]) -> nvf_play::phys::PhysState {
+        use fnv_collide::{CollisionObject, Iso, Motion, Shape};
+        let mut phys = nvf_play::phys::PhysState::default();
+        let mut add = |form_id: u32, at: [f32; 3], half_extents: [f32; 3]| {
+            let shape = Shape::Box { half_extents }.into();
+            let o = CollisionObject { node: None, node_block: 0, node_transform: Iso::IDENTITY, body_transform: Iso::IDENTITY, motion: Motion::Static, layer: fnv_phys::layers::STATIC, mass: 0.0, friction: 0.5, restitution: 0.4, shape, shell: 0.0, material: None, wind: false };
+            phys.world.add_ref(&fnv_phys::RefPose { form_id, position: at, rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], scale: 1.0 }, &[o]);
+        };
+        add(1, [0.0, 0.0, -10.0], [2000.0, 2000.0, 10.0]);
+        for (i, (at, half, height)) in (2u32..).zip(of) {
+            add(i, [at[0], at[1], height / 2.0], [half[0], half[1], height / 2.0]);
+        }
+        phys
+    }
+
+    /// The game's own character stands on a crate's edge with its centre past it, where
+    /// the ray under its centre finds only the floor: something holds it (§26.259). A wall
+    /// beside a player in the air does not.
+    #[test]
+    fn a_character_on_an_edge_is_held() {
+        // A crate 57 high whose edge is at x 0, and a wall 300 high from x 500.
+        let mut phys = boxes(&[([-50.0, 0.0], [50.0, 200.0], 57.0), ([510.0, 0.0], [10.0, 200.0], 300.0)]);
+        let mut c = phys.world.add_character(7, fnv_phys::CharacterParams::default(), [5.0, 0.0, 60.0]);
+        for _ in 0..240 {
+            phys.world.move_character(&mut c, fnv_phys::CharacterInput::default());
+            phys.world.step();
+        }
+        assert!(c.grounded && c.feet[2] > GROUND_GAP, "stands on the edge: {:?}", c.feet);
+        assert!(floor_below(&mut phys, 0, c.feet).is_some_and(|f| f > GROUND_GAP), "its centre is over the floor");
+        for turn in 0..20 {
+            assert!(propped(&mut phys, 0, c.feet, &[7], turn as f32 * 0.05), "{turn}");
+        }
+        assert!(!propped(&mut phys, 0, [478.5, 0.0, 100.0], &[7], 0.0), "beside a wall");
+        assert!(!propped(&mut phys, 0, [200.0, 0.0, 100.0], &[7], 0.0), "in the air");
+        // Its own character does not hold it, someone else's does.
+        let over = [c.feet[0], c.feet[1], c.feet[2] + c.params.height + 5.0];
+        assert!(!propped(&mut phys, 0, over, &[7], 0.0) && propped(&mut phys, 0, over, &[8], 0.0));
+    }
+
+    /// A wall is gone through when no way round it fits in the time (§26.259).
+    #[test]
+    fn a_corner_is_gone_round_a_wall_is_not() {
+        // A wall across x 0, from y -1000 to y 100.
+        let mut phys = boxes(&[([0.0, -450.0], [10.0, 550.0], 300.0)]);
+        let (from, to) = ([-60.0, 60.0, 0.0], [60.0, 60.0, 0.0]);
+        assert!(through_wall(&mut phys, 0, from, to, 130.0), "no time for its corner");
+        assert!(!through_wall(&mut phys, 0, from, to, 400.0), "round its corner");
+        assert!(through_wall(&mut phys, 0, [-60.0, -500.0, 0.0], [60.0, -500.0, 0.0], 400.0), "its corner too far");
+        // Off a ledge: down past its edge, not through it.
+        let mut phys = boxes(&[([-500.0, 0.0], [500.0, 500.0], 200.0)]);
+        assert!(!through_wall(&mut phys, 0, [-60.0, 0.0, 200.0], [30.0, 0.0, 20.0], 240.0));
+        // Ways round: none longer than the player may have come.
+        let (a, b) = ([0.0, 0.0, CHEST], [100.0, 0.0, CHEST]);
+        assert!(ways_round(a, b, 100.0).iter().all(|c| c[1] == 0.0), "straight on only");
+        assert!(ways_round(a, b, 300.0).iter().any(|c| c[1].abs() == 96.0));
+        assert!(!ways_round(a, b, 300.0).iter().any(|c| c[1].abs() >= 192.0));
+        // The footprint: inside its radius, all round.
+        let pts: Vec<[f32; 2]> = footprint(0.3).collect();
+        assert!(pts.iter().all(|p| p[0].hypot(p[1]) <= FOOTPRINT + 0.01) && pts.len() == 49);
+        assert!(pts.iter().any(|p| p[0] > 20.0) && pts.iter().any(|p| p[0] < -20.0));
     }
 
     #[test]

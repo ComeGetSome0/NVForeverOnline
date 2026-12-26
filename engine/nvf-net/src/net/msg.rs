@@ -399,6 +399,11 @@ pub mod more_flag {
     /// see-through, refracting, and show no name or bar over it. On an online server it
     /// is the server's word, from the player's stand-in (online-server.md §26.37).
     pub const CLOAKED: u8 = 32;
+    /// The player's game does not move it now: a menu or a conversation stops its world, or
+    /// it has given no new state for a while (a loading screen, a stall) and this one is its
+    /// last again. An online server does not take such a player for one that hangs in the
+    /// air (online-server.md §26.259).
+    pub const STILL: u8 = 64;
 }
 
 impl PlayerState {
