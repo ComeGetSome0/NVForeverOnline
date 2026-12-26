@@ -202,6 +202,7 @@ mod worldspace_climate_imagespace;
 mod online_doctor;
 mod online_guest_dialogue;
 mod online_events;
+mod online_unpack;
 mod player_ref_guard;
 mod personal_quests;
 mod online_guest_doctor_data;

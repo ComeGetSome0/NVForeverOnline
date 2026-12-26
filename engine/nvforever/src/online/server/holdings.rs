@@ -25,6 +25,10 @@
 //! - **Spent cases** (§26.232): the player's game rolls the case a shot leaves
 //!   (`nvf_play::online::casings`) and asks the server for it as a gain from the
 //!   ammunition ([`Tracker::cases`]), given for rounds the player spent and no others.
+//! - **Boxes** (§26.261): an item whose own script takes it away for what is in it (a box of
+//!   rounds, `fnv_game::online::unpack`) is told as spent by the script's word
+//!   ([`Tracker::unpacked`]), not by a fall: it may come and go between two looks. The server
+//!   gives the stand-in what the script gives.
 //! - **The server** (`online::characters`) takes each intent on the stand-in when the
 //!   stand-in has the item ([`apply`]; a use by the game's rules, `Game::consume`), and
 //!   answers one it cannot take with the server's counts of that item
@@ -123,6 +127,8 @@ pub struct Tracker {
     gains: Vec<(u32, u32, i32, f32)>,
     /// Doctors' cares not yet sent, and since when: they wait for their caps to be told.
     cares: Vec<(fnv_game::online::services::Care, f32)>,
+    /// The player's items that took themselves away (form, when), not yet told.
+    unpacked: Vec<(u32, f32)>,
     /// Falls seen lately (form, when): a rise one of them explains is a use's gain (an
     /// empty bottle), stage 3.
     recent_falls: Vec<(u32, f32)>,
@@ -232,6 +238,7 @@ impl Tracker {
         self.pending.clear();
         self.excused.clear();
         self.gains.clear();
+        self.unpacked.clear();
     }
 
     /// The player's counts of `forms` alone are the server's word (some counts told). What
@@ -250,6 +257,7 @@ impl Tracker {
             self.pending.retain(|p| p.0 != f);
             self.excused.retain(|e| e.0 != f);
             self.gains.retain(|g| g.1 != f);
+            self.unpacked.retain(|u| u.0 != f);
         }
     }
 
@@ -277,6 +285,16 @@ impl Tracker {
     /// server, after the rounds are told.
     pub fn cases(&mut self, given: Vec<(u32, u32, i32)>, now: f32) {
         self.gains.extend(given.into_iter().map(|(ammo, case, n)| (ammo, case, n, now)));
+    }
+
+    /// One of `form` took itself away for what is in it (module notes): to be told as spent,
+    /// after the move that brought it; the fall it may make is not told again.
+    pub fn unpacked(&mut self, form: u32, now: f32) {
+        if let Some(h) = self.last.as_mut().and_then(|l| l.get_mut(&form)) {
+            h.count = (h.count - 1).max(0);
+        }
+        self.unpacked.push((form, now));
+        self.moved_at = Some(now);
     }
 
     /// The server's damage of `n` (a hit it took the armour step of) is coming: the fall
@@ -401,6 +419,13 @@ impl Tracker {
         for (f, d, _) in ready {
             self.out.push((if is_use(f) { intent::USE } else { intent::SPENT }, f, d));
         }
+        let (ready, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unpacked).into_iter().partition(|(_, at)| now - at >= HOLD);
+        self.unpacked = wait;
+        let mut opened: BTreeMap<u32, i32> = BTreeMap::new();
+        for (f, _) in ready {
+            *opened.entry(f).or_default() += 1;
+        }
+        self.out.extend(opened.into_iter().map(|(f, n)| (intent::SPENT, f, n)));
         // A doctor's care, once the caps that paid it are told (as a gain waits for its use).
         let (ready, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.cares).into_iter().partition(|(_, at)| now - at >= HOLD + 0.25);
         self.cares = wait;
@@ -431,7 +456,7 @@ impl Tracker {
     /// The checksum to send now, if it is time and nothing is held back or on its way;
     /// `known` as for [`sum`].
     pub fn check(&mut self, inv: Option<&Inventory>, now: f32, known: impl Fn(u32) -> bool) -> Option<net::Progress> {
-        if self.checked_at.is_some_and(|t| now - t < CHECK_EVERY) || !self.pending.is_empty() || !self.out.is_empty() || !self.gains.is_empty() || !self.cares.is_empty() {
+        if self.checked_at.is_some_and(|t| now - t < CHECK_EVERY) || !self.pending.is_empty() || !self.out.is_empty() || !self.gains.is_empty() || !self.cares.is_empty() || !self.unpacked.is_empty() {
             return None;
         }
         if self.moved_at.is_some_and(|t| now - t < QUIET) && now - *self.held_since.get_or_insert(now) < QUIET_MOST {
@@ -830,6 +855,30 @@ mod tests {
         assert_eq!(list(&t.take(1.2, |_| false)), vec![(intent::SPENT, AMMO, 3), (intent::SPENT, AMMO, 2)]);
         let msgs = t.take(1.5, |_| false);
         assert!(matches!(msgs.as_slice(), [net::Progress::Gain { reference: AMMO, form: CASE, count: 3, .. }]), "{msgs:?}");
+    }
+
+    /// A box that opened is told as spent once (§26.261), whether a look saw it in the
+    /// player's items or it came and went between two; nothing is checked meanwhile.
+    #[test]
+    fn an_opened_box_is_told_once() {
+        const BOX: u32 = 0x0016_6653;
+        let with = |ammo: i32, boxes: i32| {
+            let mut i = inv(0, ammo, None);
+            i.add(FormId(BOX), boxes);
+            i
+        };
+        let mut t = Tracker::default();
+        t.rebase(Some(&with(0, 1)));
+        t.unpacked(BOX, 0.0);
+        t.observe(Some(&with(100, 0)), 0.0, |_, _| None);
+        // Two more, never seen by a look.
+        t.unpacked(BOX, 0.1);
+        t.unpacked(BOX, 0.1);
+        t.observe(Some(&with(300, 0)), 0.25, |_, _| None);
+        assert!(list(&t.take(0.5, |_| false)).is_empty(), "held for the move that brought it");
+        assert!(t.check(Some(&with(300, 0)), 0.5, |_| true).is_none());
+        assert_eq!(list(&t.take(1.2, |_| false)), vec![(intent::SPENT, BOX, 3)]);
+        assert!(list(&t.take(3.0, |_| false)).is_empty());
     }
 
     /// A row that is no item parts no checksum; a whole inventory older than the player's

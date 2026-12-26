@@ -942,7 +942,7 @@ impl Runtime {
         let player = Some(Value::Ref(FormId::PLAYER_REF.0));
         for (item, n) in &changes.added {
             debug!("script: {n} x {item} reached the player's inventory outside scripts");
-            g.item_event(FormId::PLAYER_REF, *item, event::ON_ADD, player);
+            g.items_reached_player(*item, *n);
         }
         // What was taken off before what was put on, as the other equip paths do
         // (docs/spec-notes/ext-events.md; #1616): on a swap the old item's OnUnequip

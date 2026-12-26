@@ -14757,3 +14757,45 @@ Not run live.
 opens, the character is made, the player is in the world. (2) Killed in the world and started again at once, with `offline-body-seconds`
 180 and 0: in the world where it stood, its items there; the server's log has the old session's end and a new one. (3) Main menu, Join
 Server: joined as before. (4) The cable out for 10 s: "Reconnected", no new log-in.
+
+### 26.261 A bought box of ammunition gives its rounds (2026-12-26, claude/project-thread-6xk5sp)
+
+The bug of 26.236: the player paid for a box, its game opened it, and the rounds were gone some seconds later. **Protocol 212 and
+schema 16 are unchanged.** The server and the players' games both need the build: the server gives the rounds, the game's part
+makes the word of the box sure.
+
+**Why** [from the code and the data]: a box's own script gives the player the rounds and takes the box away, and an item's script runs in
+the player's own game alone. The box's fall was told and taken as spent; the rounds were a rise the server had no word of
+(`holdings::Tracker::observe`), so its next whole inventory took them back.
+
+**Which items** [observed: FalloutNV.esm and its nine official plugins, `fnvtool script decompile`]: 41 whose script both gives the player
+something and removes the item. 17 open in the GameMode after their OnAdd (the bulk boxes of rounds, the primers, the jars of powder,
+Lonesome Road's rocket canister), 13 boxes of cases and hulls at once in OnAdd, and 11 others alike: Old World Blues' reloading pack, the four
+DLCs' snow globes (2,000 caps or chips), a few quest and trap items. Every count is a plain number; none gives a leveled list. All lost
+what they gave in the same way.
+
+**Now** (`fnv_game::online::unpack`):
+
+- **The server gives what the script gives.** A player's spent item whose script takes itself away puts that script's AddItem counts on the
+  stand-in, times how many were spent; the character's rows are saved at once (`holdings: <player> opened 1 of ...: 100 of ...`, operation
+  `open`). The counts are read off the server's own data, never told by the client, and only for a box the stand-in holds.
+- **Nothing guessed**: a mod's box that gives a leveled list, a random count or one of several things gives nothing on the server, as
+  before.
+- **The player's game tells of the box by its script** (RemoveMe), not by the fall in its count: a box of cases opens in the frame it
+  arrives, between two looks at the items, so the server kept the box and would have sent it back. It goes a second later, after the trade
+  or the take that brought it, and no checksum goes before it.
+- **Several boxes at once all open.** OnAdd ran once for a stack bought in one go, so of three boxes of cases one opened. An item that takes
+  itself away in its OnAdd now runs it once for each [documented: GECK wiki AddItem, once per item in the count]; others run it once for the
+  lot, as before. This holds in a game off a server too.
+
+**Known**: the reloading pack gives its goods in OnAdd and leaves only once the menus are closed; with the barter menu left open some ten
+seconds the server's inventory may take the goods back until the menu closes, and the next one gives them again. Boxes lost
+before this are not given back. Three Van Graff bags of caps and three Dead Money and Fisto cards give the player something and stay: what
+they give is still lost.
+
+**Checked**: clippy (`-D warnings`) of `fnv-game`, `nvf-play` and `nvforever`; two new tests of `fnv-game` (`online_unpack`) run and pass; the
+new test of the tracker (`an_opened_box_is_told_once`) is compiled, not run. Not run live.
+
+**For the batch's live check**: buy "Ammo Box, Electron Charge Pack, Bulk" (`give` 00166653 does as well), close the menu: 100 rounds, still
+there after 30 s, the server's `opened` line, no `the server's items taken`. Buy three boxes of cases (00166D4E) at once: 75 cases, no box
+left. Take a snow globe. Drop a box from a container's menu before it opens (put it back): no rounds. Rejoin: the counts hold.
