@@ -218,6 +218,9 @@ pub struct Topic<'a> {
     pub answer: Vec<&'a Words>,
     /// The conversation ends with the answer.
     pub leaves: bool,
+    /// The topics listed after it, and no other: a diagram's answers where its talk goes on.
+    /// None: all that the NPC has.
+    pub then: Vec<u32>,
 }
 
 /// The longest id: a character keeps `q.<id>.n`, and the topics' Editor IDs hold it.
@@ -364,14 +367,15 @@ impl Quest {
     pub fn topics(&self) -> Vec<Topic<'_>> {
         let mut out = Vec::new();
         if self.kind == Kind::Graph {
+            let answers = |n: &Node| n.answers.iter().map(|a| a.form).collect::<Vec<_>>();
             for (i, n) in self.nodes.iter().enumerate().filter(|(_, n)| n.kind == Step::Talk) {
                 if !n.ask.is_empty() {
-                    out.push(Topic { part: Part::Ask(i), form: n.form, edid: &n.topic, who: &n.npc, say: &n.ask, answer: vec![&n.line], leaves: false });
+                    out.push(Topic { part: Part::Ask(i), form: n.form, edid: &n.topic, who: &n.npc, say: &n.ask, answer: vec![&n.line], leaves: false, then: answers(n) });
                 }
                 for (k, a) in n.answers.iter().enumerate() {
-                    let next = self.node(&a.next).filter(|_| self.goes_on(n, &a.next)).map(|t| &t.line);
-                    let answer = [Some(&a.reply), next].into_iter().flatten().filter(|w| !w.is_empty()).collect();
-                    out.push(Topic { part: Part::Answer(i, k), form: a.form, edid: &a.topic, who: &n.npc, say: &a.say, answer, leaves: a.next.is_empty() });
+                    let next = self.node(&a.next).filter(|_| self.goes_on(n, &a.next));
+                    let answer = [Some(&a.reply), next.map(|t| &t.line)].into_iter().flatten().filter(|w| !w.is_empty()).collect();
+                    out.push(Topic { part: Part::Answer(i, k), form: a.form, edid: &a.topic, who: &n.npc, say: &a.say, answer, leaves: a.next.is_empty(), then: next.map(answers).unwrap_or_default() });
                 }
             }
             return out;
@@ -384,7 +388,7 @@ impl Quest {
             (Part::Done, &self.done, done_by, &self.done_say, &self.done_answer),
         ] {
             if !edid.is_empty() {
-                out.push(Topic { part, form: self.topic_form(part), edid, who, say, answer: vec![answer], leaves: false });
+                out.push(Topic { part, form: self.topic_form(part), edid, who, say, answer: vec![answer], leaves: false, then: Vec::new() });
             }
         }
         out

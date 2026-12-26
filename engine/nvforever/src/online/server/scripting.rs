@@ -650,6 +650,11 @@ fn topics(host: &mut nvf_lua::Host, kept: TopicsKept<'_>, online_state: &OnlineS
         let (topic, w) = (edid(game, c.topic), who(online_state, sessions, s));
         info!("lua: {} chose topic {topic} with {}", w.name, edid(game, game.world.placed.get(c.actor).map_or(FormId(0), |p| p.base)));
         host.emit(Event::Dialogue { who: w, topic, speaker: speaker(game, c.actor) });
+        // The scripts hear of it this frame, and the player may skip the line: the gates are
+        // asked again in the next one, before the list after it is made.
+        if let Some((_, at)) = c.player.and_then(|p| kept.asked.get_mut(&p)) {
+            *at = now - GATES_EVERY * 0.99;
+        }
     }
     // The talking players' gates.
     if kept.gated.is_empty() {

@@ -5,7 +5,8 @@
 //! has one line with no condition and no result script. Each NPC with topics gets one
 //! greeting that offers them all, of a quest of this plugin's whose priority (100) puts it
 //! before the masters' own; each line offers them again, so a player turns in one quest and
-//! takes the next in one conversation. The records' layouts are docs/spec-notes/dialogue.md's
+//! takes the next in one conversation. While a diagram's talk goes on, its line offers the
+//! node's answers alone. The records' layouts are docs/spec-notes/dialogue.md's
 //! (§1.1, §2.1) and esm.md's; only names and numbers of the game's own records are written,
 //! none of its content.
 
@@ -57,6 +58,7 @@ struct Line<'a> {
     say: String,
     answer: String,
     leaves: bool,
+    then: Vec<u32>,
 }
 
 /// The plugin's bytes as they are put together, with the count of records and groups.
@@ -177,7 +179,7 @@ pub fn write(book: &Book, lang: Lang, order: &[String]) -> Result<Option<Vec<u8>
                 (Part::Answer(..), true) => SILENCE.to_string(),
                 _ => return Err(format!("the quest {}: the answer has no text", q.id)),
             };
-            lines.push(Line { at, form: t.form, edid: t.edid, say: said(t.say, format!("the quest {}: what the player says", q.id))?, answer, leaves: t.leaves });
+            lines.push(Line { at, form: t.form, edid: t.edid, say: said(t.say, format!("the quest {}: what the player says", q.id))?, answer, leaves: t.leaves, then: t.then });
         }
     }
     if people.is_empty() {
@@ -209,8 +211,14 @@ pub fn write(book: &Book, lang: Lang, order: &[String]) -> Result<Option<Vec<u8>
 
     let mut topics = Vec::new();
     for l in &lines {
-        // After a line that ends the conversation nothing is offered.
-        let after = if l.leaves { Says::Leaves } else { Says::Offers(&choices[l.at]) };
+        // After a line that ends the conversation nothing is offered; in the middle of a
+        // diagram's talk, its answers alone.
+        let then: Vec<u32> = l.then.iter().map(|t| own | t).collect();
+        let after = match (l.leaves, then.is_empty()) {
+            (true, _) => Says::Leaves,
+            (false, true) => Says::Offers(&choices[l.at]),
+            (false, false) => Says::Offers(&then),
+        };
         let line = w.info(own | (l.form + 1), speaker(people[l.at].0), &l.answer, after, true)?;
         topics.extend(w.topic(own | l.form, l.edid, &l.say, &line)?);
     }

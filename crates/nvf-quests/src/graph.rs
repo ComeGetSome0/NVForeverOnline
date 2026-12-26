@@ -497,6 +497,15 @@ mod tests {
         // It leads to a goal: his words wait for him.
         assert_eq!(line(n[1].answers[0].form), (vec!["Good.".into()], 0));
         assert!(!all.iter().any(|r| r.header.form_id & 0x00FF_FFFF == n[1].form), "nobody opens the second node");
+        // While the talk goes on its answers are listed and nothing else of hers.
+        let lists = |form: u32| {
+            let r = all.iter().find(|r| r.header.form_id & 0x00FF_FFFF == form + 1).expect("its line");
+            let of = |s: &[u8]| u32::from_le_bytes(s.try_into().unwrap()) & 0x00FF_FFFF;
+            r.subrecords().unwrap().iter().filter(|s| &s.sig == b"TCLT").map(|s| of(&s.data)).collect::<Vec<u32>>()
+        };
+        assert_eq!(lists(n[0].form), n[0].answers.iter().map(|a| a.form).collect::<Vec<_>>());
+        assert_eq!(lists(n[0].answers[0].form), [n[1].answers[0].form]);
+        assert!(lists(n[1].answers[0].form).contains(&n[0].form), "the quest taken, all that she has");
     }
 
     #[test]
