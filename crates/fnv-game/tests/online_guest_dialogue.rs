@@ -377,6 +377,19 @@ fn a_servers_conversation_is_run_there_and_shown_here() {
     assert!(client.dialogue_choices().is_empty(), "nothing to pick again until the server answers");
     server.run_remote_talk(me, TalkOut::Choose(i)).unwrap();
     assert!(server.talk_view(me).is_some_and(|c| c.line.is_some_and(|l| l.info.0 == I_MENU)), "the server says the line");
+    // A click cuts it short there, not here; the same click once more, late, cuts nothing.
+    client.apply_remote_talk(server.talk_view(me));
+    let said = client.dialogue.clone();
+    assert!(client.skip_response() && client.skip_response());
+    assert_eq!(client.dialogue, said, "the server's next view shows what follows");
+    let out = client.take_remote_talk();
+    let lines = said.unwrap().lines;
+    assert_eq!(out, vec![TalkOut::Skip { lines, response: 0 }]);
+    server.run_remote_talk(me, TalkOut::Skip { lines: lines + 1, response: 0 }).unwrap();
+    assert!(server.talk_view(me).is_some_and(|c| c.line.is_some()), "another line's click");
+    server.run_remote_talk(me, out[0]).unwrap();
+    assert!(server.talk_view(me).is_none_or(|c| c.line.is_none()), "cut short");
+    server.run_remote_talk(me, out[0]).unwrap();
     assert!(client.end_dialogue());
     assert_eq!(client.take_remote_talk(), vec![TalkOut::Leave]);
     assert!(client.dialogue.is_none() && !client.remote_talk);

@@ -48,6 +48,7 @@ pub(super) fn samples() -> Vec<Msg> {
     Msg::Progress { id: 1, seq: 19, what: Progress::TalkStart { npc: 0x0100_0C30 } },
     Msg::Progress { id: 1, seq: 20, what: Progress::TalkChoose { index: 3 } },
     Msg::Progress { id: 1, seq: 21, what: Progress::TalkLeave },
+    Msg::Progress { id: 1, seq: 22, what: Progress::TalkSkip { lines: 70_001, response: 2 } },
     Msg::Progress { id: 1, seq: 25, what: Progress::CharacterPart { to: 0, serial: 7, index: 1, total: 3, bytes: vec![9, 8, 7] } },
     Msg::Progress { id: 0, seq: 26, what: Progress::CharacterPart { to: 1, serial: 0, index: 0, total: 0, bytes: Vec::new() } },
     Msg::Progress { id: 0, seq: 27, what: Progress::CharSync { to: 3, serial: 11, index: 2, total: 5, bytes: vec![1, 2, 3, 4] } },

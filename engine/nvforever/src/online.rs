@@ -4249,6 +4249,7 @@ fn shared_of(what: net::Progress) -> nvf_play::online::progress::Shared {
         net::Progress::TalkStart { npc } => Shared::TalkStart { npc },
         net::Progress::TalkChoose { index } => Shared::TalkChoose { index },
         net::Progress::TalkLeave => Shared::TalkLeave,
+        net::Progress::TalkSkip { lines, response } => Shared::TalkSkip { lines, response },
         net::Progress::PlayerChange { to, xp, karma, item, count } => Shared::PlayerChange { to, xp, karma, item, count },
         net::Progress::CharacterPart { .. } | net::Progress::CharSync { .. } | net::Progress::CharDelta { .. } | net::Progress::Intents { .. } | net::Progress::InvCheck { .. } | net::Progress::Gain { .. } | net::Progress::Hurt { .. } | net::Progress::LevelUp { .. } | net::Progress::Special { .. } => unreachable!("taken by online::characters"),
         net::Progress::TalkView { .. } => unreachable!("taken in parts by `progress`"),
@@ -4265,6 +4266,7 @@ fn net_of(what: nvf_play::online::progress::Shared) -> net::Progress {
         Shared::TalkStart { npc } => net::Progress::TalkStart { npc },
         Shared::TalkChoose { index } => net::Progress::TalkChoose { index },
         Shared::TalkLeave => net::Progress::TalkLeave,
+        Shared::TalkSkip { lines, response } => net::Progress::TalkSkip { lines, response },
         Shared::TalkView { .. } => unreachable!("sent in parts by `progress`"),
         Shared::PlayerChange { to, xp, karma, item, count } => net::Progress::PlayerChange { to, xp, karma, item, count },
     }

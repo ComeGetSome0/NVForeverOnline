@@ -1728,6 +1728,16 @@ impl<'a> Game<'a> {
         if self.loading || self.menu.is_some() {
             return false;
         }
+        // The server's conversation: it cuts the line and its next view shows what follows
+        // (`crate::remote_talk`).
+        if self.remote_talk {
+            let Some((lines, response)) = self.dialogue.as_ref().and_then(|c| Some((c.lines, c.line.as_ref()?.response))) else { return false };
+            let skip = crate::remote_talk::TalkOut::Skip { lines, response: response.min(255) as u8 };
+            if !self.remote_talk_out.contains(&skip) {
+                self.remote_talk_out.push(skip);
+            }
+            return true;
+        }
         let Some(line) = self.dialogue.as_mut().and_then(|c| c.line.as_mut()) else { return false };
         line.remaining = 0.0;
         self.update_dialogue(0.0);

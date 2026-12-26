@@ -42,6 +42,7 @@ pub enum Shared {
     TalkStart { npc: u32 },
     TalkChoose { index: u8 },
     TalkLeave,
+    TalkSkip { lines: u32, response: u8 },
     TalkView { to: u8, view: Vec<u8> },
     /// What the server's script gave player `to` or took (`fnv_game::online_fns::PlayerChange`).
     PlayerChange { to: u8, xp: i32, karma: i32, item: u32, count: i32 },
@@ -103,13 +104,14 @@ fn take_inbox(
                 info!("remote talk: player {id} talks to the banker {npc:08X}: the bank's screen");
                 p.banker_talks.push((id, npc));
             }
-            Shared::TalkStart { .. } | Shared::TalkChoose { .. } | Shared::TalkLeave if p.role == Role::Host => {
+            Shared::TalkStart { .. } | Shared::TalkChoose { .. } | Shared::TalkLeave | Shared::TalkSkip { .. } if p.role == Role::Host => {
                 let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { continue };
                 let Some(&actor) = p.peer_actors.get(&id) else { continue };
                 use fnv_game::remote_talk::TalkOut;
                 let what = match what {
                     Shared::TalkStart { npc } => TalkOut::Start(FormId(npc)),
                     Shared::TalkChoose { index } => TalkOut::Choose(index as usize),
+                    Shared::TalkSkip { lines, response } => TalkOut::Skip { lines, response },
                     _ => TalkOut::Leave,
                 };
                 let asked = what;
@@ -234,6 +236,7 @@ fn send_out(mut p: ResMut<OnlineProgress>, script: Option<ResMut<ScriptState>>) 
             TalkOut::Start(npc) => Shared::TalkStart { npc: npc.0 },
             TalkOut::Choose(i) => Shared::TalkChoose { index: i.min(255) as u8 },
             TalkOut::Leave => Shared::TalkLeave,
+            TalkOut::Skip { lines, response } => Shared::TalkSkip { lines, response },
         });
     }
     if !host {

@@ -476,6 +476,9 @@ pub enum Progress {
     TalkChoose { index: u8 },
     /// The client leaves its server conversation.
     TalkLeave,
+    /// The client cuts short what the actor is saying in it: response `response` of the
+    /// conversation's line number `lines`, so one that comes late cuts nothing else.
+    TalkSkip { lines: u32, response: u8 },
     /// The server's view of player `to`'s conversation (`fnv_game::dialogue::
     /// Conversation` as JSON, in parts: `crate::parts`); `total` 0: it ended. Only the
     /// host's are taken.

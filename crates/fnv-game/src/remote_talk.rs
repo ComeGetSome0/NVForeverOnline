@@ -13,8 +13,10 @@
 //!   (`Game::open_dialogue`); the engine sends it. The server's view of the conversation
 //!   comes back as a [`Conversation`] and is shown as the game's own
 //!   ([`Game::apply_remote_talk`]) while [`Game::remote_talk`] holds: it does not run
-//!   here (`Game::update_dialogue` leaves it alone), and the player's choice and leave
-//!   are queued ([`TalkOut::Choose`], [`TalkOut::Leave`]) for the server.
+//!   here (`Game::update_dialogue` leaves it alone), and the player's choice, leave and
+//!   click through a line are queued ([`TalkOut::Choose`], [`TalkOut::Leave`],
+//!   [`TalkOut::Skip`]) for the server. A click names what it cuts short, so one that
+//!   comes after the server went on by itself cuts nothing (§26.268).
 //! - **Trade and services** (§26.230): a master's vendor or doctor keeps them when the
 //!   server runs its talk. The client puts the actor's own trading lines
 //!   ([`Game::guest_lines`], from its masters' greeting) into the server's list, before its
@@ -47,6 +49,9 @@ pub enum TalkOut {
     Start(FormId),
     Choose(usize),
     Leave,
+    /// What is being said is cut short: response `response` of the conversation's line
+    /// number `lines` ([`Conversation::lines`]).
+    Skip { lines: u32, response: u8 },
 }
 
 /// The list shown for a server's view that offers choices (module notes).
@@ -256,6 +261,14 @@ impl Game<'_> {
             TalkOut::Choose(i) => g.choose(i).map(|_| ()),
             TalkOut::Leave => {
                 g.end_dialogue();
+                Ok(())
+            }
+            TalkOut::Skip { lines, response } => {
+                // Said to its end meanwhile: what comes after it is not cut.
+                let now = g.dialogue.as_ref().and_then(|c| Some((c.lines, c.line.as_ref()?.response)));
+                if now == Some((lines, usize::from(response))) {
+                    g.skip_response();
+                }
                 Ok(())
             }
         })

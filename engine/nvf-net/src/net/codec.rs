@@ -366,6 +366,11 @@ pub(super) fn put_progress(b: &mut Vec<u8>, what: &Progress) {
         }
         Progress::TalkChoose { index } => b.extend_from_slice(&[14, *index]),
         Progress::TalkLeave => b.push(15),
+        Progress::TalkSkip { lines, response } => {
+            b.push(28);
+            b.extend_from_slice(&lines.to_le_bytes());
+            b.push(*response);
+        }
         Progress::CharacterPart { to, serial, index, total, bytes } => {
             b.extend_from_slice(&[18, *to]);
             b.extend_from_slice(&serial.to_le_bytes());
@@ -478,6 +483,7 @@ pub(super) fn get_progress(r: &mut Reader) -> Option<Progress> {
         13 => Progress::TalkStart { npc: r.u32()? },
         14 => Progress::TalkChoose { index: r.u8()? },
         15 => Progress::TalkLeave,
+        28 => Progress::TalkSkip { lines: r.u32()?, response: r.u8()? },
         18 => {
             let (to, serial, index, total) = (r.u8()?, r.u32()?, r.u16()?, r.u16()?);
             let n = r.u16()? as usize;

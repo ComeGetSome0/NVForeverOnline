@@ -292,7 +292,7 @@ fn progress_check(p: &net::Progress) -> Option<Check> {
     Some(match p {
         P::KillCredit { .. } | P::HitCredit { .. } | P::OnlineReward { .. } | P::TalkView { .. } | P::PlayerChange { .. } | P::CharSync { .. } | P::CharDelta { .. } => return None,
         P::TalkStart { .. } => by("reach: the server runs the talk with an NPC near the stand-in (remote_talk)"),
-        P::TalkChoose { .. } | P::TalkLeave => by("rules: the server holds the conversation and its list (remote_talk)"),
+        P::TalkChoose { .. } | P::TalkLeave | P::TalkSkip { .. } => by("rules: the server holds the conversation and its list (remote_talk)"),
         P::CharacterPart { .. } => by("rules: a new character's sheet by the game's rules, once (creation.rs)"),
         P::Intents { .. } => by("holds: each intent against the stand-in's items (holdings.rs)"),
         P::InvCheck { .. } => by("none: a checksum the server answers with its own items"),
@@ -371,6 +371,7 @@ fn kinds() -> Vec<Event> {
         P::TalkStart { npc: 0 },
         P::TalkChoose { index: 0 },
         P::TalkLeave,
+        P::TalkSkip { lines: 0, response: 0 },
         P::CharacterPart { to: 0, serial: 0, index: 0, total: 0, bytes: Vec::new() },
         P::Intents { serial: 0, list: Vec::new() },
         P::InvCheck { serial: 0, sum: 0 },

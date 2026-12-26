@@ -65,6 +65,7 @@ pub fn progress(p: &Progress) -> Flow {
         Progress::TalkStart { .. } => flow("talk start", Client, Mine),
         Progress::TalkChoose { .. } => flow("talk choice", Client, Mine),
         Progress::TalkLeave => flow("talk leave", Client, Mine),
+        Progress::TalkSkip { .. } => flow("talk skip", Client, Mine),
         Progress::TalkView { .. } => flow("talk view", Server, Mine),
         Progress::PlayerChange { .. } => flow("player change", Server, Mine),
         // A client's character to keep; the server's answer the character it keeps.
@@ -235,6 +236,7 @@ mod tests {
             Progress::TalkStart { npc: 1 },
             Progress::TalkChoose { index: 0 },
             Progress::TalkLeave,
+            Progress::TalkSkip { lines: 1, response: 0 },
             Progress::CharacterPart { to: 0, serial: 1, index: 0, total: 1, bytes: Vec::new() },
             Progress::Intents { serial: 1, list: Vec::new() },
             Progress::InvCheck { serial: 1, sum: 0 },

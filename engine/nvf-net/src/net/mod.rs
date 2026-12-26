@@ -256,7 +256,9 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// 212 (26.246, a doctor's care on the server): a player tells the care a doctor gave it
 /// (`intent::CARE` after `intent::CARE_BY`); a server of 211 would drop the whole message of
 /// intents.
-pub const VERSION: u16 = 212;
+/// 213 (26.268, a line of a server's conversation cut short): a player's click is told
+/// (`Progress::TalkSkip`); a server of 212 would drop it.
+pub const VERSION: u16 = 213;
 /// A game's state sent for this long with none newer is its last again: it is behind a
 /// loading screen, or stalled ([`more_flag::STILL`]) [design: longer than a slow frame].
 const STATE_OLD: Duration = Duration::from_millis(500);

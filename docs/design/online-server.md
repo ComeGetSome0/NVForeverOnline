@@ -15060,3 +15060,19 @@ to the reward). The window by mouse under Xvfb on made-up data: a wire drawn, a 
 **Not checked**: Publish over the internet, more than two players, a party's shared kills in a diagram, a point inside a building.
 
 **Seen, not changed**: a goal "go to" has no marker on the map, so the author's words have to say where it is. A plain dialogue shows the fields of a quest (level, again) in its panel.
+
+### 26.268 A line of a server's conversation is cut short by a click (2026-12-26, online/batch-41)
+
+The owner, trying batch 41: an NPC's lines cannot be skipped. The server runs the conversation (`fnv_game::remote_talk`), and the
+player's click stayed in its own game, which only shows the server's view: the next view put the line back. It had been so since the server ran talks;
+diagrams, with their longer lines, made it tell.
+
+- A click, Enter, Space or the activate key on a line being said is sent (`Progress::TalkSkip`, tag 28); the server ends that response as the game does by itself
+  (`Game::skip_response`: the line's end script, its goodbye and what is offered after it are the same), and its next view shows what follows.
+- It names the response it cuts (the line's number in the conversation and the response's in the line): a second click, or one that comes after the server went on by
+  itself, cuts nothing.
+- The server's list comes a moment after the click, so a second, impatient press picked its first answer (seen: two quests taken unread). Enter, Space and a click pick
+  from a server's list only once it has been up for 0.4 s (`REMOTE_PICK_SECONDS`); the number keys pick at once.
+- The player's own setting "No Skipping Lines" holds online too, as the click is not made then.
+
+**Protocol 213** (it was 212): a server of 212 would drop the message. Schema 16 is unchanged. Server and players both need the build.

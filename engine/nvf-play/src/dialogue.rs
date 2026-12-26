@@ -130,6 +130,11 @@ pub const UNATTENDED_CHOOSE_SECONDS: f32 = 1.0;
 /// Unattended runs: seconds after which any conversation is broken off (a chain of
 /// lines that never comes to a choice).
 pub const UNATTENDED_TALK_LIMIT: f32 = 600.0;
+/// Seconds a list of an online server's conversation is on screen before Enter, Space or
+/// a click picks from it: the server's list comes a moment after the click that cut the
+/// line short, and a second click made meanwhile was meant for the line [design:
+/// online-server.md §26.268]. The number keys pick at once.
+pub const REMOTE_PICK_SECONDS: f32 = 0.4;
 // ---- the test aid's script (pure) -----------------------------------------------------
 
 /// One step of an `NVF_PLAY_TEST_TALK` script.
@@ -1045,13 +1050,14 @@ pub(crate) fn input(
             let selected = asked.selection(sc.selected, len, up && !first_press, down && !first_press);
             sc.framed |= moved_by_key || asked.hover.is_some();
             sc.keyed += u64::from(moved_by_key);
-            let clicked = asked.pick;
+            let ready = !rt.game.remote_talk || chosen_for(sc.choosing_since, REMOTE_PICK_SECONDS);
+            let clicked = asked.pick.filter(|_| ready);
             sc.selected = selected;
             if let Some(i) = (0..9).find(|&i| keys.just_pressed(digits[i]) || keys.just_pressed(pads[i])).filter(|&i| i < len) {
                 act = Some((Act::Choose(i), "number key"));
             } else if let Some(i) = clicked.filter(|&i| i < len) {
                 act = Some((Act::Choose(i), if by_tiles { "tile click" } else { "click" }));
-            } else if confirm {
+            } else if confirm && ready {
                 act = Some((Act::Choose(selected), "Enter"));
             } else if keys.just_pressed(Tab) {
                 act = Some((Act::Leave { force: false }, "Tab"));
