@@ -281,6 +281,8 @@ impl UserData for PlayerRef {
         fields.add_field_method_get("party_leader", |lua, p| Ok(p.get(lua, |v| v.party_leader).unwrap_or(false)));
         fields.add_field_method_get("dead", |lua, p| Ok(p.get(lua, |v| v.dead)));
         fields.add_field_method_get("cell", |lua, p| Ok(p.get(lua, |v| v.cell.clone())));
+        // The interior's Editor ID, or the worldspace's outdoors: as a spot names its cell.
+        fields.add_field_method_get("place", |lua, p| Ok(p.get(lua, |v| v.place.clone())));
         fields.add_field_method_get("cell_name", |lua, p| Ok(p.get(lua, |v| v.cell_name.clone())));
         fields.add_field_method_get("interior", |lua, p| Ok(p.get(lua, |v| v.interior)));
         fields.add_field_method_get("pos", |lua, p| match p.get(lua, |v| v.pos) {
@@ -353,13 +355,25 @@ impl UserData for PlayerRef {
             Ok(t)
         });
         methods.add_method("count", |lua, p, item: String| Ok(p.get(lua, |v| v.items.iter().filter(|(k, _)| k.eq_ignore_ascii_case(&item)).map(|(_, n)| *n).sum::<i32>())));
-        // How far the player stands from a placed reference (game units): nil when that is in
+        // A skill or an attribute ("Speech", "Strength"), perks and effects counted: nil
+        // while the player talks with nobody, and for a name that is none of them.
+        methods.add_method("av", |lua, p, name: String| Ok(p.get(lua, |v| v.values.get(&name.to_ascii_lowercase()).copied()).flatten()));
+        // How far the player stands from a placed reference or a spot (game units): nil when that is in
         // another place, is not in the world, or has not been looked up yet.
-        methods.add_method("distance", |lua, p, r: String| {
+        methods.add_method("distance", |lua, p, to: Value| {
+            let far = |pos: [f32; 3], to: [f32; 3]| f64::from((0..3).map(|i| (pos[i] - to[i]).powi(2)).sum::<f32>().sqrt());
+            let r = match to {
+                Value::String(s) => s.to_str()?.to_string(),
+                Value::Table(_) => {
+                    let Target::Spot { cell, pos: to, .. } = target(to)? else { return Ok(None) };
+                    return Ok(p.get(lua, |v| (v.place.clone(), v.pos)).filter(|(place, _)| !place.is_empty() && place.eq_ignore_ascii_case(&cell)).map(|(_, pos)| far(pos, to)));
+                }
+                _ => return Err(mlua::Error::runtime("p:distance: a reference's Editor ID or a spot {cell =, x =, y =, z =}")),
+            };
             let r = watch(lua, "p:distance", &r)?;
             let v = view(lua);
             let Some(Some(w)) = v.refs.get(&r) else { return Ok(None) };
-            Ok(p.get(lua, |v| (v.space, v.pos)).filter(|(space, _)| w.there && *space != 0 && *space == w.space).map(|(_, pos)| f64::from((0..3).map(|i| (pos[i] - w.pos[i]).powi(2)).sum::<f32>().sqrt())))
+            Ok(p.get(lua, |v| (v.space, v.pos)).filter(|(space, _)| w.there && *space != 0 && *space == w.space).map(|(_, pos)| far(pos, w.pos)))
         });
         methods.add_method("tell", |lua, p, t: String| {
             if !p.live(lua, "tell")? {
@@ -598,7 +612,7 @@ fn topic_name(what: &str, t: &str) -> mlua::Result<String> {
 }
 
 /// The most topics one package gates, and hears.
-const TOPICS_MAX: usize = 128;
+const TOPICS_MAX: usize = 1024;
 
 /// A value for the console.
 pub(crate) fn show(v: &Value) -> String {

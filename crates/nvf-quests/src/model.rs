@@ -8,6 +8,7 @@
 //! ([`Book::free_form`]), and stay in its file, so taking a quest out moves no other's, and
 //! two people who write quests apart seldom pick the same ones.
 
+use crate::graph::{Node, Step};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -73,9 +74,12 @@ pub enum Kind {
     Deliver,
     Kill,
     Talk,
+    /// Drawn as a diagram (`graph`).
+    Graph,
 }
 
 impl Kind {
+    /// Those a form tells whole.
     pub const ALL: [Kind; 4] = [Kind::Fetch, Kind::Deliver, Kind::Kill, Kind::Talk];
 }
 
@@ -182,6 +186,11 @@ pub struct Quest {
     pub done_say: Words,
     #[serde(skip_serializing_if = "Words::is_empty")]
     pub done_answer: Words,
+    /// A diagram's: the node it begins at, and all of them.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub start: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<Node>,
 }
 
 /// A topic of a quest, by what choosing it does.
@@ -190,6 +199,25 @@ pub enum Part {
     Offer,
     To,
     Done,
+    /// A diagram's: opening a talk (its node's place in the list), and one of its answers.
+    Ask(usize),
+    Answer(usize, usize),
+}
+
+/// One thing the player may say, and what is answered.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Topic<'a> {
+    pub part: Part,
+    /// Its number in the plugin; its line's is the next one.
+    pub form: u32,
+    pub edid: &'a str,
+    /// The key of the NPC who answers.
+    pub who: &'a str,
+    pub say: &'a Words,
+    /// Said one after the other.
+    pub answer: Vec<&'a Words>,
+    /// The conversation ends with the answer.
+    pub leaves: bool,
 }
 
 /// The longest id: a character keeps `q.<id>.n`, and the topics' Editor IDs hold it.
@@ -245,18 +273,40 @@ impl Quest {
     /// Put in order what follows from the rest: a topic for each part the kind has and none
     /// for the others, no goal of another kind's.
     pub fn settle(&mut self) {
+        if self.kind == Kind::Graph {
+            // Only what a diagram has: the rest is in its nodes.
+            let whole = std::mem::take(self);
+            *self = Quest {
+                id: whole.id,
+                off: whole.off,
+                kind: Kind::Graph,
+                level: whole.level,
+                after: whole.after,
+                cooldown: whole.cooldown,
+                form: whole.form,
+                author: whole.author,
+                edited: whole.edited,
+                name: whole.name,
+                start: whole.start,
+                nodes: whole.nodes,
+                ..Default::default()
+            };
+            return self.settle_graph();
+        }
+        self.start.clear();
+        self.nodes.clear();
         for part in [Part::Offer, Part::To, Part::Done] {
             let has = match part {
                 Part::Offer => true,
                 Part::To => self.kind == Kind::Talk,
                 // A talk ends at the talk, unless its giver is to hear of it (`done` set).
-                Part::Done => self.kind != Kind::Talk || !self.done.is_empty(),
+                _ => self.kind != Kind::Talk || !self.done.is_empty(),
             };
-            let made = format!("MPE_{}_{}", self.id, match part { Part::Offer => "Offer", Part::To => "To", Part::Done => "Done" });
+            let made = format!("MPE_{}_{}", self.id, match part { Part::Offer => "Offer", Part::To => "To", _ => "Done" });
             let topic = match part {
                 Part::Offer => &mut self.offer,
                 Part::To => &mut self.to,
-                Part::Done => &mut self.done,
+                _ => &mut self.done,
             };
             if !has {
                 topic.clear();
@@ -293,7 +343,10 @@ impl Quest {
             &mut self.to_answer,
             &mut self.done_say,
             &mut self.done_answer,
-        ] {
+        ]
+        .into_iter()
+        .chain(self.nodes.iter_mut().flat_map(Node::texts_mut))
+        {
             for t in [&mut w.en, &mut w.ru] {
                 if t.trim().len() != t.len() {
                     *t = t.trim().to_string();
@@ -307,36 +360,92 @@ impl Quest {
         self.done = if back { format!("MPE_{}_Done", self.id) } else { String::new() };
     }
 
-    /// Its topics: the part, the topic's Editor ID, who says the answer, the two lines.
-    pub fn topics(&self) -> Vec<(Part, &str, &str, &Words, &Words)> {
+    /// Its topics, with the two sides' lines.
+    pub fn topics(&self) -> Vec<Topic<'_>> {
+        let mut out = Vec::new();
+        if self.kind == Kind::Graph {
+            for (i, n) in self.nodes.iter().enumerate().filter(|(_, n)| n.kind == Step::Talk) {
+                if !n.ask.is_empty() {
+                    out.push(Topic { part: Part::Ask(i), form: n.form, edid: &n.topic, who: &n.npc, say: &n.ask, answer: vec![&n.line], leaves: false });
+                }
+                for (k, a) in n.answers.iter().enumerate() {
+                    let next = self.node(&a.next).filter(|_| self.goes_on(n, &a.next)).map(|t| &t.line);
+                    let answer = [Some(&a.reply), next].into_iter().flatten().filter(|w| !w.is_empty()).collect();
+                    out.push(Topic { part: Part::Answer(i, k), form: a.form, edid: &a.topic, who: &n.npc, say: &a.say, answer, leaves: a.next.is_empty() });
+                }
+            }
+            return out;
+        }
         let taker = if self.receiver.is_empty() { &self.giver } else { &self.receiver };
         let done_by = if self.kind == Kind::Talk { &self.giver } else { taker };
-        let mut out: Vec<(Part, &str, &str, &Words, &Words)> = Vec::new();
-        for (part, topic, who, say, answer) in [
+        for (part, edid, who, say, answer) in [
             (Part::Offer, &self.offer, &self.giver, &self.offer_say, &self.offer_answer),
             (Part::To, &self.to, taker, &self.to_say, &self.to_answer),
             (Part::Done, &self.done, done_by, &self.done_say, &self.done_answer),
         ] {
-            if !topic.is_empty() {
-                out.push((part, topic, who, say, answer));
+            if !edid.is_empty() {
+                out.push(Topic { part, form: self.topic_form(part), edid, who, say, answer: vec![answer], leaves: false });
             }
         }
         out
     }
 
-    /// The number of a topic of its own in the plugin; its line's is the next one.
-    pub fn topic_form(&self, part: Part) -> u32 {
+    /// Who is in it.
+    pub fn people(&self) -> impl Iterator<Item = &str> {
+        [&self.giver, &self.receiver].into_iter().chain(self.nodes.iter().map(|n| &n.npc)).map(String::as_str).filter(|k| !k.is_empty())
+    }
+
+    pub fn people_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        [&mut self.giver, &mut self.receiver].into_iter().chain(self.nodes.iter_mut().map(|n| &mut n.npc)).filter(|k| !k.is_empty())
+    }
+
+    /// The numbers it keeps, each the first of [`STEP`] in a row.
+    fn forms_mut(&mut self) -> impl Iterator<Item = &mut u32> {
+        std::iter::once(&mut self.form).chain(self.nodes.iter_mut().filter(|n| n.kind == Step::Talk).flat_map(|n| std::iter::once(&mut n.form).chain(n.answers.iter_mut().map(|a| &mut a.form))))
+    }
+
+    fn forms(&self) -> impl Iterator<Item = u32> + '_ {
+        std::iter::once(self.form).chain(self.nodes.iter().filter(|n| n.kind == Step::Talk).flat_map(|n| std::iter::once(n.form).chain(n.answers.iter().map(|a| a.form))))
+    }
+
+    /// Give its numbers up: it gets others ([`Book::settle_forms`]).
+    pub fn drop_forms(&mut self) {
+        self.forms_mut().for_each(|f| *f = 0);
+    }
+
+    /// Be the quest `id`, not in any file yet: with topics and numbers of its own.
+    pub fn become_new(&mut self, id: &str) {
+        let back = self.kind == Kind::Talk && !self.done.is_empty();
+        self.drop_forms();
+        self.id = id.into();
+        (self.offer, self.to, self.done) = Default::default();
+        for n in &mut self.nodes {
+            n.topic.clear();
+            n.answers.iter_mut().for_each(|a| a.topic.clear());
+        }
+        if back {
+            self.set_back(true);
+        }
+        self.settle();
+    }
+
+    /// The number of a simple quest's topic in the plugin; its line's is the next one.
+    pub(crate) fn topic_form(&self, part: Part) -> u32 {
         self.form
             + match part {
-                Part::Offer => 0,
                 Part::Done => 2,
                 Part::To => 4,
+                _ => 0,
             }
     }
 
     /// The same but for who changed it and when.
     pub fn same_as(&self, other: &Quest) -> bool {
-        let bare = |q: &Quest| Quest { author: String::new(), edited: String::new(), form: 0, ..q.clone() };
+        let bare = |q: &Quest| {
+            let mut q = Quest { author: String::new(), edited: String::new(), ..q.clone() };
+            q.drop_forms();
+            q
+        };
         bare(self) == bare(other)
     }
 }
@@ -348,6 +457,13 @@ const STEP: u32 = 8;
 
 fn fnv1a(s: &str) -> u32 {
     s.bytes().fold(0x811c_9dc5, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
+}
+
+/// The first number of a free row for `what`, by its name.
+fn free_form(taken: &BTreeSet<u32>, what: &str) -> u32 {
+    let places = (FORMS.end - FORMS.start) / STEP;
+    let first = fnv1a(what) % places;
+    (0..places).map(|i| FORMS.start + (first + i) % places * STEP).find(|f| !taken.contains(f)).unwrap_or(FORMS.start)
 }
 
 /// All the quests and NPCs of a package.
@@ -365,10 +481,8 @@ impl Book {
     /// The numbers for `what` (`quest:<id>`, `npc:<key>`): picked by its name, the next free
     /// ones when they are another's.
     pub fn free_form(&self, what: &str) -> u32 {
-        let taken: BTreeSet<u32> = self.quests.values().map(|q| q.form).chain(self.npcs.values().map(|n| n.form)).collect();
-        let places = (FORMS.end - FORMS.start) / STEP;
-        let first = fnv1a(what) % places;
-        (0..places).map(|i| FORMS.start + (first + i) % places * STEP).find(|f| !taken.contains(f)).unwrap_or(FORMS.start)
+        let taken: BTreeSet<u32> = self.quests.values().flat_map(Quest::forms).chain(self.npcs.values().map(|n| n.form)).collect();
+        free_form(&taken, what)
     }
 
     /// Give numbers to whatever has none or another's (two people's files put together).
@@ -377,25 +491,29 @@ impl Book {
         let good = |f: u32| FORMS.contains(&f) && f.is_multiple_of(STEP);
         let mut seen = BTreeSet::new();
         let mut changed = Vec::new();
-        for (key, n) in &self.npcs {
+        // First those that keep theirs, so that a new number is nobody's.
+        let mut lost: Vec<(String, String, &mut u32)> = Vec::new();
+        for (key, n) in &mut self.npcs {
             if !good(n.form) || !seen.insert(n.form) {
-                changed.push((false, key.clone()));
+                lost.push((key.clone(), format!("npc:{key}"), &mut n.form));
             }
         }
-        for (id, q) in &self.quests {
-            if !good(q.form) || !seen.insert(q.form) {
-                changed.push((true, id.clone()));
+        for (id, q) in &mut self.quests {
+            for (i, f) in q.forms_mut().enumerate() {
+                if !good(*f) || !seen.insert(*f) {
+                    // A quest's own is by its name alone, as it was before there were diagrams.
+                    lost.push((id.clone(), if i == 0 { format!("quest:{id}") } else { format!("quest:{id}:{i}") }, f));
+                }
             }
         }
-        for (quest, name) in &changed {
-            let form = self.free_form(&format!("{}:{name}", if *quest { "quest" } else { "npc" }));
-            if *quest {
-                self.quests.get_mut(name).expect("named above").form = form;
-            } else {
-                self.npcs.get_mut(name).expect("named above").form = form;
+        for (name, what, form) in lost {
+            *form = free_form(&seen, &what);
+            seen.insert(*form);
+            if changed.last() != Some(&name) {
+                changed.push(name);
             }
         }
-        changed.into_iter().map(|(_, n)| n).collect()
+        changed
     }
 
     /// A free id like `id`: itself, or with a number.
@@ -480,7 +598,8 @@ pub struct Bundle {
     pub quests: Vec<Quest>,
 }
 
-pub const BUNDLE_VERSION: u32 = 1;
+/// 2: diagrams (`graph`), which an editor of 1 cannot read.
+pub const BUNDLE_VERSION: u32 = 2;
 
 /// What putting in a quest of a bundle would do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -497,7 +616,7 @@ impl Bundle {
     /// The quests `ids` of `book`, and who gives and takes them.
     pub fn of<'a>(book: &Book, ids: impl IntoIterator<Item = &'a str>) -> Bundle {
         let quests: Vec<Quest> = ids.into_iter().filter_map(|id| book.quests.get(id).cloned()).collect();
-        let people: BTreeSet<&str> = quests.iter().flat_map(|q| [q.giver.as_str(), q.receiver.as_str()]).collect();
+        let people: BTreeSet<&str> = quests.iter().flat_map(Quest::people).collect();
         Bundle {
             nvf_quests: BUNDLE_VERSION,
             folders: quests.iter().filter_map(|q| Some((q.id.clone(), book.folders.get(&q.id)?.clone()))).collect(),
@@ -534,7 +653,7 @@ impl Bundle {
             book.npcs.values().find(|n| n.npc_form == theirs.npc_form && n.plugin.eq_ignore_ascii_case(&theirs.plugin)).map(|n| n.key.clone())
         };
         let mut q = quest.clone();
-        for k in [&mut q.giver, &mut q.receiver] {
+        for k in q.people_mut() {
             if let Some(mine) = key(k) {
                 *k = mine;
             }
@@ -546,8 +665,8 @@ impl Bundle {
     /// own words; one it lacks comes with the quest.
     pub fn put(&self, book: &mut Book, id: &str) {
         let Some(quest) = self.quests.iter().find(|q| q.id == id) else { return };
-        for k in [&quest.giver, &quest.receiver] {
-            let Some(theirs) = self.npcs.iter().find(|n| n.key == *k) else { continue };
+        for k in quest.people() {
+            let Some(theirs) = self.npcs.iter().find(|n| n.key == k) else { continue };
             if book.npcs.values().any(|n| n.npc_form == theirs.npc_form && n.plugin.eq_ignore_ascii_case(&theirs.plugin)) {
                 continue;
             }
@@ -638,11 +757,11 @@ mod tests {
         q.settle();
         assert_eq!((q.to.as_str(), q.done.as_str(), q.item.as_str(), q.count), ("MPE_hides_To", "", "", 0));
         q.set_back(true);
-        let who: Vec<_> = q.topics().iter().map(|t| (t.0, t.2.to_string())).collect();
+        let who: Vec<_> = q.topics().iter().map(|t| (t.part, t.who.to_string())).collect();
         assert_eq!(who, [(Part::Offer, "gssunnysmiles".into()), (Part::To, "doc".into()), (Part::Done, "gssunnysmiles".into())]);
         q.kind = Kind::Deliver;
         q.settle();
-        assert_eq!(q.topics().last().unwrap().2, "doc", "a delivery is turned in at its receiver");
+        assert_eq!(q.topics().last().unwrap().who, "doc", "a delivery is turned in at its receiver");
     }
 
     #[test]

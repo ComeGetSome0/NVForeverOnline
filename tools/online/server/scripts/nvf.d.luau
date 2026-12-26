@@ -27,6 +27,8 @@ export type Player = {
 	dead: boolean?,
 	cell: string?,
 	cell_name: string?,
+	-- An interior cell's Editor ID, or the worldspace's outdoors: a Spot's `cell`.
+	place: string?,
 	interior: boolean?,
 	pos: Pos?,
 	party: number?,
@@ -43,9 +45,12 @@ export type Player = {
 	party_vars: (self: Player) -> Vars?,
 	inventory: (self: Player) -> { [string]: number }?,
 	count: (self: Player, item: string) -> number?,
-	-- Game units to a placed reference: nil when it is in another place, not in the world,
-	-- or not looked up yet (as `nvf.world.where`).
-	distance: (self: Player, reference: string) -> number?,
+	-- A skill or an attribute ("Speech", "Strength"): known while the player talks with an
+	-- actor, else nil.
+	av: (self: Player, name: string) -> number?,
+	-- Game units to a placed reference or a spot: nil when it is in another place, not in
+	-- the world, or (a reference) not looked up yet (as `nvf.world.where`).
+	distance: (self: Player, to: string | Spot) -> number?,
 	tell: (self: Player, text: string) -> number?,
 	notify: (self: Player, text: string) -> number?,
 	kick: (self: Player, why: string?) -> number?,

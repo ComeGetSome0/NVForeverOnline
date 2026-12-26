@@ -1,11 +1,13 @@
 //! The window's state and what its buttons do; the panels around the form.
 
+use crate::canvas::View;
 use crate::remote::{self, Fail};
 use crate::windows::{Picker, Window};
 use eframe::egui::{self, Color32, RichText};
 use nvf_quests::check::{check, Problem};
 use nvf_quests::data::{self, Game};
 use nvf_quests::folder::{Clash, Folder, Package, Place, Saved, Thing};
+use nvf_quests::graph::{Node, Step};
 use nvf_quests::merge;
 use nvf_quests::model::{id_of, now, Book, Bundle, Kind, Lang, Quest, Words};
 use nvf_quests::wire::{Done, Put, There};
@@ -79,7 +81,7 @@ pub struct App {
     pub text_lang: Lang,
     pub selected: Option<String>,
     filter: String,
-    problems: Vec<Problem>,
+    pub problems: Vec<Problem>,
     /// What `problems` were found in.
     checked: Option<(Book, bool)>,
     /// The plugin in place is not the one the files make: they were changed by hand, or it
@@ -103,6 +105,8 @@ pub struct App {
     pub taken: BTreeMap<String, Quest>,
     /// How a kill's goal is told, while it is empty: by quest.
     pub goal_by: Option<(String, usize)>,
+    /// The diagram on the screen.
+    pub view: View,
     /// The window was asked to close with work not saved.
     pub closing: bool,
     leave: bool,
@@ -147,6 +151,7 @@ impl App {
             unsent: 0,
             taken: BTreeMap::new(),
             goal_by: None,
+            view: View::default(),
             closing: false,
             leave: false,
             aid: aid.into(),
@@ -492,13 +497,11 @@ impl App {
         let id = self.book.free_id(old.as_ref().map_or("quest", |q| q.id.as_str()));
         let mut q = match &old {
             // A copy is a draft with topics of its own.
-            Some(q) => Quest { id: id.clone(), off: true, offer: String::new(), to: String::new(), done: String::new(), ..q.clone() },
+            Some(q) => Quest { off: true, ..q.clone() },
             None => Quest::new(&id, ""),
         };
-        if let Some(o) = &old {
-            if o.kind == Kind::Talk && !o.done.is_empty() {
-                q.set_back(true);
-            }
+        q.become_new(&id);
+        if old.is_some() {
             for w in [&mut q.name.en, &mut q.name.ru] {
                 if !w.is_empty() {
                     w.push_str(" (2)");
@@ -507,15 +510,29 @@ impl App {
         } else {
             q.name = Words::default();
         }
-        q.settle();
-        q.form = 0;
-        q.form = self.book.free_form(&format!("quest:{id}"));
         let folder = like.and_then(|l| self.book.folders.get(l)).cloned();
         if let Some(f) = folder {
             self.book.folders.insert(id.clone(), f);
         }
         self.book.quests.insert(id.clone(), q);
+        self.book.settle_forms();
         self.selected = Some(id);
+    }
+
+    /// A new diagram: a dialogue of two lines, or a quest with a step.
+    pub fn add_diagram(&mut self, quest: bool) {
+        self.add_quest(None);
+        let Some(q) = self.selected.as_ref().and_then(|id| self.book.quests.get_mut(id)) else { return };
+        q.kind = Kind::Graph;
+        q.nodes = vec![Node::new("n1", Step::Talk, 0, 0)];
+        if quest {
+            let step = Node { next: "n3".into(), ..Node::new("n2", Step::Go, 320, 0) };
+            q.nodes.extend([step, Node::new("n3", Step::End, 640, 0)]);
+            q.nodes[0].answers[0].next = "n2".into();
+        }
+        q.nodes[0].answers.push(Default::default());
+        q.settle();
+        self.book.settle_forms();
     }
 
     /// Give a quest that is in no file yet the id `to`, or one like it.
@@ -526,14 +543,7 @@ impl App {
         }
         let Some(mut q) = self.book.quests.remove(id) else { return };
         let to = self.book.free_id(&to);
-        let back = q.kind == Kind::Talk && !q.done.is_empty();
-        q.id = to.clone();
-        (q.offer, q.to, q.done) = Default::default();
-        if back {
-            q.set_back(true);
-        }
-        q.settle();
-        q.form = self.book.free_form(&format!("quest:{to}"));
+        q.become_new(&to);
         for other in self.book.quests.values_mut().filter(|o| o.after == id) {
             other.after = to.clone();
         }
@@ -541,6 +551,8 @@ impl App {
             self.book.folders.insert(to.clone(), f);
         }
         self.book.quests.insert(to.clone(), q);
+        self.book.settle_forms();
+        self.view.renamed(id, &to);
         self.selected = Some(to);
     }
 
@@ -595,7 +607,15 @@ impl App {
                 ("open", "export") => self.window = Some(Window::send(self)),
                 ("open", "import") => self.window = Some(Window::choose_file()),
                 ("open", "pick") => self.window = Some(Window::Pick(Picker::item())),
+                ("add", "quest") => self.add_diagram(true),
+                ("add", "dialogue") => self.add_diagram(false),
                 ("add", _) => self.add_quest(None),
+                ("node", id) => {
+                    if let Some(q) = self.selected.clone() {
+                        self.view.go(&q, id);
+                    }
+                }
+                ("play", _) => self.window = self.selected.clone().map(Window::play),
                 ("save", _) => self.save(),
                 ("take", _) => self.take(false),
                 ("publish", _) => self.publish(),
@@ -692,15 +712,18 @@ impl App {
                 let who = p.quest.as_ref().map(|q| format!("{q}: ")).unwrap_or_default();
                 let text = RichText::new(format!("{who}{}", p.text.of(words))).color(if p.error { RED } else { AMBER });
                 if ui.add(egui::Label::new(text).sense(egui::Sense::click())).clicked() {
-                    go = p.quest.clone();
+                    go = p.quest.clone().map(|q| (q, p.node.clone()));
                 }
             }
             if self.problems.is_empty() && self.said.is_none() && !self.stale {
                 ui.label(RichText::new(self.t("Nothing is wrong", "Ошибок нет")).weak());
             }
         });
-        if go.is_some() {
-            self.selected = go;
+        if let Some((quest, node)) = go {
+            if let Some(n) = node {
+                self.view.go(&quest, &n);
+            }
+            self.selected = Some(quest);
         }
         ui.add_space(4.0);
     }
@@ -708,9 +731,17 @@ impl App {
     fn list(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.button(self.t("+ New", "+ Новый")).clicked() {
-                self.add_quest(None);
-            }
+            ui.menu_button(self.t("+ New", "+ Новый"), |ui| {
+                if ui.button(self.t("Quest of steps (nodes)", "Квест из шагов (ноды)")).clicked() {
+                    self.add_diagram(true);
+                }
+                if ui.button(self.t("Dialogue (nodes)", "Диалог (ноды)")).clicked() {
+                    self.add_diagram(false);
+                }
+                if ui.button(self.t("Simple quest (a form)", "Простой квест (форма)")).clicked() {
+                    self.add_quest(None);
+                }
+            });
             let picked = self.selected.clone();
             if ui.add_enabled(picked.is_some(), egui::Button::new(self.t("Copy", "Копия"))).clicked() {
                 self.add_quest(picked.as_deref());

@@ -2,6 +2,8 @@
 //! (`engine/nvforever`, `online/server/quests.rs`) both do with them.
 //!
 //! - `model`: a quest and an NPC, and quests sent between authors.
+//! - `graph`: a quest or a dialogue drawn as nodes and wires. `points`: places marked in
+//!   the game.
 //! - `folder`: the files, and saving beside another author.
 //! - `plugin`: the plugin's bytes. `check`: what is wrong.
 //! - `data`: the game's NPCs, creatures and items to pick from (the editor's: it sets the
@@ -14,8 +16,10 @@ pub mod authors;
 pub mod check;
 pub mod data;
 pub mod folder;
+pub mod graph;
 pub mod host;
 pub mod merge;
 pub mod model;
 pub mod plugin;
+pub mod points;
 pub mod wire;

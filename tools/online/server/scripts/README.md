@@ -212,7 +212,8 @@ the server.
 | `quests\npcs\` | who gives and takes them, a file each |
 | `quests\farms\` | a file a farm |
 | `quests\board\` | the notice board: `board.toml`, `courier.toml`, `bring.toml`, `warehouses.toml` |
-| `quests\lib\` | the code: `quest.luau`, `farm.luau`, `board.luau` |
+| `quests\points\` | places an admin marked in the game, a file each: `/point` writes them ("Points", below) |
+| `quests\lib\` | the code: `quest.luau`, `graph.luau`, `farm.luau`, `board.luau` |
 
 A file whose name begins with `_` is not read. `retired.toml` lists the quests taken out: what
 a character still has of one is forgotten. Rows of the older layout still work in
@@ -258,6 +259,29 @@ server checks everything again and writes the files and the plugin itself; an au
 nothing but quests and their NPCs there. Once the server has a `quests\quests` folder, a new
 build put with `nvfo-publish.exe` adds no quests or NPCs to it.
 
+**Quests of steps and dialogues, drawn as nodes.** In the editor, "+ New" offers a quest of steps
+or a dialogue; "Turn into nodes" makes one of a simple quest. The diagram's nodes:
+
+| Node | What it is |
+|---|---|
+| Talk | an NPC's words and up to 8 answers of the player, each leading to a node or ending the talk |
+| Bring | have so many of an item (an answer later on takes them) |
+| Kill | so many of the world's creatures, or of those who appear at a point for this player alone |
+| Go to a point | come near a marked place |
+| Ending | the quest is done, with a reward of its own |
+
+A wire is drawn with the mouse from an answer or a goal to the node it leads to; let go over an
+empty place it offers a new node. An answer may ask for a skill or an attribute, a level, a
+quest done, items; it may take and give items and pay caps and XP. **Try it** goes through the
+diagram as a player would. The quest is taken when an answer leads to a goal, to another NPC or to an ending;
+a diagram that never does is a plain dialogue, which keeps nothing. A character's place in a
+quest outlasts a leave and a restart; the Pip-Boy shows the steps behind and the one under way.
+
+**Points.** An admin stands at the place in the game and types `/point <name>` in the chat; the same
+name again moves it. `/points` lists them, `/point remove <name>` takes one away (not while a
+quest uses it). In the server's console: `points`, `point <player> <name>`, `point remove <name>`. The editor offers them
+once it has taken the quests from the server again. An interior with no Editor ID cannot be marked.
+
 **A quest** is a variable of the character and a template that moves it:
 
 ```lua
@@ -277,6 +301,9 @@ quest.define({
 | `deliver` | the same; the items are given at the start | the items are taken (`done` is the receiver's topic) |
 | `kill` | `count` kills of `target` (an Editor ID or a list), of any creature whose Editor ID has `match` in it (a part or a list: `"gecko"` is every form of gecko), or of spawns tagged `tag`; `party = true` counts for the party's members in the cell | |
 | `talk` | choose the topic `to` | without `done`, that ends it |
+
+A quest of steps has `kind = "graph"`, `start` and `nodes`; its file is the editor's to write
+(the fields: `crates/nvf-quests/src/graph.rs`).
 
 `offer` and `done` are dialogue topics of the plugin (DIAL Editor IDs): `offer` is among a
 player's choices while the quest can be taken, `done` while its goal is met; choosing them

@@ -37,6 +37,11 @@ pub struct PlayerView {
     pub pos: [f32; 3],
     /// The space its feet are measured in: the worldspace's id outside, the cell's inside.
     pub space: u32,
+    /// That space's Editor ID: what a spot's `cell` names it by.
+    pub place: String,
+    /// Its skills and attributes by name in lower case (`p:av`), while it talks with an
+    /// actor; else empty.
+    pub values: BTreeMap<String, f32>,
     /// What it carries: Editor ID (or the form id as hex when it has none) and count.
     pub items: Vec<(String, i32)>,
     /// Its party's number (0: in none), whether it leads it, and the sessions of the
@@ -327,7 +332,7 @@ pub enum Action {
     Heal { session: u64, amount: Option<f32> },
     Kill { session: u64 },
     SetAv { session: u64, av: String, value: f32 },
-    /// A form placed beside a player or a reference. With a `tag` the server tells the
+    /// A form placed beside a player or a reference, or at a spot. With a `tag` the server tells the
     /// host which references it made ([`crate::Host::spawned`]), so the package can count
     /// those alive and take them away.
     Spawn { form: String, count: u32, at: Target, tag: Option<String> },

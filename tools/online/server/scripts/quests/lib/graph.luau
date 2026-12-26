@@ -1,0 +1,491 @@
+--!nonstrict
+-- Quests and dialogues drawn as nodes and wires in the quest editor (online-server.md
+-- §26.266; the fields: crates/nvf-quests/src/graph.rs). A kind of lib/quest.luau's, which
+-- keeps the rest: who may take one, its cooldown, the journal, the commands.
+--
+-- A character that has taken one is at one node, kept in its variable `q.<id>.n`:
+--   { n = "n3", k = 2, p = { "n1", "n2" } }  (kills made there; the nodes left behind)
+-- Before that, and in a plain dialogue, the talk's place lasts as long as the conversation.
+-- A node's kinds: `talk`, the goals `fetch`, `kill` and `go`, and `end`.
+
+local quest = require("lib/quest")
+local say = quest.say
+
+local G = {}
+
+local LEAD = 0.9 -- a goal is looked at so long after it was come to: the counts are fresh then
+local NEAR = 4000 -- a player so near to a point has its enemies appear
+local FAR = 12000 -- and so far from it, go
+local AGAIN = 60 -- seconds before those who are left appear anew
+local BODIES = 300 -- seconds the bodies stay once the goal is met
+local TALK = 1.5 -- a talk's gates are asked four times a second: after so long it is another talk
+
+local graphs = {}
+local points = {}
+local people = {}
+
+-- `list`: the points' files by name; `who`: the NPCs by key.
+function G.set(list, who)
+	points = list
+	people = who
+end
+
+-- The conversations: by character, whom with, when last asked, and by quest the node it is
+-- at (a quest not taken) and the node opened (its answers are listed).
+local talks = {}
+
+local function talk_of(p, npc)
+	local now = nvf.time.uptime()
+	local t = talks[p.character_id]
+	if t == nil or t.with ~= npc.reference or now - t.at > TALK then
+		t = { with = npc.reference, at = now, node = {}, open = {} }
+		talks[p.character_id] = t
+	end
+	t.at = now
+	return t
+end
+
+local function kept(p, def)
+	local v = p:vars()
+	if v[quest.stage_key(def.id)] ~= "taken" then
+		return nil
+	end
+	local at = v[quest.count_key(def.id)]
+	-- A quest changed since: a node that is gone is the beginning again.
+	if type(at) ~= "table" or def.by[at.n] == nil then
+		return { n = def.start, k = 0, p = {} }
+	end
+	return at
+end
+
+local function keep(p, def, at)
+	p:vars()[quest.count_key(def.id)] = at
+end
+
+-- When a character came to its node, for LEAD.
+local came = {}
+local function came_key(p, def)
+	return p.character_id .. "/" .. def.id
+end
+
+-- The tag of a player's enemies. A character's name may be longer than a tag: a number
+-- made of it instead.
+local function tag_of(p, def)
+	local n = 5381
+	for _, b in { string.byte(p.character_id, 1, -1) } do
+		n = (n * 33 + b) % 4294967296
+	end
+	return string.format("q:%s:%08x", def.id, n)
+end
+
+-- The enemies out for a player's goal: by tag, when they last appeared, at which node and
+-- whom for.
+local out = {}
+
+local function away(p, def)
+	local tag = tag_of(p, def)
+	if out[tag] ~= nil then
+		out[tag] = nil
+		nvf.world.despawn(tag)
+	end
+end
+
+local function spot(name)
+	local at = points[name or ""]
+	return if at == nil then nil else { cell = at.cell, x = at.x, y = at.y, z = at.z, yaw = at.yaw }
+end
+
+-- A node's words for the Pip-Boy; `n`: how far a count is.
+local function words(def, node, n)
+	local count = if node.kind == "fetch" or node.kind == "kill" then node.count or 1 else nil
+	local text
+	if node.text ~= nil then
+		text = node.text
+	elseif node.kind == "talk" then
+		text = say("goal_talk", (people[node.npc] or {}).name or node.npc)
+	elseif node.kind == "fetch" then
+		return say("pip_goal", node.item_name or node.item, n or count, count)
+	elseif node.kind == "kill" then
+		local whom = node.target_name
+		if whom == nil then
+			local list = {}
+			for _, s in node.spawn or {} do
+				table.insert(list, s[1])
+			end
+			for _, l in { node.targets or {}, node.matches or {}, node.names or {} } do
+				for _, e in l do
+					table.insert(list, e)
+				end
+			end
+			whom = table.concat(list, ", ")
+		end
+		return say("goal_kill", count, whom) .. (if n then string.format(" (%d/%d)", n, count) else "")
+	elseif node.kind == "go" then
+		text = say("goal_go", (points[node.point or ""] or {}).name or node.point)
+	else
+		text = say("goal_end")
+	end
+	return if count and count > 1 and n then say("pip_goal", text, n, count) else text
+end
+
+local function far(p, node, at)
+	if node.kind == "fetch" then
+		return math.min(p:count(node.item) or 0, node.count or 1)
+	elseif node.kind == "kill" then
+		return math.min(at.k or 0, node.count or 1)
+	end
+	return nil
+end
+
+function G.progress(p, def)
+	local at = kept(p, def)
+	return if at then #(at.p or {}) else 0, #def.nodes
+end
+
+function G.words(p, def)
+	local at = kept(p, def)
+	if at == nil then
+		return ""
+	end
+	local node = def.by[at.n]
+	return words(def, node, far(p, node, at))
+end
+
+function G.objectives(p, def)
+	local at = kept(p, def)
+	local list = {}
+	if at == nil then
+		return list
+	end
+	for _, id in at.p or {} do
+		local node = def.by[id]
+		if node ~= nil and id ~= at.n then
+			table.insert(list, { text = words(def, node), done = true })
+		end
+	end
+	table.insert(list, { text = G.words(p, def), done = false })
+	return list
+end
+
+-- Move a character that has the quest to node `id`; at an ending the quest is done.
+local function go(p, def, id)
+	local node = def.by[id]
+	local was = kept(p, def)
+	if node == nil or was == nil then
+		return
+	end
+	local left = def.by[was.n]
+	if left ~= nil and left.spawn ~= nil then
+		-- The bodies can be searched for a while; who is left standing goes with them.
+		local tag, stamp = tag_of(p, def), out[tag_of(p, def)]
+		if stamp ~= nil then
+			stamp.met = true
+			nvf.after(BODIES, function()
+				if out[tag] == stamp then
+					out[tag] = nil
+					nvf.world.despawn(tag)
+				end
+			end)
+		end
+	end
+	if node.kind == "end" then
+		came[came_key(p, def)] = nil
+		quest.complete(p, def, { caps = node.caps, xp = node.xp, items = node.items })
+		return
+	end
+	local path = was.p or {}
+	-- A line for each goal behind, the last way through it.
+	if left ~= nil and left.id ~= id and (left.kind ~= "talk" or left.text ~= nil) then
+		local i = table.find(path, left.id)
+		if i ~= nil then
+			table.remove(path, i)
+		end
+		table.insert(path, left.id)
+	end
+	local again = table.find(path, id)
+	if again ~= nil then
+		table.remove(path, again)
+	end
+	keep(p, def, { n = id, k = 0, p = path })
+	came[came_key(p, def)] = nvf.time.uptime()
+	-- In the middle of a talk the lines say it.
+	if left == nil or not (left.kind == "talk" and node.kind == "talk" and left.npc == node.npc) then
+		p:notify(def.name .. ": " .. words(def, node, nil))
+	end
+end
+
+-- quest.start: at the beginning (its variable is cleared before).
+function G.begin(p, def)
+	keep(p, def, { n = def.start, k = 0, p = {} })
+	came[came_key(p, def)] = nvf.time.uptime()
+end
+
+function G.left(p, def)
+	away(p, def)
+	came[came_key(p, def)] = nil
+end
+
+-- The node of the talk the player has with `npc` about `def`, and the talk; nil: none.
+local function at_node(p, def, npc)
+	local t = talk_of(p, npc)
+	local at = kept(p, def)
+	if at ~= nil then
+		return def.by[at.n], t, true
+	end
+	if not quest.can_take(p, def.id) then
+		return nil, t, false
+	end
+	return def.by[t.node[def.id] or def.start], t, false
+end
+
+-- Whether the player may choose answer `a`: what it asks for.
+local function may(p, a)
+	if a.level and p.level < a.level then
+		return false
+	end
+	if (a.skill or "") ~= "" and (p:av(a.skill) or 0) < (a.skill_min or 0) then
+		return false
+	end
+	if (a.after or "") ~= "" and p:vars()[quest.stage_key(a.after)] ~= "done" then
+		return false
+	end
+	for _, list in { a.has or {}, a.take or {} } do
+		for _, it in list do
+			if (p:count(it[1]) or 0) < it[2] then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+local function chosen(p, def, node, a, npc)
+	local now, t, taken = at_node(p, def, npc)
+	-- The list may be a quarter second old.
+	if now ~= node or not may(p, a) then
+		return
+	end
+	t.open[def.id] = nil
+	local next = def.by[a.next or ""]
+	local on = next ~= nil and next.kind == "talk" and next.npc == node.npc
+	if next ~= nil and not taken and not on then
+		if not quest.start(p, def.id) then
+			return
+		end
+		taken = true
+	end
+	local why = "quest " .. def.id
+	for _, it in a.take or {} do
+		p:take(it[1], it[2], why)
+	end
+	for _, it in a.give or {} do
+		p:give(it[1], it[2], why)
+	end
+	if (a.caps or 0) > 0 or (a.xp or 0) > 0 then
+		p:reward(a.xp or 0, a.caps or 0)
+	end
+	if next == nil then
+		-- Left: a talk not taken begins anew.
+		t.node[def.id] = nil
+		return
+	end
+	if taken then
+		go(p, def, next.id)
+	else
+		t.node[def.id] = next.id
+	end
+	if on then
+		t.open[def.id] = next.id
+	end
+end
+
+function G.define(def)
+	assert(type(def.nodes) == "table" and #def.nodes > 0, "quest.define: " .. def.id .. " has no nodes")
+	def.by = {}
+	for _, node in def.nodes do
+		def.by[node.id] = node
+		if node.kind == "kill" then
+			node.count = node.count or 1
+			node.target = node.target or {}
+			node.match = node.match or {}
+			-- Its kills are told as a quest's are (`quest.matches`).
+			local own = { id = def.id, target = node.target, match = node.match, names = node.names }
+			quest.victims(own)
+			node.targets, node.matches, node.names_lower = own.targets, own.matches, own.names_lower
+			if node.spawn ~= nil and #node.spawn == 0 then
+				node.spawn = nil
+			end
+		end
+	end
+	assert(def.by[def.start or ""] ~= nil, "quest.define: " .. def.id .. " begins at no node")
+	for _, node in def.nodes do
+		for _, a in node.answers or {} do
+			assert((a.next or "") == "" or def.by[a.next] ~= nil, "quest.define: " .. def.id .. ": " .. node.id .. " leads to no node")
+		end
+		if node.kind == "talk" then
+			local ask = node.ask ~= nil
+			if ask then
+				nvf.dialogue.gate(node.topic, function(p, npc)
+					local now, t = at_node(p, def, npc)
+					return now == node and t.open[def.id] ~= node.id
+				end)
+				nvf.dialogue.on(node.topic, function(p, npc)
+					local now, t = at_node(p, def, npc)
+					if now == node then
+						t.open[def.id] = node.id
+					end
+				end)
+			end
+			for _, a in node.answers or {} do
+				nvf.dialogue.gate(a.topic, function(p, npc)
+					local now, t = at_node(p, def, npc)
+					return now == node and (not ask or t.open[def.id] == node.id) and may(p, a)
+				end)
+				nvf.dialogue.on(a.topic, function(p, npc)
+					chosen(p, def, node, a, npc)
+				end)
+			end
+		end
+	end
+	table.insert(graphs, def)
+end
+
+-- Enemies at a kill's point while its player is near.
+local function enemies(p, def, node, at)
+	local where = spot(node.point)
+	if where == nil then
+		return
+	end
+	local tag = tag_of(p, def)
+	local d = p:distance(where)
+	local there = out[tag]
+	if there ~= nil and there.node ~= node.id then
+		-- Another goal's of this quest.
+		away(p, def)
+		return
+	end
+	if d == nil or d > FAR then
+		if there ~= nil then
+			away(p, def)
+		end
+		return
+	end
+	local now = nvf.time.uptime()
+	if d > NEAR or (there ~= nil and (now - there.at < AGAIN or (nvf.world.alive(tag) or 0) > 0)) then
+		return
+	end
+	-- Those of the last start of the server, or bodies, first.
+	nvf.world.despawn(tag)
+	out[tag] = { at = now, node = node.id, who = p.character_id, quest = def.id }
+	local left, skip = (node.count or 1) - (at.k or 0), at.k or 0
+	for _, s in node.spawn do
+		local n = math.max(0, s[2] - skip)
+		skip = math.max(0, skip - s[2])
+		n = math.min(n, left)
+		left -= n
+		if n > 0 then
+			nvf.world.spawn(s[1], n, where, tag)
+		end
+	end
+end
+
+-- Each second: the goals met, by who is in the world.
+local function look()
+	local now = nvf.time.uptime()
+	local here = {}
+	for _, p in nvf.players.all() do
+		if p.ready and p.character_id ~= nil then
+			here[p.character_id] = true
+			for _, def in graphs do
+				local at = kept(p, def)
+				local node = at and def.by[at.n]
+				if node ~= nil and not p.dead and now - (came[came_key(p, def)] or 0) >= LEAD then
+					if node.kind == "fetch" then
+						if far(p, node, at) >= (node.count or 1) then
+							go(p, def, node.next)
+						end
+					elseif node.kind == "go" then
+						local where = spot(node.point)
+						local d = where and p:distance(where)
+						if d ~= nil and d <= (node.radius or 600) then
+							go(p, def, node.next)
+						end
+					elseif node.kind == "kill" then
+						if (at.k or 0) >= (node.count or 1) then
+							go(p, def, node.next)
+						elseif node.spawn ~= nil then
+							enemies(p, def, node, at)
+						end
+					end
+				end
+			end
+		end
+	end
+	-- Who has left takes the enemies along.
+	for tag, there in table.clone(out) do
+		if not here[there.who] then
+			out[tag] = nil
+			nvf.world.despawn(tag)
+		end
+	end
+	for who in table.clone(talks) do
+		if not here[who] then
+			talks[who] = nil
+		end
+	end
+end
+
+local function credit(p, def, node, at)
+	at.k = (at.k or 0) + 1
+	if at.k > (node.count or 1) then
+		return
+	end
+	keep(p, def, at)
+	p:notify(def.name .. ": " .. words(def, node, at.k))
+end
+
+local function killed(killer, victim)
+	local there = victim.tag and out[victim.tag]
+	for _, def in graphs do
+		if there ~= nil then
+			-- One of a player's own: whoever killed it.
+			local p = if there.quest == def.id then nvf.players.by_character(there.who) else nil
+			local at = p and kept(p, def)
+			local node = at and def.by[at.n]
+			if node ~= nil and node.kind == "kill" and node.spawn ~= nil and there.node == node.id then
+				credit(p, def, node, at)
+			end
+		elseif killer ~= nil then
+			local function count(p)
+				local at = kept(p, def)
+				local node = at and def.by[at.n]
+				if node ~= nil and node.kind == "kill" and node.spawn == nil and quest.matches(node, victim) then
+					credit(p, def, node, at)
+				end
+				return node
+			end
+			count(killer)
+			if killer.party ~= nil then
+				for _, m in killer:party_members() do
+					if m.character_id ~= killer.character_id and m.cell == killer.cell then
+						local at = kept(m, def)
+						local node = at and def.by[at.n]
+						if node ~= nil and node.party then
+							count(m)
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+function G.run()
+	if #graphs > 0 then
+		nvf.every(1, look)
+		nvf.on("kill", killed)
+	end
+end
+
+quest.kinds.graph = G
+return G

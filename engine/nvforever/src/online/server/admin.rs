@@ -30,6 +30,8 @@
 //! - **Teleport** (`tp <player> <where>`; in the chat `/tp`, `/goto`, `/bring`; §26.139):
 //!   the place is worked out by `server::teleport`, the player's game told
 //!   (`Life::SpawnAt` with no kit) and its arrival taken by the authority.
+//! - **Points** (`point <player> <name>`; in the chat `/point <name>`, `/points`; §26.266):
+//!   the place an admin stands at, kept for the quest editor (`server::quests::point`).
 //! - **Test aid** `NVF_SERVER_TEST_COMMANDS="<seconds>:<command>;..."`: commands run as if
 //!   typed, each that many seconds after the server started taking them (the smoke
 //!   scenarios with netbots, `tools/smoke/scenarios.toml` `online-*`).
@@ -191,7 +193,7 @@ thread_local! {
 
 /// The commands an admin in the game may type in the chat (module notes), and their
 /// arguments' least count without a player named.
-const CHAT_COMMANDS: &[(&str, usize)] = &[("xp", 1), ("level", 1), ("perk", 1), ("unperk", 1), ("perks", 0), ("give", 1), ("tp", 1), ("goto", 1), ("bring", 1)];
+const CHAT_COMMANDS: &[(&str, usize)] = &[("xp", 1), ("level", 1), ("perk", 1), ("unperk", 1), ("perks", 0), ("give", 1), ("tp", 1), ("goto", 1), ("bring", 1), ("point", 1), ("points", 0)];
 
 /// Admins' chat commands not yet run: (session, its player's number, the line).
 static FROM_CHAT: Mutex<Vec<(nvf_net::sessions::SessionId, u8, String)>> = Mutex::new(Vec::new());
@@ -217,6 +219,10 @@ fn chat_line(words: &str, slot: u8) -> Result<String, String> {
         ("goto", [w]) => return Ok(format!("tp {slot} @{}", w.trim_start_matches('@'))),
         ("bring", [w]) => return Ok(format!("tp {} @{slot}", w.trim_start_matches('@'))),
         ("goto" | "bring", _) => return Err(format!("/{word} <player>")),
+        ("points", _) => return Ok("points".into()),
+        ("point", ["remove", _, ..]) => return Ok(format!("point {}", rest.join(" "))),
+        // Its own place only: a name may be anything.
+        ("point", [_, ..]) => return Ok(format!("point {slot} {}", rest.join(" "))),
         _ => {}
     }
     let (who, rest) = match rest.split_first() {
@@ -231,7 +237,7 @@ fn chat_line(words: &str, slot: u8) -> Result<String, String> {
 }
 
 /// What an admin's chat commands are (module notes).
-pub(in crate::online) const CHAT_HELP: &str = "Commands: /god [on|off], /fly [on|off|<speed>], /hide [on|off], /xp [@player] <amount>, /level [@player] <level>, /perk [@player] <perk>, /unperk [@player] <perk>, /perks [@player], /give [@player] <item> [count], /tp [@player] <place|x y z>, /tp @<player>, /goto <player>, /bring <player>";
+pub(in crate::online) const CHAT_HELP: &str = "Commands: /god [on|off], /fly [on|off|<speed>], /hide [on|off], /xp [@player] <amount>, /level [@player] <level>, /perk [@player] <perk>, /unperk [@player] <perk>, /perks [@player], /give [@player] <item> [count], /tp [@player] <place|x y z>, /tp @<player>, /goto <player>, /bring <player>, /point <name>, /point remove <name>, /points";
 
 /// The server's load order and a line for each plugin moved or left out, for `plugins`.
 static LOAD_ORDER: std::sync::OnceLock<(Vec<String>, Vec<String>)> = std::sync::OnceLock::new();
@@ -287,6 +293,9 @@ const HELP: &str = "commands:
   update now|cancel                 restart for it now, or drop it (no restart)
   quests                            who may put quests on the server from nvf-editor.exe
   quests add|remove <name>          give an author a key of their own (into quest-authors.toml), or take it back
+  points                            the places marked for quests, and where they are
+  point <player> <name>             mark where that player stands for the quest editor, or move the mark there (/point <name> in the chat)
+  point remove <name>               take a mark away
   quests restarts <name> on|off     whether that author may have the server restart for new dialogue (off at first)
   bank <player>                     a character's bank account: its balance and last lines (also a kept character's name, or #<id>)
   bank log <player> [N]             its journal's last N lines (10), from the database
@@ -1071,6 +1080,20 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             None => reply("no new build waits"),
         },
         "quests" => reply(super::quests::console(rest)?),
+        "points" => reply(super::quests::points()?),
+        "point" if args.len() >= 2 && args[0].eq_ignore_ascii_case("remove") => reply(super::quests::point_remove(rest[args[0].len()..].trim())?),
+        "point" if args.len() >= 2 => {
+            let id = player_named(online_state, args[0])?;
+            let st = online_state.peers[&PlayerId::from(id)].samples.back().map(|(_, s)| *s).ok_or("the player is not in the world yet")?;
+            let (_, rt) = game(sim, script)?;
+            let at = FormId(match st.place {
+                nvf_net::net::Place::Exterior(w) => w,
+                nvf_net::net::Place::Interior(c) => c,
+            });
+            let cell = rt.game.data.edid_of.get(&at).cloned().ok_or("this place has no Editor ID, so a quest cannot name it")?;
+            let by = CAPTURE.with(|c| c.borrow().as_ref().map(|(w, _)| w.clone())).unwrap_or_default();
+            reply(super::quests::point(rest[args[0].len()..].trim(), cell, rt.game.data.name(at), st.feet, st.yaw.to_degrees(), by)?);
+        }
         "stop" | "quit" | "exit" => return Ok(Some(Stop { restart: false })),
         "restart" => return Ok(Some(Stop { restart: true })),
         w if super::scripting::command(w).is_some() => super::scripting::console(line),
@@ -1752,7 +1775,7 @@ mod tests {
 
     #[test]
     fn the_help_names_every_command_the_parser_takes() {
-        for word in ["help", "status", "players", "say", "tell", "kick", "mute", "unmute", "voice", "give", "tp", "spawn", "run", "time", "cells", "plugins", "bots", "save", "bank", "lang", "orphans", "suspects", "npc", "net", "lua", "restart", "update", "quests", "stop"] {
+        for word in ["help", "status", "players", "say", "tell", "kick", "mute", "unmute", "voice", "give", "tp", "spawn", "run", "time", "cells", "plugins", "bots", "save", "bank", "lang", "orphans", "suspects", "npc", "net", "lua", "restart", "update", "quests", "points", "point", "stop"] {
             assert!(HELP.lines().any(|l| l.trim_start().starts_with(word)), "{word} is not in the help");
         }
     }
