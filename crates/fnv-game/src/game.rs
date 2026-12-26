@@ -1894,6 +1894,9 @@ pub struct Game<'a> {
     /// the cares given here, for the server to give too (`crate::online::services`).
     pub(crate) care_line: Option<(FormId, FormId)>,
     pub(crate) cares: Vec<crate::online::services::Care>,
+    /// An online server's player's: the items of its own that took themselves away
+    /// (`crate::online::unpack`).
+    pub(crate) unpacked: Vec<FormId>,
     /// The doctors of the load order, found once (`crate::online::services`).
     pub(crate) doctor_services: std::sync::OnceLock<crate::online::services::Services>,
     /// An online session: nothing this player opens holds the world (owner, 2026-11-10:
@@ -3105,6 +3108,7 @@ impl<'a> Game<'a> {
             guest_service: 0,
             care_line: None,
             cares: Vec::new(),
+            unpacked: Vec::new(),
             doctor_services: std::sync::OnceLock::new(),
             no_pause: false,
             online_talking: BTreeSet::new(),
@@ -7286,6 +7290,21 @@ impl<'a> Game<'a> {
             self.emit(EventKind::BlockRun { unit, block, on: Some(holder) });
         }
         ran
+    }
+
+    /// `n` of `item` reached the player from a menu or a server's word: OnAdd once for the lot
+    /// [hypothesis], but for an item that takes itself away in it (RemoveMe: a box of cases)
+    /// once for each, so that every box of several opens [documented: GECK wiki AddItem, OnAdd
+    /// runs once per item in the count].
+    pub fn items_reached_player(&mut self, item: FormId, n: i32) {
+        let holder = FormId::PLAYER_REF;
+        for left in (0..n.max(1)).rev() {
+            let had = self.world.item_count(holder, item).unwrap_or(0);
+            self.item_event(holder, item, event::ON_ADD, Some(Value::Ref(holder.0)));
+            if left == 0 || self.world.item_count(holder, item).unwrap_or(0) >= had {
+                break;
+            }
+        }
     }
 
     /// A dialogue line was said (runner input standing in for Layer 6 dialogue): its

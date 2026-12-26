@@ -1350,6 +1350,20 @@ fn server_holdings(
                     if kind == intent::USE && sig == Some(*b"ALCH") && taken.is_ok() {
                         k.used.insert((id, form), Instant::now());
                     }
+                    // A box spent for what is in it (§26.259): its script ran in the player's
+                    // game alone, the server gives the same.
+                    if let Some(given) = (kind == intent::SPENT && taken.is_ok()).then(|| fnv_game::online::unpack::contents(rt.game.data, f)).flatten() {
+                        let who = name(k, id);
+                        if let Some(inv) = truth(&mut k.last, &mut sim.world, id, actor) {
+                            for (item, n) in given {
+                                let n = n.saturating_mul(value);
+                                inv.add(item, n);
+                                info!("holdings: {who} opened {value} of {}: {n} of {}", rt.game.data.name(f), rt.game.data.name(item));
+                            }
+                        }
+                        let mut live = Live { world: &mut sim.world, kept: k, actors: stand_ins.clone() };
+                        ops.keep(&mut live, Command::new("open", &who, format!("{value} of {form:#010X}"), fnv_game::online::ops::Plan::new()).rows_of(Holder::Player(id)));
+                    }
                     // A use taken: kept as an operation, the character's rows at once.
                     if kind == intent::USE && taken.is_ok() {
                         let who = name(k, id);
@@ -1911,6 +1925,13 @@ fn client_holdings(k: &mut Kept, me: Option<u8>, drops_on_their_way: bool, rt: &
         if k.tracker.watching() {
             info!("holdings: a doctor's care here ({c:?}): the server is told");
             k.tracker.care(c, now);
+        }
+    }
+    // Its boxes that opened (§26.259); those from before this server are dropped.
+    for f in rt.game.take_unpacked() {
+        if k.tracker.watching() {
+            info!("holdings: a {} opened here: the server is told", rt.game.data.name(f));
+            k.tracker.unpacked(f.0, now);
         }
     }
     let data = rt.game.data;
