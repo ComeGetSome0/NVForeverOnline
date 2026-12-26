@@ -40,6 +40,8 @@ pub struct View {
     /// [`ALL`]: show all of it).
     at: Vec2,
     zoom: f32,
+    /// Where the canvas was drawn: as it changes its size, the nodes stay where they are.
+    area: Option<Rect>,
     node: Option<String>,
     /// The node to be brought to the middle.
     show: bool,
@@ -450,6 +452,10 @@ impl App {
         let back = ui.allocate_rect(area, Sense::click_and_drag());
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
         ui.set_clip_rect(area.intersect(ui.clip_rect()));
+        if let Some(was) = view.area.replace(area).filter(|_| view.zoom > 0.0) {
+            // The list of faults below grows and shrinks: nothing moves under the pointer.
+            view.at += (area.center() - was.center()) / view.zoom;
+        }
         if view.zoom <= 0.0 {
             let opened = view.zoom != ALL;
             // A file written by hand may say no places.

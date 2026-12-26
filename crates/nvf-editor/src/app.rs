@@ -709,7 +709,8 @@ impl App {
                 if !p.error && p.quest.is_some() && p.quest != self.selected {
                     continue;
                 }
-                let who = p.quest.as_ref().map(|q| format!("{q}: ")).unwrap_or_default();
+                let node = p.node.as_ref().map(|n| format!(", {n}")).unwrap_or_default();
+                let who = p.quest.as_ref().map(|q| format!("{q}{node}: ")).unwrap_or_default();
                 let text = RichText::new(format!("{who}{}", p.text.of(words))).color(if p.error { RED } else { AMBER });
                 if ui.add(egui::Label::new(text).sense(egui::Sense::click())).clicked() {
                     go = p.quest.clone().map(|q| (q, p.node.clone()));

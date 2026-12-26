@@ -357,7 +357,7 @@ fn node(out: &mut Out, q: &Quest, n: &Node, folder: &Folder, game: Option<&Game>
                 out.error("The player has nothing to answer", "Игроку нечего ответить");
             } else if n.answers.len() > ANSWERS_MAX {
                 out.error(format!("{} answers: {ANSWERS_MAX} at most", n.answers.len()), format!("Ответов {}, а можно не больше {ANSWERS_MAX}", n.answers.len()));
-            } else if n.answers.iter().all(|a| a.level > 0 || !a.skill.is_empty() || !a.after.is_empty() || !a.has.is_empty() || !a.take.is_empty()) {
+            } else if (!n.ask.is_empty() || q.comes(&n.id).0) && n.answers.iter().all(|a| a.level > 0 || !a.skill.is_empty() || !a.after.is_empty() || !a.has.is_empty() || !a.take.is_empty()) {
                 out.warn("Every answer has a condition: a player who meets none has nothing to say", "У каждого ответа есть условие: игроку, который не подходит ни под одно, нечего ответить");
             }
         }
