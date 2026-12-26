@@ -110,7 +110,11 @@ const ACCOUNT: Rule = row("account", Class::Account, 4.0, 32.0, nvf_net::rel::IT
 /// The chat takes one line each half second itself (`online::chat`).
 const CHAT: Rule = row("chat", Class::Action, 4.0, 8.0, nvf_net::rel::ITEM_MAX);
 const ITEMS: Rule = row("item dropped or taken", Class::Action, 30.0, 60.0, nvf_net::rel::ITEM_MAX);
-const STASH: Rule = row("container", Class::Action, 30.0, 60.0, nvf_net::rel::ITEM_MAX);
+/// A Take All (or a Store All) tells each stack in two messages (its units, then the
+/// move), all in one frame, and one dropped leaves its stack behind: the burst holds 600
+/// stacks at once, the rate a container of 50 stacks each second after it [design: far
+/// over a full container, under the 2,048 items a player's own lane holds] (§26.259).
+const STASH: Rule = row("container", Class::Action, 100.0, 1200.0, nvf_net::rel::ITEM_MAX);
 const TRADE: Rule = row("barter or crafting", Class::Action, 10.0, 20.0, nvf_net::rel::ITEM_MAX);
 const WAGER: Rule = row("wager", Class::Action, 10.0, 40.0, nvf_net::rel::ITEM_MAX);
 const LIFE: Rule = row("death or respawn", Class::Action, 4.0, 8.0, nvf_net::rel::ITEM_MAX);
@@ -739,6 +743,36 @@ mod tests {
         let later = t + Duration::from_secs(60);
         let taken = (0..5000).filter(|_| g.admit(&msg(1), s, &sessions, later)).count();
         assert_eq!(taken, TABLE.burst as usize);
+    }
+
+    /// A Take All of a full container comes in one frame, two messages a stack: all of it is
+    /// taken, and so is the next container's (§26.259); a flood past the burst is still cut.
+    #[test]
+    fn a_whole_take_all_is_taken() {
+        let mut g = Gate::default();
+        let t = Instant::now();
+        let (sessions, s) = table(Phase::CharacterLoaded);
+        let say = |m: &repl::Stash| Event::Reliable { id: 2, item: repl::pack_stash(m) };
+        let container = 0x0010_4C40;
+        let mut take_all = |stacks: u32, at: Instant| {
+            assert!(g.admit(&say(&repl::Stash::Open { container }), s, &sessions, at));
+            for n in 0..stacks {
+                let item = 0x0001_0000 + n;
+                assert!(g.admit(&say(&repl::Stash::Units { container, serial: n, units: vec![(item, 1, -1, 0)] }), s, &sessions, at), "the units of stack {n} of {stacks}");
+                assert!(g.admit(&say(&repl::Stash::Take { serial: n, container, item, count: 1 }), s, &sessions, at), "stack {n} of {stacks}");
+            }
+            assert!(g.admit(&say(&repl::Stash::Close { container }), s, &sessions, at));
+        };
+        take_all(500, t);
+        // Then one container of 60 stacks after another, two seconds each.
+        for k in 1..=30 {
+            take_all(60, t + Duration::from_secs(2 * k));
+        }
+        let later = t + Duration::from_secs(600);
+        let take = say(&repl::Stash::Take { serial: 1, container, item: 0xF, count: 1 });
+        assert_eq!((0..5000).filter(|_| g.admit(&take, s, &sessions, later)).count(), STASH.burst as usize);
+        let taken = (0..5000).filter(|_| g.admit(&take, s, &sessions, later + Duration::from_secs(1))).count();
+        assert_eq!(taken, STASH.rate as usize);
     }
 
     /// A payload over its kind's size is dropped, whoever sends it.
