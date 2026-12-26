@@ -14844,3 +14844,48 @@ they did not know: their times and distances now follow it. 7 other `online::` t
 **For the batch's live check**: stand on a counter's, a crate's and a railing's edge for 10 s; sit down and get up; jump and open the
 pause menu in mid-air for 10 s; fast travel and pull a client's cable for 10 s: no notice, no `pulled back` line. Then
 `NVF_ONLINE_TEST_FORGE=rise:300` and `speed:3000`: refused and pulled back as before, once per arrival.
+
+### 26.263 Batch 39: Take All, a game started again, boxes of rounds, no false pull back (2026-12-26, online/batch-39)
+
+`online/p1-server` b98e2bb24 with the branches of PRs 54 to 57 merged (26.259 to 26.262, each written there as 26.259).
+**Protocol 212 and schema 16 are unchanged.** Server and players both need the build: boxes (26.261) are mended on both sides.
+
+**Fixed in the batch** (tests only): two of `nvf-net`'s restart tests closed the old game's socket before the new one was bound, so
+now and then the new one got the same port and was no new session. They bind the new one first.
+
+**Checked beside the live check**
+
+- Clippy (`-D warnings`, `--all-targets`) of `fnv-game`, `nvf-net`, `nvf-play` and `nvforever`.
+- `nvf-net`: 121 of 121, then 45 whole runs more without a failure.
+- `fnv-game`: all pass but 2 of `integration`, `player_ref_guard` (its list lacks uses in 12 files from before the batch, and the 2 that
+  26.261's `unpack.rs` adds) and `save_pairs` (`care_line`, in `online/p1-server` already). The lists were not touched, and the
+  two were not run on the base: that they are older is read from its source.
+- `nvforever`'s `online::` tests: 285 of 286 pass, those of `gate`, `authority` and `holdings` among them, the same in four runs. The one that fails,
+  `a_command_heard_while_the_world_loads_waits_for_it`, sets its world up without the `Factions` resource the stash's system asks for
+  since 2026-12-16; the batch changed neither. The other 6 that 26.262 names pass here; why they failed there was not looked into.
+
+**Live check** (Windows, the real data; the server on a copy of the owner's server.toml with its own port and database, windowed
+clients over the agent bridge; the release build of 7e57c2cb0)
+
+- **26.259, Take All: pass.** 171 stacks put in a fridge and taken back, twice, with a second player looking on: both see it full, then
+  empty, no count changed. Then 497 kinds held, 358 stacks through the fridge: all back. The server's frames averaged 33.6 to 36.1 ms
+  a second (33.3 is its tick), one of about 69 ms in the 5 seconds of the big Take All.
+- **26.260, started again: pass.** Killed in the world and started at once: in the same place in 10 s (`offline-body-seconds = 180`) and
+  14 s (0), 179 of 179 kinds unchanged. A new account killed in the character creator gets the creator again, and its character
+  reaches the world. From the main menu, Join Server and the log-in form: in the world. The link cut for 10 s: "Reconnected", no new log-in.
+- **26.261, boxes: pass.** Given, bought from Chet (50 rounds of .38 for 67 caps) and taken from a cabinet, a bulk box, case boxes and a DLC snow
+  globe give what is in them; it is still there 30 s later and after a killed game is back. A box put back at once had been opened
+  already: the rounds stay with the player, the box is gone from the cabinet, nothing is doubled.
+- **26.262, no false pull back: pass.** 12 s on a table's edge and on a crate's, two chairs, the pause menu in mid-jump for 11 s twice, the link
+  cut for 10 s while walking and in mid-jump, and for 8 s in the loading of a far `tp`: no notice. `rise:300` and `speed:3000` are refused, and
+  pulled back every 5 s for as long as they go on.
+
+**Seen, not changed**
+
+- An admin's `tp` to a container's own reference puts the player inside its solid; once the menu closes it is pushed out, and that is one
+  pull back ("41 units through a wall").
+- An item of a plugin no longer in the load order (one, left on the test character) is refused by a container, as 26.232 has it. The
+  player's game stops showing it after Store All; the server still keeps it on the character.
+- The DLC snow globe's message shows again at each log-in, on batch 38's build too.
+
+**Not checked**: a railing's edge outdoors, fast travel from the Pip-Boy's map (a far `tp` stood in for it), many players at once.
