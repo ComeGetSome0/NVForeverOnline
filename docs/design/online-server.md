@@ -14799,3 +14799,48 @@ new test of the tracker (`an_opened_box_is_told_once`) is compiled, not run. Not
 **For the batch's live check**: buy "Ammo Box, Electron Charge Pack, Bulk" (`give` 00166653 does as well), close the menu: 100 rounds, still
 there after 30 s, the server's `opened` line, no `the server's items taken`. Buy three boxes of cases (00166D4E) at once: 75 cases, no box
 left. Take a snow globe. Drop a box from a container's menu before it opens (put it back): no rounds. Rejoin: the counts hold.
+
+### 26.262 No false "The server moved you back" (2026-12-26, claude/project-thread-8fdsrb)
+
+The owner, 2026-12-26: the notice still comes to honest players after 26.222's wider numbers. The number is provisional (a batch may
+renumber it). The server's logs of 2026-12-16 and 17 (13 pull backs) and a client's of 2026-12-23 (2) say why. The server's log of the
+netcup machine was not at hand.
+
+**What was found**
+
+| Cause | Seen |
+| --- | --- |
+| **An edge taken for the air.** `floor_below` looks down from the player's centre alone, while the game's character stands on whatever is under its body: on a crate's edge its centre may be 20 units past it | 5 of the 13: "2.0 s in the air, 52 to 158 units above the ground" of a player heard all along [observed]; that it stood on an edge is [hypothesis], as is the first of 2026-12-23, where the player's own arrival at the spot, a ray at its centre, found only the ground. Rebuilt in the physics: a 57-unit crate, the character at rest and grounded with its centre up to 20 units past the edge [observed] |
+| **A frozen player judged again and again.** Behind a loading screen its game repeats its last state; a player who lost the link says nothing; a menu stops its physics in mid-jump. The server went on counting time in the air | 4 of the 13: a player not heard at all (0.00 KB/s), its last state 57 units up [observed]. 2 more after a reconnect, the way since its last state (1555 units) taken as one step's [observed]. Menus: [from the code] |
+| **A pull back followed by another.** The first state after a pull back, still on the way from the old spot, was taken as the arrival (`ARRIVE`, 700 units), so the player was judged from there again | "the server put it there" 30 ms after the pull back, 115 units off [observed]; a second pull back 5.6 s after the first, under its loading screen, to the spot it was taken from [observed, 2026-12-23] |
+| **A seat's own collision as a wall** | 1 of the 13: "85 units through a wall" 0.1 s after "uses furniture" [observed] |
+| **A corner cut by a late state.** The line from where the player last was right went through a building's corner or a ledge, and stayed there however it walked on | 1 of the 13: "11 units through a wall", 133 units higher than where it was pulled back to [observed]; the staying: [from the code] |
+
+**What was done** (`online/server/authority.rs`; no limit was widened, a flight, a hover and a rush are refused as before)
+
+- `propped`: a player whose centre is over nothing is held by any surface facing up under its body's footprint (24 units), another actor
+  too, never its own. Passing an edge in a fall is no landing (the fall's damage is still counted from its top).
+- `pause`: time in which nothing new is heard (`SILENT`, 0.5 s, or a lost link) counts neither as time in the air nor as refused.
+  New bit `more_flag::STILL` in the player's state: its game stands still (a menu, a conversation, or no newer state for half a second:
+  a loading screen, a stall). The server takes it only where it has judged the player already (a move is judged as ever), and for a
+  minute in all before the player stands on the ground again.
+- `awaited`: a player put somewhere in its own place is not judged until it is nearer to there than to where it was, for at most 15 s.
+- `through_wall`: a move is through a wall only when no way round it (beside it, or over or under a ledge's edge) fits in the
+  distance the player may have run since it last was right.
+- A player in a seat within 256 units of it, and 1.5 s after, is not refused for walls or for the air.
+- A refused move's log line now says where it was and from where, so a next case can be looked up.
+
+**Protocol 212 and schema 16 are unchanged**: the new bit is in a byte the state has already. The server needs the build; a client of an
+older build only lacks the bit (its menus and loading screens are judged as before).
+
+**Known**: where the server's collision itself lacks what the player stands on (loose clutter lying elsewhere in the player's game) a
+false "in the air" is still possible; the log line gives the place.
+
+**Checked**: clippy (`-D warnings`, `--all-targets`) of `nvf-net` and `nvforever`; `nvf-net`'s tests and `authority`'s 14 pass, five of
+them new (the game's own character on a crate's edge among them). Two of `authority`'s had failed since 26.222, whose 2 s and 200 units
+they did not know: their times and distances now follow it. 7 other `online::` tests fail with and without this change (4 in `holdings`,
+1 in `ownership`, 2 in `online.rs`). Nothing was run live.
+
+**For the batch's live check**: stand on a counter's, a crate's and a railing's edge for 10 s; sit down and get up; jump and open the
+pause menu in mid-air for 10 s; fast travel and pull a client's cable for 10 s: no notice, no `pulled back` line. Then
+`NVF_ONLINE_TEST_FORGE=rise:300` and `speed:3000`: refused and pulled back as before, once per arrival.
