@@ -118,7 +118,10 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
     if folder.place.server || folder.place.remote.is_some() {
         let p = &folder.package;
         if !p.there {
-            out.error("The server has no scripts\\quests package: install the server's build first", "На сервере нет пакета scripts\\quests: сначала поставь сборку сервера");
+            // A server at an address says nothing of itself until it has answered once.
+            if folder.place.remote.is_none() {
+                out.error("The server has no scripts\\quests package: install the server's build first", "На сервере нет пакета scripts\\quests: сначала поставь сборку сервера");
+            }
         } else if !p.reads_files {
             out.error("The server's scripts\\quests is an older one, which does not read a file a quest: update it from the build", "На сервере старый scripts\\quests, он не читает квесты по файлам: обнови его из сборки");
         } else if !p.on {

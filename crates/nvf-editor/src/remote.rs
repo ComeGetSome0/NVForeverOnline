@@ -62,14 +62,16 @@ pub fn heard(place: &mut Place, there: &There) {
 /// The server's plugins as the game fetched them when it joined this server: in a home
 /// folder beside the editor (`home-*/server-content/servers/<address>`).
 pub fn fetched(home: &Path, address: &str) -> Option<PathBuf> {
-    let (host, _) = wire::address(address).ok()?;
+    let (host, port) = wire::address(address).ok()?;
     let mut homes: Vec<PathBuf> = std::fs::read_dir(home).ok()?.flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().starts_with("home-"))).collect();
     homes.sort();
-    let of_host = |p: &PathBuf| {
-        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_ascii_lowercase();
-        name.strip_prefix(&host).is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
-    };
-    homes.iter().filter_map(|h| std::fs::read_dir(h.join("server-content").join("servers")).ok()).flat_map(|rd| rd.flatten().map(|e| e.path())).find(|p| p.is_dir() && of_host(p))
+    // The folder's name is the address as the player typed it: with the port or without.
+    let typed = format!("{host}_{port}");
+    let all: Vec<(String, PathBuf)> = homes.iter().filter_map(|h| std::fs::read_dir(h.join("server-content").join("servers")).ok()).flat_map(|rd| rd.flatten().map(|e| e.path())).filter(|p| p.is_dir()).filter_map(|p| Some((p.file_name()?.to_str()?.to_ascii_lowercase(), p))).collect();
+    // Another server of the same host has another port: its plugins are not this one's.
+    let bare = wire::address(&host).is_ok_and(|(_, usual)| usual == port).then_some(host.as_str());
+    let found = [Some(typed.as_str()), bare].into_iter().flatten().find_map(|n| all.iter().find(|(name, _)| name == n)).map(|(_, p)| p.clone());
+    found
 }
 
 fn agent() -> ureq::Agent {
@@ -152,4 +154,24 @@ pub fn publish(address: &str, key: &str, what: &Put) -> Result<Done, Fail> {
 pub fn open(mut place: Place, there: &There) -> Folder {
     heard(&mut place, there);
     Folder::read(place)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_plugins_are_those_of_this_server() {
+        let home = std::env::temp_dir().join(format!("nvf-editor-fetched-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let of = |at: &str| home.join("home-player/server-content/servers").join(at);
+        for at in ["10.0.0.1_47986", "10.0.0.1_47988", "example.org"] {
+            std::fs::create_dir_all(of(at)).unwrap();
+        }
+        assert_eq!(fetched(&home, "10.0.0.1:47988"), Some(of("10.0.0.1_47988")));
+        assert_eq!(fetched(&home, "Example.org"), Some(of("example.org")));
+        assert_eq!(fetched(&home, "10.0.0.1:47990"), None);
+        assert_eq!(fetched(&home, "example.org:47990"), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
