@@ -657,12 +657,12 @@ function M.pipboy(p)
 	end
 	local objectives = {}
 	if job.kind == "courier" then
-		table.insert(objectives, { text = M.goal(p, true), done = false })
+		table.insert(objectives, { text = M.goal(p, true), done = false, at = job.to })
 	else
 		local ready = (p:count(job.item) or 0) >= job.count
 		table.insert(objectives, { text = M.goal(p), done = ready })
 		if ready then
-			table.insert(objectives, { text = W.bring_back, done = false })
+			table.insert(objectives, { text = W.bring_back, done = false, at = cfg.terminal })
 		end
 	end
 	return { { id = "board", name = job.name, text = pay_words(job.caps, job.xp), state = "running", objectives = objectives } }

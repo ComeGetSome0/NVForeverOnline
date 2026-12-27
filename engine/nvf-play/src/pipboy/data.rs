@@ -573,6 +573,9 @@ pub struct DataState {
     target_poll: f32,
     /// The quest whose targets were last evaluated.
     target_quest: Option<FormId>,
+    /// The places the active quest of the server's leads to, where they are now
+    /// (`refresh_quest_targets`; online-server.md §26.277).
+    server_marks: Vec<ServerMark>,
     poll: f32,
     acts: Vec<Act>,
     drag: Vec2,
@@ -1473,6 +1476,11 @@ impl DataState {
         self.target_checks.iter().filter(|c| c.shown && Some(c.quest) == self.target_quest).copied().collect()
     }
 
+    /// The places the active quest of an online server's leads to, for the compass.
+    pub(crate) fn server_marks(&self) -> &[ServerMark] {
+        &self.server_marks
+    }
+
     /// A save's found markers: found already, so no "You have discovered" for them.
     pub fn restore_discovered(world: &mut bevy::prelude::World, found: BTreeSet<u32>) {
         if !world.contains_resource::<DataState>() {
@@ -2236,6 +2244,12 @@ fn use_row(st: &mut DataState, tab: usize, i: usize, l: &Lists, game: &mut Game)
     match tab {
         // An online guest's list is the host's log, read only: the host's active quest
         // stays the marked one (split screen's player 2 too, plan §8 "Quests") [design].
+        // A server's own quests are this player's: one is picked as in a game alone (§26.277).
+        QUESTS if l.quests.get(i).is_some_and(|q| !q.done && crate::online::journal::ServerJournal::is_server_quest(q.form)) => {
+            let q = l.quests[i].form;
+            st.active_quest = Some(q);
+            info!("pipboy data: active quest {} (the server's)", FormId(q));
+        }
         QUESTS if game.script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_remote_client) => {
             info!("pipboy data: the host's quest log is read only here; the host's active quest stays marked");
         }
@@ -2243,9 +2257,8 @@ fn use_row(st: &mut DataState, tab: usize, i: usize, l: &Lists, game: &mut Game)
             if let Some(q) = l.quests.get(i).filter(|q| !q.done) {
                 st.active_quest = Some(q.form);
                 info!("pipboy data: active quest {}", FormId(q.form));
-                // Scripts read the player's pick too (not counted as a ForceActiveQuest); a
-                // server's quest is no record they could read (§26.218).
-                if let Some(rt) = game.script.as_mut().and_then(|s| s.rt.as_mut()).filter(|_| !crate::online::journal::ServerJournal::is_server_quest(q.form)) {
+                // Scripts read the player's pick too (not counted as a ForceActiveQuest).
+                if let Some(rt) = game.script.as_mut().and_then(|s| s.rt.as_mut()) {
                     rt.game.ui.active_quest = Some(FormId(q.form));
                 }
             }
@@ -3629,8 +3642,8 @@ pub(crate) fn live_map(st: &mut DataState, game: &mut Game) -> Option<super::gla
     }
     // The quest whose targets were last evaluated (`refresh_quest_targets`: the DATA
     // page's active quest, a guest's the host's).
-    if let Some(q) = st.target_quest {
-        for t in targets_of(st, game, q.0).into_iter().filter(|t| t.interior == interior && (t.interior.is_some() || t.world == world)) {
+    if let Some(q) = st.server_marks.first().map(|m| m.quest).or(st.target_quest.map(|q| q.0)) {
+        for t in targets_of(st, game, q).into_iter().filter(|t| t.interior == interior && (t.interior.is_some() || t.world == world)) {
             marks.push(LiveMark { kind: MarkKind::Quest, pos: [t.pos[0], t.pos[1]] });
         }
     }
@@ -3912,13 +3925,57 @@ struct Target {
     world_map: bool,
 }
 
+/// A place the active quest of an online server's leads to ([`crate::online::journal::Mark`]),
+/// where it is now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ServerMark {
+    pub quest: u32,
+    /// Its place in the quest's list.
+    pub index: usize,
+    /// Who is there, else the quest's own FormID.
+    pub form: FormId,
+    pub place: QuestPlace,
+    pub pos: [f32; 3],
+}
+
+/// Where `m` is now: where its reference is, while this game has it and it is not taken
+/// away, else where the server said.
+fn server_mark(sim: &SimState, quest: u32, index: usize, m: &crate::online::journal::Mark) -> ServerMark {
+    let r = FormId(m.reference);
+    let there = (m.reference != 0).then(|| match sim.world.peek(r) {
+        Some(s) => (!s.deleted()).then_some((s.cell?, s.pos)),
+        None => sim.refs.get(r).and_then(|p| Some((p.cell?, p.pos))),
+    });
+    let (place, pos) = match there.flatten() {
+        Some((cell, pos)) => (QuestPlace::of_cell(sim.refs, cell), pos),
+        None if m.indoors => (QuestPlace::Interior(FormId(m.space)), m.pos),
+        None => (QuestPlace::World(FormId(m.space)), m.pos),
+    };
+    ServerMark { quest, index, form: if m.reference != 0 { r } else { FormId(quest) }, place, pos }
+}
+
+/// The active quest of a player whose server keeps its quests: the one picked while it runs,
+/// else the newest running [design]. The game's own quest log is the host's there, so no
+/// record's quest is active.
+fn server_active(st: &DataState, journal: &crate::online::journal::ServerJournal) -> Option<u32> {
+    let running = || journal.quests().filter(|(_, q)| !q.done()).map(|(f, _)| f);
+    let seen = |f: u32| st.seen.get(&f).copied().unwrap_or(st.seen_count + 1);
+    st.active_quest.filter(|a| running().any(|f| f == *a)).or_else(|| running().max_by_key(|&f| (seen(f), std::cmp::Reverse(f))))
+}
+
 /// How often the active quest's target conditions are evaluated, in seconds [hypothesis:
 /// the original's rate is not documented; quests-dialogue.md §2].
 const TARGET_POLL: f32 = 0.25;
 
 /// Evaluate the active quest's target conditions (`Game::check_quest_targets`) four times
 /// a second, and log each target that is marked or loses its mark.
-pub(crate) fn refresh_quest_targets(time: Res<Time<Real>>, state: Option<ResMut<DataState>>, mut script: Option<ResMut<ScriptState>>, sim: Option<ResMut<SimState>>) {
+pub(crate) fn refresh_quest_targets(
+    time: Res<Time<Real>>,
+    state: Option<ResMut<DataState>>,
+    mut script: Option<ResMut<ScriptState>>,
+    sim: Option<ResMut<SimState>>,
+    journal: Option<Res<crate::online::journal::ServerJournal>>,
+) {
     let (Some(mut st), Some(mut sim)) = (state, sim) else { return };
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     st.target_poll -= time.delta_secs();
@@ -3926,7 +3983,18 @@ pub(crate) fn refresh_quest_targets(time: Res<Time<Real>>, state: Option<ResMut<
         return;
     }
     st.target_poll = TARGET_POLL;
-    let quest = st.active_quest.map(FormId).or(rt.game.ui.active_quest);
+    if let Some(q) = journal.as_deref().filter(|_| rt.game.is_remote_client).and_then(|j| server_active(&st, j)) {
+        st.active_quest = Some(q);
+    }
+    let server = st.active_quest.and_then(|q| Some((q, journal.as_deref()?.get(q)?)));
+    let marks: Vec<ServerMark> = server.map_or(Vec::new(), |(q, j)| if j.done() { Vec::new() } else { j.marks.iter().enumerate().map(|(i, m)| server_mark(&sim, q, i, m)).collect() });
+    if marks.len() != st.server_marks.len() || marks.iter().zip(&st.server_marks).any(|(a, b)| (a.quest, a.form, a.place) != (b.quest, b.form, b.place)) {
+        let list: Vec<String> = marks.iter().map(|m| format!("{} in {:?} ({:.0}, {:.0})", m.form, m.place, m.pos[0], m.pos[1])).collect();
+        info!("quest targets: the server's quest {} leads to {} place(s): {}", server.map_or("none", |(_, j)| j.name.as_str()), marks.len(), list.join(", "));
+    }
+    st.server_marks = marks;
+    // A server's quest is no record: the scripts and the conditions know none (§26.218).
+    let quest = st.active_quest.filter(|q| !crate::online::journal::ServerJournal::is_server_quest(*q)).map(FormId).or(rt.game.ui.active_quest);
     // The conditions read the world played (`crate::script::with_world`).
     // The scripts' active quest is this one too (GetCurrentQuestObjectiveTeleportLinks
     // for JAM's JVO, GetActiveQuest …).
@@ -3976,7 +4044,25 @@ fn targets_of(st: &mut DataState, game: &Game, q: u32) -> Vec<Target> {
         Some(c) => QuestPlace::Interior(FormId(c)),
         None => QuestPlace::World(FormId(l.world)),
     });
-    let checks: Vec<_> = st.target_checks.iter().filter(|c| c.quest.0 == q && c.shown).copied().collect();
+    // Each: its key for the log, its reference, where it is, and whether locked doors on the
+    // way are passed over.
+    type Marked = ((u32, i32, usize), FormId, QuestPlace, [f32; 3], bool);
+    let mut list: Vec<Marked> = Vec::new();
+    for c in st.target_checks.iter().filter(|c| c.quest.0 == q && c.shown) {
+        let r = c.target;
+        let (cell, pos) = match sim.world.peek(r) {
+            Some(s) => (s.cell, s.pos),
+            None => match refs.get(r) {
+                Some(p) => (p.cell, p.pos),
+                None => continue,
+            },
+        };
+        let Some(cell) = cell else { continue };
+        list.push(((c.quest.0, c.objective, c.index), r, QuestPlace::of_cell(refs, cell), pos, c.ignores_locks));
+    }
+    // A server's quest: which of its doors are locked is the server's to say, so none stands
+    // in the way of the mark [design].
+    list.extend(st.server_marks.iter().filter(|m| m.quest == q).map(|m| ((q, -1, m.index), m.form, m.place, m.pos, true)));
     let graph = st.door_graph.get_or_insert_with(|| DoorGraph::build(refs));
     // A door's place now: its interior (or `None`), its worldspace, where it stands.
     let door_at = |d: FormId| {
@@ -3987,39 +4073,28 @@ fn targets_of(st: &mut DataState, game: &Game, q: u32) -> Vec<Target> {
             None => (Some(cell.0), 0, pos),
         })
     };
-    for c in checks {
-        let r = c.target;
-        let (cell, pos) = match sim.world.peek(r) {
-            Some(s) => (s.cell, s.pos),
-            None => match refs.get(r) {
-                Some(p) => (p.cell, p.pos),
-                None => continue,
-            },
-        };
-        let Some(cell) = cell else { continue };
-        let there = QuestPlace::of_cell(refs, cell);
+    for (key, r, there, pos, ignores_locks) in list {
         let mut outdoors = None;
-        match refs.cell_world.get(&cell) {
-            Some(w) => out.push(Target { interior: None, world: w.0, pos, form: r.0, world_map: true }),
-            None => {
+        match there {
+            QuestPlace::World(w) => out.push(Target { interior: None, world: w.0, pos, form: r.0, world_map: true }),
+            QuestPlace::Interior(cell) => {
                 out.push(Target { interior: Some(cell.0), world: 0, pos, form: r.0, world_map: true });
                 let direct = st.doors_into.entry(cell.0).or_insert_with(|| rt.game.doors_into(cell));
-                outdoors = fnv_game::quest_targets::outdoor_marker_door(&sim.world, graph, direct, cell, c.ignores_locks);
+                outdoors = fnv_game::quest_targets::outdoor_marker_door(&sim.world, graph, direct, cell, ignores_locks);
                 if let Some((d, (None, w, p))) = outdoors.and_then(|d| Some((d, door_at(d)?))) {
                     out.push(Target { interior: None, world: w, pos: p, form: d.0, world_map: true });
                 }
             }
         }
-        let first = here.filter(|&h| h != there).and_then(|h| graph.first_door(&sim.world, h, there, c.ignores_locks));
+        let first = here.filter(|&h| h != there).and_then(|h| graph.first_door(&sim.world, h, there, ignores_locks));
         if let Some((d, (interior, w, p))) = first.filter(|&d| Some(d) != outdoors).and_then(|d| Some((d, door_at(d)?))) {
             out.push(Target { interior, world: w, pos: p, form: d.0, world_map: false });
         }
-        let key = (c.quest.0, c.objective, c.index);
         if st.target_doors_logged.get(&key) != Some(&(outdoors, first)) {
             st.target_doors_logged.insert(key, (outdoors, first));
             let world_map = match outdoors.and_then(|d| Some((d, door_at(d)?))) {
                 Some((d, (_, w, p))) => format!("at door {d} in worldspace {} ({:.0}, {:.0})", FormId(w), p[0], p[1]),
-                None if refs.cell_world.contains_key(&cell) => format!("itself ({:.0}, {:.0})", pos[0], pos[1]),
+                None if matches!(there, QuestPlace::World(_)) => format!("itself ({:.0}, {:.0})", pos[0], pos[1]),
                 None => "nowhere (no way outdoors)".to_string(),
             };
             let local = match first {
@@ -4027,7 +4102,8 @@ fn targets_of(st: &mut DataState, game: &Game, q: u32) -> Vec<Target> {
                 None if here == Some(there) => "itself".to_string(),
                 None => "nowhere (no way from here)".to_string(),
             };
-            info!("quest targets: {r} in cell {cell} marked on the world map {world_map}; on the local map {local}");
+            let (QuestPlace::Interior(cell) | QuestPlace::World(cell)) = there;
+            info!("quest targets: {r} in {} {cell} marked on the world map {world_map}; on the local map {local}", if matches!(there, QuestPlace::World(_)) { "worldspace" } else { "cell" });
         }
     }
     out
@@ -4911,6 +4987,25 @@ pub fn report_local_map_progress_fixture(step: usize) -> DataState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server's quest under way is the active one: the player's pick, else the newest; none
+    /// once all are done (online-server.md §26.277).
+    #[test]
+    fn a_server_s_running_quest_is_the_active_one() {
+        use crate::online::journal::{Quest, ServerJournal, FORM_BASE};
+        let q = |id: &str, completed| (id.to_string(), Quest { name: id.into(), completed, ..Default::default() });
+        let (mut st, mut j) = (DataState::default(), ServerJournal::default());
+        j.set([q("a", false), q("b", false), q("c", true)]);
+        st.seen.extend([(FORM_BASE, 1), (FORM_BASE + 1, 2), (FORM_BASE + 2, 3)]);
+        st.seen_count = 3;
+        assert_eq!(server_active(&st, &j), Some(FORM_BASE + 1));
+        st.active_quest = Some(FORM_BASE);
+        assert_eq!(server_active(&st, &j), Some(FORM_BASE));
+        j.set([q("a", true), q("b", false)]);
+        assert_eq!(server_active(&st, &j), Some(FORM_BASE + 1));
+        j.set([q("a", true)]);
+        assert_eq!(server_active(&st, &j), None);
+    }
 
     /// A click on a map is judged by the mouse in the window: the screen moving under a
     /// still mouse (online's live Pip-Boy) neither spoils it nor loses the marker pressed

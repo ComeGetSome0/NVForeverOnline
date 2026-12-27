@@ -691,6 +691,22 @@ fn gather(
             let rise = if quest_height { rise_of(pos[2] - feet[2]) } else { 0 };
             found_near.push(Near { mark: Mark::Quest, at: [pos[0], pos[1]], body, rise });
         }
+        // An online server's quest: the places it leads to (online-server.md §26.277).
+        for m in st.server_marks() {
+            let graph = graph.get_or_insert_with(|| DoorGraph::build(sim.refs));
+            let Some((pos, door)) = mark_place(&sim, loc, graph, m.place, m.pos, true) else { continue };
+            if quest_reach > 0.0 && (pos[0] - feet[0]).hypot(pos[1] - feet[1]) > quest_reach {
+                continue;
+            }
+            placed += 1;
+            if on_compass(offset(heading, here, [pos[0], pos[1]])) {
+                marks.push(Mark::Quest);
+                shown += 1;
+            }
+            let body = (door.is_none() && bodies.contains_key(&m.form.0)).then_some(m.form.0);
+            let rise = if quest_height { rise_of(pos[2] - feet[2]) } else { 0 };
+            found_near.push(Near { mark: Mark::Quest, at: [pos[0], pos[1]], body, rise });
+        }
     }
     // The player's custom map marker, in the player's own place (module notes).
     let custom = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.custom_map_marker());
@@ -795,11 +811,16 @@ fn quest_mark_at(sim: &SimState, loc: &Location, graph: &DoorGraph, target: Form
             (p.cell?, p.pos)
         }
     };
+    mark_place(sim, loc, graph, QuestPlace::of_cell(refs, cell), pos, ignores_locks)
+}
+
+/// [`quest_mark_at`] for what stands at `pos` of `there`.
+fn mark_place(sim: &SimState, loc: &Location, graph: &DoorGraph, there: QuestPlace, pos: [f32; 3], ignores_locks: bool) -> Option<([f32; 3], Option<FormId>)> {
+    let refs = sim.refs;
     let here = match loc.interior {
         Some(c) => QuestPlace::Interior(FormId(c)),
         None => QuestPlace::World(FormId(loc.world)),
     };
-    let there = QuestPlace::of_cell(refs, cell);
     if here == there {
         return Some((pos, None));
     }

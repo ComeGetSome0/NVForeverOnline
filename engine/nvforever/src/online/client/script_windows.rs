@@ -37,6 +37,7 @@ pub(super) fn windows_client(mut online_state: ResMut<OnlineState>, windows: Opt
                         completed: q.state == repl::JournalState::Completed,
                         failed: q.state == repl::JournalState::Failed,
                         objectives: q.objectives,
+                        marks: q.marks.iter().map(|m| nvf_play::online::journal::Mark { space: m.space, indoors: m.indoors, pos: m.pos, reference: m.reference }).collect(),
                     };
                     (q.id, quest)
                 }));

@@ -931,7 +931,9 @@ end
 
 -- The player's quests as its Pip-Boy lists them (online-server.md §26.218): those taken
 -- (running, the goal and how far, then "go back" once it is met), and those done or
--- waiting for their cooldown (completed). Other modules add theirs (`M.pipboy_part`).
+-- waiting for their cooldown (completed). Other modules add theirs (`M.pipboy_part`). An
+-- objective's `at` is marked on the maps and the compass (§26.277): `place_at` is where the
+-- quest is turned in, `goal_at` who a `talk` is told to.
 local pipboy_parts = {}
 
 function M.pipboy_part(fn)
@@ -957,9 +959,9 @@ function M.pipboy(p)
 		if state == "taken" and def.own then
 			table.insert(out, { id = id, name = def.name, text = "", state = "running", objectives = def.own.objectives(p, def) })
 		elseif state == "taken" or state == "ready" then
-			local objectives = { { text = say("pip_goal", goal_words(def), a, b), done = state == "ready" } }
+			local objectives = { { text = say("pip_goal", goal_words(def), a, b), done = state == "ready", at = def.goal_at } }
 			if state == "ready" then
-				table.insert(objectives, { text = if def.place then say("pip_back_at", def.place) else W.pip_back, done = false })
+				table.insert(objectives, { text = if def.place then say("pip_back_at", def.place) else W.pip_back, done = false, at = def.place_at })
 			end
 			table.insert(out, { id = id, name = def.name, text = text, state = "running", objectives = objectives })
 		elseif state == "done" or state == "wait" then
@@ -972,13 +974,21 @@ function M.pipboy(p)
 	return out
 end
 
+-- A place as a string: a reference's Editor ID, an NPC's, or a spot.
+local function at_key(at)
+	if type(at) ~= "table" then
+		return tostring(at or "")
+	end
+	return at.npc or string.format("%s %.0f %.0f %.0f %s", at.cell or "", at.x or 0, at.y or 0, at.z or 0, if at.tag then at.tag .. tostring(nvf.world.alive(at.tag)) else "")
+end
+
 -- The list as one string, to tell a change.
 local function pipboy_key(list)
 	local parts = {}
 	for _, q in list do
 		table.insert(parts, q.id .. "\1" .. q.name .. "\1" .. (q.text or "") .. "\1" .. q.state)
 		for _, o in q.objectives or {} do
-			table.insert(parts, o.text .. (if o.done then "\2" else "\3"))
+			table.insert(parts, o.text .. (if o.done then "\2" else "\3" .. at_key(o.at) .. "\3"))
 		end
 	end
 	return table.concat(parts, "\4")

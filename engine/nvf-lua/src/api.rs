@@ -484,7 +484,7 @@ impl UserData for PlayerRef {
             if !p.live(lua, "journal")? {
                 return Ok(None);
             }
-            let quests = journal(&list)?;
+            let quests = journal(lua, &list)?;
             act(lua, Action::Journal { session: p.session, quests }).map(Some)
         });
         methods.add_method("close_window", |lua, p, id: String| {
@@ -547,7 +547,7 @@ const JOURNAL_QUESTS: usize = 48;
 const JOURNAL_OBJECTIVES: usize = 8;
 
 /// `p:journal`'s list read ([`JournalQuest`]).
-fn journal(t: &Table) -> mlua::Result<Vec<JournalQuest>> {
+fn journal(lua: &Lua, t: &Table) -> mlua::Result<Vec<JournalQuest>> {
     let mut out = Vec::new();
     for q in t.sequence_values::<Table>() {
         let q = q?;
@@ -561,12 +561,19 @@ fn journal(t: &Table) -> mlua::Result<Vec<JournalQuest>> {
             Some("failed") => JournalState::Failed,
             Some(other) => return Err(mlua::Error::runtime(format!("journal: {id}: a state is running, completed or failed, not {other:?}"))),
         };
-        let mut objectives = Vec::new();
+        let (mut objectives, mut marks) = (Vec::new(), Vec::new());
         if let Some(os) = q.get::<Option<Table>>("objectives")? {
             for o in os.sequence_values::<Value>() {
                 match o? {
                     Value::String(s) => objectives.push((text(s.to_str()?.to_string()), false)),
-                    Value::Table(o) => objectives.push((text(o.get::<Option<String>>("text")?.unwrap_or_default()), o.get::<Option<bool>>("done")?.unwrap_or(false))),
+                    Value::Table(o) => {
+                        let done = o.get::<Option<bool>>("done")?.unwrap_or(false);
+                        objectives.push((text(o.get::<Option<String>>("text")?.unwrap_or_default()), done));
+                        let at: Value = o.get("at")?;
+                        if !done && !at.is_nil() {
+                            marks.push(journal_at(lua, at)?);
+                        }
+                    }
                     _ => return Err(mlua::Error::runtime(format!("journal: {id}: an objective is words or {{text=, done=}}"))),
                 }
             }
@@ -575,12 +582,28 @@ fn journal(t: &Table) -> mlua::Result<Vec<JournalQuest>> {
             return Err(mlua::Error::runtime(format!("journal: {id}: at most {JOURNAL_OBJECTIVES} objectives")));
         }
         let name = text(q.get::<Option<String>>("name")?.unwrap_or_else(|| id.clone()));
-        out.push(JournalQuest { id, name, text: text(q.get::<Option<String>>("text")?.unwrap_or_default()), state, objectives });
+        out.push(JournalQuest { id, name, text: text(q.get::<Option<String>>("text")?.unwrap_or_default()), state, objectives, marks });
     }
     if out.len() > JOURNAL_QUESTS {
         return Err(mlua::Error::runtime(format!("journal: at most {JOURNAL_QUESTS} quests")));
     }
     Ok(out)
+}
+
+/// An objective's `at`: a place as a spawn's, `{npc = its Editor ID}`, or a spot with the
+/// `tag` of the package's spawn that stands there.
+fn journal_at(lua: &Lua, at: Value) -> mlua::Result<JournalAt> {
+    let Value::Table(t) = &at else { return target(at).map(JournalAt::Place) };
+    if let Some(npc) = t.get::<Option<String>>("npc")? {
+        return Ok(JournalAt::Npc(npc));
+    }
+    let tag: Option<String> = t.get("tag")?;
+    let place = target(at)?;
+    let Some(tag) = tag else { return Ok(JournalAt::Place(place)) };
+    let key = format!("{}{}", crate::SPAWNS, spawn_tag("journal", &tag)?);
+    let refs: Vec<u32> = ctx(lua)?.store.borrow().get(&key).and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
+    // The newest: those before it are the bodies of its earlier lives.
+    Ok(refs.last().map_or(JournalAt::Place(place.clone()), |r| JournalAt::Spawned(*r, place)))
 }
 
 /// An actor as a script reads it (a kill's victim, the actor spoken with): `reference`,

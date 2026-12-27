@@ -15255,3 +15255,42 @@ them new (a served line said on the server and read by a player whose data has n
 **For the batch**: (1) start with the `OnlineQuests.esp` of the test server and no change: Sunny Smiles offers each topic once, the texts are whole. (2) From the editor publish a new quest of Sunny's with new lines while a player stands by her:
 she offers it at the next talk with no restart, also to a player who had joined before. (3) Publish a changed line while a player is in the list. (4) Take the quest out while its list is up: the talk ends. (5) A diagram with several answers.
 (6) An own NPC: its record waits for the restart, its lines are said after it. (7) Take the plugin away on a server without own NPCs and start again: the quests work with no ESP at all. (8) A vendor with a quest (Chet): Trade is still in the list.
+
+### 26.277 The places of a server's quest on the maps and the compass (2026-12-27, claude/quest-editor-marker)
+
+The owner (2026-12-27): "Метка на карте для цели «дойти»." 26.218 left it out: the Pip-Boy listed
+the server's quests, and nothing led to them. Protocol **215** (214 is 26.276's), schema and the
+editor's version unchanged. Quests' files unchanged: what is drawn already has its points.
+
+- **The wire** (nvf-net `repl`): `JournalEntry::marks`, up to 8 places a quest: the interior or
+  the worldspace, a position, and a reference when somebody or something stands there.
+- **The scripts** (nvf-lua, `p:journal`): an objective may have `at`: a reference's Editor ID, a
+  spot, `{npc = Editor ID}` (the server finds where the plugins put it, once a run) or a spot with
+  the `tag` of the package's own spawn. Only an objective still to do is sent with its place. One
+  the server cannot find is left out, with a line `lua[...]: journal: the quest ... is not marked`.
+- **What is marked** (scripts/quests): the point of a "go", the point of a "kill" whose enemies
+  appear there, whom to talk to (the game's NPC, or one's own at its point), who takes a quest that
+  is ready or its board, the recipient of a courier's parcel, the board a job or a farm is paid at.
+  A "fetch" has no place.
+- **The client** (nvf-play `pipboy::data`, `compass`): the active quest's places are resolved four
+  times a second with the quest targets. A mark with a reference goes with it while this game knows
+  where it is (an NPC that walks), and stays where the server said otherwise. From there on it is a
+  quest target like another: on the World Map (one indoors at the door outdoors that leads to it),
+  on the Local Map and the compass (one elsewhere at the first door of the way). Locks on the way
+  are not looked at [design: whether a door opens is the server's to say].
+- **The active quest.** Until now no server's quest could be picked in the Pip-Boy: a player's own
+  log is read only while a host runs the world, and the pick was refused with the rest. A server's
+  quest is picked now as in a game alone. With none picked, or the picked one done, the newest
+  running is active [design].
+
+**Checked**: clippy (`-D warnings`) of nvf-net, nvf-lua, nvf-play, nvforever; the tests of nvf-net
+and nvf-lua (the drawn quest's marks go from the point to the NPC), one of
+nvf-play's (the active quest).
+Not checked: a build and a running game.
+
+**For the batch, live**: server and client together (215). Take a drawn quest with a "go" to a
+point outdoors: the mark is on the World Map and the compass, and goes to the next goal's place
+when it is met. A point inside a house: the mark is at its door from outside, at the point inside.
+"Talk to" an NPC of the game and one of one's own: the mark is on them and follows them. Two quests
+at once: pick the other in DATA > Quests, the mark changes. A courier's parcel: the recipient is
+marked. The log says `quest targets: the server's quest ... leads to 1 place(s)`.

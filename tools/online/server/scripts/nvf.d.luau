@@ -68,13 +68,15 @@ export type Player = {
 	journal: (self: Player, quests: { JournalQuest }) -> number?,
 }
 
--- A quest in the player's Pip-Boy (`p:journal`): an objective is words or {text=, done=}.
+-- A quest in the player's Pip-Boy (`p:journal`): an objective is words or {text=, done=, at=}.
+-- `at`: where it is, marked on the maps and the compass while it is to do: a spawn's place, a
+-- spot with the `tag` of the package's spawn there, or an NPC's Editor ID.
 export type JournalQuest = {
 	id: string,
 	name: string?,
 	text: string?,
 	state: ("running" | "completed" | "failed")?,
-	objectives: { string | { text: string, done: boolean? } }?,
+	objectives: { string | { text: string, done: boolean?, at: (Place | { npc: string } | { tag: string, cell: string, x: number, y: number, z: number })? } }?,
 }
 
 -- `there`: in the world, enabled and not dead.

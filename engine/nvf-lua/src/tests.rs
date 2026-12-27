@@ -1503,10 +1503,15 @@ fn a_quest_of_nodes_goes_from_step_to_step() {
     };
     let q = j.iter().find(|q| q.id == "drawn").unwrap();
     assert_eq!(q.objectives, vec![("go to: Camp".to_string(), true), ("Clear the camp (1 of 2)".to_string(), false)]);
+    // Only the goal still to do is marked on the map.
+    assert_eq!(q.marks, vec![JournalAt::Place(Target::Spot { cell: "WastelandNV".into(), pos: [1000.0, 0.0, 0.0], yaw: 0.0 })]);
     h.emit(Event::Kill { killer: Some(ann.clone()), victim: gecko(0xFF00_0002) });
     h.tick(clock(at + 13.0), 8.0);
     h.tick(clock(at + 15.0), 8.0);
-    assert!(acts(&mut h).contains(&Action::Notify { session: 7, text: "Drawn: talk to Easy Pete".into() }));
+    let all: Vec<Action> = h.take_actions().into_iter().map(|a| a.2).collect();
+    assert!(all.contains(&Action::Notify { session: 7, text: "Drawn: talk to Easy Pete".into() }));
+    let marks: Vec<&JournalAt> = all.iter().filter_map(|a| if let Action::Journal { quests, .. } = a { Some(quests) } else { None }).flatten().filter(|q| q.id == "drawn").flat_map(|q| &q.marks).collect();
+    assert_eq!(marks, [&JournalAt::Npc("GSEasyPete".into())]);
     // Another NPC's: with no opening line his answers are listed at once, one of them for
     // who has the hides; it takes them, pays and ends the quest.
     assert_eq!(listed(&mut h, &pete), ["T5"]);

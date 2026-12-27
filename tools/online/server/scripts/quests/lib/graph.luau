@@ -128,6 +128,16 @@ local function words(def, node, n)
 	return if count and count > 1 and n then say("pip_goal", text, n, count) else text
 end
 
+-- Where a node's goal is, for the map (an objective's `at`); nil: nowhere in particular.
+local function goal_at(node)
+	if node.kind == "talk" then
+		return (people[node.npc] or {}).at
+	elseif node.kind == "go" or node.kind == "kill" then
+		return spot(node.point)
+	end
+	return nil
+end
+
 local function far(p, node, at)
 	if node.kind == "fetch" then
 		return math.min(p:count(node.item) or 0, node.count or 1)
@@ -163,7 +173,7 @@ function G.objectives(p, def)
 			table.insert(list, { text = words(def, node), done = true })
 		end
 	end
-	table.insert(list, { text = G.words(p, def), done = false })
+	table.insert(list, { text = G.words(p, def), done = false, at = goal_at(def.by[at.n]) })
 	return list
 end
 

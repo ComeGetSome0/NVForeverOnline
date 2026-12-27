@@ -261,7 +261,9 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// 214 (26.276, dialogue of the server's own): the view of a server's conversation carries
 /// the words of the lines no plugin holds, and the server names the NPCs that say them
 /// (`repl::Term::Talkers`); a game of 213 would show empty lines and drop the list.
-pub const VERSION: u16 = 214;
+/// 215 (26.277, places of the server's quests): a quest of the Pip-Boy's list carries the
+/// places it leads to (`repl::JournalEntry::marks`); a game of 214 would drop the list.
+pub const VERSION: u16 = 215;
 /// A game's state sent for this long with none newer is its last again: it is behind a
 /// loading screen, or stalled ([`more_flag::STILL`]) [design: longer than a slow frame].
 const STATE_OLD: Duration = Duration::from_millis(500);

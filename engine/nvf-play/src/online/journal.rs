@@ -4,9 +4,12 @@
 //! (`pipboy::data`) shows them beside the game's own quests, with their objectives.
 //!
 //! They are no quest records: no script runs for them, nothing in `fnv_game::Game` holds
-//! them, and the HUD's quest notices and the map's quest targets do not know them. Each is
+//! them, and the HUD's quest notices do not know them. Each is
 //! given a FormID of its own in [`FORM_BASE`]'s range, so the page's list, its order and its
 //! active quest take them as they take a record's FormID.
+//!
+//! The places of the active one's objectives ([`Mark`], §26.277) are marked on the maps and
+//! the compass as a quest's targets are (`pipboy::data`, `compass`).
 
 use bevy::prelude::*;
 
@@ -18,7 +21,7 @@ pub const FORM_BASE: u32 = 0xFF7F_0000;
 const FORMS_MAX: u32 = 0x1_0000;
 
 /// A server quest as the Pip-Boy shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Quest {
     pub name: String,
     /// A few words shown over its objectives (may be empty).
@@ -27,6 +30,19 @@ pub struct Quest {
     pub failed: bool,
     /// Its objectives in the server's order: the words, and whether done.
     pub objectives: Vec<(String, bool)>,
+    /// The places of the objectives still to do.
+    pub marks: Vec<Mark>,
+}
+
+/// A place a quest leads to (nvf-net `repl::JournalMark`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Mark {
+    /// The interior cell, or the worldspace outdoors.
+    pub space: u32,
+    pub indoors: bool,
+    pub pos: [f32; 3],
+    /// Who or what is there, followed while this game knows where it is; 0: nobody.
+    pub reference: u32,
 }
 
 impl Quest {

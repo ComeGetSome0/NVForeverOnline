@@ -14,6 +14,7 @@ local fresh = false
 local function tag_of(key)
 	return "npc:" .. key
 end
+P.tag_of = tag_of
 
 -- A row of npcs/ with a body, and the points there are.
 function P.define(key, row, points, name)
