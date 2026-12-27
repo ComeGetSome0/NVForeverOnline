@@ -15107,8 +15107,8 @@ Publish refuses an NPC that looks or is dressed as a plugin the server lacks has
 
 **The editor's and the bundle's version is 3** (it was 2): an older editor would drop `[body]`. The game's protocol (213) and schema (16) are unchanged.
 
-**Known**: one who can be killed leaves its things to who kills it, each time. After a fight one that stands comes back to its place but may face another way
-(`marker_heading` knows the heading of placed references only). Level and health are the look's own. An NPC is exported only with a quest it is in.
+**Known**: one who can be killed leaves its things to who kills it, each time (a choice since 26.280). After a fight one that stands comes back to its place but may face another way
+(`marker_heading` knows the heading of placed references only). Level and health are the look's own (or told: 26.280). An NPC is exported only with a quest it is in.
 
 **Checked**: clippy of `nvf-quests`, `nvf-editor` (Windows' target too), `nvf-lua` and `nvforever` where the cloud's newer clippy names only old lines in files not
 touched here (`fnv-script`, `nvf-play`, `nif_mirror.rs`). No dependency from outside the repository is new, so cargo deny was not run. Tests of `nvf-quests` (31), `nvf-editor` (8), `nvf-lua` (30). New: the records' bytes; the plugin loaded by the game's own code over a master made in memory, the NPC
@@ -15383,3 +15383,54 @@ smoothness, then each switch of Shown. (2) Fly to Primm: the land gets finer ahe
 (3) "+ Safe zone" at the camp, drag the edge, Publish: two players cannot hurt each other inside the
 ring and can outside it. (4) "+ Respawn", Publish, die near it: one comes back there, facing as the arrow.
 (5) The shipped zone and spawn points of Goodsprings stand where they are in the game.
+
+### 26.280 The editor's own NPCs: level, health, a route, and what they carry stays with them (2026-12-27, claude/quest-editor-npcs)
+
+The owner (2026-12-27): "Свои NPC сильнее. Задавать им уровень и здоровье, патрули по нескольким точкам.
+Вещи с убитого NPC сейчас падают при каждом respawn, это можно исправить." Protocol **216**, editor
+version **5**, a quests' file (`nvf_quests`) of form 4; schema unchanged. It stands on 26.276-279.
+
+None of this is in the plugin: the server's script tells it after the spawn, so it changes with a
+Publish, without a restart, on the NPC that already stands there.
+
+- **`nvf.world.manner(tag, {level=, health=, keeps=, route={spots}, wait=})`** (`nvf-lua`, permission
+  `world.write`): what the spawns of a tag are like from now on, all of it at once.
+  `lib/people.luau` calls it after each spawn and each reload.
+- **Level** (1-100) and **health** (1-100,000) [design]: health is exactly that, `npc-health` does not
+  change it (`RefExtra::full_health`); `npc-damage` works as before. The level goes to the clients
+  with the life state (`Value::Life`), so the bar over the head shows it.
+- **Its things stay with it** unless its card says "С убитого можно забрать вещи": the body lists
+  nothing, takes nothing in, the weapon does not fall as it dies nor from a crippled arm. **This is the
+  rule for the NPCs already made too**: their cards have no word on it, and no is the default.
+- **A route**: the point it stands at, then up to 32 more, `wait` seconds at each, round and round
+  (`server/beats.rs`). An actor made at run time has a package "near editor location", which for it is
+  where it was made; the server moves that place to the next point and has the AI take its package up
+  afresh. So it walks as the game's own travellers do, and a talk or a fight comes first. One that
+  stands 30 seconds away from its point found no way and goes on to the next [design]. `fnv-ai` is
+  not changed.
+- **The card**: level and health "как у образца" or a number; стоит / гуляет рядом / патрулирует with
+  the list of points; the box for its things under "Можно убить".
+- **The World tab**: "+ Патруль" (an own NPC picked) puts the next point where one clicks, with Shift
+  several; the route is drawn, green for who is picked, its points are named `Ivan: 2` and are dragged,
+  turned, lifted and deleted as others. With the NPC's own place deleted the next point is its place.
+
+**Known**: walking about and a route are one or the other. One that walked about and gets a route has
+another package: that change waits for a restart as a new NPC does. It turns to the point's heading only
+as well as the game's travel does. After a restart of the server it begins at its first point. Far
+from every player it does not walk. A route through a door is told as a warning: see it in the game.
+
+**Checked**: clippy (`-D warnings`; three lints of the newer toolchain allowed, they name old lines) of
+nvf-quests, nvf-editor (Windows target too), nvf-net, nvf-lua, nvf-play, nvforever; tests of nvf-quests,
+nvf-editor, nvf-net, nvf-lua, and nvforever's `online::`. New: the game's own AI walks an NPC of the
+plugin to a moved place and stands there with level 12 and health 400
+(`crates/nvf-quests/tests/own_npc.rs`); the clock of a route; the script's words; a route by clicks. In
+the window under Xvfb on a made-up game: the card, the route, a point put with the button. Not checked:
+a build and a running server.
+
+**For the batch, live** (server, clients and every author's editor together): (1) An NPC with level 12
+and health 400: `Lvl.12` over its head, it takes 400 damage; change both, Publish: at once, no
+restart. (2) A route of three points in Goodsprings, one round a house: it walks, stands its seconds,
+comes back to the first; both clients see the same; talk to it on its way, hit it, it goes on after.
+(3) Kill it: nothing on the ground, the body lists nothing; tick the box, Publish, kill it again: its
+things are there. (4) Cripple its arm: it keeps its weapon. (5) Restart the server: it is there once,
+with the same level, and goes on along its route. (6) A route through a door.

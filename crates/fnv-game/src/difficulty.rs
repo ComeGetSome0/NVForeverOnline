@@ -120,7 +120,7 @@ impl Game<'_> {
             return 0;
         }
         let ratio = mult / old;
-        let npcs: Vec<FormId> = self.extra.iter().filter(|(_, e)| e.av_damage.contains_key(&crate::actor_values::HEALTH)).map(|(r, _)| *r).filter(|r| self.npc_strength_applies(*r)).collect();
+        let npcs: Vec<FormId> = self.extra.iter().filter(|(_, e)| e.full_health.is_none() && e.av_damage.contains_key(&crate::actor_values::HEALTH)).map(|(r, _)| *r).filter(|r| self.npc_strength_applies(*r)).collect();
         for r in &npcs {
             if let Some(d) = self.extra.get_mut(r).and_then(|e| e.av_damage.get_mut(&crate::actor_values::HEALTH)) {
                 *d *= ratio;

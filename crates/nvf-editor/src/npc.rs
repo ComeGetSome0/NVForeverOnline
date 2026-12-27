@@ -8,10 +8,28 @@ use crate::windows::{For, Picker, Window};
 use eframe::egui::{self, RichText};
 use nvf_quests::data::Entry;
 use nvf_quests::graph::Step;
-use nvf_quests::model::{own_key, Body, Carried, Lang, Npc, Record, CARRIED_MAX};
+use nvf_quests::model::{own_key, Body, Carried, Lang, Npc, Record, CARRIED_MAX, HEALTH_MAX, LEVEL_MAX, ROUTE_MAX};
 
 /// How far one walks about that was only told to [design]: a camp's width.
 const WANDER: i64 = 300;
+/// How long one stands at each point of a route that was only told to [design], seconds.
+pub const WAIT: i64 = 10;
+
+/// What it does at its place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum There {
+    Stands,
+    Walks,
+    Patrols,
+}
+
+fn does(b: &Body) -> There {
+    match (b.route.is_empty(), b.wander > 0) {
+        (false, _) => There::Patrols,
+        (_, true) => There::Walks,
+        _ => There::Stands,
+    }
+}
 
 fn record(e: &Entry) -> Record {
     Record { edid: e.edid.clone(), plugin: e.plugin.clone(), form: e.form }
@@ -30,6 +48,7 @@ impl App {
         egui::ScrollArea::vertical().id_salt(("npc form", key)).auto_shrink([false, false]).show(ui, |ui| {
             ui.push_id(key, |ui| {
                 self.looks(ui, &mut n, &mut b);
+                self.strength(ui, &mut b);
                 self.carries(ui, &mut b);
                 self.stands(ui, &mut b);
                 head(ui, self.t("Dialogue", "Диалог"));
@@ -59,13 +78,38 @@ impl App {
             });
             self.find(ui, self.t("Choose…", "Выбрать…"), For::Like);
         });
-        row(ui, "", |ui| ui.label(RichText::new(self.t("Race, sex, face, hair, voice, skills and health are taken from this NPC", "Раса, пол, лицо, причёска, голос, навыки и здоровье берутся у этого NPC")).weak().small()));
+        row(ui, "", |ui| ui.label(RichText::new(self.t("Race, sex, face, hair, voice and skills are taken from this NPC", "Раса, пол, лицо, причёска, голос и навыки берутся у этого NPC")).weak().small()));
     }
 
     fn find(&mut self, ui: &mut egui::Ui, text: &str, to: For) {
         let hint = self.t("The game's data is not read: set its folder in the settings", "Данные игры не прочитаны: укажи папку в настройках");
         if ui.add_enabled(self.game.is_some(), egui::Button::new(text)).on_disabled_hover_text(hint).clicked() {
             self.window = Some(Window::Pick(Picker::new(to)));
+        }
+    }
+
+    /// Its level and health: the look's, or its own.
+    fn strength(&self, ui: &mut egui::Ui, b: &mut Body) {
+        for (name, v, first, most, about) in [
+            (self.t("Level", "Уровень"), &mut b.level, 10, LEVEL_MAX, ""),
+            (self.t("Health", "Здоровье"), &mut b.health, 200, HEALTH_MAX, self.t("Exactly so much: the server's npc-health does not change it", "Ровно столько: npc-health сервера его не меняет")),
+        ] {
+            row(ui, name, |ui| {
+                let mut own = *v > 0;
+                ui.selectable_value(&mut own, false, self.t("as the look's", "как у образца"));
+                ui.selectable_value(&mut own, true, self.t("its own", "задать"));
+                match (own, *v > 0) {
+                    (true, false) => *v = first,
+                    (false, _) => *v = 0,
+                    _ => {}
+                }
+                if own {
+                    let r = ui.add(egui::DragValue::new(v).range(1..=most));
+                    if !about.is_empty() {
+                        r.on_hover_text(about);
+                    }
+                }
+            });
         }
     }
 
@@ -107,19 +151,33 @@ impl App {
         head(ui, self.t("Place and manner", "Место и поведение"));
         self.point(ui, &mut b.point);
         row(ui, self.t("There it", "Там он"), |ui| {
-            let mut walks = b.wander > 0;
-            ui.selectable_value(&mut walks, false, self.t("stands", "стоит"));
-            ui.selectable_value(&mut walks, true, self.t("walks about", "гуляет рядом"));
-            match (walks, b.wander > 0) {
-                (true, false) => b.wander = WANDER,
-                (false, _) => b.wander = 0,
-                _ => {}
+            let was = does(b);
+            let mut now = was;
+            ui.selectable_value(&mut now, There::Stands, self.t("stands", "стоит"));
+            ui.selectable_value(&mut now, There::Walks, self.t("walks about", "гуляет рядом"));
+            ui.selectable_value(&mut now, There::Patrols, self.t("patrols", "патрулирует"));
+            if now != was {
+                // The route it had is there again when the choice is taken back.
+                let kept = ui.scope_id().with("route");
+                if was == There::Patrols {
+                    ui.data_mut(|d| d.insert_temp(kept, std::mem::take(&mut b.route)));
+                }
+                b.wander = if now == There::Walks { WANDER } else { 0 };
+                if now == There::Patrols {
+                    b.route = ui.data(|d| d.get_temp(kept)).filter(|r: &Vec<String>| !r.is_empty()).unwrap_or_else(|| vec![String::new()]);
+                    b.wait = if b.wait > 0 { b.wait } else { WAIT };
+                } else {
+                    b.wait = 0;
+                }
             }
-            if walks {
+            if now == There::Walks {
                 ui.label(self.t("no further than", "не дальше"));
                 ui.add(egui::DragValue::new(&mut b.wander).range(64..=5000).speed(10.0)).on_hover_text(self.t("In the game's units: 100 is about a metre and a half", "В единицах игры: 100 это примерно полтора метра"));
             }
         });
+        if does(b) == There::Patrols {
+            self.route(ui, b);
+        }
         row(ui, self.t("Attacked, it", "Если напали"), |ui| {
             ui.selectable_value(&mut b.coward, false, self.t("fights back", "отбивается"));
             ui.selectable_value(&mut b.coward, true, self.t("runs", "убегает"));
@@ -138,6 +196,45 @@ impl App {
                 ui.label(RichText::new(self.t("it falls and gets up again", "упадёт и поднимется снова")).weak());
             }
         });
+        if b.mortal {
+            row(ui, "", |ui| {
+                ui.checkbox(&mut b.loot, self.t("Its things can be taken from its body", "С убитого можно забрать вещи")).on_hover_text(self.t("Each time it is killed: whoever waits for it gets them again and again", "Каждый раз, когда его убьют: кто дождётся его снова, снова их получит"));
+            });
+        } else {
+            b.loot = false;
+        }
+    }
+
+    /// The points it goes to after its own, in their order.
+    fn route(&self, ui: &mut egui::Ui, b: &mut Body) {
+        let (mut out, mut up) = (None, None);
+        for (i, p) in b.route.iter_mut().enumerate() {
+            let name = if i == 0 { self.t("then goes to", "потом идёт к") } else { "" };
+            row(ui, name, |ui| {
+                self.point_list(ui, ("route", i), p);
+                if ui.add_enabled(i > 0, egui::Button::new("^")).on_hover_text(self.t("earlier", "раньше")).clicked() {
+                    up = Some(i);
+                }
+                if ui.button("x").clicked() {
+                    out = Some(i);
+                }
+            });
+        }
+        if let Some(i) = up {
+            b.route.swap(i - 1, i);
+        }
+        if let Some(i) = out {
+            b.route.remove(i);
+        }
+        row(ui, "", |ui| {
+            if ui.add_enabled(b.route.len() < ROUTE_MAX, egui::Button::new(self.t("+ Point of the route", "+ Точка маршрута"))).clicked() {
+                b.route.push(String::new());
+            }
+            ui.label(self.t("stands at each", "стоит на каждой"));
+            ui.add(egui::DragValue::new(&mut b.wait).range(0..=3600).suffix(self.t(" s", " с")));
+        });
+        let about = self.t("From the last it goes back to the first. On the World tab the route is put by clicks: pick the NPC and press + Patrol", "От последней он возвращается к первой. На вкладке «Мир» маршрут ставится кликами: выбери NPC и нажми «+ Патруль»");
+        row(ui, "", |ui| ui.label(RichText::new(about).weak().small()));
     }
 
     /// The quests it is in, and a new talk with it.
@@ -209,7 +306,7 @@ impl App {
         let new = self.book.new_npc(body.like.clone(), name);
         let n = self.book.npcs.get_mut(&new).expect("made above");
         // It stands somewhere else: two in one place would be in each other.
-        n.body = Some(Body { point: String::new(), ..body });
+        n.body = Some(Body { point: String::new(), route: Vec::new(), wait: 0, ..body });
         (n.greeting, n.status_say, n.status_answer) = (old.greeting, old.status_say, old.status_answer);
         self.npc = Some(new);
     }

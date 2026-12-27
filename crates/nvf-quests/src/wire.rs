@@ -21,8 +21,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Both sides must have the same: a quest's field that one of them does not know would be lost.
 /// 2: diagrams and points (§26.266). 3: NPCs of the editor's own (§26.269) and points put in
-/// the editor (§26.270). 4: the server's rules (§26.278).
-pub const VERSION: u32 = 4;
+/// the editor (§26.270). 4: the server's rules (§26.278). 5: the level, health and route of the
+/// editor's own NPCs (§26.280).
+pub const VERSION: u32 = 5;
 pub const NONCE: &str = "/quests/nonce";
 pub const ALL: &str = "/quests/all";
 pub const PUT: &str = "/quests/put";

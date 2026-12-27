@@ -20,7 +20,7 @@
 use crate::authors::{Author, Authors};
 use crate::folder::{Folder, Place, Saved, Thing};
 use crate::graph::{Node, ANSWERS_MAX, NODES_MAX};
-use crate::model::{good_folder, good_id, now, Book, Carried, Kind, Lang, Npc, Quest, Words, CARRIED_MAX};
+use crate::model::{good_folder, good_id, now, Book, Carried, Kind, Lang, Npc, Quest, Words, CARRIED_MAX, HEALTH_MAX, LEVEL_MAX, ROUTE_MAX};
 use crate::points::{self, Point};
 use crate::rows::{self, Named, Sort};
 use crate::wire::{self, Done, Put, Refused, There, VERSION};
@@ -480,7 +480,7 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
         if let Some(b) = &n.body {
             let number = |n: i64| (0..=10_000_000).contains(&n);
             let item = |i: &Carried| short(&i.edid) && plugin(&i.plugin) && number(i.count);
-            if !short(&b.point) || !number(b.wander) || !number(b.respawn) || !short(&b.like.edid) || !plugin(&b.like.plugin) || b.items.len() > CARRIED_MAX || !b.items.iter().all(item) {
+            if !short(&b.point) || !number(b.wander) || !number(b.respawn) || !short(&b.like.edid) || !plugin(&b.like.plugin) || b.items.len() > CARRIED_MAX || !b.items.iter().all(item) || b.route.len() > ROUTE_MAX || !b.route.iter().all(|p| good_id(p)) || !(0..=LEVEL_MAX).contains(&b.level) || !(0..=HEALTH_MAX).contains(&b.health) || !(0..=86_400).contains(&b.wait) {
                 bad(&n.key, "what this NPC is like is not as it should be", "неверное описание своего NPC");
             }
         }
@@ -853,6 +853,10 @@ mod tests {
         assert!(change(&|b| b.like.plugin = "OnlineQuests.esp".into()).contains("not as it should be"));
         assert!(change(&|b| b.point = "nowhere".into()).contains("no point nowhere"));
         assert!(change(&|b| b.respawn = -1).contains("not as it should be"));
+        assert!(change(&|b| b.level = 101).contains("not as it should be"));
+        assert!(change(&|b| b.health = -5).contains("not as it should be"));
+        assert!(change(&|b| b.route = vec!["../gate".into()]).contains("not as it should be"));
+        assert!(change(&|b| b.route = vec!["nowhere".into()]).contains("no point nowhere"));
         assert_eq!(put(&h, &anna, &good).0, 200);
         let now = all(&h, &anna);
         assert_eq!((now.npcs[0].key.as_str(), now.npcs[0].name.en.as_str(), h.place.staged().exists()), (k.as_str(), "Ivan", true));

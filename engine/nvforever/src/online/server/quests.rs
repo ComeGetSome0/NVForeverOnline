@@ -260,7 +260,7 @@ fn package() -> Result<&'static Path, String> {
 fn by_point(package: &Path, id: &str, drafts: bool) -> Option<String> {
     let book = Folder::read(Place { package: package.to_path_buf(), ..Default::default() }).kept;
     let quest = book.quests.values().find(|q| (drafts || !q.off) && q.nodes.iter().any(|n| n.point == id)).map(|q| format!("the quest {}", q.id));
-    let quest = quest.or_else(|| book.npcs.values().find(|n| n.body.as_ref().is_some_and(|b| b.point == id)).map(|n| format!("the NPC {}", n.key)));
+    let quest = quest.or_else(|| book.npcs.values().find(|n| n.body.as_ref().is_some_and(|b| b.points().any(|p| p == id))).map(|n| format!("the NPC {}", n.key)));
     quest.or_else(|| rules_by_point(id).first().map(|(_, what)| what.clone()))
 }
 

@@ -136,7 +136,12 @@ it made under the package's tag `wave1` (kept in the database: a restart still k
 256 a tag). `nvf.world.alive("wave1")` is how many of them live, counted by the server about
 once a second (`nil` for a tag that holds nothing, or whose spawn the server has not counted
 yet); a `kill`'s victim carries its `tag`; `nvf.world.despawn("wave1")` takes them all from
-the world, alive or dead. `nvf.world.reset_cell("MPFarm01")` brings back, now, everything of
+the world, alive or dead. `nvf.world.manner("wave1", {level = 12, health = 400, keeps = true,
+route = {spot, spot}, wait = 20})` says what those of the tag are like from now on, all of it at
+once (what is left out is as their record has it): their level, their full health whatever
+`npc-health` is, that nobody gets what they have, and the spots (`{cell =, x =, y =, z =}`, 64 at
+most) they walk between, `wait` seconds at each, round and round. A route needs an actor whose
+package is near its editor location. `nvf.world.reset_cell("MPFarm01")` brings back, now, everything of
 that cell with a respawn clock running: emptied containers, taken items, the dead placed
 there; and takes away what was left lying there: dropped items, bodies, dead players' bags. A worldspace's Editor ID resets every cell of its grid.
 

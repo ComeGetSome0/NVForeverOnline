@@ -170,7 +170,39 @@ pub struct Body {
     /// What it wears and carries; none: as `like` does.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Carried>,
+    /// Its level and its full health; 0: as `like` has (docs/design/online-server.md
+    /// §26.280).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub level: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub health: i64,
+    /// The points it goes to after `point`, one after another and back to it, with `wait`
+    /// seconds at each; none: it stays.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub route: Vec<String>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub wait: i64,
+    /// Who kills it may take what it has, every time.
+    #[serde(skip_serializing_if = "is_false")]
+    pub loot: bool,
 }
+
+impl Body {
+    /// The points it goes by.
+    pub fn points(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.point).chain(&self.route).filter(|p| !p.is_empty())
+    }
+
+    pub fn points_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        std::iter::once(&mut self.point).chain(&mut self.route)
+    }
+}
+
+/// The most points of an NPC's route, but for the one it stands at; its highest level and
+/// the most health [design].
+pub const ROUTE_MAX: usize = 32;
+pub const LEVEL_MAX: i64 = 100;
+pub const HEALTH_MAX: i64 = 100_000;
 
 /// The things an NPC of the editor's own carries, at most [design].
 pub const CARRIED_MAX: usize = 32;
@@ -657,7 +689,7 @@ impl Book {
     /// stand there, then the server's rules.
     pub fn by_point<'a>(&'a self, id: &'a str) -> impl Iterator<Item = By<'a>> {
         let quests = self.quests.values().filter(move |q| q.nodes.iter().any(|n| n.point == id)).map(By::Quest);
-        let npcs = self.npcs.values().filter(move |n| n.body.as_ref().is_some_and(|b| b.point == id)).map(By::Npc);
+        let npcs = self.npcs.values().filter(move |n| n.body.as_ref().is_some_and(|b| b.points().any(|p| p == id))).map(By::Npc);
         quests.chain(npcs).chain(self.rows.iter().filter(move |(_, r)| r.text("point") == id).map(|(i, _)| By::Row(i)))
     }
 
@@ -677,7 +709,7 @@ impl Book {
         let Some(mut p) = self.points.remove(from) else { return from.into() };
         let id = self.free_point(to);
         let nodes = self.quests.values_mut().flat_map(|q| &mut q.nodes).map(|n| &mut n.point);
-        for at in nodes.chain(self.npcs.values_mut().filter_map(|n| n.body.as_mut()).map(|b| &mut b.point)).filter(|p| *p == from) {
+        for at in nodes.chain(self.npcs.values_mut().filter_map(|n| n.body.as_mut()).flat_map(Body::points_mut)).filter(|p| *p == from) {
             at.clone_from(&id);
         }
         for r in self.rows.values_mut().filter(|r| r.text("point") == from) {
@@ -840,7 +872,8 @@ pub struct Bundle {
 }
 
 /// 2: diagrams (`graph`), which an editor of 1 cannot read. 3: NPCs of the editor's own.
-pub const BUNDLE_VERSION: u32 = 3;
+/// 4: their level, health and route.
+pub const BUNDLE_VERSION: u32 = 4;
 
 /// What putting in a quest of a bundle would do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -859,7 +892,7 @@ impl Bundle {
         let quests: Vec<Quest> = ids.into_iter().filter_map(|id| book.quests.get(id).cloned()).collect();
         let people: BTreeSet<&str> = quests.iter().flat_map(Quest::people).collect();
         let npcs: Vec<Npc> = people.iter().filter_map(|k| book.npcs.get(*k).cloned()).collect();
-        let points: BTreeSet<&String> = quests.iter().flat_map(|q| &q.nodes).map(|n| &n.point).chain(npcs.iter().filter_map(|n| n.body.as_ref()).map(|b| &b.point)).collect();
+        let points: BTreeSet<&String> = quests.iter().flat_map(|q| &q.nodes).map(|n| &n.point).chain(npcs.iter().filter_map(|n| n.body.as_ref()).flat_map(Body::points)).collect();
         Bundle {
             nvf_quests: BUNDLE_VERSION,
             points: points.into_iter().filter_map(|p| book.points.get(p).cloned()).collect(),
@@ -934,7 +967,7 @@ impl Bundle {
         }
         book.retired.remove(id);
         // The points it goes by, where this book has none of that name.
-        let stands = q.people().filter_map(|k| book.npcs.get(k)?.body.as_ref()).map(|b| &b.point);
+        let stands = q.people().filter_map(|k| book.npcs.get(k)?.body.as_ref()).flat_map(Body::points);
         let wanted: BTreeSet<String> = q.nodes.iter().map(|n| &n.point).chain(stands).cloned().collect();
         for p in self.points.iter().filter(|p| p.fits() && wanted.contains(&p.id)) {
             book.points.entry(p.id.clone()).or_insert_with(|| p.clone());

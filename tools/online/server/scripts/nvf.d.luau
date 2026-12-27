@@ -85,6 +85,8 @@ export type Whereabouts = { name: string, cell: string, cell_name: string, inter
 -- `cell`: a cell's Editor ID, or a worldspace's for a spot outdoors.
 export type Spot = { cell: string, x: number, y: number, z: number, yaw: number? }
 export type Place = Player | string | Spot
+-- What a tag's spawns are like; left out: as their record has it. `route`: two spots or more.
+export type Manner = { level: number?, health: number?, keeps: boolean?, route: { string | Spot }?, wait: number? }
 export type RespawnRule = { at: Place | { Place }, wait: number?, keep: boolean? }
 
 export type Button = string | { id: string, label: string? }
@@ -135,6 +137,7 @@ declare nvf: {
 		spawn: (form: string, count: number?, at: Place, tag: string?) -> number,
 		despawn: (tag: string) -> number,
 		alive: (tag: string) -> number?,
+		manner: (tag: string, how: Manner) -> number,
 		-- A cell's Editor ID, or a worldspace's (every cell of it): as authored again, and
 		-- what was left lying there (dropped items, bodies, dead players' bags) gone.
 		reset_cell: (cell: string) -> number,

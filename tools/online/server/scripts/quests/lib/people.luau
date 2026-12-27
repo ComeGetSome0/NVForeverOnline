@@ -1,11 +1,13 @@
 --!nonstrict
 -- The NPCs made in the quest editor (npcs/<key>.toml with a `body`; online-server.md
 -- §26.269): each is put at its point as the server starts, moved when the point is, and back
--- some time after its death. What they are like is in the editor's plugin.
+-- some time after its death. How they look is in the editor's plugin; their level, health,
+-- route and whether their things can be taken are told to the server here (§26.280), so
+-- those need no restart.
 
 local P = {}
 
--- key -> { npc, where, wait, name }.
+-- key -> { npc, where, wait, name, manner }.
 local wanted = {}
 -- What this run of the package did with each: { sign, id (its spawn), refused, died }.
 local put = {}
@@ -27,10 +29,34 @@ function P.define(key, row, points, name)
 		nvf.warn(string.format("the NPC %s stands nowhere: there is no point %s", key, body.point))
 		return
 	end
+	local function spot(p)
+		return { cell = p.cell, x = p.x, y = p.y, z = p.z, yaw = p.yaw or 0 }
+	end
+	local route = {}
+	for _, id in body.route or {} do
+		if points[id] then
+			table.insert(route, spot(points[id]))
+		else
+			nvf.warn(string.format("the NPC %s: there is no point %s of its route", key, id))
+		end
+	end
+	if #route > 0 then
+		table.insert(route, 1, spot(at))
+	end
+	local function set(n)
+		return if (n or 0) > 0 then n else nil
+	end
 	wanted[key] = {
+		manner = {
+			level = set(body.level),
+			health = set(body.health),
+			keeps = not body.loot,
+			route = route,
+			wait = body.wait or 0,
+		},
 		npc = row.npc,
 		name = name or key,
-		where = { cell = at.cell, x = at.x, y = at.y, z = at.z, yaw = at.yaw or 0 },
+		where = spot(at),
 		-- One that cannot be killed is missing only when something took it away.
 		wait = if body.mortal then body.respawn or 600 else 5,
 	}
@@ -45,6 +71,7 @@ local function place(key, w)
 	nvf.world.despawn(tag_of(key))
 	local sign = sign_of(w)
 	put[key] = { sign = sign, id = nvf.world.spawn(w.npc, 1, w.where, tag_of(key)) }
+	nvf.world.manner(tag_of(key), w.manner)
 	nvf.store.set("npc." .. key, sign)
 end
 
@@ -60,6 +87,7 @@ local function look()
 				place(key, w)
 			else
 				put[key] = { sign = sign }
+				nvf.world.manner(tag_of(key), w.manner)
 			end
 		elseif at.refused or alive == nil then
 			-- Not of the plugin the server runs, or not counted yet.

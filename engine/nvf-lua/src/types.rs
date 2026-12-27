@@ -295,6 +295,21 @@ pub enum Target {
     Spot { cell: String, pos: [f32; 3], yaw: f32 },
 }
 
+/// What a spawned actor is like (`nvf.world.manner`): all of it is set, what is `None` as
+/// its record has it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Manner {
+    pub level: Option<u16>,
+    /// Its full health, whatever the server's `npc-health` is.
+    pub health: Option<f32>,
+    /// Nobody gets what it has: not from its body, its pockets or its hand.
+    pub keeps: bool,
+    /// The spots it goes between, one after another and round again, `wait` seconds at
+    /// each; none: it stays where it was put.
+    pub route: Vec<Target>,
+    pub wait: f32,
+}
+
 /// Where a player comes back after a death while a script's rule holds it
 /// ([`Action::RespawnRule`]): one of `at` in turn, `wait` seconds after it died; `keep`:
 /// what it carried stays with it (no body is left).
@@ -338,6 +353,8 @@ pub enum Action {
     Spawn { form: String, count: u32, at: Target, tag: Option<String> },
     /// Every reference spawned under the package's `tag` goes from the world, alive or dead.
     Despawn { tag: String },
+    /// What every actor spawned under the package's `tag` is like from now on.
+    Manner { tag: String, manner: Manner },
     /// Everything of a cell (its Editor ID) with a respawn clock running is back as
     /// authored now: emptied containers, taken items, the dead placed there.
     ResetCell { cell: String },
@@ -378,7 +395,7 @@ impl Action {
             Action::Broadcast { .. } | Action::NotifyAll { .. } => "chat",
             Action::Kick { .. } | Action::Teleport { .. } | Action::RespawnRule { .. } | Action::Heal { .. } | Action::Kill { .. } | Action::SetAv { .. } => "players.write",
             Action::Give { .. } | Action::Take { .. } | Action::Equip { .. } | Action::Reward { .. } => "items",
-            Action::Spawn { .. } | Action::Despawn { .. } | Action::ResetCell { .. } | Action::Fill { .. } | Action::Lock { .. } | Action::Unlock { .. } | Action::Respawn { .. } | Action::EventOpen { .. } | Action::EventClose { .. } => "world.write",
+            Action::Spawn { .. } | Action::Despawn { .. } | Action::Manner { .. } | Action::ResetCell { .. } | Action::Fill { .. } | Action::Lock { .. } | Action::Unlock { .. } | Action::Respawn { .. } | Action::EventOpen { .. } | Action::EventClose { .. } => "world.write",
             Action::Run { .. } => "world.console",
             Action::QuestStart { .. } | Action::QuestStage { .. } | Action::QuestParticipant { .. } => "quests",
         })

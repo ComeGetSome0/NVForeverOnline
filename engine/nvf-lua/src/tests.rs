@@ -1357,7 +1357,7 @@ fn an_npc_of_the_editors_own_stands_at_its_point() {
     let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
     assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
     let tag = "npc:own_ivan".to_string();
-    let puts = |x: f32| vec![Action::Despawn { tag: tag.clone() }, Action::Spawn { form: "MPE_own_ivan".into(), count: 1, at: Target::Spot { cell: "WastelandNV".into(), pos: [x, 0.0, 5.0], yaw: 90f32.to_radians() }, tag: Some(tag.clone()) }];
+    let puts = |x: f32| vec![Action::Despawn { tag: tag.clone() }, Action::Spawn { form: "MPE_own_ivan".into(), count: 1, at: Target::Spot { cell: "WastelandNV".into(), pos: [x, 0.0, 5.0], yaw: 90f32.to_radians() }, tag: Some(tag.clone()) }, Action::Manner { tag: tag.clone(), manner: Manner { keeps: true, ..Default::default() } }];
     let mut v = one_player();
     let see = |h: &mut Host, v: &mut View, n: u32| {
         v.tagged.insert(("quests".into(), tag.clone()), n);
@@ -1396,7 +1396,19 @@ fn an_npc_of_the_editors_own_stands_at_its_point() {
     h.reload("quests").unwrap();
     h.tick(clock(80.0), 8.0);
     h.tick(clock(82.0), 8.0);
-    assert_eq!(serve(&mut h), vec![], "{:?}", h.take_log());
+    assert_eq!(serve(&mut h), puts(1000.0)[2..], "{:?}", h.take_log());
+    // Its level, health, route and things (§26.280): told with no new body.
+    std::fs::write(p.join("points/well.toml"), "id = 'well'\ncell = 'WastelandNV'\nx = 1500.0\ny = 0.0\nz = 5.0\n").unwrap();
+    let plain = std::fs::read_to_string(&npc).unwrap();
+    std::fs::write(&npc, plain.replace("respawn = 60\n", "respawn = 60\nlevel = 12\nhealth = 400\nloot = true\nroute = ['well', 'gone']\nwait = 20\n")).unwrap();
+    h.reload("quests").unwrap();
+    h.tick(clock(82.5), 8.0);
+    h.tick(clock(83.5), 8.0);
+    let spot = |x: f32, yaw: f32| Target::Spot { cell: "WastelandNV".into(), pos: [x, 0.0, 5.0], yaw: yaw.to_radians() };
+    let manner = Manner { level: Some(12), health: Some(400.0), keeps: false, route: vec![spot(1000.0, 90.0), spot(1500.0, 0.0)], wait: 20.0 };
+    assert_eq!(serve(&mut h), vec![Action::Manner { tag: tag.clone(), manner }]);
+    assert!(h.take_log().iter().any(|l| l.warn && l.text.contains("no point gone of its route")));
+    std::fs::write(&npc, plain).unwrap();
     point(2000.0);
     h.reload("quests").unwrap();
     h.tick(clock(84.0), 8.0);

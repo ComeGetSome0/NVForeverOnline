@@ -12,7 +12,7 @@ use crate::windows::{For, Picker, Window};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Modifiers, PointerButton, Pos2, Rect, RichText, Sense, Stroke};
 use glam::{Affine3A, Vec3};
 use nvf_quests::data;
-use nvf_quests::model::{now, By, Npc};
+use nvf_quests::model::{now, By, Npc, ROUTE_MAX};
 use nvf_quests::folder::Thing;
 use nvf_quests::points::{Point, MOST};
 use nvf_quests::rows::{self, Id, Row, Sort};
@@ -29,6 +29,8 @@ enum Tool {
     Rule(Sort),
     /// Give an NPC of the book its place.
     Put(String),
+    /// One more point of an NPC's route.
+    Stop(String),
 }
 
 /// What the held button does.
@@ -43,7 +45,8 @@ enum Hold {
     Edge,
 }
 
-/// What is picked: a point, and the NPC standing there when it was picked by its body, or
+/// What is picked: a point, and the NPC standing there (or whose route goes there) when it
+/// was picked by its body or name, or
 /// the safe zone or respawn point that is there. One of those on a reference of the game
 /// has no point.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -63,6 +66,9 @@ impl Picked {
         self.point == o.point && (self.npc.is_none() || self.npc == o.npc) && (self.row.is_none() || self.row == o.row)
     }
 }
+
+/// The colour of the NPCs' names and routes.
+const ROUTE: Color32 = Color32::from_rgb(150, 205, 255);
 
 /// The rules that have a spot in the world, with what they are called here.
 const SPOTS: [Sort; 2] = [Sort::Zone, Sort::Respawn];
@@ -394,6 +400,13 @@ impl App {
                         self.world.tool = Tool::Rule(sort);
                     }
                 }
+                // The route of whom is picked.
+                let who = self.world.picked.as_ref().and_then(|p| p.npc.clone()).filter(|k| self.book.npcs.get(k).and_then(|n| n.body.as_ref()).is_some_and(|b| b.route.len() < ROUTE_MAX));
+                let r = ui.add_enabled(who.is_some(), egui::Button::selectable(matches!(tool, Tool::Stop(_)), self.t("+ Patrol", "+ Патруль")));
+                let r = r.on_disabled_hover_text(self.t("Pick an NPC of yours first", "Сначала выбери своего NPC"));
+                if r.on_hover_text(self.t("Click where the NPC goes next; with Shift several points one after another", "Кликни, куда NPC идёт дальше; с Shift несколько точек подряд")).clicked() {
+                    self.world.tool = who.map_or(Tool::Pick, Tool::Stop);
+                }
             });
             ui.separator();
             for (back, name, key, on) in [(true, self.t("Undo", "Отменить"), "Ctrl+Z", !self.world.past.is_empty()), (false, self.t("Redo", "Вернуть"), "Ctrl+Y", !self.world.again.is_empty())] {
@@ -531,7 +544,7 @@ impl App {
             ui.label(RichText::new(self.t("Points", "Точки")).small().strong());
             let mut any = false;
             // Where one of those above stands is told by them.
-            let theirs = self.book.npcs.values().filter_map(|n| Some(n.body.as_ref()?.point.as_str()));
+            let theirs = self.book.npcs.values().filter_map(|n| n.body.as_ref()).flat_map(|b| b.points()).map(String::as_str);
             let theirs: Vec<&str> = theirs.chain(self.book.rows.iter().filter(|((s, _), _)| SPOTS.contains(s)).map(|(_, r)| r.text("point"))).collect();
             for p in self.book.points.values().filter(|p| !theirs.contains(&p.id.as_str()) && fits(&format!("{} {} {}", p.name, p.place, p.cell))) {
                 any = true;
@@ -609,6 +622,10 @@ impl App {
             if let Some(key) = &picked.npc {
                 ui.heading(self.called(key));
                 ui.label(RichText::new(format!("NPC {key}")).weak().small());
+                if let Some(b) = self.book.npcs.get(key).and_then(|n| n.body.as_ref()).filter(|b| !b.route.is_empty()) {
+                    let at: Vec<String> = b.points().enumerate().filter(|(_, p)| **p == picked.point).map(|(i, _)| (i + 1).to_string()).collect();
+                    ui.label(format!("{} {} / {}, {} {} {}", self.t("Point of its route", "Точка маршрута"), at.join(", "), b.points().count(), self.t("stands", "стоит"), b.wait, self.t("s", "с")));
+                }
                 let (edid, wear) = self.seen_as(key);
                 let name = super::world::own_body(&edid, &wear);
                 if let Some(why) = self.world.view.body_problem(&name) {
@@ -755,7 +772,12 @@ impl App {
     fn take_away(&mut self) {
         let Some(p) = self.world.picked.clone() else { return };
         if let Some(b) = p.npc.as_ref().and_then(|k| self.book.npcs.get_mut(k)).and_then(|n| n.body.as_mut()) {
-            b.point.clear();
+            // One point of its route goes, and what comes after it is next; without a route
+            // it is put away.
+            b.route.retain(|r| *r != p.point);
+            if b.point == p.point {
+                b.point = if b.route.is_empty() { String::new() } else { b.route.remove(0) };
+            }
         }
         if let Some(id) = &p.row {
             self.book.rows.remove(id);
@@ -800,6 +822,20 @@ impl App {
         self.world.picked = Some(Picked { point: id, npc: Some(key.to_string()), row: None });
     }
 
+    /// A new point of the route of `key`: after the one that is picked, or the last.
+    fn add_stop(&mut self, key: &str, at: Vec3, yaw: f32) {
+        let after = self.world.picked.as_ref().filter(|p| p.npc.as_deref() == Some(key)).map(|p| p.point.clone());
+        let Some(n) = self.book.npcs.get(key).and_then(|n| n.body.as_ref()).map(|b| b.route.len()).filter(|n| *n < ROUTE_MAX) else { return };
+        let Some(id) = self.add_point(&format!("{} {}", self.called(key), n + 2), at, yaw) else { return };
+        let Some(b) = self.book.npcs.get_mut(key).and_then(|n| n.body.as_mut()) else { return };
+        if b.route.is_empty() {
+            (b.wander, b.wait) = (0, if b.wait > 0 { b.wait } else { crate::npc::WAIT });
+        }
+        let i = after.and_then(|a| b.route.iter().rposition(|r| *r == a)).map_or(n, |i| i + 1);
+        b.route.insert(i, id.clone());
+        self.world.picked = Some(Picked { point: id, npc: Some(key.to_string()), row: None });
+    }
+
     /// A new safe zone or respawn point there.
     fn add_spot(&mut self, sort: Sort, at: Vec3, yaw: f32) {
         let name = self.new_rule_name(sort);
@@ -832,8 +868,17 @@ impl App {
             for (id, r) in &rules {
                 out.push(Own { row: Some(Id::clone(id)), wide: radius(id, r), name: id.1.clone(), ..flag.clone() });
             }
-            if who.is_empty() && rules.is_empty() {
-                out.push(flag);
+            // Whose routes go there: which point of them it is.
+            let stops: Vec<(String, String)> = self.book.npcs.values().filter_map(|n| {
+                let b = n.body.as_ref().filter(|b| b.point != p.id)?;
+                let at: Vec<String> = b.points().enumerate().filter(|(_, r)| **r == p.id).map(|(i, _)| (i + 1).to_string()).collect();
+                (!at.is_empty()).then(|| (n.key.clone(), at.join(", ")))
+            }).collect();
+            if who.is_empty() && rules.is_empty() && stops.is_empty() {
+                out.push(flag.clone());
+            }
+            for (key, at) in stops {
+                out.push(Own { name: format!("{}: {at}", self.called(&key)), npc: Some(key), ..flag.clone() });
             }
             for key in who {
                 let (edid, wear) = self.seen_as(key);
@@ -871,6 +916,7 @@ impl App {
             .map(|o| {
                 let over = match (o.model == FLAG, is_picked(o)) {
                     (true, true) => [0.45, 1.0, 0.45, 1.0],
+                    (true, false) if o.npc.is_some() => ROUTE.to_normalized_gamma_f32(),
                     (true, false) => o.row.as_ref().map_or([1.0, 0.72, 0.2, 1.0], |r| Self::sort_colour(r.0).to_normalized_gamma_f32()),
                     (false, true) => [0.45, 1.0, 0.45, 0.25],
                     _ => [0.0; 4],
@@ -901,12 +947,46 @@ impl App {
             for o in &own {
                 self.edge_shown(&paint, rect, o, is_picked(o), r.hover_pos());
             }
+            self.routes(&paint, rect);
             self.handles(&paint, rect, &own, r.hover_pos());
             for o in &own {
                 self.name_over(&paint, rect, o, is_picked(o));
             }
         }
         self.words_over(&paint, rect);
+    }
+
+    /// The routes of the NPCs from point to point and back, as straight lines: how one goes
+    /// round what stands between is the game's.
+    fn routes(&self, paint: &egui::Painter, rect: Rect) {
+        let v = &self.world.view;
+        let picked = self.world.picked.as_ref().and_then(|p| p.npc.as_ref());
+        for n in self.book.npcs.values() {
+            let Some(b) = n.body.as_ref().filter(|b| !b.route.is_empty()) else { continue };
+            let spots: Vec<Option<Vec3>> = b.points().map(|p| self.book.points.get(p).filter(|p| p.cell.eq_ignore_ascii_case(&v.cell)).map(|p| spot(p) + Vec3::Z * 12.0)).collect();
+            let line = if picked == Some(&n.key) { Stroke::new(3.0, GREEN) } else { Stroke::new(1.5, ROUTE.gamma_multiply(0.7)) };
+            for (i, from) in spots.iter().enumerate() {
+                // Two points are one line there and back.
+                let to = spots[(i + 1) % spots.len()];
+                let (Some(a), Some(b)) = (*from, to) else { continue };
+                if spots.len() == 2 && i == 1 {
+                    continue;
+                }
+                // In pieces: a part of it may be behind the camera.
+                let at: Vec<Option<Pos2>> = (0..=24).map(|k| v.camera.seen(rect, a.lerp(b, k as f32 / 24.0))).collect();
+                for pair in at.windows(2) {
+                    if let [Some(a), Some(b)] = pair {
+                        paint.line_segment([*a, *b], line);
+                    }
+                }
+                if let (Some(a), Some(b)) = (at[12], at[13]) {
+                    let to = (b - a).normalized();
+                    if spots.len() > 2 && to.is_finite() {
+                        paint.arrow(a, to * 14.0, line);
+                    }
+                }
+            }
+        }
     }
 
     fn name_over(&self, paint: &egui::Painter, rect: Rect, o: &Own, picked: bool) {
@@ -916,7 +996,7 @@ impl App {
             return;
         }
         let Some(at) = c.seen(rect, o.at + Vec3::Z * (o.tall + 14.0)).map(|p| p - vec2(0.0, o.under as f32 * 19.0)).filter(|p| rect.contains(*p)) else { return };
-        let colour = if picked { GREEN } else if o.npc.is_some() { Color32::from_rgb(150, 205, 255) } else { o.row.as_ref().map_or(AMBER, |r| Self::sort_colour(r.0)) };
+        let colour = if picked { GREEN } else if o.npc.is_some() { ROUTE } else { o.row.as_ref().map_or(AMBER, |r| Self::sort_colour(r.0)) };
         let text = paint.layout_no_wrap(o.name.clone(), FontId::proportional(13.0), colour);
         let place = Align2::CENTER_BOTTOM.anchor_size(at, text.size());
         paint.rect_filled(place.expand2(vec2(4.0, 1.0)), 3.0, Color32::from_black_alpha(150));
@@ -961,6 +1041,7 @@ impl App {
             Tool::NewNpc => Some(self.t("Click where the NPC stands. Esc: never mind", "Кликни, где стоит NPC. Esc: отмена").to_string()),
             Tool::Rule(Sort::Zone) => Some(self.t("Click the middle of the safe zone. Esc: never mind", "Кликни, где середина safe zone. Esc: отмена").to_string()),
             Tool::Rule(_) => Some(self.t("Click where a killed player comes back. Esc: never mind", "Кликни, где появится убитый игрок. Esc: отмена").to_string()),
+            Tool::Stop(k) => Some(format!("{}: {}", self.called(k), self.t("click where they go next, with Shift several. Esc: never mind", "кликни, куда он идёт дальше, с Shift несколько. Esc: отмена"))),
             Tool::Put(k) => Some(format!("{}: {}", self.called(k), self.t("click where they stand. Esc: never mind", "кликни, где он стоит. Esc: отмена"))),
         };
         if let Some(t) = below {
@@ -1203,6 +1284,7 @@ impl App {
                 self.window = Some(Window::Pick(Picker::new(For::NewNpc)));
             }
             Tool::Put(key) => self.stand_at(key, at, yaw),
+            Tool::Stop(key) => self.add_stop(key, at, yaw),
             Tool::Rule(sort) => self.add_spot(*sort, at, yaw),
             _ => {
                 let word = self.t("Point", "Точка");
@@ -1213,7 +1295,7 @@ impl App {
             }
         }
         // With Shift one puts several.
-        if !(more && matches!(tool, Tool::Point | Tool::Rule(_))) {
+        if !(more && matches!(tool, Tool::Point | Tool::Rule(_) | Tool::Stop(_))) {
             self.world.tool = Tool::Pick;
         }
     }
@@ -1289,5 +1371,50 @@ impl Own {
     /// Whether the way it faces means something: a safe zone has none.
     fn turns(&self) -> bool {
         !self.point.is_empty() && self.row.as_ref().is_none_or(|r| r.0 != Sort::Zone)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nvf_quests::model::{Record, Words};
+
+    /// §26.280: an NPC's route by clicks: each point after the one before, one put between,
+    /// and taken away one by one.
+    #[test]
+    fn a_route_is_put_and_taken_away_point_by_point() {
+        let mut a = App::new(std::env::temp_dir().join(format!("nvf-editor-route-{}", std::process::id())));
+        a.world.view.cell = "Yard".into();
+        let key = a.book.new_npc(Record { edid: "Pete".into(), plugin: "FalloutNV.esm".into(), form: 7 }, Words::new("Ivan", "Иван"));
+        let at = |x: f32| Vec3::new(x, 0.0, 0.0);
+        a.stand_at(&key, at(0.0), 0.0);
+        a.book.npcs.get_mut(&key).unwrap().body.as_mut().unwrap().wander = 300;
+        let route = |a: &App| -> Vec<f32> { a.book.npcs[&key].body.as_ref().unwrap().points().map(|p| a.book.points[p].x).collect() };
+        a.add_stop(&key, at(1.0), 0.0);
+        a.add_stop(&key, at(2.0), 0.0);
+        assert_eq!(route(&a), [0.0, 1.0, 2.0]);
+        let b = a.book.npcs[&key].body.clone().unwrap();
+        assert_eq!((b.wander, b.wait), (0, crate::npc::WAIT));
+        // The NPC itself picked: at the end; the first point picked: after it.
+        let pick = |p: &str| Some(Picked { point: p.into(), npc: Some(key.clone()), row: None });
+        a.world.picked = pick(&b.point);
+        a.add_stop(&key, at(3.0), 0.0);
+        a.world.picked = pick(&b.route[0]);
+        a.add_stop(&key, at(1.5), 0.0);
+        assert_eq!(route(&a), [0.0, 1.0, 1.5, 2.0, 3.0]);
+        let own = a.own_here();
+        let names: Vec<&str> = own.iter().map(|o| o.name.rsplit(": ").next().unwrap()).collect();
+        assert_eq!((own.len(), names.iter().filter(|n| n.parse::<u8>().is_ok()).count()), (5, 4), "{names:?}");
+        // One of the route goes, then its own place: the next is where it stands.
+        a.take_away();
+        assert_eq!(route(&a), [0.0, 1.0, 2.0, 3.0]);
+        a.world.picked = pick(&b.point);
+        a.take_away();
+        assert_eq!((route(&a), a.book.points.len()), (vec![1.0, 2.0, 3.0], 3));
+        for _ in 0..3 {
+            a.world.picked = pick(&a.book.npcs[&key].body.as_ref().unwrap().point.clone());
+            a.take_away();
+        }
+        assert!(route(&a).is_empty() && a.book.points.is_empty());
     }
 }

@@ -909,8 +909,8 @@ pub enum Value {
     Open(bool),
     /// Locked and the lock's level; `has` false: no lock at all.
     Lock { has: bool, locked: bool, level: u8 },
-    /// Dead.
-    Life { dead: bool },
+    /// Dead; the level a script gave it in the host's world (0: its record's; §26.280).
+    Life { dead: bool, level: u16 },
     /// What decides how an actor is drawn: its base, the level and rolls its leveled
     /// picks are read with, and what it wears and holds (the host's equipped items).
     Look { base: u32, level: u16, all_levels: bool, rolls: u8, worn: Vec<u32> },
@@ -996,7 +996,10 @@ impl Value {
                 b.push(u8::from(*has) | u8::from(*locked) << 1);
                 b.push(*level);
             }
-            Value::Life { dead } => b.push(u8::from(*dead)),
+            Value::Life { dead, level } => {
+                b.push(u8::from(*dead));
+                b.extend_from_slice(&level.to_le_bytes());
+            }
             Value::Look { base, level, all_levels, rolls, worn } => {
                 b.extend_from_slice(&base.to_le_bytes());
                 b.extend_from_slice(&level.to_le_bytes());
@@ -1069,7 +1072,7 @@ impl Value {
                 let f = r.u8()?;
                 Value::Lock { has: f & 1 != 0, locked: f & 2 != 0, level: r.u8()? }
             }
-            comp::LIFE => Value::Life { dead: r.u8()? != 0 },
+            comp::LIFE => Value::Life { dead: r.u8()? != 0, level: r.u16()? },
             comp::LOOK => {
                 let base = r.u32()?;
                 let level = r.u16()?;
@@ -3063,7 +3066,7 @@ mod tests {
             Change { reference: 0x5, value: Value::Place { cell: 0x1234, pos: [1.5, -2.0, 300.25], rot: [0.0, 0.1, 3.0], scale: 0.0 } },
             Change { reference: 0x6, value: Value::Open(true) },
             Change { reference: 0x7, value: Value::Lock { has: true, locked: false, level: 50 } },
-            Change { reference: 0x8, value: Value::Life { dead: true } },
+            Change { reference: 0x8, value: Value::Life { dead: true, level: 12 } },
             Change { reference: 0x9, value: Value::Look { base: 0x1F, level: 12, all_levels: true, rolls: 2, worn: vec![0x10, 0x11, 0x12] } },
             Change { reference: 0xFF00_0001, value: Value::Exists { base: 0x22, cell: 0x33, pos: [1.0; 3], rot: [0.5; 3] } },
             Change { reference: 0xA, value: Value::Anim { furniture: 0x44, weapon: 0x55, hostile: true, space: 0x0010_4C00 } },

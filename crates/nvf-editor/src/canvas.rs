@@ -942,14 +942,7 @@ impl App {
 
     /// The choice of a point marked in the game.
     pub fn point(&mut self, ui: &mut egui::Ui, point: &mut String) {
-        row(ui, self.t("Point", "Точка"), |ui| {
-            egui::ComboBox::from_id_salt("point").width(230.0).selected_text(self.point_name(point)).show_ui(ui, |ui| {
-                for p in self.book.points.values() {
-                    let place = if p.place.is_empty() { &p.cell } else { &p.place };
-                    ui.selectable_value(point, p.id.clone(), format!("{} ({place})", p.name)).on_hover_text(format!("{} {} UTC\n{} {:.0}, {:.0}, {:.0}", p.author, p.made, p.cell, p.x, p.y, p.z));
-                }
-            });
-        });
+        row(ui, self.t("Point", "Точка"), |ui| self.point_list(ui, "point", point));
         row(ui, "", |ui| {
             let there = self.book.points.contains_key(point.as_str());
             if there && ui.button(self.t("Show in the world", "Показать в мире")).clicked() {
@@ -962,6 +955,16 @@ impl App {
             self.t("New ones: on the World tab, or /point <name> in the game's chat as an admin", "Новые: на вкладке «Мир» или /point <имя> в чате игры от админа")
         };
         ui.label(RichText::new(how).weak().small());
+    }
+
+    /// The list of the book's points alone.
+    pub fn point_list(&self, ui: &mut egui::Ui, salt: impl egui::AsIdSalt, point: &mut String) {
+        egui::ComboBox::from_id_salt(salt).width(230.0).selected_text(self.point_name(point)).show_ui(ui, |ui| {
+            for p in self.book.points.values() {
+                let place = if p.place.is_empty() { &p.cell } else { &p.place };
+                ui.selectable_value(point, p.id.clone(), format!("{} ({place})", p.name)).on_hover_text(format!("{} {} UTC\n{} {:.0}, {:.0}, {:.0}", p.author, p.made, p.cell, p.x, p.y, p.z));
+            }
+        });
     }
 
     /// Where an answer (`talk`) or a goal leads, by a list instead of a wire.

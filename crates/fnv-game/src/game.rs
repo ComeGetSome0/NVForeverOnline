@@ -513,6 +513,14 @@ pub struct RefExtra {
     /// SetLevel of an actor other than the player.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub level: Option<i32>,
+    /// The full health an online server's script gave this NPC, in place of its record's
+    /// and of the server's `npc-health` (online-server.md §26.280).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub full_health: Option<f64>,
+    /// What this NPC has stays with it: its body and its pockets are empty to players, and
+    /// it lets no weapon fall (an online server's script, online-server.md §26.280).
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub keeps_things: bool,
     /// A player's stand-in on an online server: the base skills its player's character
     /// has (tags and spent points the stand-in's record cannot know), Barter to Unarmed,
     /// set where the character is put on it (online-server.md §26.13). Never saved.
