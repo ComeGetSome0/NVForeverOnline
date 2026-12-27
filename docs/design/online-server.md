@@ -15076,3 +15076,7 @@ diagrams, with their longer lines, made it tell.
 - The player's own setting "No Skipping Lines" holds online too, as the click is not made then.
 
 **Protocol 213** (it was 212): a server of 212 would drop the message. Schema 16 is unchanged. Server and players both need the build.
+
+**Checked** (2026-12-27, build 93b28f70b, a server and a client, Sunny Smiles): engine clippy, the nvf-net tests, the server-conversation tests of fnv-game; Space and the
+left button cut a line, its Goodbye line too, which ends the talk; three presses 0.2 s apart and a click on the first answer 0.2 and 0.3 s after the cut pick nothing; one press
+later picks. **Not checked**: a slow connection, a gamepad.
