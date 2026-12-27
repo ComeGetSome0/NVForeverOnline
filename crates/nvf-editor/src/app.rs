@@ -2,6 +2,7 @@
 
 use crate::canvas::View;
 use crate::remote::{self, Fail};
+use crate::view::World;
 use crate::windows::{For, Picker, Window};
 use eframe::egui::{self, Color32, RichText};
 use nvf_quests::check::{check, Problem};
@@ -9,6 +10,7 @@ use nvf_quests::data::{self, Game};
 use nvf_quests::folder::{Clash, Folder, Package, Place, Saved, Thing};
 use nvf_quests::graph::{Node, Step};
 use nvf_quests::merge;
+use nvf_quests::points::Point;
 use nvf_quests::model::{id_of, now, Book, Bundle, Kind, Lang, Quest, Words};
 use nvf_quests::wire::{Done, Put, There};
 use serde::{Deserialize, Serialize};
@@ -38,11 +40,13 @@ pub struct Settings {
     pub words: String,
     /// The plugin's language when there is no server to say it.
     pub lang: String,
+    /// Where the camera of the world was left: its cell, its spot, the way it looks.
+    pub place: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { server: String::new(), address: String::new(), key: String::new(), data: String::new(), author: String::new(), words: "ru".into(), lang: "ru".into() }
+        Settings { server: String::new(), address: String::new(), key: String::new(), data: String::new(), author: String::new(), words: "ru".into(), lang: "ru".into(), place: String::new() }
     }
 }
 
@@ -105,6 +109,9 @@ pub struct App {
     unsent: usize,
     /// Quests as they were taken in: one not touched since keeps its author.
     pub taken: BTreeMap<String, Quest>,
+    /// The points taken in with them, the same way.
+    pub taken_points: BTreeMap<String, Point>,
+    pub world: World,
     /// How a kill's goal is told, while it is empty: by quest.
     pub goal_by: Option<(String, usize)>,
     /// The diagram on the screen.
@@ -153,6 +160,8 @@ impl App {
             there: There::default(),
             unsent: 0,
             taken: BTreeMap::new(),
+            taken_points: BTreeMap::new(),
+            world: World::default(),
             goal_by: None,
             view: View::default(),
             closing: false,
@@ -211,6 +220,7 @@ impl App {
         self.checked = None;
         self.clashes.clear();
         self.taken.clear();
+        self.taken_points.clear();
         self.read_game();
     }
 
@@ -225,10 +235,10 @@ impl App {
     fn read_game(&mut self) {
         self.game = None;
         self.reading = None;
+        self.world.anew = true;
         let Some(dir) = self.data() else { return };
         let named = self.folder.place.plugins.clone();
-        // A server's plugins on an author's computer are where the game fetched them.
-        let mods = if self.remote() { remote::fetched(&self.home, &self.settings.address) } else { Some(self.folder.place.mods.clone()) };
+        let mods = self.mods();
         let (tx, rx) = channel();
         self.reading = Some(rx);
         std::thread::spawn(move || {
@@ -292,9 +302,24 @@ impl App {
         }
     }
 
+    /// A point put here takes its id from its name with the first save, and keeps it.
+    fn name_points(&mut self) {
+        let new: Vec<(String, String)> = self.book.points.values().filter(|p| !self.folder.kept.points.contains_key(&p.id) && !self.taken_points.contains_key(&p.id)).map(|p| (p.id.clone(), p.name.clone())).collect();
+        for (id, name) in new {
+            let to = id_of(&name);
+            if id == to || id.strip_prefix(&to).and_then(|n| n.strip_prefix('_')).is_some_and(|n| n.bytes().all(|c| c.is_ascii_digit())) {
+                continue;
+            }
+            let made = self.book.rename_point(&id, &name);
+            self.world.renamed(&id, &made);
+        }
+    }
+
     pub fn save(&mut self) {
         self.name_ids();
         self.name_npcs();
+        self.name_points();
+        self.world.settle();
         self.look();
         // A copy of a server's may be kept unfinished: it is checked before it is published.
         if self.errors() > 0 && !self.remote() {
@@ -311,6 +336,13 @@ impl App {
                 q.trim();
                 q.author = self.settings.author.trim().to_string();
                 q.edited = when.clone();
+            }
+        }
+        for (id, p) in &mut self.book.points {
+            let before = self.folder.kept.points.get(id).or_else(|| self.taken_points.get(id));
+            if before.is_none_or(|b| !b.same_as(p)) {
+                p.author = self.settings.author.trim().to_string();
+                p.made = when.clone();
             }
         }
         let order = self.game.as_ref().map(|g| g.order.clone()).unwrap_or_default();
@@ -448,6 +480,7 @@ impl App {
         self.selected = self.selected.take().filter(|s| self.book.quests.contains_key(s)).or_else(|| self.book.quests.keys().next().cloned());
         self.checked = None;
         self.taken.clear();
+        self.taken_points.clear();
         if self.folder.place.plugins != order {
             self.read_game();
         }
@@ -581,9 +614,11 @@ impl App {
 
     /// Take the quests `ids` of `b` in: they are written with the next save.
     pub fn put_in(&mut self, b: &Bundle, ids: &[String]) {
+        let had: Vec<String> = self.book.points.keys().cloned().collect();
         for id in ids {
             b.put(&mut self.book, id);
         }
+        self.taken_points.extend(self.book.points.iter().filter(|(k, _)| !had.contains(k)).map(|(k, p)| (k.clone(), p.clone())));
         // Their numbers may have moved for the others'.
         self.taken.extend(ids.iter().filter_map(|i| Some((i.clone(), self.book.quests.get(i)?.clone()))));
         self.selected = ids.first().cloned();
@@ -623,6 +658,7 @@ impl App {
                         self.view.go(&q, id);
                     }
                 }
+                ("world", place) => self.show_world(place),
                 ("play", _) => self.window = self.selected.clone().map(Window::play),
                 ("save", _) => self.save(),
                 ("take", _) => self.take(false),
@@ -643,6 +679,8 @@ impl App {
     fn top(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
+            self.tabs(ui);
+            ui.separator();
             let changed = self.changed();
             let save_it = changed || self.stale;
             let save = egui::Button::new(RichText::new(self.t("Save", "Сохранить")).strong());
@@ -851,11 +889,19 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.keep_place();
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         egui::Panel::top("top").show(ui, |ui| self.top(ui));
         egui::Panel::bottom("bottom").show(ui, |ui| self.bottom(ui));
-        egui::Panel::left("list").default_size(270.0).show(ui, |ui| self.list(ui));
-        egui::CentralPanel::default().show(ui, |ui| self.form(ui));
+        if self.world.on {
+            self.world_page(ui, frame);
+        } else {
+            egui::Panel::left("list").default_size(270.0).show(ui, |ui| self.list(ui));
+            egui::CentralPanel::default().show(ui, |ui| self.form(ui));
+        }
         let ctx = ui.ctx().clone();
         self.windows(&ctx);
     }

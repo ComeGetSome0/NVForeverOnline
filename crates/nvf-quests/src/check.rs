@@ -87,7 +87,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
     for q in book.quests.values() {
         out.quest = Some(q.id.clone());
         let first = out.list.len();
-        quest(&mut out, q, book, folder, lang, game);
+        quest(&mut out, q, book, lang, game);
         out.node = None;
         // A draft goes nowhere: what it lacks stops nothing.
         if q.off {
@@ -110,7 +110,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
             out.text(&n.status_answer, lang, &format!("{who}, the answer about the jobs"), &format!("{who}, ответ о поручениях"));
         }
         if let Some(b) = &n.body {
-            own(&mut out, n, b, who, folder, lang, game);
+            own(&mut out, n, b, who, book, lang, game);
         } else if let Some(g) = game {
             match g.npc(&n.plugin, n.npc_form) {
                 None => out.unknown(format!("{who}: {} has no such NPC, or that plugin is not on the server", n.plugin), format!("{who}: в {} нет такого NPC, или этого плагина нет на сервере", n.plugin)),
@@ -161,7 +161,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
 }
 
 /// An NPC of the editor's own: what its record needs, and where it stands.
-fn own(out: &mut Out, n: &Npc, b: &Body, who: &str, folder: &Folder, lang: Lang, game: Option<&Game>) {
+fn own(out: &mut Out, n: &Npc, b: &Body, who: &str, book: &Book, lang: Lang, game: Option<&Game>) {
     out.text(&n.name, lang, &format!("{who}, name"), &format!("{who}, имя"));
     if b.like.plugin.is_empty() {
         out.error(format!("{who}: choose whom it looks like"), format!("{who}: выбери, на кого похож"));
@@ -180,16 +180,16 @@ fn own(out: &mut Out, n: &Npc, b: &Body, who: &str, folder: &Folder, lang: Lang,
         }
     }
     if b.point.is_empty() {
-        out.warn(format!("{who} stands nowhere yet: mark a place with /point in the game and choose it"), format!("{who} пока нигде не стоит: отметь место командой /point в игре и выбери его"));
-    } else if !folder.package.points.contains_key(&b.point) {
+        out.warn(format!("{who} stands nowhere yet: put it into the world (the World tab), or choose a point"), format!("{who} пока нигде не стоит: поставь его на вкладке «Мир» или выбери точку"));
+    } else if !book.points.contains_key(&b.point) {
         out.error(format!("{who}: there is no point {}", b.point), format!("{who}: нет точки {}", b.point));
     }
 }
 
-fn quest(out: &mut Out, q: &Quest, book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) {
+fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>) {
     out.text(&q.name, lang, "Name", "Название");
     if q.kind == Kind::Graph {
-        graph(out, q, book, folder, lang, game);
+        graph(out, q, book, lang, game);
         after(out, q, &q.after, book);
         return;
     }
@@ -310,7 +310,7 @@ fn things(out: &mut Out, list: &[(String, i64)], game: Option<&Game>, en: &str, 
     }
 }
 
-fn graph(out: &mut Out, q: &Quest, book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) {
+fn graph(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>) {
     if q.nodes.len() > NODES_MAX {
         out.error(format!("{} nodes: {NODES_MAX} at most", q.nodes.len()), format!("Нод {}, а можно не больше {NODES_MAX}", q.nodes.len()));
     }
@@ -332,7 +332,7 @@ fn graph(out: &mut Out, q: &Quest, book: &Book, folder: &Folder, lang: Lang, gam
         if q.nodes.iter().filter(|o| o.id == n.id).count() > 1 {
             out.error("Another node has the same id", "У другой ноды такой же id");
         }
-        node(out, q, n, folder, game);
+        node(out, q, n, book, game);
         let (warm, _) = q.comes(&n.id);
         if n.kind == Step::Talk {
             if !book.npcs.contains_key(&n.npc) {
@@ -372,13 +372,13 @@ fn graph(out: &mut Out, q: &Quest, book: &Book, folder: &Folder, lang: Lang, gam
 }
 
 /// What a node asks for or gives.
-fn node(out: &mut Out, q: &Quest, n: &Node, folder: &Folder, game: Option<&Game>) {
-    let points = &folder.package.points;
+fn node(out: &mut Out, q: &Quest, n: &Node, book: &Book, game: Option<&Game>) {
+    let points = &book.points;
     let point = |out: &mut Out| {
         if n.point.is_empty() {
             out.error("No point chosen", "Не выбрана точка");
         } else if !points.contains_key(&n.point) {
-            out.error(format!("There is no point {} on the server: an admin marks it in the game with /point", n.point), format!("На сервере нет точки {}: админ ставит её в игре командой /point", n.point));
+            out.error(format!("There is no point {}: put it on the World tab", n.point), format!("Нет точки {}: поставь её на вкладке «Мир»", n.point));
         }
     };
     if matches!(n.kind, Step::Fetch | Step::Kill | Step::Go) && q.node(&n.next).is_none() {

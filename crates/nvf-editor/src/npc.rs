@@ -232,7 +232,9 @@ impl App {
     /// Put what was picked for an own NPC where it was asked for; false: it is a quest's.
     pub fn picked_npc(&mut self, to: For, e: &Entry) -> bool {
         if to == For::NewNpc {
-            self.npc = Some(self.book.new_npc(record(e), game_words(&e.name)));
+            let key = self.book.new_npc(record(e), game_words(&e.name));
+            self.npc = Some(key.clone());
+            self.stands_there(&key);
             return true;
         }
         if !matches!(to, For::Like | For::Wear | For::Arm | For::Carry) {

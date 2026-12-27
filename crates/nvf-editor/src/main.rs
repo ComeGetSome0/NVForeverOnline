@@ -6,7 +6,8 @@
 //! The quests themselves, their files, their checks and their plugin are the `nvf-quests`
 //! crate's, which the server has too. Here are the window (`app`, `form`, `windows`), the
 //! diagram of a quest or a dialogue drawn as nodes (`canvas`, §26.266), the form of an NPC
-//! of the editor's own (`npc`, §26.269) and
+//! of the editor's own (`npc`, §26.269), the game's world with the
+//! points and the NPCs in it (`view`, §26.270) and
 //! `remote`: a server reached by its address, whose quests are taken and published with the
 //! author's own key (§26.264).
 //!
@@ -18,7 +19,7 @@
 //!
 //! Test aid: `NVF_EDITOR_TEST="<seconds>:<what>;…"`, each at its time after the window
 //! opens: `shot <file.png>`, `quest <id>`, `open settings|export|import|pick`, `add [quest|dialogue]`,
-//! `npc <key>`, `npc new`, `node <id>`, `play`, `save`, `take`,
+//! `npc <key>`, `npc new`, `node <id>`, `world [place]`, `play`, `save`, `take`,
 //! `publish`, `send [restart]`, `close`.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -28,6 +29,7 @@ mod canvas;
 mod form;
 mod npc;
 mod remote;
+mod view;
 mod windows;
 
 use eframe::egui;

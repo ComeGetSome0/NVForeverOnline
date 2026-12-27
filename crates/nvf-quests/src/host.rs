@@ -5,7 +5,7 @@
 //! - **Who**: a request signed with a key of `quest-authors.toml`. The word it is signed
 //!   over is the server's own, good for [`NONCE_LIVES`] and once. A wrong signature waits
 //!   [`Host::wrong_wait`] before its refusal.
-//! - **What**: quests and NPCs only, as their fields; the files' names, the plugin and the
+//! - **What**: quests, NPCs and points only, as their fields; the files' names, the plugin and the
 //!   author's name in a quest are the server's own doing, so a key gives no way to write
 //!   anything else here.
 //! - **Another's work**: each change names what it was made from ([`wire::mark`]); one that
@@ -17,6 +17,7 @@ use crate::authors::{Author, Authors};
 use crate::folder::{Folder, Place, Saved, Thing};
 use crate::graph::{Node, ANSWERS_MAX, NODES_MAX};
 use crate::model::{good_folder, good_id, now, Book, Carried, Kind, Lang, Npc, Quest, Words, CARRIED_MAX};
+use crate::points::{self, Point};
 use crate::wire::{self, Done, Put, Refused, There, VERSION};
 use crate::{check, plugin};
 use fnv_util::sha256;
@@ -233,6 +234,7 @@ impl Host {
             marks: wire::marks(book),
             npcs: book.npcs.values().cloned().collect(),
             quests: book.quests.values().cloned().collect(),
+            points: book.points.values().cloned().collect(),
         }
     }
 
@@ -284,7 +286,7 @@ impl Host {
         let names = |l: Vec<String>| if l.is_empty() { "nothing".to_string() } else { l.join(", ") };
         let line = format!(
             "{who} publishes {}{}; {files} files written; {}",
-            names(put.quests.iter().map(|q| q.id.clone()).chain(put.npcs.iter().map(|n| format!("npc {}", n.key))).collect()),
+            names(put.quests.iter().map(|q| q.id.clone()).chain(put.npcs.iter().map(|n| format!("npc {}", n.key))).chain(put.points.iter().map(|p| format!("point {}", p.id))).collect()),
             if put.gone.is_empty() { String::new() } else { format!(", takes out {}", put.gone.join(", ")) },
             match (&then.restart, waits) {
                 (Some(_), _) => "the server restarts for the new dialogue",
@@ -348,6 +350,9 @@ fn changed(kept: &Book, put: &Put, name: &str) -> Book {
         book.npcs.insert(n.key.clone(), n);
     }
     let when = now();
+    for p in &put.points {
+        book.points.insert(p.id.clone(), Point { author: name.into(), made: when.clone(), ..p.clone() });
+    }
     for q in &put.quests {
         let mut q = q.clone();
         q.trim();
@@ -364,8 +369,9 @@ fn changed(kept: &Book, put: &Put, name: &str) -> Book {
         book.retired.remove(&q.id);
         book.quests.insert(q.id.clone(), q);
     }
-    let gone: Vec<Thing> = put.gone.iter().filter_map(|n| wire::thing_of(n)).collect();
-    for t in gone.iter().filter(|t| matches!(t, Thing::Quest(_))).chain(gone.iter().filter(|t| matches!(t, Thing::Npc(_)))) {
+    let mut gone: Vec<Thing> = put.gone.iter().filter_map(|n| wire::thing_of(n)).collect();
+    gone.sort_by_key(crate::merge::last);
+    for t in &gone {
         crate::merge::take(&mut book, &Book::default(), t);
     }
     // The numbers are the server's to give: two of one number get their own here.
@@ -409,7 +415,7 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
     let edid = |s: &str| s.len() <= MOST_NAME && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let short = |s: &str| s.chars().count() <= MOST_NAME && !s.chars().any(char::is_control);
     let text = |w: &Words| [&w.en, &w.ru].iter().all(|t| t.chars().count() <= MOST_TEXT);
-    let ids = put.npcs.iter().map(|n| &n.key).chain(put.quests.iter().map(|q| &q.id)).cloned();
+    let ids = put.npcs.iter().map(|n| &n.key).chain(put.quests.iter().map(|q| &q.id)).chain(put.points.iter().map(|p| &p.id)).cloned();
     let mut seen = BTreeSet::new();
     for (id, name) in ids.map(|i| (i.clone(), i)).chain(put.gone.iter().map(|n| (n.split_once(':').map_or("", |x| x.1).to_string(), n.clone()))) {
         if !good_id(&id) {
@@ -445,6 +451,14 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
         if ![&n.name, &n.greeting, &n.status_say, &n.status_answer].into_iter().all(text) {
             bad(&n.key, "a text is too long", "слишком длинный текст");
         }
+    }
+    for p in &put.points {
+        if !p.fits() || p.cell.is_empty() || p.name.is_empty() || ![&p.name, &p.cell, &p.place].into_iter().all(|s| short(s)) {
+            bad(&p.id, "this point is no place of the world", "эта точка не место в мире");
+        }
+    }
+    if kept.points.keys().chain(put.points.iter().map(|p| &p.id)).collect::<BTreeSet<_>>().len() > points::MOST {
+        bad("points", "too many for one server", "слишком много для одного сервера");
     }
     for q in &put.quests {
         let ids = topics(q);
@@ -551,6 +565,66 @@ mod tests {
         q.form = b.free_form(&format!("quest:{id}"));
         b.quests.insert(id.into(), q);
         b
+    }
+
+    #[test]
+    fn points_are_put_moved_and_taken_away() {
+        use crate::graph::Step;
+        let mut h = host("points");
+        let (anna, bob) = (key(&h, "Anna"), key(&h, "Bob"));
+        let there = all(&h, &anna);
+        // A quest that goes to a point put in the editor: both come together.
+        let mut b = with_quest(&there, "walk");
+        let id = b.free_point("Лагерь у реки");
+        assert_eq!(id, "lager_u_reki");
+        b.points.insert(id.clone(), Point { id: id.clone(), name: "Лагерь у реки".into(), cell: "WastelandNV".into(), x: 10.5, author: "somebody else".into(), ..Default::default() });
+        let q = b.quests.get_mut("walk").unwrap();
+        (q.kind, q.item) = (Kind::Graph, String::new());
+        let k = b.npcs.keys().next().unwrap().clone();
+        for s in [Step::Talk, Step::Go, Step::End] {
+            q.add_node(s, 0, 0);
+        }
+        let n = &mut q.nodes;
+        (n[0].npc, n[0].ask, n[0].line) = (k, Words::new("Work?", "Работа?"), Words::new("Go.", "Иди."));
+        n[0].answers = vec![crate::graph::Answer { say: Words::new("Yes.", "Да."), next: "n2".into(), ..Default::default() }];
+        (n[1].point, n[1].next, n[2].xp) = (id.clone(), "n3".into(), 5);
+        std::fs::write(h.place.package.join("main.luau"), "nvf.files lib/graph lib/people").unwrap();
+        let (code, text, _) = put(&h, &anna, &Put::of(&there, &b));
+        assert_eq!(code, 200, "{text}");
+        let one = toml::from_str::<Done>(&text).unwrap().there;
+        assert_eq!((one.points[0].author.as_str(), one.points[0].x), ("Anna", 10.5));
+        assert_eq!(points::read(&h.place.package)[&id].cell, "WastelandNV");
+        // The dialogue is loaded: a point moved is there at once.
+        h.place.put_staged().unwrap();
+        h.loaded = h.place.plugin_bytes().map(|b| sha256::digest(&b));
+        let mut b = one.book();
+        b.points.get_mut(&id).unwrap().x = 20.0;
+        let p = Put::of(&one, &b);
+        assert_eq!((p.points.len(), p.quests.len(), p.marks.len()), (1, 0, 1));
+        let (code, text, then) = put(&h, &bob, &p);
+        assert!(code == 200 && then.reload, "{text}");
+        // Anna saw it where it was.
+        b.points.get_mut(&id).unwrap().x = 30.0;
+        let (code, text, _) = put(&h, &anna, &Put::of(&one, &b));
+        assert_eq!((code, toml::from_str::<Refused>(&text).unwrap().clashes), (409, vec![format!("point:{id}")]));
+        // While a quest goes by it, it stays; a place that is none is not taken.
+        let two = all(&h, &anna);
+        b = two.book();
+        b.points.clear();
+        assert_eq!(put(&h, &anna, &Put::of(&two, &b)).0, 200);
+        assert!(points::read(&h.place.package).contains_key(&id));
+        for wrong in [Point { id: "nowhere".into(), name: "n".into(), ..Default::default() }, Point { id: "far".into(), name: "f".into(), cell: "c".into(), z: 1e9, ..Default::default() }] {
+            b = two.book();
+            b.points.insert(wrong.id.clone(), wrong);
+            assert_eq!(put(&h, &anna, &Put::of(&two, &b)).0, 422);
+        }
+        // Gone with its quest.
+        b = two.book();
+        b.remove("walk");
+        b.points.clear();
+        assert_eq!(put(&h, &anna, &Put::of(&two, &b)).0, 200);
+        assert!(points::read(&h.place.package).is_empty());
+        std::fs::remove_dir_all(h.place.package.parent().unwrap()).unwrap();
     }
 
     #[test]

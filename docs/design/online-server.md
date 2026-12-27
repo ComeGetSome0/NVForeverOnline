@@ -15125,3 +15125,39 @@ put at a spot as the server does it: its name, sex, level, health, things, Essen
 5. "Walks about", 300: it stays near. `/point well` elsewhere: it is there within seconds with no restart. `/point remove well` is refused.
 6. A restart of the server leaves one of it, not two. Deleted in the editor and published: gone at once.
 7. A second NPC with no clothes of its own is dressed as the one it looks like, a woman too. Sunny's and Pete's quests work as before.
+
+### 26.270 The world in the quest editor: points and NPCs put by mouse (2026-12-27, claude/project-thread-uazmhy)
+
+The owner, 2026-12-27: a full viewport as the G.E.C.K. has, in our own editor and not in the game, to put points and NPCs right in the world.
+
+**What it is.** The editor's second tab, "World". On the left the author's NPCs, the points and the game's places (map markers, interiors, worldspaces) with a search; in the middle the
+world, drawn from the author's own Data folder and the server's plugins; on the right what is chosen. "+ Point" and a click: a point there. "+ NPC" and a click: whom it looks like,
+and it stands there in its clothes, with a point of its own. Either is dragged over the ground and the floors, turned by the ring, lifted by the arrow; "On the floor" (End) puts it down.
+Undo and redo, Delete, "Show" (F); "Show in the world" at a point in a diagram. Camera: the right button looks round, W A S D Q E fly (Shift faster), the wheel goes nearer,
+the middle button slides. The place looked at is kept for the next start. **Cells and their things are looked at only**: they stay the work of GECKO.
+
+**Points belong to the book** (`crates/nvf-quests`): `Book.points`, with an author, sent, merged, exported and taken away as quests and NPCs are. Until now only `/point` in the game made
+them, and the editor could but choose. Both ways stay, and both write the same `points/<id>.toml`. The id follows the name until the first save. A point someone goes by is not taken away.
+Publish refuses one with no cell or out of the world. The bundle's version stays 3: no build had it yet (26.269). The game's protocol and schema are unchanged.
+
+**How the world is drawn** (`crates/nvf-editor/src/view`): a thread of its own reads cells around the camera (1 to 5 each way) with the engine's own crates (`fnv-esm`, `fnv-vfs`, `fnv-nif`,
+`fnv-world`, `fnv-actor`), and the window's OpenGL draws them into a picture inside the tab: ground with its layers, placed things, water, glass and cut-out textures, fog. People stand in
+their idle pose, with skin, face, hair and clothes. There is no Bevy in the editor, so it starts at once and stays one small program.
+Mods' plugins are read whole and let go, so Publish can write over `OnlineQuests.esp` while the tab is open on Windows.
+
+[design] values: plain light with no shadows; textures are taken at 512 texels a side at most; the ground goes two cells further than the things; at most 12 MB of textures go to the card each frame.
+
+**Known**: no distant land, grass, SpeedTree trees, effects, sky or shadows; animated things stand still;
+A point put on a thing that a script moves stays where it was put. A new NPC still needs a restart of the server (26.269); a point moved is taken at once.
+
+**Checked**: clippy of `nvf-quests`, `nvf-editor` (Windows' target too), `nvforever`. Tests: `nvf-quests` 33, `nvf-editor` 15, `nvf-lua` 30. New ones write a small game of their own (plugin, models, textures;
+`view/fake.rs`) and read it back: town, interior, people, clicks on walls and floors, a point sent, merged and refused. In the window by mouse under Xvfb over that game: put, dragged, turned, lifted, put down,
+undone, redone, deleted, an NPC placed, an interior, saved, opened again where it was. Dependencies: `glam` and `rayon`, both in the lock before; cargo deny was not run.
+
+**Not checked**: the game's own data, so how Goodsprings looks, how fast it loads and how much memory it takes; Windows and real graphics drivers; any of it on a live server.
+
+**For the batch**: with 26.269, the same files. On the owner's PC:
+1. `nvf-editor.exe`, "World", Goodsprings: the ground, houses and people look right, the town is there within seconds; fly to Primm and back; memory stays level. Prospector Saloon inside.
+2. "+ Point" by the saloon's door, on its porch, on a slope; "+ NPC" beside it, turned to the door. Save, Publish, restart: in the game both are where they were put, the NPC faces the door.
+3. Drag the NPC's point elsewhere, Publish with no restart: it is there within seconds. `/point` in the game, then "Take" in the editor: the point is in the world.
+4. Publish while the tab is open: no "file is in use".

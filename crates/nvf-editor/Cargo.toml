@@ -12,6 +12,19 @@ path = "src/main.rs"
 [dependencies]
 # The quests, their files and their plugin, shared with the server that takes them.
 nvf-quests = { path = "../nvf-quests" }
+# The view of the world (§26.270): the game's records, archives, models, textures and people,
+# read as the game reads them.
+fnv-actor = { path = "../fnv-actor" }
+fnv-dds = { path = "../fnv-dds" }
+fnv-esm = { path = "../fnv-esm" }
+fnv-nif = { path = "../fnv-nif" }
+fnv-pbr = { path = "../fnv-pbr" }
+fnv-sim = { path = "../fnv-sim" }
+fnv-util = { path = "../fnv-util" }
+fnv-vfs = { path = "../fnv-vfs" }
+fnv-world = { path = "../fnv-world" }
+glam = "0.33"
+rayon = "1"
 serde.workspace = true
 # Its settings and quests in one file.
 toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std", "preserve_order"] }

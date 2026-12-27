@@ -13,12 +13,14 @@
 
 use crate::folder::{Package, Thing};
 use crate::model::{Book, Npc, Quest, Words};
+use crate::points::Point;
 use fnv_util::sha256;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Both sides must have the same: a quest's field that one of them does not know would be lost.
-/// 2: diagrams and points (§26.266). 3: NPCs of the editor's own (§26.269).
+/// 2: diagrams and points (§26.266). 3: NPCs of the editor's own (§26.269) and points put in
+/// the editor (§26.270).
 pub const VERSION: u32 = 3;
 pub const NONCE: &str = "/quests/nonce";
 pub const ALL: &str = "/quests/all";
@@ -74,6 +76,7 @@ pub struct There {
     pub marks: BTreeMap<String, String>,
     pub npcs: Vec<Npc>,
     pub quests: Vec<Quest>,
+    pub points: Vec<Point>,
 }
 
 impl There {
@@ -81,6 +84,7 @@ impl There {
         Book {
             npcs: self.npcs.iter().map(|n| (n.key.clone(), n.clone())).collect(),
             quests: self.quests.iter().map(|q| (q.id.clone(), q.clone())).collect(),
+            points: self.points.iter().map(|p| (p.id.clone(), p.clone())).collect(),
             folders: self.folders.clone(),
             retired: self.retired.clone(),
         }
@@ -102,6 +106,7 @@ pub struct Put {
     pub marks: BTreeMap<String, String>,
     pub npcs: Vec<Npc>,
     pub quests: Vec<Quest>,
+    pub points: Vec<Point>,
 }
 
 impl Put {
@@ -122,6 +127,10 @@ impl Put {
                     }
                     None => p.gone.push(name.clone()),
                 },
+                Thing::Point(k) => match book.points.get(k) {
+                    Some(x) => p.points.push(x.clone()),
+                    None => p.gone.push(name.clone()),
+                },
                 Thing::Retired => continue,
             }
             p.marks.extend(there.marks.get(&name).map(|m| (name, m.clone())));
@@ -130,12 +139,12 @@ impl Put {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.gone.is_empty() && self.npcs.is_empty() && self.quests.is_empty()
+        self.gone.is_empty() && self.npcs.is_empty() && self.quests.is_empty() && self.points.is_empty()
     }
 
     /// Everything it changes.
     pub fn things(&self) -> Vec<Thing> {
-        let named = self.npcs.iter().map(|n| Thing::Npc(n.key.clone())).chain(self.quests.iter().map(|q| Thing::Quest(q.id.clone())));
+        let named = self.npcs.iter().map(|n| Thing::Npc(n.key.clone())).chain(self.quests.iter().map(|q| Thing::Quest(q.id.clone()))).chain(self.points.iter().map(|p| Thing::Point(p.id.clone())));
         named.chain(self.gone.iter().filter_map(|n| thing_of(n))).collect()
     }
 }
@@ -162,11 +171,12 @@ pub struct Refused {
     pub why: Vec<Words>,
 }
 
-/// A thing's name in a message: `quest:<id>`, `npc:<key>`.
+/// A thing's name in a message: `quest:<id>`, `npc:<key>`, `point:<id>`.
 pub fn name_of(t: &Thing) -> String {
     match t {
         Thing::Npc(k) => format!("npc:{k}"),
         Thing::Quest(k) => format!("quest:{k}"),
+        Thing::Point(k) => format!("point:{k}"),
         Thing::Retired => "retired".into(),
     }
 }
@@ -175,6 +185,7 @@ pub fn thing_of(name: &str) -> Option<Thing> {
     match name.split_once(':')? {
         ("npc", k) => Some(Thing::Npc(k.into())),
         ("quest", k) => Some(Thing::Quest(k.into())),
+        ("point", k) => Some(Thing::Point(k.into())),
         _ => None,
     }
 }
@@ -184,6 +195,7 @@ pub fn mark(book: &Book, thing: &Thing) -> Option<String> {
     let text = match thing {
         Thing::Npc(k) => toml::to_string(book.npcs.get(k)?).ok()?,
         Thing::Quest(k) => format!("{}\n{}", book.folders.get(k).map_or("", String::as_str), toml::to_string(book.quests.get(k)?).ok()?),
+        Thing::Point(k) => toml::to_string(book.points.get(k)?).ok()?,
         Thing::Retired => return None,
     };
     Some(sha256::hex(text.as_bytes())[..32].to_string())
@@ -191,7 +203,7 @@ pub fn mark(book: &Book, thing: &Thing) -> Option<String> {
 
 /// The marks of everything in `book`.
 pub fn marks(book: &Book) -> BTreeMap<String, String> {
-    let all = book.npcs.keys().cloned().map(Thing::Npc).chain(book.quests.keys().cloned().map(Thing::Quest));
+    let all = book.npcs.keys().cloned().map(Thing::Npc).chain(book.quests.keys().cloned().map(Thing::Quest)).chain(book.points.keys().cloned().map(Thing::Point));
     all.filter_map(|t| Some((name_of(&t), mark(book, &t)?))).collect()
 }
 

@@ -9,6 +9,7 @@
 //! two people who write quests apart seldom pick the same ones.
 
 use crate::graph::{Node, Step};
+use crate::points::Point;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -578,11 +579,20 @@ fn free_form(taken: &BTreeSet<u32>, what: &str) -> u32 {
     (0..places).map(|i| FORMS.start + (first + i) % places * STEP).find(|f| !taken.contains(f)).unwrap_or(FORMS.start)
 }
 
-/// All the quests and NPCs of a package.
+/// Who goes by a point ([`Book::by_point`]).
+#[derive(Debug, Clone, Copy)]
+pub enum By<'a> {
+    Quest(&'a Quest),
+    Npc(&'a Npc),
+}
+
+/// All the quests, NPCs and points of a package.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Book {
     pub npcs: BTreeMap<String, Npc>,
     pub quests: BTreeMap<String, Quest>,
+    /// Places of the world (`points`).
+    pub points: BTreeMap<String, Point>,
     /// The folder of `quests/` each quest is in; one that is in none is not named.
     pub folders: BTreeMap<String, String>,
     /// Ids of quests taken out: characters may still have them, so none is given again.
@@ -637,6 +647,37 @@ impl Book {
         }
         let base: String = if id.is_empty() { "quest".into() } else { id.chars().take(ID_MAX - 4).collect() };
         (2..).map(|n| format!("{base}_{n}")).find(|i| !taken(i)).expect("a number is free")
+    }
+
+    /// Who goes by the point `id`: the quests with a node there, then the own NPCs who
+    /// stand there.
+    pub fn by_point<'a>(&'a self, id: &'a str) -> impl Iterator<Item = By<'a>> {
+        let quests = self.quests.values().filter(move |q| q.nodes.iter().any(|n| n.point == id)).map(By::Quest);
+        quests.chain(self.npcs.values().filter(move |n| n.body.as_ref().is_some_and(|b| b.point == id)).map(By::Npc))
+    }
+
+    /// A free id for a point called `name`.
+    pub fn free_point(&self, name: &str) -> String {
+        let id = id_of(name);
+        let base = if good_id(&id) { id } else { "point".into() };
+        if !self.points.contains_key(&base) {
+            return base;
+        }
+        let short: String = base.chars().take(ID_MAX - 4).collect();
+        (2..).map(|n| format!("{short}_{n}")).find(|i| !self.points.contains_key(i)).expect("a number is free")
+    }
+
+    /// Give the point `from` an id like `to`, for all who go by it too; its new id.
+    pub fn rename_point(&mut self, from: &str, to: &str) -> String {
+        let Some(mut p) = self.points.remove(from) else { return from.into() };
+        let id = self.free_point(to);
+        let nodes = self.quests.values_mut().flat_map(|q| &mut q.nodes).map(|n| &mut n.point);
+        for at in nodes.chain(self.npcs.values_mut().filter_map(|n| n.body.as_mut()).map(|b| &mut b.point)).filter(|p| *p == from) {
+            at.clone_from(&id);
+        }
+        p.id.clone_from(&id);
+        self.points.insert(id.clone(), p);
+        id
     }
 
     /// The NPC for a record, made when there is none: its key.
@@ -727,7 +768,7 @@ fn stamp(secs: u64) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", secs / 3600 % 24, secs / 60 % 60)
 }
 
-/// Quests sent to another author in one file, with their NPCs.
+/// Quests sent to another author in one file, with their NPCs and points.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bundle {
@@ -736,6 +777,7 @@ pub struct Bundle {
     pub folders: BTreeMap<String, String>,
     pub npcs: Vec<Npc>,
     pub quests: Vec<Quest>,
+    pub points: Vec<Point>,
 }
 
 /// 2: diagrams (`graph`), which an editor of 1 cannot read. 3: NPCs of the editor's own.
@@ -757,10 +799,13 @@ impl Bundle {
     pub fn of<'a>(book: &Book, ids: impl IntoIterator<Item = &'a str>) -> Bundle {
         let quests: Vec<Quest> = ids.into_iter().filter_map(|id| book.quests.get(id).cloned()).collect();
         let people: BTreeSet<&str> = quests.iter().flat_map(Quest::people).collect();
+        let npcs: Vec<Npc> = people.iter().filter_map(|k| book.npcs.get(*k).cloned()).collect();
+        let points: BTreeSet<&String> = quests.iter().flat_map(|q| &q.nodes).map(|n| &n.point).chain(npcs.iter().filter_map(|n| n.body.as_ref()).map(|b| &b.point)).collect();
         Bundle {
             nvf_quests: BUNDLE_VERSION,
+            points: points.into_iter().filter_map(|p| book.points.get(p).cloned()).collect(),
             folders: quests.iter().filter_map(|q| Some((q.id.clone(), book.folders.get(&q.id)?.clone()))).collect(),
-            npcs: people.iter().filter_map(|k| book.npcs.get(*k).cloned()).collect(),
+            npcs,
             quests,
         }
     }
@@ -770,7 +815,7 @@ impl Bundle {
         match b.nvf_quests {
             0 => Err("not a file of quests saved by this editor".into()),
             v if v > BUNDLE_VERSION => Err(format!("made by a newer editor (its form is {v}, this one reads {BUNDLE_VERSION})")),
-            _ => match b.quests.iter().map(|q| &q.id).chain(b.npcs.iter().map(|n| &n.key)).find(|i| !good_id(i)) {
+            _ => match b.quests.iter().map(|q| &q.id).chain(b.npcs.iter().map(|n| &n.key)).chain(b.points.iter().map(|p| &p.id)).find(|i| !good_id(i)) {
                 Some(bad) => Err(format!("a name in it cannot be a file's: {bad:?}")),
                 None => Ok(b),
             },
@@ -829,6 +874,12 @@ impl Bundle {
             book.folders.insert(id.into(), f.clone());
         }
         book.retired.remove(id);
+        // The points it goes by, where this book has none of that name.
+        let stands = q.people().filter_map(|k| book.npcs.get(k)?.body.as_ref()).map(|b| &b.point);
+        let wanted: BTreeSet<String> = q.nodes.iter().map(|n| &n.point).chain(stands).cloned().collect();
+        for p in self.points.iter().filter(|p| p.fits() && wanted.contains(&p.id)) {
+            book.points.entry(p.id.clone()).or_insert_with(|| p.clone());
+        }
         book.quests.insert(id.into(), q);
         book.settle_forms();
     }

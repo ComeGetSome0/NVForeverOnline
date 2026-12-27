@@ -325,7 +325,7 @@ impl App {
         }
     }
 
-    fn quest_name(&self, id: &str, b: Option<&Bundle>) -> String {
+    pub fn quest_name(&self, id: &str, b: Option<&Bundle>) -> String {
         let q = b.map_or_else(|| self.book.quests.get(id), |b| b.quests.iter().find(|q| q.id == id));
         q.map_or_else(|| id.to_string(), |q| format!("{} ({id}{}{})", q.name.shown(self.text_lang), if q.author.is_empty() { "" } else { ", " }, q.author))
     }
@@ -496,6 +496,7 @@ impl App {
                         (name, self.book.quests.contains_key(id), there.quests.contains_key(id), self.book.quests.get(id).is_some_and(|q| q.off))
                     }
                     Thing::Npc(k) => (format!("NPC {k}"), self.book.npcs.contains_key(k), there.npcs.contains_key(k), false),
+                    Thing::Point(id) => (self.point_called(id, &there), self.book.points.contains_key(id), there.points.contains_key(id), false),
                     Thing::Retired => continue,
                 };
                 let (note, colour) = match (here, was) {
@@ -580,6 +581,7 @@ impl App {
                     let what = match &c.thing {
                         Thing::Quest(id) => self.quest_name(id, None),
                         Thing::Npc(key) => format!("NPC {key}"),
+                        Thing::Point(id) => self.point_called(id, &self.folder.kept),
                         Thing::Retired => "retired.toml".into(),
                     };
                     let who = match &c.theirs {
