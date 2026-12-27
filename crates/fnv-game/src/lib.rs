@@ -246,6 +246,7 @@ pub mod online_fns;
 pub mod players;
 pub mod personal;
 pub mod remote_talk;
+pub mod served_talk;
 pub mod quest_targets;
 pub mod radiation;
 pub mod radio;

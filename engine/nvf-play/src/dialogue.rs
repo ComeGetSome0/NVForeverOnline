@@ -315,7 +315,8 @@ fn speaker_name(g: &Game, sim: &SimState, actor: FormId) -> String {
 fn response_text(g: &Game) -> Option<String> {
     let c = g.dialogue.as_ref()?;
     let l = c.line.as_ref()?;
-    let def = g.data.infos.get(&l.info)?;
+    let dv = g.dialogue_view();
+    let def = dv.info(&l.info)?;
     let r = *def.response_order().get(l.response)?;
     // The player's tweak keeps the acting notes [design: docs/design/tweaks.md].
     let text = if g.tweaks.keep_acting_notes { g.expand_codes(&def.responses[r].text).trim().to_string() } else { shown_text(&g.expand_codes(&def.responses[r].text)) };
@@ -420,12 +421,14 @@ pub(crate) fn view_named(g: &Game, speaker: String) -> Option<MenuView> {
 
 /// The log lines of the conversation's trace events (called for every event
 /// `script::log_event` has no line of its own for).
-pub(crate) fn log_event(data: &GameData, e: &Event) {
-    let n = |f: FormId| data.name(f);
+pub(crate) fn log_event(g: &Game, e: &Event) {
+    let (data, dv) = (g.data, g.dialogue_view());
+    // A topic of the server's own (`fnv_game::served_talk`) has its name there.
+    let n = |f: FormId| g.served_edid(f).map_or_else(|| data.name(f), str::to_string);
     match &e.kind {
         EventKind::DialogueStarted { actor, topic } => info!("dialogue: conversation with {} started (topic {})", n(*actor), n(*topic)),
         EventKind::ResponseSaid { speaker, info, number, seconds, .. } => {
-            let def = data.infos.get(info);
+            let def = dv.info(info);
             let topic = def.and_then(|d| d.topic).map_or_else(|| "?".to_string(), n);
             let (k, of) = def.map_or((0, 0), |d| (d.response_order().iter().position(|&r| d.responses[r].number == *number).map_or(0, |p| p + 1), d.responses.len()));
             let text = def.and_then(|d| d.responses.iter().find(|r| r.number == *number)).map_or("", |r| r.text.trim());
@@ -438,13 +441,13 @@ pub(crate) fn log_event(data: &GameData, e: &Event) {
                 .map(|(i, c)| {
                     let check = c.challenge.as_ref().map_or_else(String::new, |t| format!(" (check {})", tag_of_data(data, t)));
                     let marks = format!("{}{}{check}", if c.goodbye { " (goodbye)" } else { "" }, if c.darkened { " (dimmed)" } else { "" });
-                    format!("{i}) {:?} [{}]{marks}", data.choice_text(c.topic, c.info), n(c.topic))
+                    format!("{i}) {:?} [{}]{marks}", dv.choice_text(c.topic, c.info), n(c.topic))
                 })
                 .collect();
             info!("dialogue: {} offers {} choices: {}", n(*actor), choices.len(), list.join("; "));
         }
         EventKind::ChoiceMade { actor, index, topic, info } => {
-            info!("dialogue: choice {index} made: {:?} [{}], {} answers with {}", data.choice_text(*topic, *info), n(*topic), n(*actor), n(*info))
+            info!("dialogue: choice {index} made: {:?} [{}], {} answers with {}", dv.choice_text(*topic, *info), n(*topic), n(*actor), n(*info))
         }
         EventKind::TopicAdded { topic, by } => info!("dialogue: topic {} added{}", n(*topic), by.map_or_else(String::new, |b| format!(" by line {}", n(b)))),
         EventKind::DialogueEnded { actor, reason, lines } => info!("dialogue: conversation with {} ended ({reason}, {lines} lines)", n(*actor)),

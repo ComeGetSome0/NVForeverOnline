@@ -560,10 +560,13 @@ mod tests {
         quest(&mut b, "hides");
         quest(&mut b, "eggs");
         b.folders.insert("eggs".into(), "goodsprings".into());
-        assert_eq!(f.save(&b, Lang::Ru, &[]), Ok(Saved::Done { files: 3, plugin: true }));
+        // An NPC of one's own: the one thing of theirs that is in a plugin.
+        let ivan = b.new_npc(crate::model::Record { edid: "GSEasyPete".into(), plugin: "FalloutNV.esm".into(), form: 0x104C7F }, Words::new("Ivan", "Иван"));
+        assert_eq!(f.save(&b, Lang::Ru, &[]), Ok(Saved::Done { files: 4, plugin: true }));
         assert_eq!(f.kept, b);
         assert!(f.place.package.join("quests/goodsprings/eggs.toml").is_file() && f.place.plugin().is_file());
-        // The pay is the Lua's: the plugin stays.
+        // What a quest pays and says is not in it.
+        b.quests.get_mut("eggs").unwrap().offer_answer = Words::new("Other", "Другой");
         b.quests.get_mut("eggs").unwrap().caps = 10;
         assert_eq!(f.save(&b, Lang::Ru, &[]), Ok(Saved::Done { files: 1, plugin: false }));
         // A draft is in no plugin.
@@ -575,14 +578,19 @@ mod tests {
         // To another folder, and one taken out.
         b.folders.insert("eggs".into(), "primm".into());
         b.remove("hides");
-        assert_eq!(f.save(&b, Lang::Ru, &[]), Ok(Saved::Done { files: 4, plugin: true }));
+        assert_eq!(f.save(&b, Lang::Ru, &[]), Ok(Saved::Done { files: 4, plugin: false }));
         assert!(!f.place.package.join("quests/goodsprings/eggs.toml").exists() && f.place.package.join("quests/primm/eggs.toml").is_file());
         assert!(f.kept.retired.contains("hides") && f.plugin_is_right(Lang::Ru, &[]) && !f.plugin_is_right(Lang::En, &[]));
         assert!(!f.changed(&b));
-        // What cannot be a plugin touches no file.
+        // What cannot be said touches no file.
         b.quests.get_mut("eggs").unwrap().offer_say = Words::default();
         assert!(f.save(&b, Lang::Ru, &[]).is_err());
         assert_eq!(Folder::read(f.place.clone()).kept.quests["eggs"].offer_say.en, "Text");
+        // Without the NPC there is no plugin.
+        b = f.kept.clone();
+        b.npcs.remove(&ivan);
+        assert_eq!(f.save(&b, Lang::Ru, &[]), Ok(Saved::Done { files: 1, plugin: true }));
+        assert!(!f.place.plugin().exists() && f.plugin_is_right(Lang::Ru, &[]));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -670,7 +678,7 @@ mod tests {
         for lang in [Lang::En, Lang::Ru] {
             let problems = crate::check::check(&f.kept, &f, lang, None);
             assert!(!problems.iter().any(|p| p.error), "{problems:?}");
-            assert!(plugin::write(&f.kept, lang, &[]).unwrap().is_some());
+            assert!(!crate::talk::Talk::of(&f.kept, lang).unwrap().topics.is_empty());
         }
     }
 }

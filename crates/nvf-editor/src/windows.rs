@@ -62,7 +62,7 @@ pub enum Window {
     DeleteNpc(String),
     /// Read the files again and lose what was changed.
     Forget,
-    /// What goes to the server; whether it restarts for new dialogue.
+    /// What goes to the server; whether it restarts for NPCs of the authors' own.
     Publish(bool),
     /// A diagram talked through: its quest, and where it is.
     Play(String, Play),
@@ -514,15 +514,15 @@ impl App {
             }
         });
         if things.is_empty() {
-            ui.label(self.t("Your quests are on the server, but its new dialogue waits for a restart.", "Твои квесты уже на сервере, но новые диалоги ждут restart."));
+            ui.label(self.t("Your quests are on the server, but new or changed NPCs of your own wait for a restart.", "Твои квесты уже на сервере, но новые и изменённые свои NPC ждут restart."));
         }
         ui.add_space(6.0);
         if self.there.restart {
-            ui.checkbox(restart, self.t("Restart the server if the dialogue changed (the players are warned first)", "Сделать restart сервера, если изменились диалоги (игроков предупредят заранее)"));
+            ui.checkbox(restart, self.t("Restart the server if NPCs of your own changed (the players are warned first)", "Сделать restart сервера, если изменились свои NPC (игроков предупредят заранее)"));
         } else if self.there.waits {
-            ui.label(RichText::new(self.t("New dialogue waits on the server already: all changes are seen after its next restart", "На сервере уже ждут новые диалоги: все изменения будут видны после его следующего restart")).weak());
+            ui.label(RichText::new(self.t("NPCs of your own wait on the server already: they appear after its next restart. Quests and lines change at once", "На сервере уже ждут свои NPC: они появятся после его следующего restart. Квесты и реплики поменяются сразу")).weak());
         } else {
-            ui.label(RichText::new(self.t("Rewards, goals and terms change at once. New or changed lines wait for the server's next restart", "Награды, цели и условия поменяются сразу. Новые и изменённые реплики ждут следующего restart сервера")).weak());
+            ui.label(RichText::new(self.t("Quests and their lines change at once. New or changed NPCs of your own wait for the server's next restart", "Квесты и реплики поменяются сразу. Новые и изменённые свои NPC ждут следующего restart сервера")).weak());
         }
         ui.horizontal(|ui| {
             if ui.add_enabled(!things.is_empty() || *restart, egui::Button::new(RichText::new("Publish").strong())).clicked() {

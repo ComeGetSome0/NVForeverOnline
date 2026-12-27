@@ -258,7 +258,10 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// intents.
 /// 213 (26.268, a line of a server's conversation cut short): a player's click is told
 /// (`Progress::TalkSkip`); a server of 212 would drop it.
-pub const VERSION: u16 = 213;
+/// 214 (26.276, dialogue of the server's own): the view of a server's conversation carries
+/// the words of the lines no plugin holds, and the server names the NPCs that say them
+/// (`repl::Term::Talkers`); a game of 213 would show empty lines and drop the list.
+pub const VERSION: u16 = 214;
 /// A game's state sent for this long with none newer is its last again: it is behind a
 /// loading screen, or stalled ([`more_flag::STILL`]) [design: longer than a slow frame].
 const STATE_OLD: Duration = Duration::from_millis(500);

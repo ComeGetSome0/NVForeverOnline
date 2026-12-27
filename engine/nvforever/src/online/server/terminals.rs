@@ -180,12 +180,20 @@ pub(in crate::online) fn terminals_server(
     let script_terms = super::scripting::terminals();
     let mut screens: Vec<u32> = t.refs.iter().copied().chain(t.bankers.keys().copied()).collect();
     screens.extend(script_terms.keys().copied().filter(|r| !t.refs.contains(r) && !t.bankers.contains_key(r)));
+    // With them the NPCs whose lines the server alone has (§26.276).
+    let now_told = (screens, super::quests::talkers());
     for e in sessions.iter().filter(|e| e.closing.is_none() && e.account.is_some()) {
-        if online_state.peers.of(e.id).is_none() || t.told.get(&e.id) == Some(&screens) {
+        let told = t.told.get(&e.id);
+        if online_state.peers.of(e.id).is_none() || told == Some(&now_told) {
             continue;
         }
-        link.send_to(e.id, repl::pack_term(&Term::Remote { references: screens.clone() }));
-        t.told.insert(e.id, screens.clone());
+        if told.map(|t| &t.0) != Some(&now_told.0) {
+            link.send_to(e.id, repl::pack_term(&Term::Remote { references: now_told.0.clone() }));
+        }
+        if told.map(|t| &t.1) != Some(&now_told.1) {
+            link.send_to(e.id, repl::pack_term(&Term::Talkers { bases: now_told.1.clone() }));
+        }
+        t.told.insert(e.id, now_told.clone());
     }
     let langs = &online_state.langs;
     let lang_of = |s: SessionId| langs.get(&s).map_or(lang::ENGLISH, String::as_str).to_string();
@@ -286,7 +294,7 @@ pub(in crate::online) fn terminals_server(
                 t.travels.push((id, from, to));
                 continue;
             }
-            Term::Remote { .. } | Term::Page(_) | Term::Show { .. } | Term::OpenContainer { .. } | Term::Points { .. } => continue,
+            Term::Remote { .. } | Term::Page(_) | Term::Show { .. } | Term::OpenContainer { .. } | Term::Points { .. } | Term::Talkers { .. } => continue,
         };
         let who = sessions.name(id).unwrap_or("?").to_string();
         let l = lang_of(id);

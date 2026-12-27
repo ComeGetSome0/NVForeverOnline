@@ -10,8 +10,9 @@
 //!   anything else here.
 //! - **Another's work**: each change names what it was made from ([`wire::mark`]); one that
 //!   is something else by now is refused whole, and so is one with an error in it.
-//! - **The plugin** waits beside its place for the server's next start ([`Place::aside`]);
-//!   while the one the quests need is the one loaded, the quests change at once.
+//! - **At once**: the quests and all that is said change as soon as they are kept (§26.276).
+//!   Only the plugin with the NPCs of the authors' own waits beside its place for the
+//!   server's next start ([`Place::aside`]), where there is another than the one loaded.
 
 use crate::authors::{Author, Authors};
 use crate::folder::{Folder, Place, Saved, Thing};
@@ -64,7 +65,7 @@ pub struct Then {
     pub log: Vec<(bool, String)>,
     /// The quests' package is read again (`lua reload quests`).
     pub reload: bool,
-    /// The server restarts for the dialogue: asked by this author.
+    /// The server restarts for the authors' own NPCs: asked by this author.
     pub restart: Option<String>,
 }
 
@@ -211,9 +212,11 @@ impl Host {
         folder.package.lang.unwrap_or(Lang::En)
     }
 
-    /// Whether the quests' plugin is another than the one the server runs.
+    /// Whether an NPC of the authors' own is new or another than the server runs. One taken
+    /// out waits for nothing: its record is in the plugin until the next start, and that is
+    /// all.
     fn waits(&self) -> bool {
-        self.place.plugin_bytes().map(|b| sha256::digest(&b)) != self.loaded
+        self.place.plugin_bytes().is_some_and(|b| Some(sha256::digest(&b)) != self.loaded)
     }
 
     fn there(&self, folder: &Folder, author: &Author) -> There {
@@ -281,7 +284,7 @@ impl Host {
             Err(e) => return (500, "the server could not write the quests: its log says why\n".into(), Then::say(true, format!("{who}: {e}"))),
         };
         let waits = self.waits();
-        let then = Then { reload: files > 0 && !waits && folder.package.on, restart: (put.restart && author.restart && waits).then(|| author.name.clone()), log: Vec::new() };
+        let then = Then { reload: files > 0 && folder.package.on, restart: (put.restart && author.restart && waits).then(|| author.name.clone()), log: Vec::new() };
         let done = Done { files, now: then.reload, restart_in: then.restart.as_ref().map(|_| self.warn_seconds), there: self.there(&folder, author) };
         let names = |l: Vec<String>| if l.is_empty() { "nothing".to_string() } else { l.join(", ") };
         let line = format!(
@@ -289,8 +292,8 @@ impl Host {
             names(put.quests.iter().map(|q| q.id.clone()).chain(put.npcs.iter().map(|n| format!("npc {}", n.key))).chain(put.points.iter().map(|p| format!("point {}", p.id))).collect()),
             if put.gone.is_empty() { String::new() } else { format!(", takes out {}", put.gone.join(", ")) },
             match (&then.restart, waits) {
-                (Some(_), _) => "the server restarts for the new dialogue",
-                (None, true) => "the new dialogue waits for the server's next start",
+                (Some(_), _) => "the server restarts for the authors' own NPCs",
+                (None, true) => "at once, but the authors' own NPCs wait for the server's next start",
                 (None, false) => "no restart needed",
             }
         );
@@ -570,7 +573,7 @@ mod tests {
     #[test]
     fn points_are_put_moved_and_taken_away() {
         use crate::graph::Step;
-        let mut h = host("points");
+        let h = host("points");
         let (anna, bob) = (key(&h, "Anna"), key(&h, "Bob"));
         let there = all(&h, &anna);
         // A quest that goes to a point put in the editor: both come together.
@@ -594,9 +597,6 @@ mod tests {
         let one = toml::from_str::<Done>(&text).unwrap().there;
         assert_eq!((one.points[0].author.as_str(), one.points[0].x), ("Anna", 10.5));
         assert_eq!(points::read(&h.place.package)[&id].cell, "WastelandNV");
-        // The dialogue is loaded: a point moved is there at once.
-        h.place.put_staged().unwrap();
-        h.loaded = h.place.plugin_bytes().map(|b| sha256::digest(&b));
         let mut b = one.book();
         b.points.get_mut(&id).unwrap().x = 20.0;
         let p = Put::of(&one, &b);
@@ -638,18 +638,24 @@ mod tests {
         let (code, text, then) = put(&h, &anna, &p);
         assert_eq!(code, 200, "{text}");
         let done: Done = toml::from_str(&text).unwrap();
-        // Its author is who sent it. New dialogue waits, and Anna may not restart the server.
+        // Its author is who sent it, and it is there at once with all that is said.
         assert_eq!(done.there.quests[0].author, "Anna");
-        assert!(done.there.waits && !done.now && !then.reload && then.restart.is_none());
-        assert!(h.place.package.join("quests/hides.toml").is_file() && h.place.staged().is_file() && !h.place.plugin().exists());
-        // Bob, who may, has it restart with a quest of his.
-        let mut p = Put::of(&done.there, &with_quest(&done.there, "meat"));
-        assert_eq!((p.quests.len(), p.npcs.len()), (1, 0));
+        assert!(!done.there.waits && done.now && then.reload && then.restart.is_none());
+        assert!(h.place.package.join("quests/hides.toml").is_file() && !h.place.staged().is_file() && !h.place.plugin().exists());
+        // Bob has an NPC of his own too: it waits, his quest does not, and he may have the
+        // server restart for it.
+        std::fs::write(h.place.package.join("main.luau"), "nvf.files lib/graph lib/people").unwrap();
+        let mut b = with_quest(&done.there, "meat");
+        let ivan = b.new_npc(crate::model::Record { edid: "GSEasyPete".into(), plugin: "FalloutNV.esm".into(), form: 0x104C7F }, Words::new("Ivan", "Иван"));
+        b.points.insert("gate".into(), Point { id: "gate".into(), name: "gate".into(), cell: "WastelandNV".into(), ..Default::default() });
+        b.npcs.get_mut(&ivan).unwrap().body.as_mut().unwrap().point = "gate".into();
+        let mut p = Put::of(&done.there, &b);
+        assert_eq!((p.quests.len(), p.npcs.len()), (1, 1));
         p.restart = true;
         let (_, text, then) = put(&h, &bob, &p);
-        assert_eq!(then.restart.as_deref(), Some("Bob"));
+        assert_eq!((then.restart.as_deref(), then.reload), (Some("Bob"), true), "{text}");
         assert_eq!(toml::from_str::<Done>(&text).unwrap().restart_in, Some(300));
-        // The server starts with it: a change of a reward is there at once.
+        // The server starts with it: nothing waits.
         assert!(h.place.put_staged().unwrap() && !h.place.staged().exists());
         h.loaded = std::fs::read(h.place.plugin()).ok().map(|b| sha256::digest(&b));
         let there = all(&h, &anna);
@@ -664,13 +670,14 @@ mod tests {
         // The same once more was made from what is no longer there.
         let (code, text, _) = put(&h, &bob, &p);
         assert_eq!((code, toml::from_str::<Refused>(&text).unwrap().clashes), (409, vec!["quest:meat".to_string()]));
-        // Taken out: its id is not given again, and the dialogue goes with the next start.
+        // Taken out: its id is not given again; the NPC's record goes with the next start.
         let mut book = done.there.book();
+        book.npcs.remove(&ivan);
         book.remove("meat");
         book.remove("hides");
         let (_, text, _) = put(&h, &bob, &Put::of(&done.there, &book));
         let done: Done = toml::from_str(&text).unwrap();
-        assert!(done.there.quests.is_empty() && done.there.retired.len() == 2 && done.there.waits);
+        assert!(done.there.quests.is_empty() && done.there.retired.len() == 2 && !done.there.waits, "{text}");
         assert!(h.place.put_staged().unwrap() && !h.place.plugin().exists());
     }
 

@@ -62,7 +62,8 @@ pub struct There {
     /// The author's name, as the server has it, and whether they may have it restart.
     pub author: String,
     pub restart: bool,
-    /// The dialogue on the server is newer than what it runs: it waits for a restart.
+    /// NPCs of the authors' own on the server are newer than those it runs: they wait for a
+    /// restart.
     pub waits: bool,
     /// Its load order; whether server.toml names it (`plugins`).
     pub order: Vec<String>,

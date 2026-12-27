@@ -431,8 +431,6 @@ mod tests {
     use crate::folder::Folder;
     use crate::model::{Book, Kind, Lang};
     use crate::points::Point;
-    use fnv_esm::plugin::Plugin;
-    use fnv_esm::raw::{visit_records, Record};
 
     fn w(t: &str) -> Words {
         Words::new(t, "")
@@ -472,36 +470,24 @@ mod tests {
     }
 
     #[test]
-    fn a_diagram_s_lines_are_in_the_plugin() {
+    fn a_diagram_s_lines_are_said() {
         let (b, f) = drawn();
         assert_eq!(wrong(&b, &f), Vec::<String>::new());
-        let bytes = crate::plugin::write(&b, Lang::En, &[]).unwrap().unwrap();
-        let p = Plugin::parse(&bytes, crate::plugin::NAME.into()).unwrap();
-        let mut all: Vec<&Record> = Vec::new();
-        visit_records(&p.nodes[1..], &mut |r, _| all.push(r));
-        let page = crate::plugin::page(Lang::En);
+        let talk = crate::talk::Talk::of(&b, Lang::En).unwrap();
         let q = &b.quests["camp"];
-        let line = |form: u32| {
-            let r = all.iter().find(|r| r.header.form_id & 0x00FF_FFFF == form + 1).expect("its line");
-            let subs = r.subrecords().unwrap();
-            let said: Vec<String> = subs.iter().filter(|s| &s.sig == b"NAM1").map(|s| page.decode_z(&s.data)).collect();
-            (said, subs.iter().find(|s| &s.sig == b"DATA").unwrap().data[2])
-        };
+        let topic = |form: u32| talk.topics.iter().find(|t| t.form == form);
+        let line = |form: u32| topic(form).map(|t| (t.line.says.join("|"), t.line.leaves)).expect("its line");
         let n = &q.nodes;
-        assert_eq!(line(n[0].form), (vec!["Maybe.".into()], 0));
+        assert_eq!(line(n[0].form), ("Maybe.".into(), false));
         // What the next node of hers says is the answer's own line; what ends the talk ends it.
-        assert_eq!(line(n[0].answers[0].form), (vec!["There is a camp.".into(), "Go there.".into()], 0));
-        assert_eq!(line(n[0].answers[1].form), (vec!["Too bad.".into()], 1));
-        assert_eq!(line(n[0].answers[2].form), (vec!["...".into()], 1), "every line has a subtitle");
+        assert_eq!(line(n[0].answers[0].form), ("There is a camp.|Go there.".into(), false));
+        assert_eq!(line(n[0].answers[1].form), ("Too bad.".into(), true));
+        assert_eq!(line(n[0].answers[2].form), ("...".into(), true), "every line has a subtitle");
         // It leads to a goal: his words wait for him.
-        assert_eq!(line(n[1].answers[0].form), (vec!["Good.".into()], 0));
-        assert!(!all.iter().any(|r| r.header.form_id & 0x00FF_FFFF == n[1].form), "nobody opens the second node");
+        assert_eq!(line(n[1].answers[0].form), ("Good.".into(), false));
+        assert!(topic(n[1].form).is_none(), "nobody opens the second node");
         // While the talk goes on its answers are listed and nothing else of hers.
-        let lists = |form: u32| {
-            let r = all.iter().find(|r| r.header.form_id & 0x00FF_FFFF == form + 1).expect("its line");
-            let of = |s: &[u8]| u32::from_le_bytes(s.try_into().unwrap()) & 0x00FF_FFFF;
-            r.subrecords().unwrap().iter().filter(|s| &s.sig == b"TCLT").map(|s| of(&s.data)).collect::<Vec<u32>>()
-        };
+        let lists = |form: u32| topic(form).unwrap().line.offers.clone();
         assert_eq!(lists(n[0].form), n[0].answers.iter().map(|a| a.form).collect::<Vec<_>>());
         assert_eq!(lists(n[0].answers[0].form), [n[1].answers[0].form]);
         assert!(lists(n[1].answers[0].form).contains(&n[0].form), "the quest taken, all that she has");

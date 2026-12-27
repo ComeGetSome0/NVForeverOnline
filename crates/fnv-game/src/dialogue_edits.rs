@@ -13,6 +13,7 @@
 
 use crate::data::{topic_type, GameData, InfoDef, TopicDef};
 use crate::game::Game;
+use crate::served_talk::ServedTalk;
 use fnv_sim::FormId;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -58,15 +59,22 @@ impl DialogueEdits {
 pub struct DialogueView<'a> {
     data: &'a GameData,
     recs: Arc<Edited>,
+    /// An online server's own topics and lines (`crate::served_talk`).
+    served: Arc<ServedTalk>,
 }
 
 impl<'a> DialogueView<'a> {
     pub fn info(&self, id: &FormId) -> Option<&InfoDef> {
-        self.recs.infos.get(id).or_else(|| self.data.infos.get(id))
+        self.recs.infos.get(id).or_else(|| self.data.infos.get(id)).or_else(|| self.served.info(id))
     }
 
     pub fn topic(&self, id: &FormId) -> Option<&TopicDef> {
-        self.recs.topics.get(id).or_else(|| self.data.topic_defs.get(id))
+        self.recs.topics.get(id).or_else(|| self.data.topic_defs.get(id)).or_else(|| self.served.topic(id))
+    }
+
+    /// The lines tried when `topic` is said, in their order ([`GameData::lines_tried`]).
+    pub fn lines_tried(&self, topic: FormId) -> Vec<FormId> {
+        self.served.lines_tried(self.data, topic)
     }
 
     /// The topics offered at the top level, highest priority first.
@@ -76,6 +84,9 @@ impl<'a> DialogueView<'a> {
 
     /// The topics whose lines name `topic` in their Link From.
     pub fn linked_from(&self, topic: FormId) -> &[FormId] {
+        if let Some(served) = self.served.linked().filter(|_| self.data.greeting == Some(topic)) {
+            return served;
+        }
         self.recs.linked_from.get(&topic).or_else(|| self.data.linked_from.get(&topic)).map(Vec::as_slice).unwrap_or_default()
     }
 
@@ -87,7 +98,7 @@ impl<'a> DialogueView<'a> {
     /// The text the player sees for a topic whose line would be `info`: the line's
     /// prompt, else the topic's name ([`GameData::choice_text`]).
     pub fn choice_text(&self, topic: FormId, info: FormId) -> Cow<'a, str> {
-        if self.recs.infos.is_empty() && self.recs.topics.is_empty() {
+        if self.recs.infos.is_empty() && self.recs.topics.is_empty() && self.served.is_empty() {
             return Cow::Borrowed(self.data.choice_text(topic, info));
         }
         let text = match self.info(&info).and_then(|d| d.prompt.as_deref()) {
@@ -140,7 +151,7 @@ pub fn insert_at(len: usize, position: f64) -> Option<usize> {
 
 impl<'a> Game<'a> {
     pub fn dialogue_view(&self) -> DialogueView<'a> {
-        DialogueView { data: self.data, recs: Arc::clone(&self.dialogue_edits.recs) }
+        DialogueView { data: self.data, recs: Arc::clone(&self.dialogue_edits.recs), served: Arc::clone(&self.served) }
     }
 
     /// Change a line for the session; false when `info` is no line.

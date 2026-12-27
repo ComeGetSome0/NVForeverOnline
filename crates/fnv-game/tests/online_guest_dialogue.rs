@@ -293,6 +293,70 @@ fn an_online_servers_player_trades_though_the_quest_does_not_run() {
     }
 }
 
+/// An online server's own topics and lines (`fnv_game::served_talk`): its greeting comes
+/// before the plugin's, its player reads the words though its data has none of them, and
+/// another list of them ends the talk that offers what is no more.
+#[test]
+fn a_served_line_is_said_there_and_read_here() {
+    use fnv_game::remote_talk::{TalkOut, TalkView};
+    use fnv_game::served_talk::{Line, ServedTalk, Topic, FIRST};
+    let f = fixture();
+    let cashier = FormId(CASHIER_REF);
+    let id = |n: u32| FormId(FIRST + n);
+    let line = |n, says: &[&str], offers: &[u32], leaves| Line { id: id(n), speaker: FormId(CASHIER), says: says.iter().map(|s| s.to_string()).collect(), offers: offers.iter().map(|o| id(*o)).collect(), leaves };
+    let mut server = game(&f, false);
+    server.online_server = true;
+    let me = server.world.place(FormId(CASHIER), Some(FormId(CELL)), [100.0, 0.0, 0.0], [0.0; 3], 1).unwrap();
+    server.online_actors.insert(me, "Me".into());
+    let work = |answer: &str| Topic { id: id(1), edid: "MPE_work_Offer".into(), say: "Есть работа?".into(), line: line(2, &[answer, "Two."], &[1], false) };
+    let talk = |topics: &[Topic]| ServedTalk::new(server.data, &[line(0, &["Hello there."], &[1], false)], topics, "None.esp");
+    let (first, second, none) = (talk(&[work("One.")]), talk(&[work("Another.")]), talk(&[]));
+    assert_eq!(server.set_served_talk(first), 0);
+    assert_eq!((server.served_topic("mpe_WORK_offer"), server.served_edid(id(1)), server.served_speakers()), (Some(id(1)), Some("MPE_work_Offer"), vec![FormId(CASHIER)]));
+    let mut client = game(&f, true);
+    client.online_services = true;
+    client.story_plugins = vec![0];
+    // The cashier is a master's here: only the server's word sends the talk there.
+    assert!(!client.talks_on_server(cashier));
+    client.online_talkers.insert(FormId(CASHIER));
+    assert!(client.talks_on_server(cashier));
+    // The view goes over the wire as JSON.
+    let show = |server: &Game, client: &mut Game| {
+        let v = server.talk_view(me).map(|v| serde_json::from_slice::<TalkView>(&serde_json::to_vec(&v).unwrap()).unwrap());
+        client.apply_remote_talk(v);
+    };
+    let text = |g: &Game| {
+        let l = g.dialogue.as_ref()?.line.clone()?;
+        Some(g.dialogue_view().info(&l.info)?.responses[l.response].text.clone())
+    };
+    server.run_remote_talk(me, TalkOut::Start(cashier)).unwrap();
+    show(&server, &mut client);
+    assert_eq!(text(&client).as_deref(), Some("Hello there."), "before the plugin's greeting");
+    let choices = |server: &mut Game| {
+        for _ in 0..20_000 {
+            if server.talk_view(me).is_none_or(|v| !v.talk.choices.is_empty()) {
+                break;
+            }
+            server.tick();
+        }
+    };
+    choices(&mut server);
+    show(&server, &mut client);
+    let i = client.dialogue_choices().iter().position(|c| c.topic == id(1)).expect("offered");
+    assert_eq!(client.shown_choice_text(&client.dialogue_choices()[i]), "Есть работа?");
+    // The line changes while the list is up: the next word is the new one.
+    assert_eq!(server.set_served_talk(second), 0);
+    server.run_remote_talk(me, TalkOut::Choose(i)).unwrap();
+    show(&server, &mut client);
+    assert_eq!(text(&client).as_deref(), Some("Another."));
+    choices(&mut server);
+    assert!(server.talk_view(me).is_some_and(|v| v.talk.choices.iter().any(|c| c.topic == id(1) && !c.darkened)));
+    // What it offers is no more: the talk is over, and its words are gone here too.
+    assert_eq!(server.set_served_talk(none), 1);
+    show(&server, &mut client);
+    assert!(server.talk_view(me).is_none() && client.dialogue.is_none() && client.dialogue_view().topic(&id(1)).is_none());
+}
+
 /// On a server (`fnv_game::personal`) two players talk to the cashier at the same time,
 /// each in a conversation of its own: each has its own choices, the game's own stays
 /// empty, and the frames carry both on.
@@ -358,7 +422,7 @@ fn a_servers_conversation_is_run_there_and_shown_here() {
     assert_eq!(out, vec![TalkOut::Start(cashier)]);
     server.run_remote_talk(me, out[0]).unwrap();
     for _ in 0..20_000 {
-        if server.talk_view(me).is_some_and(|c| !c.choices.is_empty()) {
+        if server.talk_view(me).is_some_and(|v| !v.talk.choices.is_empty()) {
             break;
         }
         server.tick();
@@ -376,7 +440,7 @@ fn a_servers_conversation_is_run_there_and_shown_here() {
     assert_eq!(client.take_remote_talk(), vec![TalkOut::Choose(i)]);
     assert!(client.dialogue_choices().is_empty(), "nothing to pick again until the server answers");
     server.run_remote_talk(me, TalkOut::Choose(i)).unwrap();
-    assert!(server.talk_view(me).is_some_and(|c| c.line.is_some_and(|l| l.info.0 == I_MENU)), "the server says the line");
+    assert!(server.talk_view(me).is_some_and(|v| v.talk.line.is_some_and(|l| l.info.0 == I_MENU)), "the server says the line");
     // A click cuts it short there, not here; the same click once more, late, cuts nothing.
     client.apply_remote_talk(server.talk_view(me));
     let said = client.dialogue.clone();
@@ -386,9 +450,9 @@ fn a_servers_conversation_is_run_there_and_shown_here() {
     let lines = said.unwrap().lines;
     assert_eq!(out, vec![TalkOut::Skip { lines, response: 0 }]);
     server.run_remote_talk(me, TalkOut::Skip { lines: lines + 1, response: 0 }).unwrap();
-    assert!(server.talk_view(me).is_some_and(|c| c.line.is_some()), "another line's click");
+    assert!(server.talk_view(me).is_some_and(|v| v.talk.line.is_some()), "another line's click");
     server.run_remote_talk(me, out[0]).unwrap();
-    assert!(server.talk_view(me).is_none_or(|c| c.line.is_none()), "cut short");
+    assert!(server.talk_view(me).is_none_or(|v| v.talk.line.is_none()), "cut short");
     server.run_remote_talk(me, out[0]).unwrap();
     assert!(client.end_dialogue());
     assert_eq!(client.take_remote_talk(), vec![TalkOut::Leave]);
@@ -449,13 +513,13 @@ fn a_vendors_trade_stands_beside_a_servers_daily() {
     assert_eq!(client.take_remote_talk(), vec![TalkOut::Start(cashier)]);
     server.run_remote_talk(me, TalkOut::Start(cashier)).unwrap();
     for _ in 0..20_000 {
-        if server.talk_view(me).is_some_and(|c| !c.choices.is_empty()) {
+        if server.talk_view(me).is_some_and(|v| !v.talk.choices.is_empty()) {
             break;
         }
         server.tick();
     }
     let view = server.talk_view(me).unwrap();
-    let served: Vec<u32> = view.choices.iter().map(|c| c.info.0).collect();
+    let served: Vec<u32> = view.talk.choices.iter().map(|c| c.info.0).collect();
     assert_eq!(served, vec![I_DAILY, I_BYE]);
     client.apply_remote_talk(Some(view.clone()));
     let shown = offered(&client);
@@ -494,6 +558,7 @@ fn a_servers_view_does_not_replace_a_conversation_here() {
     let here = client.dialogue.clone();
     let mut view = here.clone().unwrap();
     view.lines = 7;
+    let view = fnv_game::remote_talk::TalkView { talk: view, texts: Default::default() };
     client.apply_remote_talk(Some(view.clone()));
     client.apply_remote_talk(Some(view));
     assert_eq!(client.dialogue, here);

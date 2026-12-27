@@ -5,7 +5,8 @@
 //! - `graph`: a quest or a dialogue drawn as nodes and wires. `points`: places marked in
 //!   the game.
 //! - `folder`: the files, and saving beside another author.
-//! - `plugin`: the plugin's bytes. `check`: what is wrong.
+//! - `talk`: what their people say. `plugin`: the bytes of the plugin with the NPCs of the
+//!   editor's own. `check`: what is wrong.
 //! - `data`: the game's NPCs, creatures and items to pick from (the editor's: it sets the
 //!   process's code page, so the server never calls it).
 //! - `wire`: what the editor and the server say to each other, and how it is signed.
@@ -22,4 +23,5 @@ pub mod merge;
 pub mod model;
 pub mod plugin;
 pub mod points;
+pub mod talk;
 pub mod wire;

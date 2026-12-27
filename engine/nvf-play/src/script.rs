@@ -2715,7 +2715,7 @@ pub(crate) fn run_scripts(
         crate::mod_log::frame(log, &mut rt.game, &events);
     }
     for e in &events {
-        log_event(rt.game.data, e);
+        log_event(&rt.game, e);
         crate::dialogue::log_farewell(&mut rt.game, e);
         if let EventKind::LineStarted { info, .. } = &e.kind {
             if !hud.knows_line(*info) {
@@ -2959,7 +2959,8 @@ mod first_error_tests {
 }
 
 /// The trace events worth a log line.
-fn log_event(data: &GameData, e: &Event) {
+fn log_event(g: &Game, e: &Event) {
+    let data = g.data;
     let n = |f: FormId| data.name(f);
     match &e.kind {
         EventKind::StageSet { quest, stage, entries } => info!("script: {} stage {stage} set (entries {entries:?})", n(*quest)),
@@ -2995,7 +2996,7 @@ fn log_event(data: &GameData, e: &Event) {
         EventKind::ArgUnread { name, unit, param, got, wanted, .. } => {
             debug!("script: {name} in {unit} could not read parameter {} ({got} as {wanted}) and went on with a default", param + 1)
         }
-        _ => crate::dialogue::log_event(data, e),
+        _ => crate::dialogue::log_event(g, e),
     }
 }
 
@@ -3023,7 +3024,7 @@ fn run_exit_scripts(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptS
         crate::mod_log::frame(log, &mut rt.game, &events);
     }
     for e in &events {
-        log_event(rt.game.data, e);
+        log_event(&rt.game, e);
     }
     if let Some(log) = st.trace.as_mut() {
         let t = secs(rt.started);
