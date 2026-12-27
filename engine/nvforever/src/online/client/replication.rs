@@ -41,9 +41,11 @@ pub(super) fn grass_fire_in(mut online_state: ResMut<OnlineState>, gf: Option<Re
 }
 
 /// A guest's: the host's gone body parts, taken off here (the game's record, read by
-/// IsLimbGone) and drawn as the host's were (`crate::dismember`).
+/// IsLimbGone) and drawn as the host's were (`crate::dismember`): those that go now with
+/// their gore, then each actor's as they are (`Value::Limbs`: it lost them before this
+/// player came by, or is whole again), with none.
 pub(super) fn dismember_in(mut online_state: ResMut<OnlineState>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, mut out: MessageWriter<nvf_play::dismember::Dismembered>) {
-    if online_state.repl.dismembered.is_empty() || online_state.link.as_ref().is_none_or(|l| l.is_host()) {
+    if (online_state.repl.dismembered.is_empty() && online_state.repl.limbs_in.is_empty()) || online_state.link.as_ref().is_none_or(|l| l.is_host()) {
         return;
     }
     let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) else { return };
@@ -55,6 +57,42 @@ pub(super) fn dismember_in(mut online_state: ResMut<OnlineState>, mut script: Op
         }
         info!("replication: the host's {actor:#010X} lost part {part} ({}): taken off here too", if exploded { "exploded" } else { "severed" });
         out.write(nvf_play::dismember::Dismembered { form_id: actor, data: FormId(data), part: usize::from(part), location, exploded, point, dir });
+    }
+    for (actor, gone) in std::mem::take(&mut online_state.repl.limbs_in) {
+        if g.set_limbs_gone(FormId(actor), &gone) {
+            info!("replication: the host's {actor:#010X} is without {} body part(s): so it is here", gone.len());
+        }
+    }
+}
+
+/// A guest's: the destruction stages the host's things came to just now shown here, those in
+/// this player's area (`nvf_play::combat::show_destruction`), and how far each is destroyed
+/// put on this game's record, which its look and its collision follow (§26.284).
+pub(super) fn broken_in(
+    mut online_state: ResMut<OnlineState>,
+    sim: Option<Res<nvf_play::sim::SimState>>,
+    mut script: Option<ResMut<nvf_play::script::ScriptState>>,
+    combat: Option<ResMut<nvf_play::combat::Combat>>,
+    (loc, player): (Option<Res<Location>>, Option<Res<Player>>),
+) {
+    let r = &mut online_state.repl;
+    if r.broke_in.is_empty() && r.damage_in.is_empty() {
+        return;
+    }
+    let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) else { return };
+    let broke = std::mem::take(&mut r.broke_in);
+    if let (Some(sim), Some(mut combat), Some(loc), Some(player)) = (sim.as_deref(), combat, loc, player) {
+        for (thing, before, after) in broke {
+            if in_area(&sim.world, FormId(thing), place_of(&loc), player.feet) {
+                nvf_play::combat::show_destruction(&mut combat, g, sim, FormId(thing), before, after);
+            }
+        }
+    }
+    for (thing, d) in std::mem::take(&mut r.damage_in) {
+        let to = d.map(|d| fnv_game::combat::Destruction { stages: d.stages, destroyed: d.destroyed, burning: d.burning });
+        if g.set_destruction(FormId(thing), to) {
+            info!("replication: the host's {thing:#010X} is {}: so it is here", to.map_or_else(|| "whole".to_string(), |d| format!("at destruction stage {}{}", d.stages, if d.destroyed { ", destroyed" } else { "" })));
+        }
     }
 }
 

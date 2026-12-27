@@ -1373,6 +1373,10 @@ pub struct Combat {
     /// The explosions this game set off, for the other online players' games
     /// (`online_social` sends them; at most [`SENT_BOOMS_MAX`] wait).
     pub sent_booms: Vec<(FormId, V3)>,
+    /// The destruction stages things came to here, before and after (their indices), for an
+    /// online server to tell the players near (nvforever `online::server::replication`; at
+    /// most [`SENT_BOOMS_MAX`] wait).
+    pub broke: Vec<(FormId, i32, i32)>,
     /// The explosions another player's game set off: drawn, heard and pushing loose
     /// objects here, their damage that game's [playtest 119 item 162: the other players
     /// saw and heard none of them].
@@ -2867,6 +2871,7 @@ pub(crate) fn init_combat(mut commands: Commands, d: Res<PlayWorld>) {
         blows: 0,
         boom: Vec::new(),
         sent_booms: Vec::new(),
+        broke: Vec::new(),
         remote_booms: Vec::new(),
         sent_shots: Vec::new(),
         remote_shots: Vec::new(),
@@ -4956,6 +4961,15 @@ fn remote_hits(
     (mut combat, mut phys, mut combat_text, parts, mut dm): RemoteHitParts,
 ) {
     for RemoteHit { by, hit, by_rules } in remote.read().copied() {
+        // A blast on a placed object (§26.284): its damage alone, as this game's own blasts
+        // do it; no hit block runs for one.
+        if hit.location == -1 && hit.blast_at.is_some() && hit.target != FormId::PLAYER_REF && !sim.is_actor(hit.target.0) {
+            if let Some(c) = combat.as_deref_mut() {
+                damage_destructible(c, &mut sim, script.as_deref_mut(), hit.target, hit.dealt, None);
+            }
+            info!("combat: {by}'s blast (another game's) reaches {}: {:.1} damage", hit.target, hit.dealt);
+            continue;
+        }
         // A shot on a placed object (not an actor): its hit blocks run, as `by`'s, and it
         // takes the damage, as a shot of this game's own does (the projectile branch).
         if hit.location == OBJECT_LOCATION && !sim.is_actor(hit.target.0) {
@@ -5857,6 +5871,9 @@ fn queue_destruction(c: &mut Combat, sim: &SimState, r: FormId, ch: &Destruction
     if ch.after == ch.before {
         return;
     }
+    if c.broke.len() < SENT_BOOMS_MAX {
+        c.broke.push((r, ch.before, ch.after));
+    }
     let at = ref_pos(sim, r).map(|p| [p[0], p[1], p[2] + DESTRUCTION_BLAST_HEIGHT]);
     info!(
         "combat: {r} destruction stage {} -> {}{}{}{}",
@@ -5871,6 +5888,17 @@ fn queue_destruction(c: &mut Combat, sim: &SimState, r: FormId, ch: &Destruction
         // Its stages' debris, thrown by the engine (nvforever `dismember.rs`).
         c.debris.extend(ch.debris.iter().map(|&(d, n)| ObjectDebris { reference: r, at, debris: d, count: n }));
     }
+}
+
+/// An online player's game: thing `r` came from destruction stage `before` to `after` in the
+/// server's world just now: the stages' explosions drawn and heard here ([`Combat::remote_booms`],
+/// their damage the server's) and their debris thrown (online-server.md §26.284).
+pub fn show_destruction(c: &mut Combat, game: &fnv_game::Game<'_>, sim: &SimState, r: FormId, before: i32, after: i32) {
+    let Some(at) = ref_pos(sim, r).map(|p| [p[0], p[1], p[2] + DESTRUCTION_BLAST_HEIGHT]) else { return };
+    let (explosions, debris) = game.destruction_effects(r, before, after);
+    info!("combat: {r} destruction stage {before} -> {after} in the server's world: {} explosion(s) and {} debris shown here", explosions.len(), debris.len());
+    c.remote_booms.extend(explosions.into_iter().map(|e| (e, at)));
+    c.debris.extend(debris.into_iter().map(|(debris, count)| ObjectDebris { reference: r, at, debris, count }));
 }
 
 /// Object damage to a destructible reference through the script runtime; `cause` set off
@@ -6990,6 +7018,14 @@ fn fly(
         // before its explosion, so its blast does not set off its destruction stage too.
         for (r, d) in destructibles_near(&mut phys, &sim, script.as_deref(), at, x.radius).into_iter().filter(|(r, _)| sim.present(r.0)).collect::<Vec<_>>() {
             let dmg = damage::explosion_damage(&c.tuning, x.damage, x.radius, d);
+            // An online player's blast: the server's world takes the damage, as a shot's on
+            // an object, and tells what comes of it ([`remote_hits`], §26.284).
+            if let (Some(out), Some(cause)) = (stats.relay.as_mut(), cause.filter(|k| k.actor == FormId::PLAYER_REF)) {
+                if dmg > 0.0 && !r.is_dynamic() {
+                    out.push(RelayedHit { target: r, dealt: dmg, weapon: Some(cause.weapon), location: -1, critical: false, limb: None, armour: None, taken: false, blast_at: Some(at) });
+                }
+                continue;
+            }
             damage_destructible(c, &mut sim, script.as_deref_mut(), r, dmg, cause);
         }
         // The gas clouds it reaches go off (`crate::gas_traps`, #2687): a gas cloud's own
@@ -8522,6 +8558,7 @@ mod tests {
                 forms: CombatForms::default(),
                 rules: Rules::defaults(),
                 sent_booms: Vec::new(),
+                broke: Vec::new(),
                 remote_booms: Vec::new(),
                 sent_shots: Vec::new(),
                 remote_shots: Vec::new(),
@@ -8758,6 +8795,7 @@ mod tests {
                 forms,
                 rules: Rules::defaults(),
                 sent_booms: Vec::new(),
+                broke: Vec::new(),
                 remote_booms: Vec::new(),
                 sent_shots: Vec::new(),
                 remote_shots: Vec::new(),

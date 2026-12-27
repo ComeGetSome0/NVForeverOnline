@@ -895,7 +895,9 @@ pub mod comp {
     pub const ANIM: u8 = 7;
     pub const ITEM: u8 = 8;
     pub const POSE: u8 = 9;
-    pub const COUNT: usize = 10;
+    pub const LIMBS: u8 = 10;
+    pub const DAMAGE: u8 = 11;
+    pub const COUNT: usize = 12;
 }
 
 /// A component's value.
@@ -933,7 +935,26 @@ pub enum Value {
     /// death pose of its own (playtest 119 items 145 and 161: bodies knelt upright, or
     /// fell from the sky one by one, on a guest that came by after the deaths).
     Pose { bones: Vec<Option<PoseBone>> },
+    /// The body parts an actor has lost: GetHitLocation's location, and whether it burst
+    /// (online-server.md §26.284). [`Effect::Dismember`] throws the gore as one goes; this is
+    /// for who was not there then.
+    Limbs { gone: Vec<(i8, bool)> },
+    /// How far a destructible thing (a car) is destroyed: its stage counted from 1 (0:
+    /// damaged above every stage), whether it is destroyed and whether it burns; `None`:
+    /// whole (§26.284).
+    Damage(Option<Damage>),
 }
+
+/// [`Value::Damage`] of a thing that has taken any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Damage {
+    pub stages: u8,
+    pub destroyed: bool,
+    pub burning: bool,
+}
+
+/// The most gone body parts a [`Value::Limbs`] carries (the hit locations are fewer).
+pub const MAX_LIMBS: usize = 32;
 
 /// One ragdoll body of a [`Value::Pose`]: its bone's place (game units, game space) and
 /// turn (a unit quaternion x, y, z, w, each times [`PoseBone::Q`]).
@@ -979,6 +1000,8 @@ impl Value {
             Value::Anim { .. } => comp::ANIM,
             Value::Item { .. } => comp::ITEM,
             Value::Pose { .. } => comp::POSE,
+            Value::Limbs { .. } => comp::LIMBS,
+            Value::Damage(_) => comp::DAMAGE,
         }
     }
 
@@ -1034,6 +1057,17 @@ impl Value {
                 b.push(*mods);
                 b.extend_from_slice(&condition_bits(*condition).to_le_bytes());
             }
+            Value::Limbs { gone } => {
+                let n = gone.len().min(MAX_LIMBS);
+                b.push(n as u8);
+                for (location, exploded) in &gone[..n] {
+                    b.extend_from_slice(&[*location as u8, u8::from(*exploded)]);
+                }
+            }
+            Value::Damage(d) => match d {
+                None => b.push(0),
+                Some(d) => b.extend_from_slice(&[1 | u8::from(d.destroyed) << 1 | u8::from(d.burning) << 2, d.stages]),
+            },
             Value::Pose { bones } => {
                 let n = bones.len().min(MAX_POSE_BONES);
                 b.push(n as u8);
@@ -1100,6 +1134,17 @@ impl Value {
                 let rot = [r.f32()?, r.f32()?, r.f32()?];
                 let mods = r.u8()? & 7;
                 Value::Item { base, count, cell, pos, rot, mods, condition: condition_of(r.u32()?) }
+            }
+            comp::LIMBS => {
+                let n = r.u8()? as usize;
+                if n > MAX_LIMBS {
+                    return None;
+                }
+                Value::Limbs { gone: (0..n).map(|_| Some((r.u8()? as i8, r.u8()? != 0))).collect::<Option<Vec<_>>>()? }
+            }
+            comp::DAMAGE => {
+                let f = r.u8()?;
+                Value::Damage(if f & 1 == 0 { None } else { Some(Damage { stages: r.u8()?, destroyed: f & 2 != 0, burning: f & 4 != 0 }) })
             }
             comp::POSE => {
                 let n = r.u8()? as usize;
@@ -2186,6 +2231,10 @@ pub enum Effect {
     /// each guest takes it off and throws the same gore (item 176: Jeannie May's head,
     /// KillActor, was whole on the guest).
     Dismember { actor: u32, data: u32, part: u16, location: i32, exploded: bool, point: [f32; 3], dir: [f32; 3] },
+    /// A destructible thing came from destruction stage `before` to `after` (their indices)
+    /// on the server just now: a player near it sees the stages' explosions and debris; what
+    /// it is after that is its [`Value::Damage`] (online-server.md §26.284).
+    Broke { reference: u32, before: i8, after: i8 },
     /// The syncing screen's hand-shake (queue item 186): a guest that has just joined or
     /// come back after going down asks (`done` false) once it stands in its place; the
     /// host sends that guest its whole area again and then answers (`done` true) with the
@@ -2313,6 +2362,11 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                     rec.extend_from_slice(&v.to_le_bytes());
                 }
             }
+            Effect::Broke { reference, before, after } => {
+                rec.push(23);
+                rec.extend_from_slice(&reference.to_le_bytes());
+                rec.extend_from_slice(&[*before as u8, *after as u8]);
+            }
             Effect::Sync { serial, done, place, feet, count } => {
                 rec.push(8);
                 rec.extend_from_slice(&serial.to_le_bytes());
@@ -2406,6 +2460,7 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
                 Effect::Noticed { by: (0..n).map(|_| r.u32()).collect::<Option<Vec<u32>>>()? }
             }
             22 => Effect::Still { kinds: r.u8()? },
+            23 => Effect::Broke { reference: r.u32()?, before: r.u8()? as i8, after: r.u8()? as i8 },
             4 => Effect::Anim { on: r.u32()?, group: r.u16()?, flag: r.u8()?, settled: r.u8()? != 0 },
             5 => Effect::AnimReset { on: r.u32()? },
             // 6: a host's checkpoint, story online's (removed, protocol 144).
@@ -2458,6 +2513,11 @@ impl Shadow {
         }
         self.held.insert(key, value.clone());
         true
+    }
+
+    /// Its component `comp` of `reference`, as sent.
+    pub fn value(&self, reference: u32, comp: u8) -> Option<&Value> {
+        self.held.get(&(reference, comp))
     }
 
     /// The guest no longer has `reference` as sent (a digest said otherwise): every
@@ -3073,6 +3133,11 @@ mod tests {
             Change { reference: 0xFF00_0002, value: Value::Item { base: 0x15169, count: 3, cell: 0x33, pos: [1.0, 2.0, 3.0], rot: [0.0, 0.0, 1.5], mods: 0, condition: None } },
             Change { reference: 0xFF00_0003, value: Value::Item { base: 0x7EA24, count: 1, cell: 0x33, pos: [1.0, 2.0, 3.0], rot: [0.0; 3], mods: 7, condition: Some(0.5) } },
             Change { reference: 0xFF00_0003, value: Value::Pose { bones: vec![Some(PoseBone::new([10.0, -20.5, 300.0], [0.0, 0.0, 0.70710677, 0.70710677])), None, Some(PoseBone { at: [1.0, 2.0, 3.0], turn: [-32767, 0, 0, 1] })] } },
+            Change { reference: 0xB, value: Value::Limbs { gone: vec![(1, true), (13, false)] } },
+            Change { reference: 0xB, value: Value::Limbs { gone: Vec::new() } },
+            Change { reference: 0xC, value: Value::Damage(Some(Damage { stages: 3, destroyed: true, burning: false })) },
+            Change { reference: 0xC, value: Value::Damage(Some(Damage { stages: 0, destroyed: false, burning: true })) },
+            Change { reference: 0xC, value: Value::Damage(None) },
         ]
     }
 
@@ -3290,6 +3355,7 @@ mod tests {
             Effect::Noticed { by: vec![0x0010_4C79, 0xFF00_0001] },
             Effect::Noticed { by: Vec::new() },
             Effect::Still { kinds: 1 },
+            Effect::Broke { reference: 0x0010_7A2C, before: -1, after: 2 },
             Effect::Anim { on: 0x0008_D36C, group: 0x10, flag: 1, settled: false },
             Effect::Anim { on: 0xFF00_0001, group: 0x2A, flag: 0, settled: true },
             Effect::AnimReset { on: 0x0010_4C16 },

@@ -871,6 +871,11 @@ pub(crate) fn objects_destruction_stage(g: &Game, r: FormId) -> i32 {
     objects::destruction_stage(g, r)
 }
 
+/// GetDestructionStage's number of a reference: its stage counted from 1.
+pub(crate) fn objects_script_destruction_stage(g: &Game, r: FormId) -> i32 {
+    objects::script_destruction_stage(g, r)
+}
+
 /// Disable a reference as `Disable` does.
 pub(crate) fn objects_disable(g: &mut Game, r: FormId) {
     objects::disable_ref(g, r)

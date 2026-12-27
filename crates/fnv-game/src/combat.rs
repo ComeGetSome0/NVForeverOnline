@@ -89,6 +89,19 @@ pub struct DestructionChange {
     pub debris: Vec<(FormId, i32)>,
 }
 
+/// How far a destructible reference is destroyed, as one game's world tells another's
+/// ([`Game::destruction_reached`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Destruction {
+    /// The stage reached counted from 1, as GetDestructionStage gives it; 0: damaged above
+    /// every stage.
+    pub stages: u8,
+    /// A stage with the Destroy flag was reached.
+    pub destroyed: bool,
+    /// Its stage's own damage goes on.
+    pub burning: bool,
+}
+
 /// Whether a hit on an actor that is in a conversation with a player does no damage
 /// (online; owner 2026-11-10: "Players only and a setting"): a hit that is not a
 /// player's never lands (another NPC's, a creature's, a trap's, an explosion nobody
@@ -1147,6 +1160,20 @@ impl Game<'_> {
         new
     }
 
+    /// The actor's gone body parts set to `gone` as they are in another game's world (online:
+    /// the server's, told to a player that was not there when they went; online-server.md
+    /// §26.284): those it still has come back, none counts for anyone. Whether it changed any.
+    pub fn set_limbs_gone(&mut self, r: FormId, gone: &[(i32, bool)]) -> bool {
+        if gone.is_empty() && self.extra.get(&r).is_none_or(|e| e.limbs_gone.is_empty()) {
+            return false;
+        }
+        let new: std::collections::BTreeMap<i32, bool> = gone.iter().copied().filter(|(l, _)| *l >= 0).collect();
+        let e = self.extra.entry(r).or_default();
+        let changed = e.limbs_gone != new;
+        e.limbs_gone = new;
+        changed
+    }
+
     /// Whether the reference's base has destruction data.
     pub fn is_destructible(&self, r: FormId) -> bool {
         base_of(self, r).is_some_and(|b| self.destruction(b).is_some())
@@ -1194,7 +1221,13 @@ impl Game<'_> {
     ///   and its explosion is returned for the engine to set off.
     ///
     /// `None` when the reference has no destruction data or nothing changed hands.
+    ///
+    /// Nor on an online player's game: the server's world says what is damaged
+    /// ([`Game::set_destruction`]).
     pub fn damage_object(&mut self, r: FormId, amount: f64) -> Option<DestructionChange> {
+        if self.is_remote_client {
+            return None;
+        }
         let def = base_of(self, r).and_then(|b| self.destruction(b)).cloned()?;
         let e = self.extra.get(&r);
         if e.is_some_and(|e| e.destroyed) && e.and_then(|e| e.burning).is_none() {
@@ -1260,6 +1293,42 @@ impl Game<'_> {
         self.ext_event(event::ON_DESTRUCTION_STAGE_CHANGE, r, None);
         self.ref_blocks(r, event::ON_DESTRUCTION_STAGE_CHANGE, Some(Value::Num(f64::from(after + 1))), None);
         Some(out)
+    }
+
+    /// The destruction a reference has come to, for another game to show it ([`Destruction`];
+    /// online: the server's, told to each player near it). `None` undamaged.
+    pub fn destruction_reached(&self, r: FormId) -> Option<Destruction> {
+        let stages = u8::try_from(crate::functions::objects_script_destruction_stage(self, r)).ok()?;
+        let e = self.extra.get(&r)?;
+        Some(Destruction { stages, destroyed: e.destroyed, burning: e.burning.is_some() })
+    }
+
+    /// Put reference `r` at the destruction another game's world has it at (`None`: whole
+    /// again), as its look, its collision and GetDestructionStage read it; nothing goes off
+    /// and no block runs: that is the other game's ([`Game::destruction_effects`] for what it
+    /// showed). Whether it changed anything.
+    pub fn set_destruction(&mut self, r: FormId, to: Option<Destruction>) -> bool {
+        if self.destruction_reached(r) == to {
+            return false;
+        }
+        let Some(def) = base_of(self, r).and_then(|b| self.destruction(b)) else { return false };
+        let stage = to.filter(|t| t.stages > 0).and_then(|t| def.stages.iter().find(|s| s.index == t.stages - 1));
+        let damage = to.map(|_| stage.map_or(0.0, |s| destruction_damage_threshold(def.health.max(0) as f64, s.health_percent)));
+        // Damaged above every stage, it is at index 0 and may burn already (`damage_object`).
+        let index = to.filter(|t| t.burning).map(|t| t.stages.saturating_sub(1));
+        let burning = index.map(|i| f64::from(def.stages.iter().find(|s| s.index == i).map_or(1, |s| s.self_damage_per_second.max(1))));
+        let e = self.extra.entry(r).or_default();
+        (e.damage, e.burning, e.destroyed) = (damage, burning, to.is_some_and(|t| t.destroyed));
+        true
+    }
+
+    /// What the destruction stages of `r` after index `before` up to `after` set off, as
+    /// [`Game::damage_object`] returned it where they were reached: their explosions, and
+    /// their debris with its count.
+    pub fn destruction_effects(&self, r: FormId, before: i32, after: i32) -> (Vec<FormId>, Vec<(FormId, i32)>) {
+        let Some(def) = base_of(self, r).and_then(|b| self.destruction(b)) else { return Default::default() };
+        let reached = || def.stages.iter().filter(|s| i32::from(s.index) > before && i32::from(s.index) <= after);
+        (reached().filter_map(|s| s.explosion).collect(), reached().filter(|s| s.debris_count > 0).filter_map(|s| Some((s.debris?, s.debris_count))).collect())
     }
 
     /// The destructible references burning down toward a stage that explodes (a car on

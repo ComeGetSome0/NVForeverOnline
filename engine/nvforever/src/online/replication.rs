@@ -234,6 +234,13 @@ pub(super) struct Repl {
     /// The host's: body parts gone here, for the guests ([`dismember_out`]); a guest's:
     /// those the host sent, to take off here ([`dismember_in`]).
     pub(crate) dismembered: Vec<Effect>,
+    /// A guest's: the gone body parts of the host's actors as they are (`Value::Limbs`), set
+    /// here after the parts that go now ([`dismember_in`](super::client::replication)).
+    pub(crate) limbs_in: Vec<(u32, Vec<(i32, bool)>)>,
+    /// A guest's: the destruction of the host's things (`Value::Damage`), and the stages they
+    /// came to just now (`Effect::Broke`: before, after), to show here.
+    pub(crate) damage_in: Vec<(u32, Option<repl::Damage>)>,
+    pub(crate) broke_in: Vec<(u32, i32, i32)>,
     /// The host's: grass patches its fires lit, for the guests ([`grass_fire_out`]); a
     /// guest's: those the host sent, to burn here ([`grass_fire_in`]).
     pub(crate) grass_lit: Vec<Effect>,
@@ -354,6 +361,9 @@ pub(in crate::online) struct HostStream {
     /// were sent whole again every digest, a guest's corrections matching its changes).
     sent_at: HashMap<SessionId, HashMap<u32, f32>>,
     dirty: BTreeSet<FormId>,
+    /// The things damaged here since the start: told on as whole once they are again
+    /// (`Value::Damage`, §26.284).
+    damaged: BTreeSet<FormId>,
     last_tick: f32,
     last_sweep: f32,
     /// The NPCs `share_npcs` found this frame, for the actor stream.
@@ -500,6 +510,16 @@ fn world_values(world: &fnv_sim::World, r: FormId) -> Option<Vec<Value>> {
     Some(out)
 }
 
+/// An actor's gone body parts as the stream carries them.
+fn limbs_value(gone: &[(i32, bool)]) -> Value {
+    Value::Limbs { gone: gone.iter().filter_map(|&(l, exploded)| Some((i8::try_from(l).ok()?, exploded))).collect() }
+}
+
+/// A thing's destruction as the stream carries it.
+fn damage_value(d: Option<fnv_game::combat::Destruction>) -> Value {
+    Value::Damage(d.map(|d| repl::Damage { stages: d.stages, destroyed: d.destroyed, burning: d.burning }))
+}
+
 /// Whether `v` is what the plugins give `r` (both games have it without being told).
 fn is_authored(world: &fnv_sim::World, r: FormId, v: &Value) -> bool {
     let Some(p) = world.placed.get(r) else { return false };
@@ -561,7 +581,8 @@ fn npc_for(n: &nvf_net::net::NpcState, place: Place, feet: [f32; 3], left: &Hash
         || left.get(&n.reference).filter(|l| now - l.at < LEFT_KEEP && l.space != n.space).is_some_and(|l| npc_near(&nvf_net::net::NpcState { space: l.space, feet: l.feet, ..*n }, place, feet))
 }
 
-fn in_area(world: &fnv_sim::World, r: FormId, place: Place, feet: [f32; 3]) -> bool {
+/// Whether reference `r` is in the area of a guest in `place` at `feet`, as this world has it.
+pub(in crate::online) fn in_area(world: &fnv_sim::World, r: FormId, place: Place, feet: [f32; 3]) -> bool {
     let (cell, pos) = match world.peek(r) {
         Some(s) => (s.cell, s.pos),
         None => match world.placed.get(r) {
@@ -569,6 +590,11 @@ fn in_area(world: &fnv_sim::World, r: FormId, place: Place, feet: [f32; 3]) -> b
             None => return false,
         },
     };
+    spot_in_area(world, cell, pos, place, feet)
+}
+
+/// Whether `pos` in `cell` is in the area of a guest in `place` at `feet`.
+fn spot_in_area(world: &fnv_sim::World, cell: Option<FormId>, pos: [f32; 3], place: Place, feet: [f32; 3]) -> bool {
     match place {
         Place::Interior(c) => cell.is_some_and(|x| x.0 == c),
         Place::Exterior(w) => cell.and_then(|c| world.placed.world_of(c)).is_some_and(|x| x.0 == w) && (pos[0] - feet[0]).hypot(pos[1] - feet[1]) <= REACH,
@@ -1053,6 +1079,18 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
         let of = |r: u32| game?.extra.get(&FormId(r))?.level.map(|l| (r, l.clamp(0, i32::from(u16::MAX)) as u16));
         h.host_npcs.iter().filter_map(|n| of(n.reference)).collect()
     };
+    // What the game holds beside the world, read once too (online-server.md §26.284): the
+    // gone body parts of the drawn actors, and how far each damaged thing is destroyed
+    // (a stage, not its damage: a burning car's changes every frame).
+    let (limbs, wrecks) = match script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) {
+        Some(g) => {
+            h.damaged.extend(g.damaged_refs());
+            let limbs: HashMap<u32, Value> = h.host_npcs.iter().map(|n| (n.reference, limbs_value(&g.limbs_gone(FormId(n.reference))))).collect();
+            let wrecks: Vec<(FormId, Value)> = h.damaged.iter().map(|&r| (r, damage_value(g.destruction_reached(r)))).collect();
+            (limbs, wrecks)
+        }
+        None => Default::default(),
+    };
     let rolls = aw.and_then(|w| w.rolls.lock().ok().map(|m| m.clone())).unwrap_or_default();
     // A sweep's references: all the world changed, the same for every player.
     let changed: Vec<FormId> = if sweep { sim.world.changed().map(|(k, _)| k).filter(|&k| k != FormId::PLAYER_REF).collect() } else { Vec::new() };
@@ -1081,7 +1119,7 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
         let _span = info_span!("replicate::players").entered();
         let (world, dirty, host_npcs, host_rest, left) = (&sim.world, &h.dirty, &h.host_npcs, &r.host_rest, &h.left);
         let dirty_refs: Vec<FormId> = dirty.iter().copied().filter(|&k| k != FormId::PLAYER_REF).collect();
-        let (answer, dead, levels, rolls, changed, dirty_refs) = (&answer, &dead, &levels, &rolls, &changed, &dirty_refs);
+        let (answer, dead, levels, rolls, limbs, wrecks, changed, dirty_refs) = (&answer, &dead, &levels, &rolls, &limbs, &wrecks, &changed, &dirty_refs);
         let tick = |g: &mut GuestTick| {
             let (id, place, feet, yaw) = (g.id, g.place, g.feet, g.yaw);
             let shadow = &mut g.shadow;
@@ -1091,6 +1129,10 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
             // An interior asked about goes whole: what this world changed and put back too (a
             // guest may hold it as it was at an earlier visit).
             let whole = asked.is_some_and(|a| matches!(a.place, Place::Interior(_)));
+            let listed: &[FormId] = if sweep { changed } else { dirty_refs };
+            let (here, away): (Vec<FormId>, Vec<FormId>) = listed.iter().copied().partition(|&rf| in_area(world, rf, place, feet));
+            // What went out of its area while its game still has it there.
+            let left_behind: Vec<FormId> = away.into_iter().filter(|&rf| left_behind(world, shadow, rf, place, feet)).collect();
             let mut consider = |rf: FormId, changes: &mut Vec<Change>, force: bool| {
                 let Some(values) = world_values(world, rf) else { return };
                 // Made and taken away before this guest was ever sent it (§26.50): nothing to
@@ -1110,12 +1152,22 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
                     }
                 }
             };
-            let round = round_refs(if sweep { changed.iter() } else { dirty_refs.iter() }, forced, |rf| in_area(world, rf, place, feet));
+            let round = round_refs(here.iter(), forced, |_| true);
             if sweep {
                 g.seen += round.iter().filter(|(_, listed, _)| *listed).count();
             }
             for (rf, _, force) in round {
                 consider(rf, &mut changes, force);
+            }
+            for rf in left_behind {
+                consider(rf, &mut changes, false);
+            }
+            // The things destroyed near this guest: how far, a car's for who came by after it
+            // burnt out too. One never damaged for it is whole there already.
+            for (rf, v) in wrecks {
+                if in_area(world, *rf, place, feet) && (*v != Value::Damage(None) || shadow.value(rf.0, comp::DAMAGE).is_some()) && shadow.take(rf.0, v) {
+                    changes.push(Change { reference: rf.0, value: v.clone() });
+                }
             }
             // The actors the host draws near this guest (P4): Life and Anim each tick, Look on
             // a sweep.
@@ -1127,6 +1179,8 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
                     let level = aw.map_or(fnv_sim::zones::LevelAt::plain(0), |w| w.level(n.reference));
                     vals.push(Value::Look { base: n.base, level: level.level, all_levels: level.all_levels, rolls: rolls.get(&n.reference).copied().unwrap_or(0).min(127) as u8, worn });
                 }
+                // The parts it lost, for who was not there when they went.
+                vals.extend(limbs.get(&n.reference).cloned());
                 // Its body as it lies at rest here ([`corpses_out`]).
                 if let Some(p) = host_rest.get(&n.reference) {
                     vals.push(p.clone());
@@ -1295,6 +1349,19 @@ fn round_refs<'a>(listed: impl Iterator<Item = &'a FormId>, forced: &BTreeSet<u3
     round
 }
 
+/// Whether a guest that has a listed `rf` in its area (`place`, `feet`) no longer should:
+/// the host has it elsewhere now (`in_area` of it is false), and the guest where it was last
+/// sent it, or where the data files put it. It goes once more, with the place it is at now;
+/// before, only what is in the area went, so a crate carried off was left behind in the game
+/// of whoever had not followed it (online-server.md §26.284).
+fn left_behind(world: &fnv_sim::World, shadow: &Shadow, rf: FormId, place: Place, feet: [f32; 3]) -> bool {
+    match shadow.value(rf.0, comp::PLACE) {
+        Some(Value::Place { cell, pos, .. }) => spot_in_area(world, (*cell != 0).then_some(FormId(*cell)), *pos, place, feet),
+        // An actor's place is its poses' word, not a component.
+        _ => world.placed.get(rf).filter(|p| !matches!(&p.sig, b"ACHR" | b"ACRE")).is_some_and(|p| spot_in_area(world, p.cell, p.pos, place, feet)),
+    }
+}
+
 /// Whether `rf`, with these `values`, was made and taken away before a guest was ever
 /// sent it (`seen`: its shadow holds any of it): a dynamic reference deleted, not a shared
 /// item (online-server.md §26.50). Nothing of it goes; a reference the guest had goes on.
@@ -1379,6 +1446,11 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                         if let Value::Pose { bones } = &c.value {
                             r.poses_in.push((c.reference, bones.clone()));
                         }
+                        match &c.value {
+                            Value::Limbs { gone } => r.limbs_in.push((c.reference, gone.iter().map(|&(l, x)| (i32::from(l), x)).collect())),
+                            Value::Damage(d) => r.damage_in.push((c.reference, *d)),
+                            _ => {}
+                        }
                         // Dead on the host before, alive now: it came back (§26.28).
                         if matches!(c.value, Value::Life { dead: false, .. }) && r.slow.get(&c.reference).is_some_and(|s| s.dead) {
                             r.revived.push(c.reference);
@@ -1390,6 +1462,9 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                             crepl.npcs.remove(&c.reference);
                             r.back_at.insert(c.reference, now);
                         }
+                        // A dropped thing taken into another cell: its collision is that
+                        // cell's now, not the old one's.
+                        let new_cell = matches!(c.value, Value::Place { cell, .. } if FormId(c.reference).is_dynamic() && sim.world.peek(FormId(c.reference)).is_some_and(|s| s.cell.map_or(0, |x| x.0) != cell));
                         if apply(sim, &mut r.slow, &c, residents.as_deref_mut(), commands) {
                             // A thing made while its cell is loaded here (built in a
                             // house) gets its collision now, not at the next visit: it
@@ -1397,7 +1472,7 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                             let follows = match &c.value {
                                 Value::Enabled { .. } => !sim.is_actor(c.reference),
                                 Value::Exists { base, .. } => !fnv_game::ai::is_actor_base(sim.world.forms, FormId(*base)),
-                                _ => false,
+                                _ => new_cell,
                             };
                             if follows {
                                 r.refreshed.push(c.reference);
@@ -1512,6 +1587,7 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                                 // the game alone it found nothing to hand over (laptop
                                 // 1110b Fort run: 'hands over its own 0', rifle kept).
                                 Effect::Dismember { .. } => r.dismembered.push(e),
+                                Effect::Broke { reference, before, after } => r.broke_in.push((reference, i32::from(before), i32::from(after))),
                                 Effect::GrassFire { .. } => r.grass_lit.push(e),
                                 // Guest to host only.
                                 Effect::GrassLanded { .. } => {}
@@ -1657,8 +1733,8 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
             s.hostile = *hostile;
             changed
         }
-        // Laid down by [`corpses_in`].
-        Value::Pose { .. } => false,
+        // Laid down by [`corpses_in`]; put on the game's record by `dismember_in`, `broken_in`.
+        Value::Pose { .. } | Value::Limbs { .. } | Value::Damage(_) => false,
         Value::Look { base, level, all_levels, rolls, worn } => {
             let s = slow.entry(c.reference).or_default();
             (s.base, s.level, s.all_levels, s.rolls) = (*base, *level, *all_levels, *rolls);
@@ -1765,7 +1841,7 @@ pub(in crate::online) fn apply_world(w: &mut fnv_sim::World, rf: FormId, value: 
             }
         }
         // An actor's slow state: not the world's ([`apply`]).
-        Value::Life { .. } | Value::Anim { .. } | Value::Pose { .. } | Value::Look { .. } => false,
+        Value::Life { .. } | Value::Anim { .. } | Value::Pose { .. } | Value::Look { .. } | Value::Limbs { .. } | Value::Damage(_) => false,
     }
 }
 
@@ -2082,6 +2158,8 @@ fn comp_name(c: u8) -> &'static str {
         comp::EXISTS => "exists",
         comp::ANIM => "anim",
         comp::ITEM => "item",
+        comp::LIMBS => "limbs",
+        comp::DAMAGE => "damage",
         _ => "?",
     }
 }
@@ -2186,6 +2264,37 @@ mod tests {
         assert_eq!(round_refs([can, door].iter(), &forced, near), vec![(can, true, true), (door, true, false)]);
         // Listed and out of the area: still sent again.
         assert_eq!(round_refs([far].iter(), &BTreeSet::from([far.0]), near), vec![(far, false, true)]);
+    }
+
+    /// What was carried out of a guest's area goes to it once more, with its new place, if
+    /// the guest still has it there: where it was sent it last, or where the data files put it
+    /// (online-server.md §26.284).
+    #[test]
+    fn what_left_a_guests_area_is_not_left_behind_there() {
+        use crate::outfits::tests::placed_ref;
+        let (inside, elsewhere) = (FormId(0x100), FormId(0x200));
+        let (can, npc) = (FormId(0x501), FormId(0x502));
+        let mut refs = fnv_sim::RefTable::default();
+        for (id, sig) in [(can, *b"REFR"), (npc, *b"ACHR")] {
+            refs.refs.insert(id, fnv_sim::refs::PlacedRef { cell: Some(inside), ..placed_ref(id.0, sig) });
+        }
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::default());
+        let mut world = fnv_sim::World::new(forms, Box::leak(Box::new(refs)), fnv_sim::SimConfig::default());
+        let (there, away) = (Place::Interior(inside.0), Place::Interior(elsewhere.0));
+        let mut shadow = Shadow::default();
+        world.get(can).expect("placed").cell = Some(elsewhere);
+        assert!(!in_area(&world, can, there, [0.0; 3]) && left_behind(&world, &shadow, can, there, [0.0; 3]), "where the data files put it");
+        assert!(!left_behind(&world, &shadow, can, away, [0.0; 3]), "never there for a guest elsewhere");
+        assert!(!left_behind(&world, &shadow, npc, there, [0.0; 3]), "an actor is where its poses say");
+        // Sent once with its new place: it is not there for that guest any more.
+        let at = |cell: FormId| Value::Place { cell: cell.0, pos: [0.0; 3], rot: [0.0; 3], scale: 0.0 };
+        assert!(shadow.take(can.0, &at(elsewhere)));
+        assert!(!left_behind(&world, &shadow, can, there, [0.0; 3]));
+        // A thing made here, told where it was before.
+        let made = FormId(FormId::FIRST_DYNAMIC.0 + 1);
+        assert!(!left_behind(&world, &shadow, made, there, [0.0; 3]), "never told of it");
+        assert!(shadow.take(made.0, &at(inside)));
+        assert!(left_behind(&world, &shadow, made, there, [0.0; 3]));
     }
 
     /// Made and deleted before a guest's first snapshot: nothing of it goes to that guest

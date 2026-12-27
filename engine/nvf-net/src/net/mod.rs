@@ -258,14 +258,16 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// intents.
 /// 213 (26.268, a line of a server's conversation cut short): a player's click is told
 /// (`Progress::TalkSkip`); a server of 212 would drop it.
-/// 214 (26.276, dialogue of the server's own): the view of a server's conversation carries
-/// the words of the lines no plugin holds, and the server names the NPCs that say them
-/// (`repl::Term::Talkers`); a game of 213 would show empty lines and drop the list.
-/// 215 (26.277, places of the server's quests): a quest of the Pip-Boy's list carries the
-/// places it leads to (`repl::JournalEntry::marks`); a game of 214 would drop the list.
-/// 216 (26.280, the level of an NPC of the editor's own): whether an actor is dead goes with
-/// the level a script gave it (`repl::Value::Life`); a game of 215 would misread the change.
-pub const VERSION: u16 = 216;
+/// 214 (batch 43). 26.276, dialogue of the server's own: the view of a server's conversation
+/// carries the words of the lines no plugin holds, and the server names the NPCs that say them
+/// (`repl::Term::Talkers`). 26.277, places of the server's quests: a quest of the Pip-Boy's
+/// list carries the places it leads to (`repl::JournalEntry::marks`). 26.280, the level of an
+/// NPC of the editor's own: whether an actor is dead goes with the level a script gave it
+/// (`repl::Value::Life`). 26.284, limbs and wrecks for who comes later: an actor's gone body
+/// parts and a thing's destruction stage are components of the stream (`repl::Value::Limbs`,
+/// `repl::Value::Damage`), a stage reached is told (`repl::Effect::Broke`). A game of 213
+/// would misread these or drop the rest of the message with them.
+pub const VERSION: u16 = 214;
 /// A game's state sent for this long with none newer is its last again: it is behind a
 /// loading screen, or stalled ([`more_flag::STILL`]) [design: longer than a slow frame].
 const STATE_OLD: Duration = Duration::from_millis(500);
