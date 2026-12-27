@@ -60,7 +60,7 @@ pub fn get_group_target_count(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Valu
 pub fn is_combat_target(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let target = a.form(0)?;
-    yes(g.awareness.get(r).is_some_and(|x| x.state.in_combat() && x.targets.contains_key(&target)))
+    yes(g.awareness.get(r).is_some_and(|x| x.state.in_combat() && !x.awaits_target() && x.targets.contains_key(&target)))
 }
 
 /// `actor.GetShouldAttack target`: 1 when the actor would attack `target` on detecting

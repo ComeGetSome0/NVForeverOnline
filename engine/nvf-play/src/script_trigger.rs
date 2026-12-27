@@ -276,6 +276,7 @@ fn actors(rt: &mut Runtime, phys: &PhysState, player: Capsule) -> Vec<(FormId, C
 /// is the player's capsule; `None` when the player has no position yet: the volumes are
 /// looked up (and their scripts held while they wait) but nobody enters or leaves.
 pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Option<Capsule>, joining: bool) {
+    rt.game.player.live_capsule = player.map(|c| [c.radius, c.height]);
     let guest = rt.triggers.held_for_guest(rt.game.is_remote_client, joining);
     let data = rt.game.data;
     let mut candidates: Vec<FormId> = Vec::new();

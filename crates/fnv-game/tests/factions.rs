@@ -1357,7 +1357,7 @@ fn a_cowardly_ally_stays_out_of_fights() {
 /// radius, as the engine's combat AI runs it (nvforever `npc_combat`), and then cornered
 /// again where it stands (`fnv_ai` `flee_from`, no way out): whether it was boosted.
 fn cornered_update(g: &mut Game, actor: FormId, hurt: bool) -> bool {
-    let boosted = g.cornered_anew(actor, true, hurt);
+    let boosted = g.cornered_anew(actor, true, true, hurt);
     if boosted {
         g.boost_confidence(actor);
         if g.flee_check(actor, 0.0).flees {
@@ -1389,7 +1389,7 @@ fn a_cornered_coward_is_boosted_once_until_the_wait_or_a_hit() {
     g.awareness.tactics.strengths.insert(FormId::PLAYER_REF, Strength { health: 1000.0, dps: 100.0 });
     assert!(g.always_flees(coward));
     g.start_flight(coward, FormId::PLAYER_REF, [0.0; 3]);
-    assert!(!g.cornered_anew(coward, true, false), "running to its spot it is not cornered");
+    assert!(!g.cornered_anew(coward, true, true, false), "running to its spot it is not cornered");
     let now = g.time;
     g.awareness.tactics.flights.get_mut(&coward).expect("fleeing").arrived = Some(now);
     let boosts = |g: &Game| g.awareness.tactics.boosts.get(&coward).copied().unwrap_or(0);
@@ -1416,9 +1416,9 @@ fn a_cornered_coward_is_boosted_once_until_the_wait_or_a_hit() {
     assert!(g.awareness.tactics.flights.contains_key(&coward), "Brave, outmatched: still fleeing");
     // The foe leaves the radius and comes back: a new cornering.
     g.time += 0.5;
-    assert!(!g.cornered_anew(coward, false, false));
+    assert!(!g.cornered_anew(coward, false, false, false));
     g.time += 0.5;
-    assert!(g.cornered_anew(coward, true, false));
+    assert!(g.cornered_anew(coward, true, true, false));
 }
 
 #[test]

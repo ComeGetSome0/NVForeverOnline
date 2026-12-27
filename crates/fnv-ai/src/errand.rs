@@ -24,15 +24,17 @@
 //! - **Flee Not Combat**: while something threatens it (the package's target, else the
 //!   nearest actor, within the flee distance, that is its enemy: one of the two would
 //!   attack the other) it runs, to the
-//!   package's location or straight away; with nothing threatening it its goal is met
-//!   and it stands. It never starts a fight.
+//!   package's location or straight away (already inside the location's area: away
+//!   within it, #7049; "near current location": it is there already and stays, #8851);
+//!   with nothing threatening it its goal is met and it stands. It never starts a fight.
 
+use crate::alert::{NO_WAY_RETRY_MAX, NO_WAY_RETRY_SECONDS};
 use crate::carry::{Activity, Ai, AiEvent};
 use crate::goal::{self, Ambush, Area, Escort, Find, Flee, Goal, UseAt, Wanted};
 use fnv_game::game::{ActMode, Game};
 use fnv_game::repair::CAPS;
 use fnv_game::package::furniture;
-use fnv_nav::{NavGraph, Place};
+use fnv_nav::{NavGraph, PathError, PathParams, Place};
 use fnv_sim::FormId;
 use serde::Serialize;
 
@@ -53,6 +55,21 @@ pub enum Errand {
     /// Flee Not Combat: running from `from` (`None`: nothing threatens it now); it looks
     /// again from `next_look`.
     Flee { from: Option<FormId>, next_look: f64 },
+}
+
+/// An Escort package whose place has no complete way yet ([`Ai::escort_no_way`], #10114).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EscortNoWay {
+    package: FormId,
+    /// As far towards the place as there is a way (`None`: it stands where it was).
+    end: Option<Place>,
+    /// It looks for a complete way again from then (`Game::time`), after `wait` seconds.
+    until: f64,
+    wait: f64,
+    /// The last place the log told it goes to.
+    told: Option<Place>,
+    /// How often it has looked and found none.
+    pub looks: u32,
 }
 
 /// What a Find package's actor does with an object it reaches.
@@ -89,6 +106,10 @@ pub const FLEE_LOOK_SECONDS: f64 = 1.0;
 /// A fleeing actor without a destination runs to this much beyond the flee distance,
 /// game units [our choice].
 const FLEE_MARGIN: f32 = 256.0;
+/// A fleeing actor already inside its package's location area runs to a spot in it only
+/// when that is at least this much farther from the threat than where it stands, game
+/// units [our choice] (#7049).
+const FLEE_AREA_GAIN: f32 = 128.0;
 /// Of the objects found, this many nearest are tried before it gives up for this look
 /// [our choice].
 const TRIES: usize = 4;
@@ -214,6 +235,7 @@ impl Ai {
         match goal {
             Goal::Escort(e) => {
                 *self.errand_mut(actor) = Some(Errand::Escort { waiting: false });
+                self.agents.get_mut(&actor).expect("listed").escort_no_way = None;
                 if self.escort_too_far(game, actor, e) {
                     self.escort_wait(game, actor, package, e);
                 } else {
@@ -250,6 +272,8 @@ impl Ai {
         let (seconds, travelled) = (game.time - a.trip_started, a.walker.travelled - a.trip_from);
         let (goal, errand) = (a.goal.clone(), a.errand.clone());
         match (goal, errand) {
+            // As far as there is a way: it stands there and looks again (`errand_step`).
+            (Some(Goal::Escort(_)), Some(Errand::Escort { waiting: false })) if self.escort_pending(actor, package).is_some() => {}
             (Some(Goal::Escort(e)), Some(Errand::Escort { waiting: false })) => {
                 // At the destination: done, and it stands with the one it led.
                 self.log(game, actor, AiEvent::Arrived { package, seconds, travelled, patrol_point: None });
@@ -274,7 +298,15 @@ impl Ai {
             (Some(Goal::Ambush(_)), Some(Errand::Ambush { sprung: true, .. })) => {
                 self.log(game, actor, AiEvent::Arrived { package, seconds, travelled, patrol_point: None });
             }
-            (Some(Goal::Flee(_)), Some(Errand::Flee { from, .. })) => {
+            (Some(Goal::Flee(fl)), Some(Errand::Flee { from, .. })) => {
+                // Arrived with the threat still within the flee distance: not safe yet, it
+                // looks again at once and runs on (or stays, at its location) rather than
+                // meeting its goal, which would end a script or Once Per Day package with
+                // the threat at hand (#7049) [design].
+                if self.threat(game, actor, &fl).is_some() {
+                    self.flee_look(game, nav, actor, package, &fl, from);
+                    return;
+                }
                 self.log(game, actor, AiEvent::FleeSafe { package, from, seconds });
                 *self.errand_mut(actor) = Some(Errand::Flee { from: None, next_look: game.time + FLEE_LOOK_SECONDS });
                 game.package_goal_met(actor);
@@ -306,6 +338,8 @@ impl Ai {
                     }
                 } else if travelling && far {
                     self.escort_wait(game, actor, package, &e);
+                } else if !travelling && self.escort_pending(actor, package).is_some_and(|r| game.time >= r.until) {
+                    self.escort_on(game, nav, actor, package, &e);
                 }
             }
             (Goal::Find(f), Errand::Find { looking: true, at, next_look, .. }) => match at {
@@ -316,19 +350,22 @@ impl Ai {
                         self.find_look(game, nav, actor, package, &f);
                         return;
                     };
+                    if self.agents[&actor].follow_no_way.is_some_and(|r| r.package != package || r.target != object) {
+                        self.agents.get_mut(&actor).expect("listed").follow_no_way = None;
+                    }
                     let feet = self.feet(actor);
                     if t.space == feet.space && hdist(t.pos, feet.pos) <= f.distance.max(self.cfg.arrive * 3.0) {
                         let a = self.agents.get_mut(&actor).expect("listed");
-                        (a.walker.follower, a.activity) = (None, Activity::There);
+                        (a.walker.follower, a.activity, a.follow_no_way) = (None, Activity::There, None);
                         self.find_reached(game, nav, actor, package, &f, object);
-                    } else if !travelling && !self.no_way_pending(game, actor, object) {
+                    } else if !travelling && !self.no_way_pending(game, actor, package, object) {
                         // Without a way after it, it waits and tries again shortly
                         // (`Ai::find_chases`, #7047); a way found again starts the waits
                         // over.
                         self.plan(game, nav, actor, package, t, None);
                         let a = self.agents.get_mut(&actor).expect("listed");
-                        if a.activity == Activity::Travelling && a.no_way_to.is_some_and(|(r, _, _)| r == object) {
-                            (a.no_way_to, a.no_way_since) = (None, None);
+                        if a.activity == Activity::Travelling {
+                            a.follow_no_way = None;
                         }
                     }
                 }
@@ -392,10 +429,72 @@ impl Ai {
             self.log(game, actor, AiEvent::EscortOn { package, target: e.target });
         }
         match self.way_to(self.feet(actor), &e.to) {
-            Some(to) => self.plan(game, nav, actor, package, to, None),
+            Some(to) => {
+                // No complete way a moment ago: on to where there is one, without a search
+                // for the rest until it is time.
+                if let Some(r) = self.escort_pending(actor, package).filter(|r| game.time < r.until) {
+                    return self.escort_as_far(game, nav, actor, package, r.end);
+                }
+                self.plan(game, nav, actor, package, to, None);
+                let a = self.agents.get_mut(&actor).expect("listed");
+                // A way there is again: a failure sets a later time.
+                a.escort_no_way = a.escort_no_way.filter(|r| game.time < r.until);
+            }
             None => {
                 self.agents.get_mut(&actor).expect("listed").activity = Activity::There;
                 game.package_goal_met(actor);
+            }
+        }
+    }
+
+    /// What is known of the missing way of `package`, an Escort's.
+    fn escort_pending(&self, actor: FormId, package: FormId) -> Option<EscortNoWay> {
+        self.agents[&actor].escort_no_way.filter(|r| r.package == package)
+    }
+
+    /// Whether `to` is where an escort without a complete way goes for now, not its place.
+    pub(crate) fn escort_goes_short(&self, actor: FormId, package: FormId, to: Place) -> bool {
+        self.escort_pending(actor, package).is_some_and(|r| r.end == Some(to))
+    }
+
+    /// No complete way from `from` to the place of an Escort package ([`Ai::no_way`],
+    /// #10114): the actor keeps the package, walks as far as there is a way
+    /// (`NavGraph::towards`) and stands there, and looks for the rest after
+    /// [`NO_WAY_RETRY_SECONDS`], doubled at each failure up to [`NO_WAY_RETRY_MAX`]
+    /// [observed: p82a_dad_leaves_the_pod_10114, the AI observer, Tale of Two Wastelands in
+    /// the original: an escort was chosen and walked with the bridge on its way never
+    /// extended, and kept while it stood; hypothesis: how far it goes, and that it waits
+    /// there]. Told once for each place it goes to, not at every look.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn escort_no_way(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, package: FormId, from: Place, to: Place, params: &PathParams, e: &PathError) {
+        let known = self.escort_pending(actor, package);
+        if let Some(r) = known.filter(|_| self.escort_goes_short(actor, package, to)) {
+            // Not even as far as that: it stands where it is.
+            self.agents.get_mut(&actor).expect("listed").escort_no_way = Some(EscortNoWay { end: None, ..r });
+            return self.escort_as_far(game, nav, actor, package, None);
+        }
+        let wait = known.map_or(NO_WAY_RETRY_SECONDS, |r| (r.wait * 2.0).min(NO_WAY_RETRY_MAX));
+        // Asked again at every look: more of the way may have opened, though not all of it.
+        let end = nav.towards(from, to, params);
+        let told = known.and_then(|r| r.told);
+        let news = known.is_none() || end.is_some() && end != told;
+        self.agents.get_mut(&actor).expect("listed").escort_no_way =
+            Some(EscortNoWay { package, end, until: game.time + wait, wait, told: end.or(told), looks: known.map_or(0, |r| r.looks) + 1 });
+        if news {
+            let (why, _) = crate::carry::why_unreachable(game, nav, from, to, params, e, &[]);
+            self.log(game, actor, AiEvent::EscortNoWay { package, why, end });
+        }
+        self.escort_as_far(game, nav, actor, package, end)
+    }
+
+    /// An escort without a complete way goes to `end`, or stands: there already, or with
+    /// nowhere to go.
+    fn escort_as_far(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, package: FormId, end: Option<Place>) {
+        match end.filter(|&end| !self.within(self.feet(actor), end, 0.0)) {
+            Some(end) => self.plan(game, nav, actor, package, end, None),
+            None => {
+                let a = self.agents.get_mut(&actor).expect("listed");
+                (a.walker.follower, a.activity) = (None, Activity::There);
             }
         }
     }
@@ -539,12 +638,14 @@ impl Ai {
         // At): in Fallout 3's G.O.A.T. (CG03, TTW) every student's Find looks for "any
         // furniture" near the classroom marker, and without this two of them went to
         // the same desk and stood beside it. A seat the player (or any actor the engine
-        // seats) is on is not free either.
-        let taken = self.taken_by_others(actor);
+        // seats) is on is not free either; a bench is while it has a seat (#5544).
+        let held = self.held(game, actor);
         let objects: Vec<(f32, FormId)> = self.objects(game, actor, f.wanted, &f.area, centre, f.kill, f.steal, f.buy || self.cfg.find_buying, feet)
             .into_iter()
             .filter(|(_, r)| !given_up.contains(r))
-            .filter(|(_, r)| !taken.contains(r) && !game.furniture_used_by_other(actor, *r))
+            .filter(|(_, r)| held.open(game, &self.furniture, *r))
+            .collect::<Vec<_>>()
+            .into_iter()
             // Furniture it has no clips for is not what it looks for: passed over before
             // a way is planned, it counts for nothing (`crate::furniture`).
             .filter(|(_, r)| self.furniture.fits_assigned(game, actor, *r))
@@ -560,11 +661,17 @@ impl Ai {
             (a.walker.speed, a.walk_pace) = (speed, own);
             let near = to.space == feet.space && hdist(to.pos, feet.pos) <= self.cfg.arrive.max(f.distance);
             let way = if near { Ok(0.0) } else { a.walker.go_to(nav, to, &params).map(|p| p.length) };
-            let Ok(length) = way else {
-                given_up.push(object);
-                continue;
+            let length = match way {
+                Ok(length) => length,
+                Err(e) => {
+                    given_up.push(object);
+                    let (why, _) = crate::carry::why_unreachable(game, nav, feet, to, &params, &e, &[]);
+                    self.log(game, actor, AiEvent::FindNoWay { package, object, why });
+                    continue;
+                }
             };
             a.errand = Some(Errand::Find { centre: Some(centre), looking: true, at: Some(object), found, given_up, next_look: 0.0 });
+            a.follow_no_way = None;
             if near {
                 a.walker.follower = None;
                 a.activity = Activity::There;
@@ -588,6 +695,7 @@ impl Ai {
         let first = matches!(self.agents[&actor].errand, Some(Errand::Find { looking: false, .. }) | Some(Errand::Find { at: Some(_), .. }));
         let a = self.agents.get_mut(&actor).expect("listed");
         a.activity = Activity::There;
+        a.follow_no_way = None;
         a.errand = Some(Errand::Find { centre: Some(centre), looking: true, at: None, found, given_up, next_look: game.time + LOOK_SECONDS });
         if first {
             self.log(game, actor, AiEvent::NothingFound { package, found });
@@ -754,8 +862,7 @@ impl Ai {
                 return;
             }
         }
-        let taken = self.taken_by_others(actor);
-        let free = |game: &Game, r: FormId| !taken.contains(&r) && !game.furniture_used_by_other(actor, r);
+        let held = self.held(game, actor);
         let sit = |game: &Game, r: FormId| fnv_game::functions::base_of(game, r).and_then(|b| game.data.furniture.get(&b)).is_some_and(|f| f & furniture::SIT != 0);
         let thing = match u.wanted {
             // Furniture it has no clips for is nothing to use: it goes to the package's
@@ -771,7 +878,8 @@ impl Ai {
                 // to the actor there.
                 let from = if u.area.radius.is_finite() { centre } else { feet };
                 let found = self.objects(game, actor, w, &area, centre, false, true, false, from);
-                found.into_iter().map(|x| x.1).filter(|r| free(game, *r)).filter(|r| !u.sit_down || sit(game, *r)).find(|r| self.furniture.fits_assigned(game, actor, *r))
+                let open: Vec<FormId> = found.into_iter().map(|x| x.1).filter(|r| held.open(game, &self.furniture, *r)).filter(|r| !u.sit_down || sit(game, *r)).collect();
+                open.into_iter().find(|r| self.furniture.fits_assigned(game, actor, *r))
             }
         };
         *self.errand_mut(actor) = Some(Errand::UseAt { thing });
@@ -837,7 +945,7 @@ impl Ai {
         let mut enemy = None;
         for c in candidates {
             let Some(at) = goal::place_of_ref(game, c) else { continue };
-            if at.space != feet.space || !a.trigger.holds(game, feet, at) {
+            if at.space != feet.space || !a.trigger.holds_actor(game, feet, c, at) {
                 continue;
             }
             let counts = match a.target {
@@ -847,7 +955,7 @@ impl Ai {
             };
             if counts && game.spring_ambush(actor, c, anchor, |game, cell, pos| {
                 let measured = Place { space: goal::space_of_cell(game.world.placed, cell), pos };
-                measured.space == feet.space && a.trigger.holds(game, feet, measured)
+                measured.space == feet.space && a.trigger.holds_actor(game, feet, c, measured)
             }) {
                 enemy = Some((c, hdist(at.pos, feet.pos)));
                 break;
@@ -914,32 +1022,59 @@ impl Ai {
         let feet = self.feet(actor);
         // To the package's location, else straight away from the threat.
         let mut tries: Vec<Place> = Vec::new();
+        // Already inside the package's location area: it keeps away from the threat
+        // within that area (#7049) [documented: GECK wiki Flee not Combat Package, "The
+        // actor will continue to try to maintain the distance from the flee target";
+        // Radius, "The area around the target location that I can flee to"].
+        let mut area = None;
         if let Some(to) = f.to.as_deref() {
-            match self.way_to(feet, to) {
-                Some(p) => tries.push(p),
-                // There already: it stays (its goal met), facing the threat.
-                None => {
-                    self.agents.get_mut(&actor).expect("listed").activity = Activity::There;
-                    self.face(game, actor, at, FLEE_LOOK_SECONDS as f32);
-                    if !game.extra.get(&actor).is_some_and(|e| e.package_goal_met) {
-                        self.log(game, actor, AiEvent::FleeSafe { package, from: Some(from), seconds: 0.0 });
-                        game.package_goal_met(actor);
-                    }
+            match (self.way_to(feet, to), to) {
+                (Some(p), _) => tries.push(p),
+                (None, Goal::Near { place, radius, .. }) if *radius > self.cfg.arrive => area = Some((*place, *radius)),
+                // In its package's interior cell: the area is the cell's walkable space,
+                // the same rule without a radius (#7049) [design].
+                (None, Goal::Inside { at, .. }) => area = Some((*at, f32::INFINITY)),
+                // There already, at a marker (no area to run about in) or "near current
+                // location" (`Goal::Here`: there wherever it stands [observed: the
+                // Goodsprings settler, `goal::flee`]): it stays (its goal met), facing
+                // the threat.
+                (None, _) => {
+                    self.flee_stays(game, actor, package, from, at);
                     return;
                 }
             }
-        } else {
+        }
+        if f.to.is_none() || area.is_some() {
             let (dx, dy) = (feet.pos[0] - at.pos[0], feet.pos[1] - at.pos[1]);
             let base = if dx.hypot(dy) > 1.0 { dy.atan2(dx) } else { 0.0 };
             let reach = f.distance + FLEE_MARGIN;
+            // Inside the area a spot counts only when it gains [`FLEE_AREA_GAIN`]: at the
+            // far side from the threat it stands instead of shuffling.
+            let gain = if area.is_some() { FLEE_AREA_GAIN } else { 0.0 };
             for turn in [0.0f32, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0] {
                 let h = base + turn.to_radians();
-                let p = [at.pos[0] + reach * h.cos(), at.pos[1] + reach * h.sin(), feet.pos[2]];
+                let mut p = [at.pos[0] + reach * h.cos(), at.pos[1] + reach * h.sin(), feet.pos[2]];
+                // Pulled in to the area, a little inside its edge.
+                if let Some((c, r)) = area {
+                    let (ox, oy) = (p[0] - c.pos[0], p[1] - c.pos[1]);
+                    let (d, keep) = (ox.hypot(oy), r - self.cfg.arrive);
+                    if d > keep {
+                        p = [c.pos[0] + ox * keep / d, c.pos[1] + oy * keep / d, feet.pos[2]];
+                    }
+                }
                 if let Some((_, p)) = nav.nearest(feet.space, p, 512.0) {
-                    if hdist(p, at.pos) > hdist(feet.pos, at.pos) {
+                    // The navmesh's nearest point is in the actor's own space: all a cell
+                    // asks for.
+                    let inside = area.is_none_or(|(c, r)| r.is_infinite() || self.within(Place { space: feet.space, pos: p }, c, r));
+                    if inside && hdist(p, at.pos) > hdist(feet.pos, at.pos) + gain {
                         tries.push(Place { space: feet.space, pos: p });
                     }
                 }
+            }
+            // Nowhere in the area farther from the threat: it stays, as there already.
+            if tries.is_empty() && area.is_some() {
+                self.flee_stays(game, actor, package, from, at);
+                return;
             }
         }
         let params = self.path_params(game, actor);
@@ -958,6 +1093,17 @@ impl Ai {
         a.activity = Activity::There;
         a.walker.follower = None;
         self.face(game, actor, at, FLEE_LOOK_SECONDS as f32);
+    }
+
+    /// At the package's location with nowhere better in it to go: it stays (its goal
+    /// met), facing the threat `from` at `at`.
+    fn flee_stays(&mut self, game: &mut Game, actor: FormId, package: FormId, from: FormId, at: Place) {
+        self.agents.get_mut(&actor).expect("listed").activity = Activity::There;
+        self.face(game, actor, at, FLEE_LOOK_SECONDS as f32);
+        if !game.extra.get(&actor).is_some_and(|e| e.package_goal_met) {
+            self.log(game, actor, AiEvent::FleeSafe { package, from: Some(from), seconds: 0.0 });
+            game.package_goal_met(actor);
+        }
     }
 }
 

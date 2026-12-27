@@ -300,6 +300,7 @@ mod start_times;
 mod sun_visibility;
 mod weather_fx;
 mod limping;
+mod nav_bodies;
 mod sneaking;
 mod swimming;
 mod ssao;
@@ -2635,7 +2636,7 @@ fn main() -> AppExit {
     let nav_state = if trips.is_empty() && !args.show_navmesh && residents.is_none() && args.agent_bridge.is_none() {
         None
     } else {
-        match nav::NavState::build(&world, &trips, args.npc_speed, args.npc_ledges, args.show_navmesh, args.follow_npc && (!trips.is_empty() || residents.is_some())) {
+        match nav::NavState::build(&world, Some(&game), &trips, args.npc_speed, args.npc_ledges, args.show_navmesh, args.follow_npc && (!trips.is_empty() || residents.is_some())) {
             Ok(n) => Some(n),
             Err(e) => return fail(e),
         }
@@ -3401,6 +3402,8 @@ fn main() -> AppExit {
             app.add_plugins(swimming::SwimmingPlugin);
             // Actors limping on a crippled leg (limping.rs).
             app.add_plugins(limping::LimpingPlugin);
+            // Actors' sizes and slope limits for their paths (nav_bodies.rs, #5547).
+            app.add_plugins(nav_bodies::NavBodiesPlugin);
             // Actors drawn at a script's scale (actor_scale.rs).
             app.add_plugins(actor_scale::ActorScalePlugin);
             // Creatures' own speeds and alert stance (creature_pace.rs).

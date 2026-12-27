@@ -17,6 +17,7 @@
 //! Format facts and confidence tags: `docs/spec-notes/navmesh.md`; design:
 //! `docs/design/navmesh.md`. Units and axes are the game's (game units, Z up).
 
+pub mod detour;
 pub mod doors;
 pub mod follow;
 pub mod graph;
@@ -28,6 +29,7 @@ mod reach;
 pub mod record;
 
 pub use follow::{Follower, SkipCandidate, Steer, WalkEvent, Walker};
+pub use detour::DirectWay;
 pub use doors::InPlaceDoor;
 pub use graph::{CoverEdge, NavGraph, Space};
 pub use load::NavRecords;

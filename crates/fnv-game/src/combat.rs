@@ -1291,6 +1291,7 @@ impl Game<'_> {
     /// [documented: SetOnFireWeaponEventHandler; observed: JAM's JBTOnFireWeaponUDF takes
     /// the weapon, filtered on PlayerRef]. Returns whether an OnFire block ran.
     pub fn weapon_fired(&mut self, actor: FormId, weapon: FormId) -> bool {
+        self.note_shot(actor);
         let ran = self.item_event(actor, weapon, event::ON_FIRE, None);
         self.fire_weapon_jip_event(actor, weapon, false);
         ran

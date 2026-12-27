@@ -81,7 +81,7 @@ impl Game<'_> {
         let regenerated = self.is_dead(r);
         let e = self.extra.entry(r).or_default();
         e.dead = false;
-        e.unconscious = false;
+        (e.unconscious, e.unconscious_on_load) = (false, false);
         e.knocked_out = None;
         e.killer = None;
         e.death_cause = None;

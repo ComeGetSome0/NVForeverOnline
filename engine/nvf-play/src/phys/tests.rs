@@ -23,7 +23,7 @@ fn play_data() -> PlayData {
     PlayData { lo, schema, index, world: 0x3C, interior: None, eye: [0.0; 3], heading_deg: 0.0, pitch_deg: 0.0, auto_walk: 0.0, start_at_cell_spot: false, packages: false }
 }
 
-fn object(half: f32, motion: Motion) -> CollisionObject {
+pub(super) fn object(half: f32, motion: Motion) -> CollisionObject {
     CollisionObject {
         node: None,
         node_block: 0,
@@ -542,6 +542,7 @@ fn sim_with_placed(id: u32, pos: [f32; 3], rot: [f32; 3]) -> SimState {
             sig: *b"REFR",
             edid: None,
             base: FormId(0x0500_0000),
+            ignored_by_sandbox: false,
             cell: None,
             stored_in: None,
             plugin: 0,

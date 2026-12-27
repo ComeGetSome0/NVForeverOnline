@@ -4732,7 +4732,7 @@ mod tests {
             id: FormId(id), sig: *b"REFR", edid: None, base: FormId(0x1F), cell: None, stored_in: None, plugin: 0,
             flags: if disabled { fnv_sim::refs::FLAG_INITIALLY_DISABLED } else { 0 },
             in_persistent_group: false, pos: [0.0; 3], rot: [0.0; 3], scale: None, count: None, ammo: None,
-            health: None, owner: None, lock: None, teleport: None, enable_parent: None, linked: None,
+            health: None, owner: None, ignored_by_sandbox: false, lock: None, teleport: None, enable_parent: None, linked: None,
             patrol_idle: None, patrol_topic: None, merchant_container: None, marker_reputation: None,
             open_by_default: false, primitive: None, activate_parents: Vec::new(), parent_activate_only: false,
             prompt: None, radiation: None, radius: None, encounter_zone: None, level_modifier: None, map_marker: None, radio: None,

@@ -9,8 +9,8 @@
 //! - **Mid-High**: actors in exterior cells not loaded but visited recently and still
 //!   in memory, "processed every ~18 seconds";
 //! - **Mid-Low**: actors in interiors not visited but reached by doors from the loaded
-//!   cells ("unknown at this time");
-//! - **Low**: everyone else, "every ~120 seconds".
+//!   cells ("unknown at this time"; every 36 s [observed: p71d, packages.md §9.1]);
+//! - **Low**: everyone else, "every ~120 seconds" [observed too: p71d].
 //!
 //! An actor whose base has "No Low Level Processing" "does not update its AI unless it
 //! is in the loaded area of the player" [documented: GECK wiki Category:NPC]; and with
@@ -46,7 +46,7 @@
 //!   issue #2445].
 //!
 //!   The original's Mid-Low (interiors reached by doors from the loaded cells, never
-//!   visited, "unknown" rate) is [`ProcessLevel::Low`] here: the engine hands the AI
+//!   visited, every 36 s [observed: p71d]) is [`ProcessLevel::Low`] here: the engine hands the AI
 //!   the actors of those interiors with the loaded cells' own (Boone leaves his room
 //!   for the dinosaur's mouth at 21:00 without the player having been in; owner
 //!   2026-10-26). Actors farther away join when their cell loads, or a script moves
@@ -68,6 +68,9 @@
 //!   process too, on the route planned when it set off (`Ai::talk_step_far`); one with a
 //!   wait location keeps its actor there [hypothesis: Ringo stays in the gas station].
 //!
+//! An actor's first update of all, out of the loaded area and where it was placed, does not
+//! walk it, whatever its level: it is put at its package's place ([`Ai::start_at_place`]).
+//!
 //! An actor whose base has "No Low Level Processing" gets no update at all out of the
 //! loaded area, not even for hours passed in the Wait menu.
 //!
@@ -82,7 +85,7 @@
 //! crowd leaving the loaded area is not updated in one frame.
 
 use crate::alert::Search;
-use crate::carry::{Activity, Ai, Mover};
+use crate::carry::{Activity, Ai, Mover, StepMode};
 use crate::social::Chat;
 use fnv_game::game::Game;
 use fnv_nav::{NavGraph, Space};
@@ -155,6 +158,8 @@ pub struct ProcessStats {
     /// GameMode runs of the scripts of actors out of the loaded cells
     /// ([`Game::run_far_frame`]): at their low-process updates and in each hour of a wait.
     pub far_scripts: usize,
+    /// Actors put at their first package's place, out of sight ([`Ai::start_at_place`]).
+    pub started_there: usize,
 }
 
 /// The loaded area, as the engine has it ([`Ai::set_loaded`]): an interior, or the
@@ -315,6 +320,7 @@ impl Ai {
             self.far.remove(&actor);
             self.coming.remove(&actor);
             self.process_stats.came_back += 1;
+            self.sync_combat_reach_retry(game, actor);
             return true;
         }
         // Spread over the interval [design]: a share of it is owed already. "No Low Level
@@ -324,16 +330,25 @@ impl Ai {
         self.process_stats.frozen += usize::from(owed.is_none());
         self.low.insert(actor, owed);
         self.process_stats.left += 1;
-        self.leave_loaded_area(actor);
+        self.leave_loaded_area(game, actor);
         true
     }
 
     /// What needs the loaded area ends: a random conversation (the partner, or the
-    /// starter walking up to it, goes back to its package at its next update), a search.
-    fn leave_loaded_area(&mut self, actor: FormId) {
+    /// starter walking up to it, goes back to its package at its next update), a search,
+    /// and any pending non-combat follow retry. Combat reach-retry state is only cleared
+    /// when the actor is already in `State::Normal` [design].
+    fn leave_loaded_area(&mut self, game: &Game, actor: FormId) {
+        let in_combat = game.awareness.state(actor).in_combat();
         let Some(a) = self.agents.get_mut(&actor) else { return };
         let chat = a.chat.take();
         let search = a.search.take();
+        a.follow_no_way = None;
+        a.was_in_combat = in_combat;
+        if !in_combat {
+            a.no_way_to = None;
+            a.reach_fails = None;
+        }
         if search.is_some() && a.activity == Activity::Travelling {
             a.walker.follower = None;
             a.activity = Activity::None;
@@ -419,11 +434,15 @@ impl Ai {
         // Re-check the actor's package before walking a whole low-process interval so a
         // quest flag or schedule change that happened since the last periodic choice takes
         // effect before path planning (issue #3041) [design].
+        self.no_door_out_of_sight(game, actor);
         if game.runs_packages() && game.present(actor) && !game.extra.get(&actor).is_some_and(|e| e.dead) && !game.ai_off(actor) {
             game.update_package(actor);
         }
         let mut left = seconds;
         let package = self.agents.get(&actor).and_then(|a| a.package);
+        if self.start_at_place(game, nav, actor) {
+            return;
+        }
         let far = self.far.contains(&actor);
         let walk = self.calm_speeds(actor).walk;
         while left > 0.0 {
@@ -434,7 +453,7 @@ impl Ai {
                 a.walker.speed = kept.min(walk);
                 (kept, a.walker.speed)
             });
-            self.step_actor(game, nav, actor, step, &mut Low, true);
+            self.step_actor(game, nav, actor, step, &mut Low, StepMode::Quiet);
             self.process_stats.low_steps += 1;
             left -= step;
             let Some(a) = self.agents.get_mut(&actor) else { break };

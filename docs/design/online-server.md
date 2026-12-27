@@ -15228,3 +15228,35 @@ and detection, with the 300 random fights. Live, a release-quick server and two 
   the map with texture streaming on: memory and video memory stay level, no texture left blurred. In the same places the new build held 5.4 GB and the old one 5.8 GB.
 
 **Not checked**: dragging and turning an NPC with the mouse on Windows, a coward, DLSS and FSR with frame generation, a card without RT, a save loaded from the pause menu.
+
+### 26.275 The parent's AI of NPCs, from its v0.11.0 (2026-12-27, claude/project-thread-pej9kb)
+
+The owner, 2026-12-27: take the AI of NPCs from the parent repository, about 30 pull requests, so that NPCs shuffle less at their goal and find their way better. Taken as of its 6931cc424.
+`fnv-nav` and `fnv-ai` were merged whole, file by file (base e5c91fd40, the parent our AI came from in §26.126); `fnv-game`, `fnv-phys`, `fnv-actor` and the engine are further from the parent, so its
+pull requests were put in there one by one. No protocol or schema change. The fighters' and actors' saved state has new fields (`held`, `in_sight`, `awaiting`, `put_from`, `package_reached`), each with a default: an old save loads.
+(26.274 is the number of the far-corpse branch.)
+
+- **At the goal**: no walking on the spot just short of it, and an escort whose way is blocked goes as far as it can (#10163); a far bed or chair is walked to (#10188), a bed by a side that is free (#9162); a chair that was taken is used
+  once it is free (#9912); furniture whose script turns NPCs away is left alone (#8888); a creature that wanders ends its walk where it is held up instead of being pushed through what holds it (#10125).
+- **Ways**: a leg that runs out of its search budget is searched once more, straight at the goal (#9832); straightening never makes a way dearer (#9840); another load door when the goal is behind a locked one, and a jump keeps to
+  its way (#9924); a door that opens in place blocks only its own opening (#7794), and one that stands open is not activated (#8800); obstacles block only the ground under their solid parts (#10136, #10173); no NPC put under a rubble pile (#10188);
+  sleep and food are looked for from the package's place and past the square's edge (#5709); #7661, #7679, #7659, #7461, #7824, #8064, #7660, #8072, #8114, #7885, #8345, #8291, #9013, #8373, #9101, #9890 (the package's hours).
+- **The walking body** (`fnv-phys` `character.rs`, players too, the same on the server and the client): pressing into a wall while walking along it no longer stops one, and an edge in a level floor is no corner (#9812).
+- **Fights**: a fighter keeps a foe it has just seen for 10 s, and turns to where it last knew it to be (#9813); with nobody left in sight it turns to whoever fires at it (#9602); an enemy fights back at once when a shot hits it or lands within 256 units
+  in its view (#10160, the detection part); the foolhardy, robots and slow creatures stand against melee, and a step back only from a foe it sees (#9221); Ghost People throw their gas tanks (#8905); no fight by the unconscious (#7163, #9555);
+  a script's StartCombat gives its target 0.12 s later (#10073); a weapon that suits the combat style; #7942, #7181, #8118, #8356, #8851, #8585, #9947.
+- **Talks**: a package that carries a conversation starts and ends with it (#9678, #9532, #9104, #8324, #8730).
+- **Detection**: a Stealth Boy takes the whole of what is seen; the run mode counts standing still; a script's noise is only just noticed (#10088).
+
+**Kept ours**: the calm, far and nearest-player rules of the server, the seat an actor lingers on, the straight walk where there is no navmesh, the memory of failed searches with its cap (a leg searched twice counts there once), and the probe of a goal.
+Where the parent asks for "the player", the new code asks for any player (`Game::is_any_player`). Following a player through a load door (`door_pursuit.rs`) is there for a single game only: **the server never starts it**, since 0x14 is nobody there.
+
+**Left out**: the corpses' part (#9855, #9175, #10047, #7841, #8906, #10100: the far-corpse branch works there); creatures with a gun and an attack of their own (#9872, it stands on several others not here); scripted fights allies stay out of until noticed (#9944);
+the ageing of alerts during Wait (#8958, no Wait online); followers put beside a player off the navmesh (#10089); climbing low steep faces (part of #9812, it stands on the parent's stairs); reload by Agility and karma (parts of #10160); barter (#10095);
+the 14.4 s a finished script package stays (#5175), co-op, seamless doors.
+
+**Checked**: clippy of the changed crates, fnvtool, nvf-server, nvf-play and nvforever, clean; `cargo check` of nvforever for Windows; the unit tests of fnv-nav, fnv-ai, fnv-game, fnv-phys, fnv-actor, fnv-collide and fnv-sim. Two of fnv-game's fail as they did before this work
+(`player_ref_guard`; `save_pairs`, for `care_line`); `player_ref_guard` also names three places of this work, all of a single game (`alert.rs`, `door_pursuit.rs`, the player's capsule in `goal.rs`). Tests of the parent's parts left out were not taken.
+**Not checked**: a build, and nothing was looked at in a running game. The batch should look at: NPCs in Goodsprings and on the Strip over a day (to their beds, chairs and the saloon; nobody walking on the spot); ways through doors, load doors and past locked ones;
+a fight broken off and taken up again behind cover; a shot beside an unaware enemy, also from a second player and in another interior; NPCs near players only for the server's frame time with netbots before and after, since a leg over its budget is searched twice;
+a player walking along walls, over thresholds and stairs (no pull back by the server); the start's `nav:` line, which now says how long the obstacles' models took.

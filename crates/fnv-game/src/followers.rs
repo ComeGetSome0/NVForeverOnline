@@ -175,6 +175,8 @@ impl Game<'_> {
         let Some(a) = self.awareness.actors.get_mut(&actor) else { return };
         for o in &gone {
             a.forget(*o);
+            // Nor what it last measured of them there (#8204).
+            self.detection.pairs.remove(&(actor, *o));
         }
         if a.fighting.is_some_and(|f| gone.contains(&f)) {
             a.fighting = None;
@@ -218,8 +220,19 @@ impl Game<'_> {
 
     /// The space `r` is in: its cell's worldspace outdoors, the cell itself indoors (or
     /// when the cell's worldspace is not known).
-    fn space_of(&self, r: FormId) -> Option<FormId> {
+    pub(crate) fn space_of(&self, r: FormId) -> Option<FormId> {
         self.cell_of(r).map(|c| self.world.placed.world_of(c).unwrap_or(c))
+    }
+
+    /// Whether the two are known to be in different spaces ([`Game::space_of`]). In the
+    /// frame the player and its companions change space, the bodies drawn still stand in
+    /// the old one: the engine measures no detection between two that are apart, whatever
+    /// their bodies say [design, #8204: ED-E, brought into the silo, detected the coyote
+    /// left in the Mojave again 20 ms after it had forgotten it, and fought and searched
+    /// for it for half a minute (smoke `ede-commissary-silo01`, one run in four with other
+    /// games running)].
+    pub fn apart(&self, a: FormId, b: FormId) -> bool {
+        matches!((self.space_of(a), self.space_of(b)), (Some(x), Some(y)) if x != y)
     }
 
     /// Whether `r` stands where the player was before a move: in the same cell, or in the

@@ -9,6 +9,10 @@ use std::collections::HashSet;
 
 const W: Space = Space::World(0x3C);
 
+mod budget;
+mod detour;
+mod dear;
+mod drops;
 mod reach;
 
 /// A navmesh over a grid of `nx` × `ny` squares of side `size` from `origin`, each
@@ -532,6 +536,73 @@ fn joined_by_doors_counts_locked_and_disabled_doors_and_not_islands() {
     assert_eq!(g.joined_by_doors(from, Place { space: island, pos: [90_000.0, 350.0, 0.0] }), None);
 }
 
+/// #9338 (Mister Crowley on his way into Fort Constantine): the nearer load door leads into
+/// the goal's cell on the wrong side of a locked door that opens in place, the farther one
+/// to the goal's side. The areas know no such door, so the route took the nearer one and
+/// the search gave up; now the other is tried. With no other the goal stays out of reach,
+/// at the same cost.
+#[test]
+fn another_load_door_is_tried_when_the_goal_is_behind_a_locked_door() {
+    let out = Space::Interior(0xA);
+    let build = |arrivals: &[f32]| {
+        // The goal's cell: a corridor of 1,000 units with the locked door at x = 500. The
+        // start's: 2,000 units, its load doors 600 units apart from x = 50 on.
+        let inner = grid(1, [0.0, 0.0], 10, 1, 100.0, &[], flat);
+        let mut outer = grid(2, [10_000.0, 0.0], 20, 1, 100.0, &[], flat);
+        for i in 0..arrivals.len() {
+            let x = 10_000.0 + 600.0 * i as f32;
+            let t = (0..outer.triangles.len()).find(|&t| outer.triangles[t].v.iter().all(|&v| (x..=x + 100.0).contains(&outer.vertices[v as usize][0]))).unwrap();
+            outer.door_links.push(DoorLink { door: 0xE0 + i as u32, triangle: t as u16 });
+        }
+        let input = [(&inner, Some(0), Some(W)), (&outer, Some(0), Some(out))];
+        let mut g = NavGraph::assemble(&input);
+        g.join_doors(&input, |door| Some((0xF0 + door, [arrivals[(door - 0xE0) as usize], 50.0, 0.0], 0.0, W)));
+        g.set_in_place_doors(vec![hinged(0xD00, 500.0, 0.0)], |_| Some(crate::graph::DoorLock { level: 255, key: Some(0x4B) }));
+        g
+    };
+    let (from, to) = (Place { space: out, pos: [10_050.0, 50.0, 0.0] }, Place { space: W, pos: [750.0, 50.0, 0.0] });
+    let doors = |p: &crate::Path| p.legs.iter().filter_map(|l| l.door.map(|d| d.door)).collect::<Vec<_>>();
+    let p = PathParams::default();
+    // Three doors on the wrong side before the right one: all told apart at once.
+    let g = build(&[50.0, 150.0, 250.0, 950.0]);
+    assert_eq!(doors(&g.find_path(from, to, &p).unwrap()), [0xE3]);
+    let key = PathParams { keys: vec![0x4B], ..p.clone() };
+    assert_eq!(doors(&g.find_path(from, to, &key).unwrap()), [0xE0], "with the key the short way");
+    // Only wrong doors: out of reach, the cell not searched again from each of them.
+    let spent = |g: &NavGraph| match g.find_path(from, to, &p) {
+        Err(PathError::Unreachable { expanded }) => expanded,
+        found => panic!("{found:?}"),
+    };
+    let (one, many) = (spent(&build(&[50.0])), spent(&build(&[50.0, 150.0, 250.0])));
+    assert_eq!(one, many);
+}
+
+/// The same a cell earlier: the door the route goes on by stands behind the locked door in
+/// the cell between, and another door into that cell leads to its side.
+#[test]
+fn another_way_into_the_cell_between_is_tried_when_its_door_out_is_behind_a_locked_door() {
+    let (out, last) = (Space::Interior(0xA), Space::Interior(0xB));
+    let mut between = grid(1, [0.0, 0.0], 10, 1, 100.0, &[], flat);
+    let mut outer = grid(2, [10_000.0, 0.0], 20, 1, 100.0, &[], flat);
+    let end = grid(3, [20_000.0, 0.0], 2, 1, 100.0, &[], flat);
+    let at = |m: &NavMeshRecord, x: f32| (0..m.triangles.len()).find(|&t| m.triangles[t].v.iter().all(|&v| (x..=x + 100.0).contains(&m.vertices[v as usize][0]))).unwrap() as u16;
+    let (near, far, on) = (at(&outer, 10_000.0), at(&outer, 11_200.0), at(&between, 800.0));
+    outer.door_links.extend([DoorLink { door: 0xE0, triangle: near }, DoorLink { door: 0xE1, triangle: far }]);
+    between.door_links.push(DoorLink { door: 0xE2, triangle: on });
+    let input = [(&between, Some(0), Some(W)), (&outer, Some(0), Some(out)), (&end, Some(0), Some(last))];
+    let mut g = NavGraph::assemble(&input);
+    g.join_doors(&input, |door| match door {
+        0xE0 => Some((0xF0, [50.0, 50.0, 0.0], 0.0, W)),
+        0xE1 => Some((0xF1, [950.0, 50.0, 0.0], 0.0, W)),
+        _ => Some((0xF2, [20_050.0, 50.0, 0.0], 0.0, last)),
+    });
+    g.set_in_place_doors(vec![hinged(0xD00, 500.0, 0.0)], |_| Some(crate::graph::DoorLock { level: 255, key: Some(0x4B) }));
+    let (from, to) = (Place { space: out, pos: [10_050.0, 50.0, 0.0] }, Place { space: last, pos: [20_150.0, 50.0, 0.0] });
+    let walked = |p: &PathParams| g.find_path(from, to, p).unwrap().legs.iter().filter_map(|l| l.door.map(|d| d.door)).collect::<Vec<_>>();
+    assert_eq!(walked(&PathParams::default()), [0xE1, 0xE2]);
+    assert_eq!(walked(&PathParams { keys: vec![0x4B], ..Default::default() }), [0xE0, 0xE2]);
+}
+
 /// A load door not in the world (disabled by a script or by its enable parent) is no way
 /// through, and the game's presence states brought in report what changed (issue #2566:
 /// Loyal put in the Nellis hangar behind a disabled door).
@@ -856,15 +927,20 @@ fn a_door_that_opens_in_place_and_is_not_in_the_world_bars_nothing() {
 /// search once A* has expanded a while, instead of flooding to its 400,000 limit.
 #[test]
 fn an_unreachable_goal_is_proved_by_a_backwards_search() {
-    let far = 1_000_000.0_f32;
-    let g = graph(&[
-        (grid(1, [0.0, 0.0], 100, 100, 100.0, &[], flat), W),
-        (grid(2, [far, 0.0], 2, 1, 100.0, &[], flat), W),
-    ]);
+    // The island is in the floor's walkable area (another area is ruled out before any
+    // search, #9493): closed water, which the areas do not know of, cuts it off.
+    let mut floor = grid(1, [0.0, 0.0], 100, 100, 100.0, &[], flat);
+    let mut water = grid(2, [10_000.0, 0.0], 1, 1, 100.0, &[], flat);
+    let mut island = grid(3, [10_100.0, 0.0], 2, 1, 100.0, &[], flat);
+    seam(&mut floor, &mut water, link_kind::PORTAL);
+    seam(&mut water, &mut island, link_kind::PORTAL);
+    for t in &mut water.triangles {
+        t.flags |= tri_flags::WATER;
+    }
+    let g = graph(&[(floor, W), (water, W), (island, W)]);
     let from = Place { space: W, pos: [50.0, 50.0, 0.0] };
-    let to = Place { space: W, pos: [far + 50.0, 50.0, 0.0] };
-    // Ledges route everything in one A* (the safe-drop route the slow searches use).
-    let p = PathParams { ledges: true, ..Default::default() };
+    let to = Place { space: W, pos: [10_250.0, 50.0, 0.0] };
+    let p = PathParams { water: false, ..Default::default() };
     match g.find_path(from, to, &p) {
         Err(PathError::Unreachable { expanded }) => {
             assert!(expanded >= 512, "A* ran before the check: {expanded}");
@@ -875,8 +951,7 @@ fn an_unreachable_goal_is_proved_by_a_backwards_search() {
 }
 
 /// #2870: the backwards search walks the edges A* walks, so a goal an open door reaches is
-/// still found: the existing door tests cover that path, and this one keeps the two spaces
-/// apart so the check itself runs.
+/// still found: the existing door tests cover that path; here the check is asked itself.
 #[test]
 fn a_goal_behind_a_closed_door_is_proved_unreachable() {
     let (a, b) = (Space::Interior(0xA), Space::Interior(0xB));
@@ -901,11 +976,9 @@ fn a_goal_behind_a_closed_door_is_proved_unreachable() {
     assert!(!g.cannot_reach_from_behind(s, t, &open, true, &[], 4_096), "an open door is a way in");
     let refused = PathParams { ledges: true, refused_doors: vec![0xD1, 0xD2], ..Default::default() };
     assert!(g.cannot_reach_from_behind(s, t, &refused, true, &[], 4_096), "a refused door is not");
-    // A* walks the start (20,000 triangles) until its first check, then proves it.
-    match g.find_path(from, to, &refused) {
-        Err(PathError::Unreachable { expanded }) => assert!((512..600).contains(&expanded), "{expanded}"),
-        other => panic!("a refused door: {other:?}"),
-    }
+    // The areas and doors settle it before A* walks any of the start's 20,000 triangles
+    // (it walked over 512 of them while ledges had one search over everything, #9493).
+    assert_eq!(g.find_path(from, to, &refused), Err(PathError::Unreachable { expanded: 0 }));
 }
 
 /// #2870: the backwards search walks one-way links too. A `LedgeDown` whose landing
@@ -947,16 +1020,22 @@ fn a_second_edge_to_the_same_triangle_is_not_missed_from_behind() {
 /// search, so a search cut by `max_expanded` says so instead of reporting unreachable.
 #[test]
 fn a_search_budget_stops_before_the_large_backwards_check() {
-    let far = 1_000_000.0_f32;
-    let g = graph(&[
-        (grid(1, [0.0, 0.0], 100, 100, 100.0, &[], flat), W),
-        // Larger than the first check's 64-triangle cap, so only the 10,000-expansion check
-        // could decide it.
-        (grid(2, [far, 0.0], 20, 20, 100.0, &[], flat), W),
-    ]);
+    // One walkable area (another would be ruled out by the areas), cut in two by a strip
+    // of water closed to this actor.
+    let mut floor = grid(1, [0.0, 0.0], 100, 100, 100.0, &[], flat);
+    let mut water = grid(2, [10_000.0, 0.0], 1, 100, 100.0, &[], flat);
+    // Larger than the first check's 64-triangle cap, so only the 10,000-expansion check
+    // could decide it.
+    let mut beyond = grid(3, [10_100.0, 0.0], 20, 100, 100.0, &[], flat);
+    seam(&mut floor, &mut water, link_kind::PORTAL);
+    seam(&mut water, &mut beyond, link_kind::PORTAL);
+    for t in &mut water.triangles {
+        t.flags |= tri_flags::WATER;
+    }
+    let g = graph(&[(floor, W), (water, W), (beyond, W)]);
     let from = Place { space: W, pos: [50.0, 50.0, 0.0] };
-    let to = Place { space: W, pos: [far + 50.0, 50.0, 0.0] };
-    let p = PathParams { ledges: true, max_expanded: 9_999, ..Default::default() };
+    let to = Place { space: W, pos: [12_050.0, 50.0, 0.0] };
+    let p = PathParams { water: false, max_expanded: 9_999, ..Default::default() };
     match g.find_path(from, to, &p) {
         Err(PathError::TooFar { .. }) => {}
         other => panic!("a budget below the second check: {other:?}"),
@@ -1029,6 +1108,44 @@ fn endpoint_must_be_outside_every_refusing_door_footprint() {
     assert_eq!(g.door_tris[&t].len(), 2);
     assert!(g.find_path(from, to, &PathParams::default()).is_err());
     assert!(g.find_path(from, to, &PathParams { open_doors: vec![0xD01], ..Default::default() }).is_ok());
+}
+
+#[test]
+fn a_locked_door_closes_the_triangles_its_line_meets_not_all_its_deep_bounds_touch() {
+    // [design, #6065] A door whose bounds reach far to one side of its line, as Point
+    // Lookout's DLC04MDoorBig01 (OBND x -16..111). Its origin stands at x = 420; the
+    // bounds run 6 units west of it and 96 east, to x = 516 (model y -96..6, along game
+    // -x). The cells beyond x = 500 lie under the deep side only: they stay open; the
+    // line through the origin still closes the way.
+    let mut g = graph(&[(grid(1, [0.0, 0.0], 10, 1, 100.0, &[], flat), W)]);
+    let deep = crate::doors::InPlaceDoor { position: [420.0, 50.0, 0.0], bounds: ([-60.0, -96.0, 0.0], [60.0, 6.0, 200.0]), ..hinged(0xD00, 500.0, 0.0) };
+    g.set_in_place_doors(vec![deep], |_| Some(crate::graph::DoorLock { level: 255, key: None }));
+    for x in [510.0, 560.0] {
+        for y in [10.0, 90.0] {
+            let t = g.locate(W, [x, y, 0.0], 1.0).unwrap();
+            assert!(!g.door_tris.contains_key(&t), "({x}, {y}) is beyond the door's line");
+        }
+    }
+    let t = g.locate(W, [430.0, 50.0, 0.0], 1.0).unwrap();
+    assert_eq!(g.door_tris.get(&t), Some(&vec![0xD00]), "the line's own cell");
+    // Inside the bounds but beyond the line, an actor is not shut in.
+    let p = g.find_path(Place { space: W, pos: [510.0, 90.0, 0.0] }, Place { space: W, pos: [950.0, 50.0, 0.0] }, &PathParams::default());
+    assert!(p.is_ok(), "{p:?}");
+    // Through the doorway, still closed without the key.
+    assert!(g.find_path(Place { space: W, pos: [50.0, 50.0, 0.0] }, Place { space: W, pos: [950.0, 50.0, 0.0] }, &PathParams::default()).is_err());
+    assert!(g.find_path(Place { space: W, pos: [50.0, 50.0, 0.0] }, Place { space: W, pos: [950.0, 50.0, 0.0] }, &PathParams { open_locked: true, ..Default::default() }).is_ok());
+}
+
+#[test]
+fn a_door_whose_line_misses_the_navmesh_stands_where_its_bounds_do() {
+    // [design, #6065] The corridor ends at x = 1,000; the door's origin (its line) stands
+    // 4 units beyond it, its bounds reach 10 units back over the navmesh.
+    let mut g = graph(&[(grid(1, [0.0, 0.0], 10, 1, 100.0, &[], flat), W)]);
+    let edge = crate::doors::InPlaceDoor { position: [1004.0, 50.0, 0.0], bounds: ([-50.0, -2.0, 0.0], [50.0, 10.0, 200.0]), ..hinged(0xD00, 500.0, 0.0) };
+    g.set_in_place_doors(vec![edge], |_| None);
+    assert_eq!(g.stats.in_place_doors, 1);
+    let t = g.locate(W, [995.0, 50.0, 0.0], 1.0).unwrap();
+    assert_eq!(g.door_tris.get(&t), Some(&vec![0xD00]));
 }
 
 #[test]
@@ -2126,4 +2243,262 @@ fn a_skip_onto_a_navmesh_since_disabled_finds_no_surface() {
     assert!(g.skip_surface(&leg, &c).is_some());
     assert!(g.set_enabled(1, false));
     assert_eq!(g.skip_surface(&leg, &c), None);
+}
+
+/// #5547: an actor without ALLOW_FALLS retries an unreachable goal with safe drops. That
+/// retry was one A* over every space, heuristic 0 outside the goal's, and walked the
+/// start's worldspace and every interior its load doors lead to before giving up on a
+/// goal island larger than the backwards check's cap. It keeps to the door routing now:
+/// no chain of doors or drops reaches the island, so nothing is searched.
+#[test]
+fn a_safe_drop_retry_does_not_flood_spaces_for_an_unreachable_goal() {
+    let (inside, island) = (Space::Interior(0xA), Space::Interior(0xB));
+    let mut outside = grid(1, [0.0, 0.0], 60, 60, 100.0, &[], flat);
+    let mut room = grid(2, [10_000.0, 0.0], 60, 60, 100.0, &[], flat);
+    // Larger than the backwards check's 4,096-triangle cap.
+    let far = grid(3, [20_000.0, 0.0], 50, 50, 100.0, &[], flat);
+    outside.door_links.push(DoorLink { door: 0xD1, triangle: 0 });
+    room.door_links.push(DoorLink { door: 0xD2, triangle: 0 });
+    let meshes = [(outside, W), (room, inside), (far, island)];
+    let input: Vec<_> = meshes.iter().map(|(m, s)| (m, Some(0), Some(*s))).collect();
+    let mut g = NavGraph::assemble(&input);
+    g.join_doors(&input, |door| match door {
+        0xD1 => Some((0xD2, [10_050.0, 50.0, 0.0], 0.0, inside)),
+        0xD2 => Some((0xD1, [50.0, 50.0, 0.0], 0.0, W)),
+        _ => None,
+    });
+    let from = Place { space: W, pos: [3_050.0, 3_050.0, 0.0] };
+    let to = Place { space: island, pos: [22_550.0, 2_550.0, 0.0] };
+    let safe = PathParams { safe_drop_max: Some(600.0), ..Default::default() };
+    match g.find_path(from, to, &safe) {
+        Err(PathError::Unreachable { expanded }) => assert!(expanded < 64, "{expanded} triangles searched"),
+        other => panic!("an island no door reaches: {other:?}"),
+    }
+    // The room the door leads to is still reached, through the door.
+    let room_goal = Place { space: inside, pos: [13_050.0, 3_050.0, 0.0] };
+    let path = g.find_path(from, room_goal, &safe).unwrap();
+    assert_eq!(path.legs.len(), 2);
+    assert_eq!(path.legs[0].door.map(|d| d.door), Some(0xD1));
+}
+
+/// #5547: the safe-drop retry routes by doors, with a drop joining two areas of the
+/// space the door leads to: through the door, then off the drop within that leg.
+#[test]
+fn a_safe_drop_retry_routes_through_a_door_then_drops() {
+    let inside = Space::Interior(0xA);
+    let mut outside = grid(1, [0.0, 0.0], 4, 4, 100.0, &[], flat);
+    let mut upper = grid(2, [10_000.0, 0.0], 2, 2, 100.0, &[], flat);
+    let lower = grid(3, [10_200.0, 0.0], 2, 2, 100.0, &[], |_, _| -300.0);
+    let (eu, el) = (edges_at(&upper, 10_200.0), edges_at(&lower, 10_200.0));
+    for &(ut, ue, ..) in &eu {
+        link(&mut upper, ut, ue, 3, el[0].0, link_kind::LEDGE_DOWN);
+    }
+    outside.door_links.push(DoorLink { door: 0xD1, triangle: 0 });
+    upper.door_links.push(DoorLink { door: 0xD2, triangle: 0 });
+    let meshes = [(outside, W), (upper, inside), (lower, inside)];
+    let input: Vec<_> = meshes.iter().map(|(m, s)| (m, Some(0), Some(*s))).collect();
+    let mut g = NavGraph::assemble(&input);
+    g.join_doors(&input, |door| match door {
+        0xD1 => Some((0xD2, [10_050.0, 50.0, 0.0], 0.0, inside)),
+        0xD2 => Some((0xD1, [50.0, 50.0, 0.0], 0.0, W)),
+        _ => None,
+    });
+    let from = Place { space: W, pos: [350.0, 350.0, 0.0] };
+    let to = Place { space: inside, pos: [10_350.0, 50.0, -300.0] };
+    assert!(matches!(g.find_path(from, to, &PathParams::default()), Err(PathError::Unreachable { .. })));
+    let safe = PathParams { safe_drop_max: Some(300.0), ..Default::default() };
+    let path = g.find_path(from, to, &safe).unwrap();
+    assert_eq!(path.legs.len(), 2);
+    assert_eq!(path.legs[0].door.map(|d| d.door), Some(0xD1));
+    assert!(path.legs[0].hops.is_empty());
+    assert_eq!(path.legs[1].hops.len(), 1);
+    assert!(!path.legs[1].hops[0].up);
+    // A drop too high for the actor: no way down, and no search beyond the door route.
+    match g.find_path(from, to, &PathParams { safe_drop_max: Some(299.0), ..safe }) {
+        Err(PathError::Unreachable { expanded }) => assert!(expanded < 64, "{expanded}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// #5547: a large creature keeps off "No Large Creatures" triangles and walks round them
+/// where another way exists; anyone else goes straight across.
+#[test]
+fn a_large_creature_walks_round_no_large_creatures_triangles() {
+    let mut g = graph(&[(grid(1, [0.0, 0.0], 5, 5, 100.0, &[], flat), W)]);
+    let marked: Vec<u32> = (0..g.tris.len() as u32).filter(|&t| {
+        let c = g.centre(t);
+        (200.0..300.0).contains(&c[0]) && c[1] < 400.0
+    }).collect();
+    assert!(!marked.is_empty());
+    for &t in &marked {
+        g.tris[t as usize].flags |= tri_flags::NO_LARGE_CREATURES;
+    }
+    let from = Place { space: W, pos: [50.0, 50.0, 0.0] };
+    let to = Place { space: W, pos: [450.0, 50.0, 0.0] };
+    let small = g.find_path(from, to, &PathParams::default()).unwrap();
+    assert!((small.length - 400.0).abs() < 1.0, "{}", small.length);
+    let large = g.find_path(from, to, &PathParams { large: true, ..Default::default() }).unwrap();
+    assert!(large.length > 700.0, "{}", large.length);
+    assert!(large.legs[0].corridor.iter().all(|t| !marked.contains(t)));
+    assert!(large.legs[0].points.iter().any(|q| q[1] >= 399.0), "{:?}", large.legs[0].points);
+}
+
+/// #5547: an actor's own slope limit closes a ramp steeper than it climbs; with a
+/// fallback (the default limits) the ramp is still its way when there is no other, and
+/// both searches' triangles are counted.
+#[test]
+fn a_slope_limit_gives_way_to_the_fallback_when_nothing_else_reaches() {
+    let g = floor_with_deck_above();
+    let from = Place { space: W, pos: [50.0, 50.0, 0.0] };
+    let to = Place { space: W, pos: [150.0, 350.0, 200.0] };
+    // The ramp rises 1 in 2, about 26.6 degrees.
+    let strict = PathParams { max_slope_deg: Some(20.0), ..Default::default() };
+    assert!(matches!(g.find_path(from, to, &strict), Err(PathError::Unreachable { .. })));
+    let ordinary = g.find_path(from, to, &PathParams::default()).unwrap();
+    let soft = PathParams { fallback: Some(Box::new(PathParams::default())), ..strict.clone() };
+    let path = g.find_path(from, to, &soft).unwrap();
+    assert_eq!(path.legs, ordinary.legs);
+    assert!(path.expanded >= ordinary.expanded);
+    // A limit the ramp is within takes it at once, the fallback unasked.
+    let within = PathParams { max_slope_deg: Some(30.0), fallback: Some(Box::new(strict)), ..Default::default() };
+    assert_eq!(g.find_path(from, to, &within).unwrap(), ordinary);
+}
+
+/// #7226: a locked door that opens in place across a corridor 1,000 long and 100 wide,
+/// its leaf (8 thick) at x = 500, its bounds taking in the space the leaf swings through
+/// on the +x side, as `DLC04MDoorSmL01`'s do (x -8 to 122, y -63 to 78 [observed: issue
+/// #7226]). A goal 97 units in front of the leaf is inside the bounds: no path ends
+/// there; the door holds it, and the point past the bounds' nearer face, on the side the
+/// actor comes from, is reached. A goal behind the leaf, outside the bounds, is held by
+/// no door and stays out of reach. Synthetic data.
+#[test]
+fn a_goal_inside_a_locked_doors_swing_is_held_by_the_door() {
+    let mut g = graph(&[(grid(1, [0.0, 0.0], 10, 1, 100.0, &[], flat), W)]);
+    let door = crate::doors::InPlaceDoor {
+        door: 0xD02,
+        space: W,
+        position: [500.0, 50.0, 0.0],
+        rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        scale: 1.0,
+        bounds: ([-8.0, -63.0, 0.0], [122.0, 78.0, 200.0]),
+    };
+    g.set_in_place_doors(vec![door.clone()], |_| Some(crate::graph::DoorLock { level: 255, key: None }));
+    let p = PathParams::default();
+    let from = Place { space: W, pos: [900.0, 50.0, 0.0] };
+    let marker = Place { space: W, pos: [597.0, 50.0, 0.0] };
+    assert!(matches!(g.find_path(from, marker, &p), Err(PathError::Unreachable { .. })));
+    assert_eq!(g.doors_holding(marker, &p), vec![0xD02]);
+    // The face nearer the marker first: 25 units to x = 622, then `clear` beyond.
+    let [near, far] = door.outside(marker.pos, 30.0);
+    assert!((near[0] - 652.0).abs() < 1e-3 && (near[1] - 50.0).abs() < 1e-3, "{near:?}");
+    assert!((far[0] - 462.0).abs() < 1e-3 && (far[1] - 50.0).abs() < 1e-3, "{far:?}");
+    assert!(!door.holds(near) && !door.holds(far));
+    let path = g.find_path(from, Place { space: W, pos: near }, &p).unwrap();
+    assert!(path.legs.iter().all(|l| l.door_stops.is_empty()));
+    assert!(matches!(g.find_path(from, Place { space: W, pos: far }, &p), Err(PathError::Unreachable { .. })));
+    // Behind the leaf, outside the bounds: no door holds it; still out of reach.
+    let behind = Place { space: W, pos: [450.0, 50.0, 0.0] };
+    assert!(g.doors_holding(behind, &p).is_empty());
+    assert!(matches!(g.find_path(from, behind, &p), Err(PathError::Unreachable { .. })));
+    // Open to the actor (unlocked here): no door holds the marker, and a path ends there.
+    let open = PathParams { open_locked: true, ..PathParams::default() };
+    assert!(g.doors_holding(marker, &open).is_empty());
+    assert!(g.find_path(from, marker, &open).is_ok());
+    // Turned a quarter, the same holds along the turned normal.
+    let turned = crate::doors::InPlaceDoor { rotation: [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0], position: [0.0, 0.0, 0.0], ..door };
+    let [near, far] = turned.outside([0.0, 97.0, 0.0], 30.0);
+    assert!(near[0].abs() < 1e-3 && (near[1] - 152.0).abs() < 1e-3, "{near:?}");
+    assert!(far[0].abs() < 1e-3 && (far[1] + 38.0).abs() < 1e-3, "{far:?}");
+}
+
+/// #9931: the room round a spot is how far it is from the nearest edge no path crosses, up
+/// to what is asked for; edges between open triangles do not count.
+#[test]
+fn room_at_a_spot_reaches_to_the_nearest_closed_edge() {
+    let g = graph(&[(grid(1, [0.0, 0.0], 5, 5, 100.0, &[(2, 2)], flat), W)]);
+    let room = |x: f32, y: f32, p: &PathParams| {
+        let at = [x, y, 0.0];
+        g.room_at(g.locate(W, at, 10.0).unwrap(), at, 40.0, p)
+    };
+    let p = PathParams::default();
+    assert!((room(10.0, 150.0, &p) - 10.0).abs() < 1e-3, "by the outline");
+    assert!((room(175.0, 250.0, &p) - 25.0).abs() < 1e-3, "by the hole");
+    assert!((room(190.0, 190.0, &p) - 200f32.sqrt()).abs() < 1e-3, "by its corner");
+    assert_eq!(room(100.0, 100.0, &p), 40.0, "in the open, on the edges of open triangles");
+}
+
+/// A step that stops at the goal radius lands a hair outside it far from the origin, where
+/// a coordinate's own values lie further apart than 0.001: it is there all the same, and
+/// does not mark time (#10140).
+#[test]
+fn a_walker_a_rounding_outside_its_goal_radius_has_arrived() {
+    // Values 1/256 apart.
+    let o = [-62_800.0f32, -18_500.0];
+    let g = graph(&[(grid(1, o, 8, 8, 100.0, &[], flat), W)]);
+    let mut stood_outside = 0;
+    for k in 0..60 {
+        let goal = [o[0] + 400.0, o[1] + 400.0, 0.0];
+        let from = [o[0] + 20.0 + 7.3 * k as f32, o[1] + 35.0 + 3.1 * k as f32, 0.0];
+        let mut w = Walker::new(W, from, 0.0, 100.0);
+        w.go_to(&g, Place { space: W, pos: goal }, &PathParams::default()).unwrap();
+        w.follower.as_mut().unwrap().goal_radius = 8.0;
+        let arrived = (0..2000).any(|_| w.update(&g, 1.0 / 60.0) == WalkEvent::Arrived);
+        let left = (w.feet[0] - goal[0]).hypot(w.feet[1] - goal[1]);
+        assert!(arrived, "from {from:?} it marks time {left} from its goal");
+        assert!((left - 8.0).abs() < 0.02, "{left}");
+        stood_outside += usize::from(left > 8.0 + 1e-3);
+    }
+    assert!(stood_outside > 0, "the case is not met: every walk ended inside the radius");
+    // Standing there from the start, too close to get closer.
+    let goal = [o[0] + 400.0, o[1] + 400.0, 0.0];
+    let mut f = Follower::new(one_leg(vec![[goal[0] - 50.0, goal[1], 0.0], goal]));
+    f.goal_radius = 8.0;
+    assert_eq!(f.steer([goal[0] - 8.0 - 1.0 / 256.0, goal[1], 0.0]), Steer::Arrived);
+    // A unit off is not there.
+    assert!(matches!(f.clone().steer([goal[0] - 8.0, goal[1], 200.0]), Steer::OffPath));
+    f.next = 1;
+    assert!(matches!(f.steer([goal[0] - 9.0, goal[1], 0.0]), Steer::Walk { .. }));
+}
+
+/// How far towards a place with no complete way ([`NavGraph::towards`], #10114).
+#[test]
+fn as_far_towards_a_place_as_there_is_a_way() {
+    let inside = Space::Interior(9);
+    // A bank, an island 400 units off, a small pond's worth of water at the bank's end,
+    // and a room a door of the island leads into.
+    let mut bank = grid(1, [0.0, 0.0], 6, 2, 100.0, &[], flat);
+    let wet: Vec<usize> = (0..bank.triangles.len()).filter(|&t| bank.triangles[t].v.iter().all(|&v| bank.vertices[v as usize][0] >= 500.0)).collect();
+    for t in wet {
+        bank.triangles[t].flags |= tri_flags::WATER;
+    }
+    let mut g = graph(&[(bank, W), (grid(2, [1000.0, 0.0], 3, 2, 100.0, &[], flat), W), (grid(3, [0.0, 0.0], 3, 3, 100.0, &[], flat), inside)]);
+    let p = PathParams::default();
+    let from = Place { space: W, pos: [50.0, 50.0, 0.0] };
+    let island = Place { space: W, pos: [1250.0, 50.0, 0.0] };
+    let room = Place { space: inside, pos: [250.0, 250.0, 0.0] };
+    // In its own space: the dry ground nearest the place.
+    let end = g.towards(from, island, &p).unwrap();
+    assert!(end.space == W && (400.0..500.0).contains(&end.pos[0]), "{end:?}");
+    // The room: no door leads to it yet.
+    assert_eq!(g.towards(from, room, &p), None);
+    // A door on the island does: the ground nearest that door.
+    let (out, _) = g.nearest(W, [1050.0, 150.0, 0.0], 64.0).unwrap();
+    let (into, at) = g.nearest(inside, [50.0, 50.0, 0.0], 64.0).unwrap();
+    g.doors.insert(out, vec![crate::graph::DoorEdge { door: 7, to_door: 8, arrival: at, arrival_heading: 0.0, to: into, door_at: None }]);
+    g.doors_into.insert(into, vec![(out, 0)]);
+    g.compute_areas();
+    assert!(g.find_path(from, room, &p).is_err());
+    let end = g.towards(from, room, &p).unwrap();
+    assert!(end.space == W && (400.0..500.0).contains(&end.pos[0]), "{end:?}");
+    assert!(g.find_path(from, end, &p).is_ok());
+    // The island switched off as well: the door still says where the way would go on.
+    assert!(g.set_enabled(2, false));
+    g.compute_areas();
+    assert_eq!(g.towards(from, room, &p).unwrap().space, W);
+    // On the island with the door locked: in front of the door.
+    assert!(g.set_enabled(2, true));
+    g.compute_areas();
+    g.set_door_lock(7, Some(crate::graph::DoorLock { level: 255, key: None }));
+    let end = g.towards(island, room, &p).unwrap();
+    assert!(end.space == W && (end.pos[0] - 1050.0).hypot(end.pos[1] - 150.0) < 100.0, "{end:?}");
 }

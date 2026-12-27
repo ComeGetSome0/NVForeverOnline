@@ -391,6 +391,10 @@ fn capsule(p: &CharacterParams, k: f32) -> SharedShape {
 /// under 0.3% at them].
 const RING_POINTS: usize = 48;
 
+/// The most of its height the two cones of a [`PhysWorld::body_spot`] body may take
+/// together [design: a low wide body keeps an upright side].
+const BODY_CONES: f32 = 0.9;
+
 impl PhysWorld {
     /// Add a character standing with its feet at `feet`.
     pub fn add_character(&mut self, id: u32, params: CharacterParams, feet: [f32; 3]) -> Character {
@@ -515,6 +519,19 @@ impl PhysWorld {
             }
         }
         Err(SpotRefused::NoRoom)
+    }
+
+    /// [`PhysWorld::character_spot`] for a body `radius` wide and `height` tall in place of
+    /// `c`'s own, of the same tapered form: whether an actor drawn larger than its
+    /// character has room for itself at `at` (issue #9290). The radius is held to what a
+    /// cone of `c`'s slope at each end leaves of the height. `c` is not changed.
+    pub fn body_spot(&mut self, c: &Character, radius: f32, height: f32, at: [f32; 3]) -> Result<[f32; 3], SpotRefused> {
+        let mut body = c.clone();
+        let p = &mut body.params;
+        p.height = height;
+        p.radius = if p.bottom_slope > 0.0 { radius.min(p.bottom_flat + BODY_CONES * height / (2.0 * p.bottom_slope)) } else { radius.min(height / 2.0) };
+        body.shape = capsule(&body.params, self.k);
+        self.character_spot(&body, at)
     }
 
     /// One fixed step of character movement (call once per [`PhysWorld::step`], before
@@ -712,7 +729,7 @@ impl PhysWorld {
             let l = n.x.hypot(n.y);
             (n.z < walkable && n.z > -walkable && l > 1e-3).then(|| [n.x / l, n.y / l])
         };
-        let mut walls: Vec<[f32; 2]> = collisions.iter().filter_map(|h| wall(h.hit.normal1)).collect();
+        let mut walls: Vec<[f32; 2]> = Vec::new();
         let mut horizontal = [desired.x, desired.y];
         // `walls` is read only by `wedged` below, which is not asked in two phases and
         // answers no for a motion under its own 1e-6 floor: the scan is skipped then, with
@@ -720,6 +737,8 @@ impl PhysWorld {
         let may_wedge = !two_phase && horizontal[0].hypot(horizontal[1]) >= WEDGE_MIN_SPEED;
         if may_wedge {
             let q = self.w.query_pipeline_with_filter(filter);
+            let rest = c.feet[2] - c.gap;
+            walls.extend(collisions.iter().filter(|h| !ground_edge(&q, h.hit.normal1, h.hit.witness1, rest, k)).filter_map(|h| wall(h.hit.normal1)));
             let reach = (c.gap.max(c.params.skin) + WALL_MARGIN) * k;
             let aabb = c.shape.compute_aabb(&pos).loosened(reach);
             let mut manifolds: Vec<ContactManifold> = Vec::new();
@@ -728,7 +747,7 @@ impl PhysWorld {
                 manifolds.clear();
                 let _ = DefaultQueryDispatcher.contact_manifolds(&pos12, c.shape.as_ref(), co.shape(), reach, &mut manifolds, &mut None);
                 for m in &manifolds {
-                    if m.points.iter().any(|p| p.dist <= reach) {
+                    if m.points.iter().any(|p| p.dist <= reach && !ground_edge(&q, -(pos.rotation * m.local_n1), pos * (p.local_p1 + m.local_n1 * p.dist), rest, k)) {
                         // `local_n1` points from the capsule towards the obstacle.
                         walls.extend(wall(-(pos.rotation * m.local_n1)));
                     }
@@ -754,8 +773,21 @@ impl PhysWorld {
         for _ in 0..(if two_phase { 0 } else { 2 }) {
             let want = Vector::new(horizontal[0], horizontal[1], 0.0) * k;
             let missing = want - Vector::new(moved.translation.x, moved.translation.y, 0.0);
-            let level_only = !collisions.is_empty() && collisions.iter().all(|h| h.hit.normal1.z > LEVEL);
-            if !level_only || want.length() < 1e-9 || missing.dot(want) <= 1e-3 * want.length_squared() {
+            let level = |h: &CharacterCollision| h.hit.normal1.z > LEVEL;
+            let missing = if collisions.iter().all(level) {
+                missing
+            } else if wedged_from.is_none() && collisions.last().is_some_and(level) && collisions.iter().all(|h| level(h) || h.hit.normal1.z.abs() < UPRIGHT) {
+                // The same after a slide along an upright wall: what it lost is the motion
+                // along the wall (issue #9495: a character pressing into a wall as it
+                // walked along it stood still, step after step).
+                collisions.iter().filter(|h| !level(h)).fold(missing, |m, h| {
+                    let n = Vector::new(h.hit.normal1.x, h.hit.normal1.y, 0.0);
+                    m - n * (m.dot(n).min(0.0) / n.length_squared())
+                })
+            } else {
+                break;
+            };
+            if collisions.is_empty() || want.length() < 1e-9 || missing.dot(want) <= 1e-3 * want.length_squared() {
                 break;
             }
             collisions.clear();
@@ -1277,6 +1309,32 @@ fn crest_base(q: &rapier3d::pipeline::QueryPipeline, c: &Character, walkable: f3
         .map_or(start, |(_, r)| (c.feet[2] - r.time_of_impact / k).min(start))
 }
 
+/// Whether a contact at `at` with the obstacle's normal `n` is an edge in the ground the
+/// character stands on (its feet less their gap at `rest`) and no wall: two triangles'
+/// shared side inside a mesh's level floor, or the edge where that floor drops away. The
+/// cone bottom meets it with its own steep face, and the cast reports that face's normal.
+/// Such an edge lies no higher than the feet's rest and the ground just beyond it is no
+/// higher either; a steep face's rises there, and a ledge's edge lies above the rest. The
+/// wedge rule ([`wedged`]) took one beside a wall for a corner and held the character there
+/// (issue #9495, physics.md §6.9.7) [design].
+fn ground_edge(q: &rapier3d::pipeline::QueryPipeline, n: Vector, at: Vector, rest: f32, k: f32) -> bool {
+    let across = n.x.hypot(n.y);
+    // A wall proper, or a contact above the ground stood on.
+    if n.z < GROUND_EDGE_MIN_Z || across < 1e-3 || at.z / k > rest + CREST_LEVEL {
+        return false;
+    }
+    let into = Vector::new(-n.x / across, -n.y / across, 0.0);
+    let up = 2.0 * GROUND_EDGE_LOOK;
+    let ray = rapier3d::geometry::Ray::new(at + into * (GROUND_EDGE_LOOK * k) + Vector::Z * (up * k), -Vector::Z);
+    // Nothing within that reach: no higher.
+    q.cast_ray(&ray, (up - CREST_LEVEL) * k, true).is_none()
+}
+
+/// How far beyond its contact [`ground_edge`] looks, game units, and the least upward share
+/// of the normal it looks at: the cone's own face has 0.53 [design].
+const GROUND_EDGE_LOOK: f32 = 1.0;
+const GROUND_EDGE_MIN_Z: f32 = 0.25;
+
 /// How far beyond the edge [`on_crest`] looks, and how much lower the surface there must be
 /// to fall away (steeper than 45° over that distance), game units [design: past a
 /// zero-thickness lip, short of the 10-22 units of gap behind a caravan's threshold].
@@ -1310,6 +1368,10 @@ const SUPPORT_MARGIN: f32 = 1.0;
 
 /// Normal z above which a hit counts as an exactly level surface (see `move_character`).
 const LEVEL: f32 = 0.99999;
+
+/// Normal z (either way) below which a hit counts as an upright wall's (see
+/// `move_character`) [engineering choice: within 0.6 degrees of upright].
+const UPRIGHT: f32 = 0.01;
 
 /// Distance beyond the gap within which a wall the capsule already touches counts for
 /// [`wedged`], game units [engineering choice].

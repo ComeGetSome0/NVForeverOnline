@@ -5,8 +5,8 @@
 use fnv_ai::goal::{resolve, Goal};
 use fnv_esm::raw::{write_subrecords, Subrecord};
 use fnv_esm::{LoadOrder, Plugin, Schema};
-use fnv_game::game::{Game, GameConfig, RunCtx};
-use fnv_game::GameData;
+use fnv_game::game::{GameConfig, RunCtx};
+use fnv_game::{Game, GameData};
 use fnv_nav::NavGraph;
 use fnv_script::vm::XVal;
 use fnv_script::FunctionTable;
@@ -150,9 +150,10 @@ fn runtime_set_linked_reference_resolves_patrol_route_and_follow_for_placed_and_
     let patrol_def = g.data.package_defs.get(&FormId(PKG_PATROL)).unwrap();
     let follow_def = g.data.package_defs.get(&FormId(PKG_FOLLOW)).unwrap();
 
-    // Without links, neither Patrol nor Follow can resolve a linked target.
+    // Without links the Patrol cannot resolve its route; the Follow leaves the actor
+    // where it stands (#6030).
     assert!(matches!(resolve(&g, &nav, FormId(PATROL_REF), patrol_def), Goal::Missing(_)));
-    assert!(matches!(resolve(&g, &nav, FormId(PATROL_REF), follow_def), Goal::Missing(_)));
+    assert_eq!(resolve(&g, &nav, FormId(PATROL_REF), follow_def), Goal::Here);
 
     // Link PatrolRef -> Marker1 -> Marker2 -> Marker3 -> Marker1 via runtime SetLinkedReference.
     g.run_query(
