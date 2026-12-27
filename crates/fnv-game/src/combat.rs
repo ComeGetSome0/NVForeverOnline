@@ -358,7 +358,11 @@ impl Game<'_> {
 
     /// Maximum health before any script changed it (see the module notes), an online
     /// server's NPCs' times its `npc-health` ([`Game::npc_health_mult`]).
+    /// One a script gave its full health has that ([`crate::game::RefExtra::full_health`]).
     pub fn max_health(&mut self, r: FormId) -> f64 {
+        if let Some(h) = self.extra.get(&r).and_then(|e| e.full_health) {
+            return h.max(1.0);
+        }
         let full = self.max_health_unscaled(r);
         if self.npc_health_mult != 1.0 && self.npc_strength_applies(r) {
             (full * self.npc_health_mult).max(1.0)
@@ -388,6 +392,11 @@ impl Game<'_> {
         let autocalc = self.acbs_flag(id, d, crate::actor_values::acbs::AUTOCALC, |d| d.autocalc);
         let by_level = if autocalc { (level - 1.0).max(0.0) * setting(self, "fAVDNPCHealthLevelMult", 5.0) } else { 0.0 };
         (d.base_health as f64 + (end - 1.0).max(0.0) * setting(self, "fAVDNPCHealthEnduranceMult", 5.0) + by_level).max(1.0)
+    }
+
+    /// Whether nobody gets what `r` has ([`crate::game::RefExtra::keeps_things`]).
+    pub fn keeps_things(&self, r: FormId) -> bool {
+        self.extra.get(&r).is_some_and(|e| e.keeps_things)
     }
 
     pub fn is_dead(&self, r: FormId) -> bool {

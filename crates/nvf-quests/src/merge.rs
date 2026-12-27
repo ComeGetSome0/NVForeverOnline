@@ -164,12 +164,17 @@ mod tests {
         assert_eq!(clashes, [Clash { thing: Thing::Point("camp".into()), theirs: Some("Ann".into()) }]);
         take(&mut out, &mine, &Thing::Point("camp".into()));
         assert_eq!(out.points["camp"].x, 1.0);
+        // The points of a route are its points as well.
+        out.points.insert("well".into(), Point { id: "well".into(), name: "Well".into(), cell: "WastelandNV".into(), ..Default::default() });
+        out.npcs.get_mut(&k).unwrap().body.as_mut().unwrap().route = vec!["well".into(), "camp".into()];
+        assert_eq!(out.by_point("well").count(), 1);
         // Called otherwise, whoever stands there does too; a quest's file has it.
         assert_eq!(out.rename_point("camp", "Лагерь"), "lager");
-        assert_eq!(out.npcs[&k].body.as_ref().unwrap().point, "lager");
+        let b = out.npcs[&k].body.as_ref().unwrap();
+        assert_eq!((b.point.as_str(), b.route.join(" ").as_str()), ("lager", "well lager"));
         let mut third = Book::default();
         crate::model::Bundle::of(&out, ["a"]).put(&mut third, "a");
-        assert_eq!(third.points["lager"].x, 1.0);
+        assert!(third.points["lager"].x == 1.0 && third.points.contains_key("well"));
     }
 
     #[test]

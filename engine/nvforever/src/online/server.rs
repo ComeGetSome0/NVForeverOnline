@@ -8,6 +8,7 @@ pub mod admin;
 pub(super) mod areas;
 pub(super) mod authority;
 pub(crate) mod bank;
+pub(super) mod beats;
 pub(crate) mod lang;
 pub(super) mod checks;
 pub(super) mod combat_lock;

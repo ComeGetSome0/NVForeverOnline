@@ -690,6 +690,11 @@ mod tests {
         b.quests.get_mut("eggs").unwrap().offer_answer = Words::new("Other", "Другой");
         b.quests.get_mut("eggs").unwrap().caps = 10;
         assert_eq!(f.save(&b, Lang::Ru, &[]), Ok(Saved::Done { files: 1, plugin: false }));
+        // Nor are an NPC's level, health, route and what comes of its things.
+        let body = b.npcs.get_mut(&ivan).unwrap().body.as_mut().unwrap();
+        (body.level, body.health, body.wait, body.loot) = (12, 400, 20, true);
+        assert_eq!(f.save(&b, Lang::Ru, &[]), Ok(Saved::Done { files: 1, plugin: false }));
+        assert_eq!(Folder::read(f.place.clone()).kept.npcs, b.npcs);
         // A draft is in no plugin.
         quest(&mut b, "draft");
         b.quests.get_mut("draft").unwrap().off = true;

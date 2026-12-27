@@ -244,6 +244,30 @@ fn target(v: Value) -> mlua::Result<Target> {
     }
 }
 
+/// What a spawned actor is like, from a script's table (`nvf.world.manner(tag, {level =,
+/// health =, keeps =, route = {spots}, wait =})`).
+fn manner(t: &Table) -> mlua::Result<Manner> {
+    let number = |k: &str, most: f64| -> mlua::Result<Option<f64>> {
+        let v: Option<f64> = t.get(k)?;
+        match v {
+            Some(v) if !v.is_finite() || !(1.0..=most).contains(&v) => Err(mlua::Error::runtime(format!("nvf.world.manner: {k}, 1 to {most}"))),
+            v => Ok(v),
+        }
+    };
+    let route = match t.get::<Option<Table>>("route")? {
+        Some(list) => list.sequence_values::<Value>().map(|v| target(v?)).collect::<mlua::Result<Vec<_>>>()?,
+        None => Vec::new(),
+    };
+    if route.len() > 64 || route.iter().any(|r| matches!(r, Target::Player(_))) {
+        return Err(mlua::Error::runtime("nvf.world.manner: route, 64 spots or references at most"));
+    }
+    let wait: f64 = t.get::<Option<f64>>("wait")?.unwrap_or(0.0);
+    if !wait.is_finite() || !(0.0..=86_400.0).contains(&wait) {
+        return Err(mlua::Error::runtime("nvf.world.manner: wait, 0 to 86400 seconds"));
+    }
+    Ok(Manner { level: number("level", 1000.0)?.map(|v| v as u16), health: number("health", 1_000_000.0)?.map(|v| v as f32), keeps: t.get::<Option<bool>>("keeps")?.unwrap_or(false), route, wait: wait as f32 })
+}
+
 /// A respawn rule from a script's table (`p:respawn_rule{at = ..., wait =, keep =}`).
 fn respawn_rule(t: &Table) -> mlua::Result<RespawnRule> {
     let at = match t.get::<Value>("at")? {
@@ -1071,6 +1095,10 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     world.set("despawn", lua.create_function(|lua, tag: String| act(lua, Action::Despawn { tag: spawn_tag("nvf.world.despawn", &tag)? }))?)?;
+    world.set(
+        "manner",
+        lua.create_function(|lua, (tag, t): (String, Table)| act(lua, Action::Manner { tag: spawn_tag("nvf.world.manner", &tag)?, manner: manner(&t)? }))?,
+    )?;
     // How many of a tag's spawns live: nil for a tag that holds none (never spawned, taken
     // away, or spawned so lately that the server has not counted them yet).
     world.set(

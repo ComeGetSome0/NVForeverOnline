@@ -1047,6 +1047,12 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
         let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
         h.host_npcs.iter().map(|n| n.reference).filter(|&r| game.is_some_and(|g| g.is_dead(FormId(r)))).collect()
     };
+    // And whom a script gave a level (`nvf.world.manner`).
+    let levels: HashMap<u32, u16> = {
+        let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+        let of = |r: u32| game?.extra.get(&FormId(r))?.level.map(|l| (r, l.clamp(0, i32::from(u16::MAX)) as u16));
+        h.host_npcs.iter().filter_map(|n| of(n.reference)).collect()
+    };
     let rolls = aw.and_then(|w| w.rolls.lock().ok().map(|m| m.clone())).unwrap_or_default();
     // A sweep's references: all the world changed, the same for every player.
     let changed: Vec<FormId> = if sweep { sim.world.changed().map(|(k, _)| k).filter(|&k| k != FormId::PLAYER_REF).collect() } else { Vec::new() };
@@ -1075,7 +1081,7 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
         let _span = info_span!("replicate::players").entered();
         let (world, dirty, host_npcs, host_rest, left) = (&sim.world, &h.dirty, &h.host_npcs, &r.host_rest, &h.left);
         let dirty_refs: Vec<FormId> = dirty.iter().copied().filter(|&k| k != FormId::PLAYER_REF).collect();
-        let (answer, dead, rolls, changed, dirty_refs) = (&answer, &dead, &rolls, &changed, &dirty_refs);
+        let (answer, dead, levels, rolls, changed, dirty_refs) = (&answer, &dead, &levels, &rolls, &changed, &dirty_refs);
         let tick = |g: &mut GuestTick| {
             let (id, place, feet, yaw) = (g.id, g.place, g.feet, g.yaw);
             let shadow = &mut g.shadow;
@@ -1115,7 +1121,7 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
             // a sweep.
             for n in host_npcs.iter().filter(|n| npc_for(n, place, feet, left, now)) {
                 let rf = FormId(n.reference);
-                let mut vals = vec![Value::Life { dead: n.has(npc_flag::DEAD) || dead.contains(&n.reference) }, Value::Anim { furniture: n.furniture, weapon: n.weapon, hostile: n.hostile, space: n.space }];
+                let mut vals = vec![Value::Life { dead: n.has(npc_flag::DEAD) || dead.contains(&n.reference), level: levels.get(&n.reference).copied().unwrap_or(0) }, Value::Anim { furniture: n.furniture, weapon: n.weapon, hostile: n.hostile, space: n.space }];
                 if sweep || shadow.of(n.reference).all(|s| s.comp() != comp::LOOK) {
                     let worn = world.equipment(rf).unwrap_or_default().into_iter().map(|w| w.0).collect();
                     let level = aw.map_or(fnv_sim::zones::LevelAt::plain(0), |w| w.level(n.reference));
@@ -1374,7 +1380,7 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                             r.poses_in.push((c.reference, bones.clone()));
                         }
                         // Dead on the host before, alive now: it came back (§26.28).
-                        if matches!(c.value, Value::Life { dead: false }) && r.slow.get(&c.reference).is_some_and(|s| s.dead) {
+                        if matches!(c.value, Value::Life { dead: false, .. }) && r.slow.get(&c.reference).is_some_and(|s| s.dead) {
                             r.revived.push(c.reference);
                             // What was heard of it so far is the corpse's: its last pose is
                             // from before, or came ahead of this word and was taken as a dead
@@ -1410,6 +1416,15 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                                 g.online_hostile.insert(rf);
                             } else {
                                 g.online_hostile.remove(&rf);
+                            }
+                        }
+                        // The level a script gave it, over its health's bar.
+                        if let (Value::Life { level, .. }, Some(g)) = (&c.value, script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game)) {
+                            let rf = FormId(c.reference);
+                            if *level > 0 {
+                                g.extra.entry(rf).or_default().level = Some(i32::from(*level));
+                            } else if let Some(e) = g.extra.get_mut(&rf) {
+                                e.level = None;
                             }
                         }
                         match c.value {
@@ -1627,7 +1642,8 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
     let rf = FormId(c.reference);
     let w = &mut sim.world;
     match &c.value {
-        Value::Life { dead } => {
+        // Its level is the game's (`guest_side`).
+        Value::Life { dead, .. } => {
             let s = slow.entry(c.reference).or_default();
             let changed = s.dead != *dead;
             s.dead = *dead;
@@ -2144,8 +2160,8 @@ mod tests {
         let unmade = |r: u32| r == dynamic;
         let first = hold_early(&mut early, vec![enabled(dynamic, true), enabled(other, false)], unmade, 1.0);
         assert_eq!(first, vec![enabled(other, false)]);
-        let then = hold_early(&mut early, vec![exists(dynamic), change(dynamic, Value::Life { dead: false })], unmade, 2.0);
-        assert_eq!(then, vec![exists(dynamic), enabled(dynamic, true), change(dynamic, Value::Life { dead: false })]);
+        let then = hold_early(&mut early, vec![exists(dynamic), change(dynamic, Value::Life { dead: false, level: 0 })], unmade, 2.0);
+        assert_eq!(then, vec![exists(dynamic), enabled(dynamic, true), change(dynamic, Value::Life { dead: false, level: 0 })]);
         assert!(early.is_empty());
         // Never made: dropped after a while, and no more than EARLY_MAX wait.
         let lost = FormId::FIRST_DYNAMIC.0 + 9;

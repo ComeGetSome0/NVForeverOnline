@@ -5,6 +5,7 @@
 use fnv_ai::{Ai, AiConfig};
 use fnv_esm::raw::{write_subrecords, Subrecord};
 use fnv_esm::{LoadOrder, Plugin, Schema};
+use fnv_game::ai::AiPhase;
 use fnv_game::functions::Ctx;
 use fnv_game::game::{Game, GameConfig};
 use fnv_game::GameData;
@@ -164,4 +165,21 @@ fn it_is_made_as_it_was_told_and_keeps_to_its_place() {
     }
     assert!(last < 40.0, "Ivan is {last} from his place");
     assert!((20.0..=340.0).contains(&widest), "Anna went {widest} from hers");
+
+    // A route (§26.280): the server moves the place its package is near to, and it walks there
+    // and stands; its level and health are what the server says.
+    let post = [400.0, 1500.0, 0.0];
+    game.world.get(ivan).unwrap().made_at = Some((Some(FormId(YARD)), post));
+    let e = game.extra.entry(ivan).or_default();
+    (e.ai_reset, e.level, e.full_health) = (true, Some(12), Some(400.0));
+    assert_eq!((game.actor_level(ivan), game.max_health(ivan)), (12.0, 400.0));
+    let mut walked = false;
+    for _ in 0..200 {
+        game.tick();
+        ai.update(&mut game, &nav, 0.5);
+        walked |= game.extra[&ivan].ai_phase == Some(AiPhase::Travelling);
+    }
+    let f = ai.agents[&ivan].walker.feet;
+    assert!((f[0] - post[0]).hypot(f[1] - post[1]) < 40.0, "Ivan is at {f:?}");
+    assert!(walked && game.extra[&ivan].ai_phase == Some(AiPhase::There));
 }

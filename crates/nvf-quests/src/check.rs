@@ -4,7 +4,7 @@
 use crate::data::{Game, What};
 use crate::folder::Folder;
 use crate::graph::{Node, Step, ANSWERS_MAX, NODES_MAX, SKILLS};
-use crate::model::{Body, Book, Kind, Lang, Npc, Part, Quest, Words, CARRIED_MAX};
+use crate::model::{Body, Book, Kind, Lang, Npc, Part, Quest, Words, CARRIED_MAX, HEALTH_MAX, LEVEL_MAX, ROUTE_MAX};
 use crate::rows::{self, Row, Sort};
 use crate::{plugin, talk};
 use std::collections::BTreeSet;
@@ -187,8 +187,23 @@ fn own(out: &mut Out, n: &Npc, b: &Body, who: &str, book: &Book, lang: Lang, gam
     }
     if b.point.is_empty() {
         out.warn(format!("{who} stands nowhere yet: put it into the world (the World tab), or choose a point"), format!("{who} пока нигде не стоит: поставь его на вкладке «Мир» или выбери точку"));
-    } else if !book.points.contains_key(&b.point) {
-        out.error(format!("{who}: there is no point {}", b.point), format!("{who}: нет точки {}", b.point));
+    }
+    for p in b.points().filter(|p| !book.points.contains_key(*p)) {
+        out.error(format!("{who}: there is no point {p}"), format!("{who}: нет точки {p}"));
+    }
+    if b.route.iter().any(String::is_empty) {
+        out.error(format!("{who}: choose each point of its route"), format!("{who}: выбери каждую точку маршрута"));
+    }
+    if b.route.len() > ROUTE_MAX {
+        out.error(format!("{who}: {ROUTE_MAX} points of a route at most"), format!("{who}: в маршруте не больше {ROUTE_MAX} точек"));
+    }
+    // The game's own packages take one through a door of the world, but not every place has a way.
+    let cell = |p: &String| book.points.get(p).map(|p| p.cell.to_lowercase());
+    if b.route.iter().filter_map(cell).any(|c| Some(c) != cell(&b.point)) {
+        out.warn(format!("{who}: its route leads into another cell: see in the game that it finds the door"), format!("{who}: маршрут ведёт в другую ячейку, проверь в игре, что он находит дверь"));
+    }
+    if !(0..=LEVEL_MAX).contains(&b.level) || !(0..=HEALTH_MAX).contains(&b.health) {
+        out.error(format!("{who}: a level up to {LEVEL_MAX}, health up to {HEALTH_MAX}"), format!("{who}: уровень до {LEVEL_MAX}, здоровье до {HEALTH_MAX}"));
     }
 }
 

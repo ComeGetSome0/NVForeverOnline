@@ -12,8 +12,12 @@ use nvf_net::repl::{self, Stash, Trade};
 use nvf_net::sessions::SessionId;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What `c` shows a player: a living actor's pocket lists nothing it wears.
+/// What `c` shows a player: a living actor's pocket lists nothing it wears, and one that
+/// keeps what it has (`Game::keeps_things`) nothing at all.
 pub(super) fn shown(sim: &nvf_play::sim::SimState, rt: Option<&nvf_play::script::Runtime>, c: u32) -> BTreeMap<u32, i32> {
+    if rt.is_some_and(|rt| rt.game.keeps_things(FormId(c))) {
+        return BTreeMap::new();
+    }
     if !rt.is_some_and(|rt| alive(sim, rt, c)) || rt.is_some_and(|rt| rt.game.is_teammate(FormId(c))) {
         return counts(&sim.world, c);
     }
@@ -368,6 +372,8 @@ pub fn share_containers_server(
                 // companion's are the players'.
                 let reach = match script.as_deref().and_then(|s| s.rt.as_ref()) {
                     Some(rt) if reach.is_ok() && alive(sim, rt, container) && !rt.game.is_teammate(FormId(container)) => Err("a living actor's".to_string()),
+                    // Nor does anything go in: nobody could take it out again.
+                    Some(rt) if rt.game.keeps_things(FormId(container)) => Err("it keeps what it has".to_string()),
                     _ => reach,
                 };
                 // Locked here: its lock was not opened (§26.20).

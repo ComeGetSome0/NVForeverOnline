@@ -2652,6 +2652,10 @@ fn death_drops(
     let chance = sim.forms.setting_f32("iDeathDropWeaponChance").unwrap_or(DEATH_DROP_CHANCE);
     let live = rt.game.tweaks.npcs_drop_live_grenades;
     for (actor, item) in died {
+        if rt.game.keeps_things(actor) {
+            info!("combat: {actor} died holding its {} ({item}): what it has stays with it", item_name(&sim, item));
+            continue;
+        }
         if live && is_grenade(&c.forms, item) && sim.world.remove_item(actor, item, 1).is_ok() {
             let at = sim.world.peek(actor).map_or([0.0; 3], |s| s.pos);
             let origin = [at[0], at[1], at[2] + LIVE_DROP_HEIGHT];
@@ -5285,7 +5289,7 @@ fn hit_actor(
         None => blasted,
     };
     // The player's tweak keeps teammates armed [design: docs/design/tweaks.md].
-    let spared = (rt.game.tweaks.no_disarm_companions && rt.game.is_teammate(target)) || rt.game.tweaks.crippling_never_disarms;
+    let spared = (rt.game.tweaks.no_disarm_companions && rt.game.is_teammate(target)) || rt.game.tweaks.crippling_never_disarms || rt.game.keeps_things(target);
     // The player's own blast does not disarm the player (the NPCs Can Disarm the Player
     // tweak, `disarm`) [design].
     let own = target == FormId::PLAYER_REF && mine;

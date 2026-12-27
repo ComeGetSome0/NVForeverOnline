@@ -128,12 +128,14 @@ fn person(w: &mut Writer, n: &Npc, b: &Body, at: &dyn Fn(&str, u32) -> u32) -> R
     // (docs/spec-notes/packages.md §1).
     let mut p = Vec::new();
     sub(&mut p, b"EDID", &w.text(&format!("{}_Place", n.npc))?);
-    let mut pkdt = vec![0, 0, 0, 0, if b.wander > 0 { 12 } else { 6 }, 0];
+    // One with a route goes from place to place: the server moves the place (§26.280).
+    let wander = if b.route.is_empty() { b.wander.clamp(0, 10_000) as i32 } else { 0 };
+    let mut pkdt = vec![0, 0, 0, 0, if wander > 0 { 12 } else { 6 }, 0];
     pkdt.extend_from_slice(&[0; 6]);
     sub(&mut p, b"PKDT", &pkdt);
     let mut pldt = 3i32.to_le_bytes().to_vec();
     pldt.extend_from_slice(&[0; 4]);
-    pldt.extend_from_slice(&(b.wander.clamp(0, 10_000) as i32).to_le_bytes());
+    pldt.extend_from_slice(&wander.to_le_bytes());
     sub(&mut p, b"PLDT", &pldt);
     // Any month, day, date and hour, for no set time.
     sub(&mut p, b"PSDT", &[0xFF, 0xFF, 0, 0xFF, 0, 0, 0, 0]);
@@ -238,6 +240,12 @@ mod tests {
             let pack = one(word(&get(r, b"PKID")[0], 0));
             assert_eq!((pack.sig_str(), get(pack, b"PKDT")[0][4], word(&get(pack, b"PLDT")[0], 0), word(&get(pack, b"PLDT")[0], 8)), ("PACK".into(), ty, 3, radius));
         }
+        // With a route Anna goes from place to place, and no more about.
+        b.npcs.get_mut(&anna).unwrap().body.as_mut().unwrap().route = vec!["well".into()];
+        let bytes = write(&b, Lang::Ru, &order).unwrap().unwrap();
+        let p = Plugin::parse(&bytes, NAME.into()).unwrap();
+        let ways: Vec<(u8, u32)> = records(&p).iter().filter(|r| &r.header.sig == b"PACK").map(|r| (get(r, b"PKDT")[0][4], word(&get(r, b"PLDT")[0], 8))).collect();
+        assert_eq!(ways, [(6, 0); 2]);
         // What they say is not in it.
         assert!(all.iter().all(|r| matches!(&r.header.sig, b"NPC_" | b"PACK")));
         b.npcs.get_mut(&ivan).unwrap().name = Words::default();

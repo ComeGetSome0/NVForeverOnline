@@ -232,6 +232,8 @@ pub struct Scripts {
     /// The ways between two watched references, as first reckoned: both are placed, and
     /// the doors between them are the data's.
     ways: BTreeMap<(String, String), Option<f32>>,
+    /// The routes of those the packages spawned (`nvf.world.manner`).
+    beats: super::beats::Beats,
 }
 
 impl Scripts {
@@ -472,6 +474,19 @@ pub(in crate::online) fn scripts_server(
                 info!("lua[{package}]: despawn {tag:?}: {gone} of {} references taken away", refs.len());
                 Ok(())
             }
+            Action::Manner { tag, manner } => {
+                let spots = manner.route.iter().map(|t| super::beats::post(rt, spot_of(online_state, rt, t)?)).collect::<Result<Vec<_>, String>>();
+                spots.and_then(|spots| {
+                    let refs: Vec<u32> = host.spawns().into_iter().filter(|(p, t, _)| *p == package && t == tag).flat_map(|(_, _, r)| r).collect();
+                    if refs.is_empty() {
+                        return Err(format!("no spawns with the tag {tag:?}"));
+                    }
+                    for r in refs {
+                        super::beats::set(&mut scripts.beats, sim, rt, FormId(r), manner, &spots);
+                    }
+                    Ok(())
+                })
+            }
             Action::Spawn { tag: Some(tag), .. } => {
                 let from = sim.world.next_created();
                 let r = act(online_state, chars, &mut persist, &mut sessions, &mut vet, sim, rt, &package, &a, &mut scripts.windows, now);
@@ -488,6 +503,7 @@ pub(in crate::online) fn scripts_server(
             Err(why) => host.done(&package, id, false, &why),
         }
     }
+    scripts.beats.step(sim, rt, now);
     // The store's writes, to the database.
     let writes = host.take_store_writes();
     if !writes.is_empty() {
@@ -1113,7 +1129,7 @@ fn act(
             }
         }
         // The host's own rows are taken in `scripts_server`, before this.
-        Action::Despawn { .. } => return Err("a despawn is made with the host's tags".into()),
+        Action::Despawn { .. } | Action::Manner { .. } => return Err("it is made with the host's tags".into()),
         Action::ResetCell { cell } => {
             // A cell, or a worldspace: every cell of its grid (§26.209; a farm under the sky).
             let c = form(&rt.game, cell).ok_or_else(|| format!("no cell {cell:?}"))?;
