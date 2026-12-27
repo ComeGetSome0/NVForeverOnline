@@ -15080,3 +15080,22 @@ diagrams, with their longer lines, made it tell.
 **Checked** (2026-12-27, build 93b28f70b, a server and a client, Sunny Smiles): engine clippy, the nvf-net tests, the server-conversation tests of fnv-game; Space and the
 left button cut a line, its Goodbye line too, which ends the talk; three presses 0.2 s apart and a click on the first answer 0.2 and 0.3 s after the cut pick nothing; one press
 later picks. **Not checked**: a slow connection, a gamepad.
+
+### 26.269 The parent's speed-ups for fights, from its v0.11.0 (2026-12-27, claude/project-thread-17o8if)
+
+The owner, 2026-12-27, after the list of what the parent repository has that we lack: take the fights' speed-ups. Four of its pull requests, no protocol or schema change:
+
+- **#9126, allies taking up a fight** (`Game::call_allies`): how each watcher stands to each fighter rebuilt both actors' faction lists for every pair. The facts are kept for the
+  step, who would attack whom is asked again after every grudge. The parent measured this step at 7.0 ms before and 3.7 ms after with 25 a side; who joins and in what order is the same
+  (its test of 300 random fights, here too). Our `reaction_to` has no frenzy rule, so that part was left out.
+- **#7854, combat's view of the physics**: `PhysView` asked for a refresh and copied every actor's aim points each time it was made. It asks when a ray needs it, and for the actor aimed at.
+  Our spaces (`PhysView::space`, `Filter::space`) stay.
+- **#9190 with the part of #4962 it stands on** (`PhysWorld::queries_no_hitvol`, `queries_for_ray`, `Filter::skips_actor_volumes`): stand, reach and terrain casts do no refresh for hit volumes.
+  The parent measured no difference on its machine.
+- **#8417, the events log**: the frame's end no longer waits on the file's lock nor flushes an empty buffer. The parent saw waits of 124 to 873 ms.
+
+Not taken: #9116 (each collision question of a walk asked once), which changes a copy of rapier3d that the parent keeps and we do not; it saves about 0.1 ms a step with 50 fighters.
+#9857 (a pack of ghouls alarmed at once) mends a search the parent added after our base.
+
+**Checked**: clippy (`-D warnings`, all targets) of `fnv-phys`, `fnv-game`, `nvf-play` and `nvforever`; the tests of `fnv-phys` and the faction tests of `fnv-game`. **Not checked**: a build,
+the server with bots before and after, shots into another player's interior.

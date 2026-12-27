@@ -846,6 +846,13 @@ decides what the next query refresh costs.
   `PhysWorld::set_standalone_hit_volumes`, on by default. The startup log says which is
   in use (`actor hit volumes: standalone colliders` or `... attached to their bodies`).
   The `phys-refresh:` line ends with `hitvol_standalone=<0|1>`.
+- **What a query asks for decides what its refresh costs** (parent #4962, #7854, #9190).
+  A `Filter` that leaves every actor hit volume out (`Filter::skips_actor_volumes`) asks
+  through `PhysWorld::queries_no_hitvol`, which does no refresh for a mark whose only cause
+  is hit volumes: stand and reach probes (`player/safe.rs`), the terrain and land-texture
+  script casts, a blast's cover rays. A shot's or a blow's ray asks through
+  `queries_for_ray`, which refreshes the volumes only when the ray meets one's bounds
+  [design].
 - **Measured** [observed: release builds, the same exe run with and without the switch,
   this project's towns route, settled frame means, attached then standalone, counterbalanced
   order, 2026-11-03]: 23.81 → 22.56 ms (−1.25), 23.69 → 20.95 ms (−2.74) and
