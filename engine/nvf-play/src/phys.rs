@@ -141,6 +141,9 @@ pub struct PhysState {
     /// back, so this game's own simulation of them never overrides the host's pose; their
     /// collision is built again where the host puts them.
     pub follow_only: BTreeSet<u32>,
+    /// Those of [`PhysState::follow_only`] whose body here lay away from where the host
+    /// has them ([`PhysState::recall_parted`]).
+    parted: BTreeMap<u32, Parted>,
     /// What an online server keeps still, as the collision in the world was built
     /// ([`PhysState::keep_still`]).
     still: Still,
@@ -328,6 +331,7 @@ impl Default for PhysState {
             placed_dynamic: BTreeMap::new(),
             moved_now: Vec::new(),
             follow_only: BTreeSet::new(),
+            parted: BTreeMap::new(),
             still: still_things::now(),
             between: DrawnBetween::default(),
             doors: BTreeMap::new(),
@@ -641,6 +645,31 @@ pub struct CreatedBody {
     /// Its sinking under the terrain was logged (`sinking`, #2753): once.
     pub sank: bool,
 }
+
+/// A reference another game owns whose body here parted from it ([`PhysState::recall_parted`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Parted {
+    /// Where the host has it.
+    at: [f32; 3],
+    /// The game seconds the world had stepped when its body was first seen away from there
+    /// (`None`: back there now).
+    since: Option<f64>,
+    /// How many times it was put back there.
+    times: u32,
+}
+
+/// How far (game units) an online player's copy of an object may lie from where the server
+/// has it before it is put back ([`PhysState::recall_parted`]) [design: more than what
+/// building it again may lift it, [`LIFT_ONTO_SUPPORT_MOST`]].
+pub const RECALL_DISTANCE: f32 = 8.0;
+
+/// Seconds it may lie there, the server's place standing, before it is put back [design:
+/// longer than the gap between two poses of an object still moving on the server]; twice as
+/// long after each time it was put back in vain, up to [`RECALL_LONGEST`] times this.
+pub const RECALL_AFTER: f64 = 1.5;
+
+/// See [`RECALL_AFTER`].
+pub const RECALL_LONGEST: u32 = 32;
 
 /// The most a created dynamic reference may reach into the contact shell under it and be
 /// lifted onto it ([`PhysState::lift_onto_support`]), game units [design: twice the
@@ -1770,6 +1799,60 @@ impl PhysState {
         built
     }
 
+    /// Put the objects another game owns ([`PhysState::follow_only`]) back where it has them
+    /// when their bodies here came to lie elsewhere: each game's physics rolls an object
+    /// down a slope its own way, and pushes a crate set down inside another out on its own
+    /// side, under the floor too; the host's place stands, and nothing brought the copy
+    /// back (online-server.md §26.274). One more than [`RECALL_DISTANCE`] from the host's
+    /// place for [`RECALL_AFTER`] seconds, that place unchanged, is built again there and
+    /// put to sleep, or it would roll off again. Returns those put back.
+    pub fn recall_parted(&mut self, ctx: &LoadCtx) -> Vec<u32> {
+        if self.follow_only.is_empty() {
+            self.parted.clear();
+            return Vec::new();
+        }
+        let mut due: Vec<(u32, f32, u32)> = Vec::new();
+        let now = self.world.stepped_secs();
+        let mut parted = std::mem::take(&mut self.parted);
+        parted.retain(|id, _| self.follow_only.contains(id));
+        for &id in &self.follow_only {
+            let (Some(at), Some((pos, ..))) = (ctx.sim.world.peek(FormId(id)).map(|s| s.pos), self.ref_pose_now(id)) else {
+                parted.remove(&id);
+                continue;
+            };
+            let dist = (0..3).map(|i| (pos[i] - at[i]).powi(2)).sum::<f32>().sqrt();
+            // A body with no number for a place is as far as can be.
+            let away = dist > RECALL_DISTANCE || dist.is_nan();
+            if !away && !parted.contains_key(&id) {
+                continue;
+            }
+            let p = parted.entry(id).or_insert(Parted { at, since: None, times: 0 });
+            if p.at != at {
+                *p = Parted { at, since: None, times: 0 };
+            }
+            if !away {
+                p.since = None;
+                continue;
+            }
+            let since = *p.since.get_or_insert(now);
+            if now - since >= RECALL_AFTER * f64::from((1 << p.times.min(16)).min(RECALL_LONGEST)) {
+                p.since = None;
+                p.times += 1;
+                due.push((id, dist, p.times));
+            }
+        }
+        self.parted = parted;
+        for &(id, dist, times) in &due {
+            let built = self.rebuild(ctx, id);
+            self.world.sleep_ref(id);
+            info!(
+                "collision of 0x{id:08X} put back where the server has it: its body here lay {dist:.1} away (time {times}){}",
+                if built { "" } else { ": none now" }
+            );
+        }
+        due.into_iter().map(|(id, ..)| id).collect()
+    }
+
     /// Test aid: every destruction model, by FormID (made-up cells have no index for
     /// [`Self::job`] to list their references from).
     #[cfg(test)]
@@ -2073,7 +2156,10 @@ impl PhysState {
                 );
             }
             if pos[2] < cb.start[2] - CREATED_FELL_THROUGH {
-                lost.push(id);
+                // Another game's is put back where that game has it (`recall_parted`).
+                if !self.follow_only.contains(&id) {
+                    lost.push(id);
+                }
                 continue;
             }
             if !self.follow_only.contains(&id) {
@@ -2118,7 +2204,7 @@ impl PhysState {
                 self.bump_ref_cell_or_created();
             }
             self.world.remove_ref(id);
-            if let (false, Some(start)) = (self.follow_only.contains(&id), start) {
+            if let Some(start) = start {
                 if let Ok(s) = sim.get(FormId(id)) {
                     s.pos = start;
                 }
@@ -2751,17 +2837,20 @@ pub(crate) fn piles_pass_their_corpses(mut phys: ResMut<PhysState>, script: Opti
 }
 
 /// The settle write-back for dropped items ([`PhysState::settle_created`]) after the
-/// frame's fixed steps (in the player's chain, after its step).
-pub(crate) fn settle_created(d: Res<PlayWorld>, mut sim: ResMut<SimState>, mut phys: ResMut<PhysState>) {
+/// frame's fixed steps (in the player's chain, after its step), and the copies of another
+/// game's objects put back where it has them ([`PhysState::recall_parted`]).
+pub(crate) fn settle_created(d: Res<PlayWorld>, mut sim: ResMut<SimState>, data: Option<Res<GameData>>, mut phys: ResMut<PhysState>) {
     phys.moved_now = if phys.placed_dynamic.is_empty() { Vec::new() } else { phys.settle_placed(&mut sim.world) };
     // What is drawn between the steps this frame (after `settle_placed`, which marks
     // clutter moved).
     phys.update_between();
-    if phys.created.is_empty() {
-        return;
+    if !phys.created.is_empty() {
+        let world = phys.worldspace;
+        phys.settle_created(d.index, world, &mut sim.world);
     }
-    let world = phys.worldspace;
-    phys.settle_created(d.index, world, &mut sim.world);
+    let back = phys.recall_parted(&LoadCtx { d: &d, sim: &sim, data: data.as_deref() });
+    // Drawn there too, this frame (`crate::moved`, `crate::dropped`).
+    phys.between.redraw.extend(back);
 }
 
 /// Keep the cells around the player loaded (around the start position until the

@@ -611,6 +611,52 @@ fn an_online_guests_copy_of_a_host_moved_object_is_not_written_back() {
     assert!(sim.moved_pose(id).is_none());
 }
 
+/// A guest's copy whose body here fell or rolled away from where the host has it is put
+/// back there, asleep, once it has lain away a while (online-server.md §26.274).
+#[test]
+fn an_online_guests_copy_that_came_to_lie_elsewhere_is_put_back() {
+    let d = play_data();
+    let (mut sim, id, placed) = sim_with_crate();
+    let mut p = state(true);
+    p.load(&LoadCtx { d: &d, sim: &sim, data: None }, PhysCell::Exterior(0, 0));
+    // The host has it where it was placed; here its body falls onto the terrain.
+    sim.world.get(FormId(id)).expect("placed").pos = placed;
+    p.world.wake_ref(id);
+    let steps = |p: &mut PhysState, sim: &SimState, secs: f64| {
+        let until = p.world.stepped_secs() + secs;
+        let mut back = 0;
+        while p.world.stepped_secs() < until {
+            p.world.step();
+            back += p.recall_parted(&LoadCtx { d: &d, sim, data: None }).len();
+        }
+        back
+    };
+    // This game's own: never put back.
+    assert_eq!(steps(&mut p, &sim, RECALL_AFTER + 1.0), 0);
+    let low = p.ref_pose_now(id).expect("one body").0;
+    assert!(low[2] < placed[2] - 200.0, "fell: {low:?}");
+    p.follow_only.insert(id);
+    assert_eq!(steps(&mut p, &sim, RECALL_AFTER - 0.2), 0, "not at once");
+    // The host moves it meanwhile: counted from there.
+    let at = [placed[0] + 100.0, placed[1], placed[2]];
+    sim.world.get(FormId(id)).expect("placed").pos = at;
+    assert_eq!(steps(&mut p, &sim, RECALL_AFTER - 0.2), 0, "the host's place changed");
+    assert_eq!(steps(&mut p, &sim, 0.4), 1);
+    let near = |p: &PhysState| {
+        let (pos, _, sleeping) = p.ref_pose_now(id).expect("one body");
+        assert!(sleeping && (0..3).all(|i| (pos[i] - at[i]).abs() < 0.1), "{pos:?} against {at:?}, asleep {sleeping}");
+    };
+    near(&p);
+    // There it stays, asleep, with nothing under it.
+    assert_eq!(steps(&mut p, &sim, 4.0), 0);
+    near(&p);
+    // Off again: put back again, after twice as long.
+    p.world.wake_ref(id);
+    assert_eq!(steps(&mut p, &sim, 2.0 * RECALL_AFTER - 0.2), 0);
+    assert_eq!(steps(&mut p, &sim, 1.0), 1);
+    near(&p);
+}
+
 #[test]
 fn placed_clutter_moved_by_physics_is_written_back_and_reloads_there() {
     let d = play_data();
