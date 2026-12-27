@@ -209,11 +209,11 @@ the server.
 | Folder | What is in it |
 |---|---|
 | `quests\quests\` | a `.toml` file a quest, in folders of your choice (`quests\goodsprings\gecko_hides.toml`); a `.luau` file there is a quest written in Lua (`quest.define`, below) |
-| `quests\npcs\` | who gives and takes them, a file each |
+| `quests\npcs\` | who gives and takes them, a file each; one with a `[body]` is made in the editor and put in the world by the server ("NPCs of your own", below) |
 | `quests\farms\` | a file a farm |
 | `quests\board\` | the notice board: `board.toml`, `courier.toml`, `bring.toml`, `warehouses.toml` |
 | `quests\points\` | places an admin marked in the game, a file each: `/point` writes them ("Points", below) |
-| `quests\lib\` | the code: `quest.luau`, `graph.luau`, `farm.luau`, `board.luau` |
+| `quests\lib\` | the code: `quest.luau`, `graph.luau`, `people.luau`, `farm.luau`, `board.luau` |
 
 A file whose name begins with `_` is not read. `retired.toml` lists the quests taken out: what
 a character still has of one is forgotten. Rows of the older layout still work in
@@ -279,8 +279,16 @@ quest outlasts a leave and a restart; the Pip-Boy shows the steps behind and the
 
 **Points.** An admin stands at the place in the game and types `/point <name>` in the chat; the same
 name again moves it. `/points` lists them, `/point remove <name>` takes one away (not while a
-quest uses it). In the server's console: `points`, `point <player> <name>`, `point remove <name>`. The editor offers them
+quest or an NPC of your own uses it). In the server's console: `points`, `point <player> <name>`, `point remove <name>`. The editor offers them
 once it has taken the quests from the server again. An interior with no Editor ID cannot be marked.
+
+**NPCs of your own.** "+ New", "An NPC of your own" in the editor: choose the game's NPC it looks
+like, then its name, clothes, weapon and things (none: as that NPC), the point it stands at,
+whether it walks about, how it takes an attack, whether it can be killed and how soon it is
+back, and its greeting. It gives and takes quests as any other. Its record is in
+`OnlineQuests.esp`, so a new one is in the world after the server's next restart; one moved to
+another point goes there at once. The server keeps one of each (`lib/people.luau`, the tag
+`npc:<key>`); the fields of `[body]`: `crates/nvf-quests/src/model.rs`.
 
 **A quest** is a variable of the character and a template that moves it:
 

@@ -25,6 +25,12 @@ pub enum For {
     Has(usize),
     Take(usize),
     Give(usize),
+    /// An own NPC's (`npc`): whom a new one looks like, or this one, and what it has.
+    NewNpc,
+    Like,
+    Wear,
+    Arm,
+    Carry,
 }
 
 pub struct Picker {
@@ -53,6 +59,7 @@ pub enum Window {
     ChooseFile(String),
     TakeIn(Bundle, Vec<(String, Incoming, bool)>),
     Delete(String),
+    DeleteNpc(String),
     /// Read the files again and lose what was changed.
     Forget,
     /// What goes to the server; whether it restarts for new dialogue.
@@ -147,6 +154,7 @@ impl App {
                 Window::ChooseFile(from) => self.file_window(ui, from),
                 Window::TakeIn(b, rows) => self.take_window(ui, b, rows),
                 Window::Delete(id) => self.delete_window(ui, id),
+                Window::DeleteNpc(key) => self.delete_npc_window(ui, key),
                 Window::Forget => self.forget_window(ui),
                 Window::Publish(restart) => self.publish_window(ui, restart),
                 Window::Play(quest, p) => self.play_window(ui, quest, p),
@@ -263,9 +271,12 @@ impl App {
     fn pick_window(&mut self, ui: &mut egui::Ui, p: &mut Picker) -> bool {
         ui.heading(match p.to {
             For::Giver | For::Receiver | For::Talk => self.t("An NPC", "NPC"),
-            For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) => self.t("An item", "Предмет"),
+            For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) | For::Carry => self.t("An item", "Предмет"),
             For::KillName | For::KillId => self.t("Whom to kill", "Кого убить"),
             For::Spawn => self.t("Who appears", "Кто появится"),
+            For::NewNpc | For::Like => self.t("Whom it looks like", "На кого похож"),
+            For::Wear => self.t("Clothes and armour", "Одежда и броня"),
+            For::Arm => self.t("A weapon", "Оружие"),
         });
         let hint = self.t("name or Editor ID", "имя или Editor ID");
         let field = ui.add(egui::TextEdit::singleline(&mut p.text).hint_text(hint).desired_width(f32::INFINITY));
@@ -274,6 +285,9 @@ impl App {
         }
         if p.found_for.as_ref() != Some(&p.text) {
             p.found = self.game.as_ref().map(|g| g.search(p.to.whats(), &p.text).into_iter().cloned().collect()).unwrap_or_default();
+            if let Some(sig) = p.to.sig() {
+                p.found.retain(|e| e.sig == *sig);
+            }
             // By name each name once: it takes all who have it.
             if p.to == For::KillName {
                 let mut seen = std::collections::HashSet::new();
@@ -417,6 +431,30 @@ impl App {
         ui.horizontal(|ui| {
             if ui.button(RichText::new(self.t("Delete", "Удалить")).color(RED)).clicked() {
                 self.delete(id);
+                open = false;
+            }
+            if ui.button(self.t("Cancel", "Отмена")).clicked() {
+                open = false;
+            }
+        });
+        open
+    }
+
+    fn delete_npc_window(&mut self, ui: &mut egui::Ui, key: &str) -> bool {
+        let mut open = true;
+        ui.heading(self.t("Delete the NPC?", "Удалить NPC?"));
+        ui.label(self.person(key));
+        let of = self.with(key);
+        if !of.is_empty() {
+            ui.label(RichText::new(self.t("It is in quests: choose another NPC there, or delete them first", "Он есть в квестах: выбери там другого NPC или сначала удали их")).color(AMBER));
+            for (id, name) in &of {
+                ui.label(format!("{name} ({id})"));
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui.add_enabled(of.is_empty(), egui::Button::new(RichText::new(self.t("Delete", "Удалить")).color(RED))).clicked() {
+                self.book.npcs.remove(key);
+                self.npc = None;
                 open = false;
             }
             if ui.button(self.t("Cancel", "Отмена")).clicked() {

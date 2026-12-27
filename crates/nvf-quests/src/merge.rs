@@ -15,7 +15,7 @@ fn things(books: &[&Book]) -> BTreeSet<Thing> {
 pub fn same(a: &Book, b: &Book, thing: &Thing) -> bool {
     match thing {
         Thing::Npc(k) => match (a.npcs.get(k), b.npcs.get(k)) {
-            (Some(x), Some(y)) => Npc { form: 0, ..x.clone() } == Npc { form: 0, ..y.clone() },
+            (Some(x), Some(y)) => x.same_as(y),
             (x, y) => x.is_none() && y.is_none(),
         },
         Thing::Quest(k) => match (a.quests.get(k), b.quests.get(k)) {
@@ -37,7 +37,9 @@ pub fn take(book: &mut Book, from: &Book, thing: &Thing) {
         Thing::Npc(k) => match from.npcs.get(k) {
             Some(n) => {
                 let form = book.npcs.get(k).map_or(n.form, |old| old.form);
-                book.npcs.insert(k.clone(), Npc { form, ..n.clone() });
+                let mut n = Npc { form, ..n.clone() };
+                n.settle();
+                book.npcs.insert(k.clone(), n);
             }
             // Someone's quest may still be this one's.
             None if book.quests.values().any(|q| q.people().any(|p| p == k)) => {}
@@ -104,6 +106,37 @@ mod tests {
             b.quests.insert(id.to_string(), q);
         }
         b
+    }
+
+    #[test]
+    fn an_npc_of_its_own_is_the_same_with_other_numbers() {
+        let mut mine = book(&["a"]);
+        let k = mine.new_npc(crate::model::Record { plugin: "FalloutNV.esm".into(), form: 5, ..Default::default() }, Words::new("Ivan", ""));
+        mine.quests.get_mut("a").unwrap().giver = k.clone();
+        let mut theirs = mine.clone();
+        // The server gave it another number: its record's follows.
+        theirs.npcs.get_mut(&k).unwrap().form += 8;
+        theirs.settle_forms();
+        assert_eq!(theirs.npcs[&k].npc_form, theirs.npcs[&k].form + crate::plugin::BODY);
+        assert!(same(&mine, &theirs, &Thing::Npc(k.clone())));
+        let base = mine.clone();
+        mine.npcs.get_mut(&k).unwrap().body.as_mut().unwrap().point = "camp".into();
+        let (out, clashes) = merge(&base, &mine, &theirs);
+        assert!(clashes.is_empty());
+        let (n, there) = (&out.npcs[&k], &theirs.npcs[&k]);
+        assert_eq!((n.form, n.npc_form, n.body.as_ref().unwrap().point.as_str()), (there.form, there.npc_form, "camp"));
+        // Sent in a file it stays who it is, and another's of the same name is taken for it.
+        let sent = crate::model::Bundle::of(&out, ["a"]);
+        let text = toml::to_string(&sent).unwrap();
+        let sent = crate::model::Bundle::read(&text).unwrap();
+        let mut third = Book::default();
+        sent.put(&mut third, "a");
+        assert_eq!((third.quests["a"].giver.as_str(), third.npcs[&k].same_as(n)), ("own_ivan", true));
+        sent.put(&mut third, "a");
+        assert_eq!(third.npcs.len(), 1);
+        // Called otherwise, its quest calls it so.
+        assert_eq!(third.rename_npc(&k, "own_petr"), "own_petr");
+        assert_eq!((third.quests["a"].giver.as_str(), third.npcs["own_petr"].npc.as_str(), third.npcs["own_petr"].status.as_str()), ("own_petr", "MPE_own_petr", "MPE_own_petr_Status"));
     }
 
     #[test]

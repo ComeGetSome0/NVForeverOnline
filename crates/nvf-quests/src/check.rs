@@ -4,7 +4,7 @@
 use crate::data::{Game, What};
 use crate::folder::Folder;
 use crate::graph::{Node, Step, ANSWERS_MAX, NODES_MAX, SKILLS};
-use crate::model::{Book, Kind, Lang, Part, Quest, Words};
+use crate::model::{Body, Book, Kind, Lang, Npc, Part, Quest, Words, CARRIED_MAX};
 use crate::plugin;
 
 /// Topics one package may gate (engine/nvf-lua/src/api.rs, `TOPICS_MAX`).
@@ -24,6 +24,8 @@ pub struct Problem {
     pub quest: Option<String>,
     /// The node of its diagram.
     pub node: Option<String>,
+    /// The NPC of the editor's own it is of.
+    pub npc: Option<String>,
     pub error: bool,
     /// In English and in Russian.
     pub text: Words,
@@ -32,6 +34,7 @@ pub struct Problem {
 struct Out {
     quest: Option<String>,
     node: Option<String>,
+    npc: Option<String>,
     list: Vec<Problem>,
     /// This computer lacks a plugin the server has: a record not found may be in it.
     unsure: bool,
@@ -39,7 +42,7 @@ struct Out {
 
 impl Out {
     fn add(&mut self, error: bool, en: String, ru: String) {
-        self.list.push(Problem { quest: self.quest.clone(), node: self.node.clone(), error, text: Words { en, ru } });
+        self.list.push(Problem { quest: self.quest.clone(), node: self.node.clone(), npc: self.npc.clone(), error, text: Words { en, ru } });
     }
     fn error(&mut self, en: impl Into<String>, ru: impl Into<String>) {
         self.add(true, en.into(), ru.into());
@@ -76,7 +79,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
         (Some(_), Some(named), Some(g)) => named.iter().filter(ours).filter(|n| !g.order.iter().any(|o| o.eq_ignore_ascii_case(n))).collect(),
         _ => Vec::new(),
     };
-    let mut out = Out { quest: None, node: None, list: Vec::new(), unsure: !lacks.is_empty() };
+    let mut out = Out { quest: None, node: None, npc: None, list: Vec::new(), unsure: !lacks.is_empty() };
     if !lacks.is_empty() {
         let l = lacks.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ");
         out.warn(format!("The server has plugins that are not on this computer, so their NPCs and items cannot be picked or checked here: {l}. The game fetches them when it joins the server"), format!("На сервере есть плагины, которых нет на этом компьютере, их NPC и предметы здесь не выбрать и не проверить: {l}. Игра скачает их, когда зайдёт на сервер"));
@@ -96,16 +99,19 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
     out.quest = None;
     for n in book.npcs.values() {
         let gives = book.live().any(|q| q.giver == n.key);
-        if !book.live().any(|q| q.topics().iter().any(|t| t.who == n.key)) {
+        if !n.own() && !book.live().any(|q| q.topics().iter().any(|t| t.who == n.key)) {
             continue;
         }
+        out.npc = n.own().then(|| n.key.clone());
         let who = if n.name.is_empty() { &n.npc } else { n.name.shown(lang) };
         out.text(&n.greeting, lang, &format!("{who}, greeting"), &format!("{who}, приветствие"));
         if gives && !n.status.is_empty() {
             out.text(&n.status_say, lang, &format!("{who}, the question about the jobs"), &format!("{who}, вопрос о поручениях"));
             out.text(&n.status_answer, lang, &format!("{who}, the answer about the jobs"), &format!("{who}, ответ о поручениях"));
         }
-        if let Some(g) = game {
+        if let Some(b) = &n.body {
+            own(&mut out, n, b, who, folder, lang, game);
+        } else if let Some(g) = game {
             match g.npc(&n.plugin, n.npc_form) {
                 None => out.unknown(format!("{who}: {} has no such NPC, or that plugin is not on the server", n.plugin), format!("{who}: в {} нет такого NPC, или этого плагина нет на сервере", n.plugin)),
                 Some(e) if !e.placed => out.warn(format!("{who} is not placed in the world by hand: players may not meet this one"), format!("{who} не стоит в мире: игроки могут его не встретить")),
@@ -113,6 +119,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
             }
         }
     }
+    out.npc = None;
     let rows: usize = folder.package.rows.iter().filter(|(id, _)| !book.quests.contains_key(*id)).map(|(_, n)| n).sum();
     let topics = rows + book.live().map(|q| q.topics().len()).sum::<usize>() + book.npcs.values().filter(|n| !n.status.is_empty()).count();
     if topics > TOPICS_MAX {
@@ -151,6 +158,32 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
         }
     }
     out.list
+}
+
+/// An NPC of the editor's own: what its record needs, and where it stands.
+fn own(out: &mut Out, n: &Npc, b: &Body, who: &str, folder: &Folder, lang: Lang, game: Option<&Game>) {
+    out.text(&n.name, lang, &format!("{who}, name"), &format!("{who}, имя"));
+    if b.like.plugin.is_empty() {
+        out.error(format!("{who}: choose whom it looks like"), format!("{who}: выбери, на кого похож"));
+    } else if game.is_some_and(|g| g.npc(&b.like.plugin, b.like.form).is_none()) {
+        out.unknown(format!("{who} looks like {}, whom {} does not have", b.like.edid, b.like.plugin), format!("{who} похож на {}, а в {} такого NPC нет", b.like.edid, b.like.plugin));
+    }
+    if b.items.len() > CARRIED_MAX {
+        out.error(format!("{who} carries {} kinds of things: {CARRIED_MAX} at most", b.items.len()), format!("{who} несёт {} видов предметов, а можно не больше {CARRIED_MAX}", b.items.len()));
+    }
+    for i in &b.items {
+        if game.is_some_and(|g| g.item(&i.plugin, i.form).is_none()) {
+            out.unknown(format!("{who}: {} has no item {}", i.plugin, i.edid), format!("{who}: в {} нет предмета {}", i.plugin, i.edid));
+        }
+        if i.count < 1 {
+            out.error(format!("{who}: a count of 1 at least"), format!("{who}: количество не меньше 1"));
+        }
+    }
+    if b.point.is_empty() {
+        out.warn(format!("{who} stands nowhere yet: mark a place with /point in the game and choose it"), format!("{who} пока нигде не стоит: отметь место командой /point в игре и выбери его"));
+    } else if !folder.package.points.contains_key(&b.point) {
+        out.error(format!("{who}: there is no point {}", b.point), format!("{who}: нет точки {}", b.point));
+    }
 }
 
 fn quest(out: &mut Out, q: &Quest, book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) {
@@ -417,7 +450,7 @@ mod tests {
         q.cooldown = 0;
         q.name = Words::new("", "日");
         b.quests.insert("hides".into(), q.clone());
-        let game = Game { entries: vec![Entry { what: What::Item, edid: "Hide".into(), name: String::new(), plugin: "FalloutNV.esm".into(), form: 2, placed: false }], ..Default::default() };
+        let game = Game { entries: vec![Entry { what: What::Item, sig: *b"MISC", edid: "Hide".into(), name: String::new(), plugin: "FalloutNV.esm".into(), form: 2, placed: false }], ..Default::default() };
         let errors = |b: &Book| check(b, &Folder::default(), Lang::Ru, Some(&game)).into_iter().filter(|p| p.error).map(|p| p.text.en).collect::<Vec<_>>();
         let e = errors(&b);
         for want in ["Name: the game cannot show '日'", "No item chosen", "It comes after itself", "Taking it, the player's line: no text", "Turning it in, the answer: no text", "Sunny: FalloutNV.esm has no such NPC, or that plugin is not on the server"] {

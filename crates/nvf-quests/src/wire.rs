@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Both sides must have the same: a quest's field that one of them does not know would be lost.
-/// 2: diagrams and points (§26.266).
-pub const VERSION: u32 = 2;
+/// 2: diagrams and points (§26.266). 3: NPCs of the editor's own (§26.269).
+pub const VERSION: u32 = 3;
 pub const NONCE: &str = "/quests/nonce";
 pub const ALL: &str = "/quests/all";
 pub const PUT: &str = "/quests/put";

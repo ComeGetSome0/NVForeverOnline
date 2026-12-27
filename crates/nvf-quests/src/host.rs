@@ -16,7 +16,7 @@
 use crate::authors::{Author, Authors};
 use crate::folder::{Folder, Place, Saved, Thing};
 use crate::graph::{Node, ANSWERS_MAX, NODES_MAX};
-use crate::model::{good_folder, good_id, now, Book, Kind, Lang, Quest, Words};
+use crate::model::{good_folder, good_id, now, Book, Carried, Kind, Lang, Npc, Quest, Words, CARRIED_MAX};
 use crate::wire::{self, Done, Put, Refused, There, VERSION};
 use crate::{check, plugin};
 use fnv_util::sha256;
@@ -311,18 +311,26 @@ impl Host {
         // A new build of the server leaves the scripts it has as they are: those older than
         // the diagrams (§26.266) would leave such a quest out with a line in the log alone.
         let main = std::fs::read_to_string(self.place.package.join("main.luau"));
-        if main.is_ok_and(|m| !m.contains("lib/graph")) && book.live().any(|q| q.kind == Kind::Graph) {
+        if main.as_ref().is_ok_and(|m| !m.contains("lib/graph")) && book.live().any(|q| q.kind == Kind::Graph) {
             out.push(Words::new(
                 "The server's scripts are older than quests of nodes: its owner copies scripts\\quests\\main.luau and lib of the new build and restarts it",
                 "Скрипты сервера старее квестов на нодах: владелец сервера копирует scripts\\quests\\main.luau и lib из новой сборки и перезапускает сервер",
             ));
         }
-        // An NPC of a plugin the server does not load would leave the quests' plugin, and
-        // every quest with it, out at its next start.
+        if main.is_ok_and(|m| !m.contains("lib/people")) && book.npcs.values().any(|n| n.own()) {
+            out.push(Words::new(
+                "The server's scripts are older than NPCs of the editor's own: its owner copies scripts\\quests\\main.luau and lib of the new build and restarts it",
+                "Скрипты сервера старее своих NPC: владелец сервера копирует scripts\\quests\\main.luau и lib из новой сборки и перезапускает сервер",
+            ));
+        }
+        // An NPC of a plugin the server does not load, or one who looks or is dressed as that
+        // plugin has it, would leave the quests' plugin, and every quest with it, out at its
+        // next start.
         let speaks: BTreeSet<&str> = book.live().flat_map(|q| q.topics().into_iter().map(|t| t.who)).collect();
-        for n in book.npcs.values().filter(|n| speaks.contains(n.key.as_str())) {
-            if !self.order.iter().any(|p| p.eq_ignore_ascii_case(&n.plugin)) {
-                out.push(Words { en: format!("{}: the server has no plugin {}", n.key, n.plugin), ru: format!("{}: на сервере нет плагина {}", n.key, n.plugin) });
+        for n in book.npcs.values().filter(|n| n.own() || speaks.contains(n.key.as_str())) {
+            let lacks: BTreeSet<&str> = n.plugins().into_iter().filter(|p| !p.is_empty() && !self.order.iter().any(|o| o.eq_ignore_ascii_case(p))).collect();
+            for p in lacks {
+                out.push(Words { en: format!("{}: the server has no plugin {p}", n.key), ru: format!("{}: на сервере нет плагина {p}", n.key) });
             }
         }
         out
@@ -334,7 +342,10 @@ fn changed(kept: &Book, put: &Put, name: &str) -> Book {
     let mut book = kept.clone();
     for n in &put.npcs {
         let form = kept.npcs.get(&n.key).map_or(n.form, |old| old.form);
-        book.npcs.insert(n.key.clone(), crate::model::Npc { form, ..n.clone() });
+        let mut n = Npc { form, ..n.clone() };
+        n.trim();
+        n.settle();
+        book.npcs.insert(n.key.clone(), n);
     }
     let when = now();
     for q in &put.quests {
@@ -415,9 +426,20 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
             bad(id, "its folder's name is no folder's", "имя папки не подходит");
         }
     }
+    // A plugin of the load order, and not the editor's: its records are told in full.
+    let plugin = |p: &str| {
+        let low = p.to_ascii_lowercase();
+        short(p) && !p.contains(['/', '\\', ':']) && (low.ends_with(".esm") || low.ends_with(".esp")) && low != plugin::NAME.to_ascii_lowercase()
+    };
     for n in &put.npcs {
-        let plugin = n.plugin.to_ascii_lowercase();
-        if !short(&n.npc) || !edid(&n.status) || !short(&n.plugin) || n.plugin.contains(['/', '\\', ':']) || !(plugin.ends_with(".esm") || plugin.ends_with(".esp")) || plugin == plugin::NAME.to_ascii_lowercase() {
+        if let Some(b) = &n.body {
+            let number = |n: i64| (0..=10_000_000).contains(&n);
+            let item = |i: &Carried| short(&i.edid) && plugin(&i.plugin) && number(i.count);
+            if !short(&b.point) || !number(b.wander) || !number(b.respawn) || !short(&b.like.edid) || !plugin(&b.like.plugin) || b.items.len() > CARRIED_MAX || !b.items.iter().all(item) {
+                bad(&n.key, "what this NPC is like is not as it should be", "неверное описание своего NPC");
+            }
+        }
+        if !short(&n.npc) || !edid(&n.status) || !(n.own() || plugin(&n.plugin)) {
             bad(&n.key, "its record's names are not as they should be", "неверные имена записи NPC");
         }
         if ![&n.name, &n.greeting, &n.status_say, &n.status_answer].into_iter().all(text) {
@@ -645,5 +667,38 @@ mod tests {
         let mut drawn = good.clone();
         drawn.quests[0].to_graph();
         assert_eq!(put(&h, &anna, &drawn).0, 200);
+    }
+
+    #[test]
+    fn an_npc_of_the_editors_own_is_taken_with_no_quest() {
+        let h = host("own-npc");
+        let anna = key(&h, "Anna");
+        let there = all(&h, &anna);
+        let mut book = there.book();
+        let like = crate::model::Record { edid: "GSEasyPete".into(), plugin: "FalloutNV.esm".into(), form: 0x104C7F };
+        let k = book.new_npc(like, Words::new(" Ivan ", ""));
+        let good = Put::of(&there, &book);
+        let refused = |p: &Put| {
+            let (code, text, _) = put(&h, &anna, p);
+            assert_eq!(code, 422, "{text}");
+            toml::from_str::<Refused>(&text).unwrap().why.iter().map(|w| w.en.clone()).collect::<Vec<_>>().join("; ")
+        };
+        assert!(refused(&good).contains("scripts are older than NPCs"));
+        std::fs::write(h.place.package.join("main.luau"), "nvf.files lib/graph lib/people").unwrap();
+        let change = |f: &dyn Fn(&mut crate::model::Body)| {
+            let mut p = good.clone();
+            f(p.npcs[0].body.as_mut().unwrap());
+            refused(&p)
+        };
+        assert!(change(&|b| b.like.plugin = "Other.esm".into()).contains("no plugin Other.esm"));
+        assert!(change(&|b| b.like.plugin = "OnlineQuests.esp".into()).contains("not as it should be"));
+        assert!(change(&|b| b.point = "nowhere".into()).contains("no point nowhere"));
+        assert!(change(&|b| b.respawn = -1).contains("not as it should be"));
+        assert_eq!(put(&h, &anna, &good).0, 200);
+        let now = all(&h, &anna);
+        assert_eq!((now.npcs[0].key.as_str(), now.npcs[0].name.en.as_str(), h.place.staged().exists()), (k.as_str(), "Ivan", true));
+        // Taken out again, its file goes.
+        let gone = Put::of(&now, &Book::default());
+        assert_eq!((gone.gone.len(), put(&h, &anna, &gone).0, all(&h, &anna).npcs.len()), (1, 200, 0));
     }
 }

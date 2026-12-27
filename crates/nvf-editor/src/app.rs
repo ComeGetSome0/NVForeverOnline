@@ -2,7 +2,7 @@
 
 use crate::canvas::View;
 use crate::remote::{self, Fail};
-use crate::windows::{Picker, Window};
+use crate::windows::{For, Picker, Window};
 use eframe::egui::{self, Color32, RichText};
 use nvf_quests::check::{check, Problem};
 use nvf_quests::data::{self, Game};
@@ -80,6 +80,8 @@ pub struct App {
     /// The language the form's texts are edited in.
     pub text_lang: Lang,
     pub selected: Option<String>,
+    /// An own NPC on the screen in place of the quest.
+    pub npc: Option<String>,
     filter: String,
     pub problems: Vec<Problem>,
     /// What `problems` were found in.
@@ -136,6 +138,7 @@ impl App {
             reading: None,
             text_lang: Lang::Ru,
             selected: None,
+            npc: None,
             filter: String::new(),
             problems: Vec::new(),
             checked: None,
@@ -291,6 +294,7 @@ impl App {
 
     pub fn save(&mut self) {
         self.name_ids();
+        self.name_npcs();
         self.look();
         // A copy of a server's may be kept unfinished: it is checked before it is published.
         if self.errors() > 0 && !self.remote() {
@@ -517,6 +521,7 @@ impl App {
         self.book.quests.insert(id.clone(), q);
         self.book.settle_forms();
         self.selected = Some(id);
+        self.npc = None;
     }
 
     /// A new diagram: a dialogue of two lines, or a quest with a step.
@@ -582,6 +587,7 @@ impl App {
         // Their numbers may have moved for the others'.
         self.taken.extend(ids.iter().filter_map(|i| Some((i.clone(), self.book.quests.get(i)?.clone()))));
         self.selected = ids.first().cloned();
+        self.npc = None;
         self.said = Some((true, format!("{}: {}", self.t("Taken in, not saved yet", "Импортировано, ещё не сохранено"), ids.len())));
     }
 
@@ -602,7 +608,9 @@ impl App {
                         }
                     })));
                 }
-                ("quest", id) => self.selected = Some(id.to_string()),
+                ("quest", id) => (self.selected, self.npc) = (Some(id.to_string()), None),
+                ("npc", "new") => self.window = Some(Window::Pick(Picker::new(For::NewNpc))),
+                ("npc", key) => self.npc = Some(key.to_string()),
                 ("open", "settings") => self.window = Some(Window::settings(self)),
                 ("open", "export") => self.window = Some(Window::send(self)),
                 ("open", "import") => self.window = Some(Window::choose_file()),
@@ -704,27 +712,35 @@ impl App {
             }
             // The chosen quest's first, errors before warnings.
             let mut list: Vec<&Problem> = self.problems.iter().collect();
-            list.sort_by_key(|p| (p.quest != self.selected, !p.error));
+            let npc = self.shown_npc();
+            let shown = |p: &Problem| if npc.is_some() { p.npc == npc } else { p.quest == self.selected };
+            list.sort_by_key(|p| (!shown(p), !p.error));
             for p in list {
-                if !p.error && p.quest.is_some() && p.quest != self.selected {
+                if !p.error && (p.quest.is_some() || p.npc.is_some()) && !shown(p) {
                     continue;
                 }
                 let node = p.node.as_ref().map(|n| format!(", {n}")).unwrap_or_default();
                 let who = p.quest.as_ref().map(|q| format!("{q}{node}: ")).unwrap_or_default();
                 let text = RichText::new(format!("{who}{}", p.text.of(words))).color(if p.error { RED } else { AMBER });
                 if ui.add(egui::Label::new(text).sense(egui::Sense::click())).clicked() {
-                    go = p.quest.clone().map(|q| (q, p.node.clone()));
+                    go = Some((p.quest.clone(), p.node.clone(), p.npc.clone()));
                 }
             }
             if self.problems.is_empty() && self.said.is_none() && !self.stale {
                 ui.label(RichText::new(self.t("Nothing is wrong", "Ошибок нет")).weak());
             }
         });
-        if let Some((quest, node)) = go {
-            if let Some(n) = node {
-                self.view.go(&quest, &n);
+        if let Some((quest, node, npc)) = go {
+            if npc.is_some() {
+                self.npc = npc;
             }
-            self.selected = Some(quest);
+            if let Some(quest) = quest {
+                if let Some(n) = node {
+                    self.view.go(&quest, &n);
+                }
+                self.selected = Some(quest);
+                self.npc = None;
+            }
         }
         ui.add_space(4.0);
     }
@@ -742,13 +758,22 @@ impl App {
                 if ui.button(self.t("Simple quest (a form)", "Простой квест (форма)")).clicked() {
                     self.add_quest(None);
                 }
+                ui.separator();
+                let hint = self.t("The game's data is not read: set its folder in the settings", "Данные игры не прочитаны: укажи папку в настройках");
+                if ui.add_enabled(self.game.is_some(), egui::Button::new(self.t("An NPC of your own", "Свой NPC"))).on_disabled_hover_text(hint).clicked() {
+                    self.window = Some(Window::Pick(Picker::new(For::NewNpc)));
+                }
             });
-            let picked = self.selected.clone();
-            if ui.add_enabled(picked.is_some(), egui::Button::new(self.t("Copy", "Копия"))).clicked() {
-                self.add_quest(picked.as_deref());
+            let (npc, picked) = (self.shown_npc(), self.selected.clone());
+            let some = npc.is_some() || picked.is_some();
+            if ui.add_enabled(some, egui::Button::new(self.t("Copy", "Копия"))).clicked() {
+                match &npc {
+                    Some(k) => self.copy_npc(k),
+                    None => self.add_quest(picked.as_deref()),
+                }
             }
-            if ui.add_enabled(picked.is_some(), egui::Button::new(self.t("Delete", "Удалить"))).clicked() {
-                self.window = picked.map(Window::Delete);
+            if ui.add_enabled(some, egui::Button::new(self.t("Delete", "Удалить"))).clicked() {
+                self.window = npc.map(Window::DeleteNpc).or(picked.map(Window::Delete));
             }
         });
         let hint = self.t("search", "поиск");
@@ -765,6 +790,8 @@ impl App {
             .collect();
         rows.sort_by_key(|(f, q)| (f.clone(), q.name.shown(self.text_lang).to_lowercase()));
         let mut pick = None;
+        let mut pick_npc = None;
+        let on_npc = self.shown_npc().is_some();
         egui::ScrollArea::vertical().id_salt("quests").auto_shrink([false, false]).show(ui, |ui| {
             let mut under = String::new();
             for (folder, q) in rows {
@@ -788,13 +815,17 @@ impl App {
                     text = text.weak().italics();
                 }
                 let about = format!("{}{}{}", q.id, if q.author.is_empty() { String::new() } else { format!("\n{} {}", q.author, q.edited) }, if q.off { self.t("\na draft", "\nчерновик") } else { "" });
-                if ui.selectable_label(self.selected.as_ref() == Some(&q.id), text).on_hover_text(about).clicked() {
+                if ui.selectable_label(!on_npc && self.selected.as_ref() == Some(&q.id), text).on_hover_text(about).clicked() {
                     pick = Some(q.id.clone());
                 }
             }
+            pick_npc = self.npc_list(ui, &find);
         });
         if pick.is_some() {
             self.selected = pick;
+            self.npc = None;
+        } else if pick_npc.is_some() {
+            self.npc = pick_npc;
         }
     }
 }

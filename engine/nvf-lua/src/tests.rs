@@ -1341,6 +1341,84 @@ nvf.log("all read")
     assert!(log.iter().any(|l| l.warn && l.text.contains("data/read me is passed over")), "{log:?}");
 }
 
+/// An NPC of the editor's own (§26.269) by lib/people.luau: put at its point once the server
+/// starts, back after its death, moved with its point, left alone by a reload, gone with its
+/// file.
+#[test]
+fn an_npc_of_the_editors_own_stands_at_its_point() {
+    let dir = shipped_quests("people");
+    let p = dir.join("quests");
+    let point = |x: f32| std::fs::write(p.join("points/camp.toml"), format!("id = 'camp'\ncell = 'WastelandNV'\nx = {x:.1}\ny = 0.0\nz = 5.0\nyaw = 90.0\n")).unwrap();
+    std::fs::create_dir_all(p.join("points")).unwrap();
+    point(1000.0);
+    let npc = p.join("npcs/own_ivan.toml");
+    std::fs::write(&npc, "key = 'own_ivan'\nnpc = 'MPE_own_ivan'\nplugin = 'OnlineQuests.esp'\n[name]\nen = 'Ivan'\n[body]\npoint = 'camp'\nmortal = true\nrespawn = 60\n[body.like]\nplugin = 'FalloutNV.esm'\nform = 5\n").unwrap();
+    std::fs::write(p.join("npcs/own_idle.toml"), "key = 'own_idle'\nnpc = 'MPE_own_idle'\n[body]\nmortal = true\n").unwrap();
+    let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+    assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+    let tag = "npc:own_ivan".to_string();
+    let puts = |x: f32| vec![Action::Despawn { tag: tag.clone() }, Action::Spawn { form: "MPE_own_ivan".into(), count: 1, at: Target::Spot { cell: "WastelandNV".into(), pos: [x, 0.0, 5.0], yaw: 90f32.to_radians() }, tag: Some(tag.clone()) }];
+    let mut v = one_player();
+    let see = |h: &mut Host, v: &mut View, n: u32| {
+        v.tagged.insert(("quests".into(), tag.clone()), n);
+        h.set_view(v.clone());
+    };
+    // What the server does with the actions: the tag's references kept, or dropped.
+    let serve = |h: &mut Host| {
+        let done = acts(h);
+        for a in &done {
+            match a {
+                Action::Despawn { tag } => drop(h.take_spawns("quests", tag)),
+                Action::Spawn { tag: Some(tag), .. } => h.spawned("quests", tag, &[0xFF00_0001]),
+                _ => {}
+            }
+        }
+        done
+    };
+    // One of the last run is there: a start makes it anew, once. One with no point is not put.
+    h.spawned("quests", &tag, &[0xFF00_0000]);
+    see(&mut h, &mut v, 1);
+    h.emit(Event::ServerStart);
+    h.tick(clock(1.0), 8.0);
+    h.tick(clock(3.0), 8.0);
+    assert_eq!(serve(&mut h), puts(1000.0), "{:?}", h.take_log());
+    h.tick(clock(5.0), 8.0);
+    assert_eq!(serve(&mut h), vec![]);
+    // Killed: back a minute later.
+    see(&mut h, &mut v, 0);
+    h.tick(clock(10.0), 8.0);
+    h.tick(clock(60.0), 8.0);
+    assert_eq!(serve(&mut h), vec![]);
+    h.tick(clock(75.0), 8.0);
+    assert_eq!(serve(&mut h), puts(1000.0));
+    see(&mut h, &mut v, 1);
+    // Read again: it stays; and goes along with its point.
+    h.reload("quests").unwrap();
+    h.tick(clock(80.0), 8.0);
+    h.tick(clock(82.0), 8.0);
+    assert_eq!(serve(&mut h), vec![], "{:?}", h.take_log());
+    point(2000.0);
+    h.reload("quests").unwrap();
+    h.tick(clock(84.0), 8.0);
+    h.tick(clock(86.0), 8.0);
+    let ids: Vec<(u64, Action)> = h.take_actions().into_iter().map(|(_, id, a)| (id, a)).filter(|(_, a)| !matches!(a, Action::Journal { .. })).collect();
+    assert_eq!(ids.iter().map(|a| a.1.clone()).collect::<Vec<_>>(), puts(2000.0));
+    // Not in the plugin the server runs: told once, and not tried again.
+    h.take_log();
+    assert_eq!(h.take_spawns("quests", &tag), [0xFF00_0001]);
+    h.done("quests", ids[1].0, false, "no form \"MPE_own_ivan\"");
+    h.tick(clock(90.0), 8.0);
+    h.tick(clock(300.0), 8.0);
+    assert_eq!(serve(&mut h), vec![]);
+    assert_eq!(h.take_log().iter().filter(|l| l.warn && l.text.contains("after the server's next restart")).count(), 1);
+    // Its file gone, so is it.
+    std::fs::remove_file(&npc).unwrap();
+    h.reload("quests").unwrap();
+    h.tick(clock(302.0), 8.0);
+    h.tick(clock(304.0), 8.0);
+    assert_eq!(serve(&mut h), vec![Action::Despawn { tag: tag.clone() }]);
+}
+
 /// A quest drawn as nodes (§26.266) by lib/graph.luau: talked through before it is taken,
 /// answers by their conditions, the goals at marked points, another NPC, and the ending.
 #[test]

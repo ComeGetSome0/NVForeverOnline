@@ -935,7 +935,7 @@ impl App {
     }
 
     /// The choice of a point marked in the game.
-    fn point(&mut self, ui: &mut egui::Ui, point: &mut String) {
+    pub fn point(&mut self, ui: &mut egui::Ui, point: &mut String) {
         row(ui, self.t("Point", "Точка"), |ui| {
             egui::ComboBox::from_id_salt("point").width(230.0).selected_text(self.point_name(point)).show_ui(ui, |ui| {
                 for p in self.folder.package.points.values() {
