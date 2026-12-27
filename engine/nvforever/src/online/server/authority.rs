@@ -661,7 +661,7 @@ impl Authority {
 pub(in crate::online) fn through_wall(phys: &mut nvf_play::phys::PhysState, space: u8, from: [f32; 3], to: [f32; 3], room: f32) -> bool {
     let up = |p: [f32; 3]| [p[0], p[1], p[2] + CHEST];
     let (a, b) = (up(from), up(to));
-    let mut clear = |a, b, slack| !walled(phys, space, a, b, slack, true);
+    let mut clear = |a, b, slack| !walled(phys, space, a, b, slack, true, None);
     // To a corner next to no slack: the way goes on from it.
     !clear(a, b, WALL_SLACK) && !ways_round(a, b, room).into_iter().any(|c| clear(a, c, 1.0) && clear(c, b, WALL_SLACK))
 }
@@ -690,8 +690,9 @@ fn ways_round(a: [f32; 3], b: [f32; 3], room: f32) -> Vec<[f32; 3]> {
 /// and `b` ([`WALL_LAYERS`] alone, doors, clutter and props left out), short of `b` by
 /// more than `slack`; `terrain`: the ground leaves nothing in the way (a move's ray at
 /// chest height), else the ground counts too (a shot over a hill: `hits`). Where the
-/// server has no collision loaded, nothing is in the way.
-pub(in crate::online) fn walled(phys: &mut nvf_play::phys::PhysState, space: u8, a: [f32; 3], b: [f32; 3], slack: f32, no_terrain: bool) -> bool {
+/// server has no collision loaded, nothing is in the way. `aimed`: the reference looked
+/// for at `b`, whose own collision is no wall before it.
+pub(in crate::online) fn walled(phys: &mut nvf_play::phys::PhysState, space: u8, a: [f32; 3], b: [f32; 3], slack: f32, no_terrain: bool, aimed: Option<FormId>) -> bool {
     let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     if len < slack {
@@ -699,7 +700,8 @@ pub(in crate::online) fn walled(phys: &mut nvf_play::phys::PhysState, space: u8,
     }
     let dir = [d[0] / len, d[1] / len, d[2] / len];
     let others: Vec<u8> = (0..=u8::MAX).filter(|l| !WALL_LAYERS.contains(l)).collect();
-    let filter = fnv_phys::Filter { no_terrain, no_dynamic: true, no_actors: true, exclude_layers: fnv_phys::layers::LayerSet::from_layers(&others), space, ..Default::default() };
+    let exclude = aimed.map(|r| fnv_phys::Key::Ref(r.0)).into_iter().collect();
+    let filter = fnv_phys::Filter { exclude, no_terrain, no_dynamic: true, no_actors: true, exclude_layers: fnv_phys::layers::LayerSet::from_layers(&others), space };
     phys.world.update_queries();
     phys.world.queries().ray(a, dir, len, &filter).is_some_and(|h| h.distance < len - slack)
 }
@@ -1116,6 +1118,26 @@ mod tests {
         let pts: Vec<[f32; 2]> = footprint(0.3).collect();
         assert!(pts.iter().all(|p| p[0].hypot(p[1]) <= FOOTPRINT + 0.01) && pts.len() == 49);
         assert!(pts.iter().any(|p| p[0] > 20.0) && pts.iter().any(|p| p[0] < -20.0));
+    }
+
+    /// A big thing (a wreck) is no wall before itself, seen from the front or over its top,
+    /// and is looked for all over it; a wall before all of it is one (§26.283).
+    #[test]
+    fn a_big_thing_is_no_wall_before_itself() {
+        use crate::online::server::hits::{blast_walled, out_of_sight};
+        // A wreck 600 long, 240 deep and 120 high, and a wall 300 high 100 before one half.
+        let mut phys = boxes(&[([0.0, 0.0], [300.0, 120.0], 120.0), ([-200.0, -300.0], [200.0, 10.0], 300.0)]);
+        let (wreck, placed) = (FormId(2), [0.0, 0.0, 0.0]);
+        let shooter = [100.0, -600.0, 0.0];
+        assert!(out_of_sight(&mut phys, 0, shooter, FormId(9), &[placed]), "something else inside it is behind it");
+        assert!(!out_of_sight(&mut phys, 0, shooter, wreck, &[placed]));
+        assert!(!blast_walled(&mut phys, 0, [100.0, -200.0, 10.0], wreck, &[placed]), "a blast before it");
+        // Its middle is hidden, its other half is not.
+        assert!(!out_of_sight(&mut phys, 0, [-20.0, -400.0, 0.0], wreck, &[placed]));
+        // Wholly behind a wall.
+        let mut phys = boxes(&[([0.0, 0.0], [300.0, 120.0], 120.0), ([0.0, -300.0], [900.0, 10.0], 600.0)]);
+        assert!(out_of_sight(&mut phys, 0, shooter, wreck, &[placed]));
+        assert!(blast_walled(&mut phys, 0, [100.0, -400.0, 10.0], wreck, &[placed]));
     }
 
     #[test]

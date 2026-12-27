@@ -12,7 +12,8 @@
 //!   A blow is the same at its short range. A blast's hit (location -1) carries where it
 //!   went off (§26.37): the target near it (its explosion's radius) and not walled off
 //!   from it; a shot's blast (not a throw's or a mine's) where the shooter's shot could
-//!   reach from where it stood over the last moments.
+//!   reach from where it stood over the last moments. A thing (a car, a barrel) is looked
+//!   for all over its collision and is no wall before itself ([`aims`], §26.283).
 //! - **Ammunition.** A shot's hit (a gun's: not a blow, not a throw) costs its share of the
 //!   weapon's Ammo Use (its rounds over its projectiles). It is paid out of what the player
 //!   spent, as its intents told the server (`characters`, which takes it off the stand-in);
@@ -68,6 +69,9 @@ pub const BODY: [f32; 2] = [60.0, 100.0];
 /// A wall closer to the target than this is the target's own cover edge, not one between
 /// [design].
 const SIGHT_SLACK: f32 = 32.0;
+/// How far from the middle of a thing's collision box to its sides it is looked for
+/// ([`aims`]) [design: near its edges, which may be all of it that is in sight].
+const THING_EDGE: f32 = 0.8;
 /// How far above the server's own reckoning a hit's damage is taken, and a floor
 /// [design: effects the server sees a moment late (a chem whose use is told after the
 /// hit), rounding; weapon mods are the stand-in's since §26.37; it stops a forged hit].
@@ -356,18 +360,20 @@ pub(in crate::online) fn judge(
         };
         if let Some(radius) = blast_radius(&c.forms, &base).filter(|r| *r > 0.0) {
             let reach = radius * BLAST_REACH_MULT + BLAST_REACH_SLACK;
-            let far = places.iter().map(|t| dist([t[0], t[1], t[2] + BODY[0]], point)).reduce(f32::min);
+            // A thing's nearest side, not the middle it was placed by.
+            let side = phys.as_deref().and_then(|p| p.world.ref_collision_box(h.target.0)).map(|(lo, hi)| dist(std::array::from_fn(|i| point[i].clamp(lo[i], hi[i])), point));
+            let far = places.iter().map(|t| dist([t[0], t[1], t[2] + BODY[0]], point)).chain(side).reduce(f32::min);
             if let Some(far) = far.filter(|f| *f > reach) {
                 return Err(("hit", format!("blast of {name} on {}: {far:.0} units from it, its reach {reach:.0}", h.target)));
             }
         }
         if let (Some(phys), Some(space)) = (phys.as_deref_mut(), space) {
-            if !places.is_empty() && blast_walled(phys, space, point, &places) {
+            if !places.is_empty() && blast_walled(phys, space, point, h.target, &places) {
                 return Err(("hit", format!("blast of {name} on {}: a wall between the blast and it", h.target)));
             }
             if !thrown {
                 let from: Vec<[f32; 3]> = history.iter().filter(|(t, _)| now - t <= BLAST_FLIGHT).map(|(_, s)| s.feet).chain(shooter_at).collect();
-                let reached = from.iter().any(|f| EYES.iter().any(|e| !super::authority::walled(phys, space, [f[0], f[1], f[2] + e], point, SIGHT_SLACK, false)));
+                let reached = from.iter().any(|f| EYES.iter().any(|e| !super::authority::walled(phys, space, [f[0], f[1], f[2] + e], point, SIGHT_SLACK, false, Some(h.target))));
                 if !from.is_empty() && !reached {
                     return Err(("hit", format!("blast of {name} on {}: it went off where the player's shot could not reach", h.target)));
                 }
@@ -375,7 +381,7 @@ pub(in crate::online) fn judge(
         }
     } else if let (Some(phys), Some(space), Some(from)) = (phys, space, shooter_at) {
         // Sight: from its eyes to the target's body, now or lately.
-        if !places.is_empty() && out_of_sight(phys, space, from, &places) {
+        if !places.is_empty() && out_of_sight(phys, space, from, h.target, &places) {
             return Err(("hit", format!("{} with {name}: a wall between the player and it", h.target)));
         }
     }
@@ -544,17 +550,27 @@ fn blast_radius(forms: &fnv_combat::data::CombatForms, w: &fnv_combat::data::Wea
     forms.ammo_choices(w).into_iter().map(Some).chain([None]).filter_map(of).reduce(f32::max)
 }
 
-/// Whether a wall stands between a blast at `point` and every place of its target (`to`,
+/// Where a hit's target is looked for (module notes): a body [`BODY`] above each of its
+/// places (`to`, feet); a thing all over its collision's box (its middle, sides, edges and
+/// corners, [`THING_EDGE`] of the way), as it may be placed by a point far from what is
+/// seen of it (a wreck's middle in the ground, a sign's foot).
+fn aims(phys: &nvf_play::phys::PhysState, target: FormId, to: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    let bodies = to.iter().flat_map(|t| BODY.map(|b| [t[0], t[1], t[2] + b]));
+    let Some((lo, hi)) = phys.world.ref_collision_box(target.0) else { return bodies.collect() };
+    let at = |i: usize, k: f32| (lo[i] + hi[i]) / 2.0 + (hi[i] - lo[i]) / 2.0 * k;
+    const ACROSS: [f32; 3] = [0.0, THING_EDGE, -THING_EDGE];
+    let sides = ACROSS.into_iter().flat_map(|z| ACROSS.into_iter().flat_map(move |y| ACROSS.into_iter().map(move |x| [x, y, z])));
+    sides.map(|[x, y, z]| [at(0, x), at(1, y), at(2, z)]).chain(bodies).collect()
+}
+
+/// Whether a wall stands between a blast at `point` and all of its `target` (at `to`,
 /// feet), in physics space `space` (module notes).
-pub(in crate::online) fn blast_walled(phys: &mut nvf_play::phys::PhysState, space: u8, point: [f32; 3], to: &[[f32; 3]]) -> bool {
-    !to.iter().any(|t| {
-        BODY.iter().any(|b| {
-            let aim = [t[0], t[1], t[2] + b];
-            let len = dist(point, aim).max(1e-3);
-            let k = (BLAST_NUDGE / len).min(0.5);
-            let from = [point[0] + (aim[0] - point[0]) * k, point[1] + (aim[1] - point[1]) * k, point[2] + (aim[2] - point[2]) * k];
-            !super::authority::walled(phys, space, from, aim, SIGHT_SLACK, false)
-        })
+pub(in crate::online) fn blast_walled(phys: &mut nvf_play::phys::PhysState, space: u8, point: [f32; 3], target: FormId, to: &[[f32; 3]]) -> bool {
+    !aims(phys, target, to).into_iter().any(|aim| {
+        let len = dist(point, aim).max(1e-3);
+        let k = (BLAST_NUDGE / len).min(0.5);
+        let from = [point[0] + (aim[0] - point[0]) * k, point[1] + (aim[1] - point[1]) * k, point[2] + (aim[2] - point[2]) * k];
+        !super::authority::walled(phys, space, from, aim, SIGHT_SLACK, false, Some(target))
     })
 }
 
@@ -609,12 +625,10 @@ pub fn recrit(h: &mut RelayedHit, plain: &fnv_combat::damage::Damage, crit: Opti
     why
 }
 
-/// Whether a wall stands between the shooter at `from` (feet) and every place of its
-/// target (`to`, feet), in physics space `space` (module notes).
-pub(in crate::online) fn out_of_sight(phys: &mut nvf_play::phys::PhysState, space: u8, from: [f32; 3], to: &[[f32; 3]]) -> bool {
-    !to.iter().any(|t| {
-        EYES.iter().any(|e| BODY.iter().any(|b| !super::authority::walled(phys, space, [from[0], from[1], from[2] + e], [t[0], t[1], t[2] + b], SIGHT_SLACK, false)))
-    })
+/// Whether a wall stands between the shooter at `from` (feet) and all of its `target` (at
+/// `to`, feet), in physics space `space` (module notes).
+pub(in crate::online) fn out_of_sight(phys: &mut nvf_play::phys::PhysState, space: u8, from: [f32; 3], target: FormId, to: &[[f32; 3]]) -> bool {
+    !aims(phys, target, to).into_iter().any(|aim| EYES.iter().any(|e| !super::authority::walled(phys, space, [from[0], from[1], from[2] + e], aim, SIGHT_SLACK, false, Some(target))))
 }
 
 /// The kind of ammunition a player's game names loaded (`named`, its state's; 0: none), if

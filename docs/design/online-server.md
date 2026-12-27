@@ -15544,3 +15544,25 @@ after twice as long the second time). **Not checked**: a build and a running gam
 
 **For the batch's live check**: drop ten items on a slope with two players near: both see them at the same places a few seconds later (client log: "put back where the server has it"); with
 `still-things = off`, a blast at stacked crates: none is gone, and none twitches.
+
+### 26.283 A big thing is no wall before itself (2026-12-27, claude/project-thread-dim5rm-wall-between)
+
+**Seen**: about 200 hits at big things refused in the logs of 2026-12-23 with "a wall between the player and it" [observed].
+
+**Cause** [from the code]: the server looked for the target 60 and 100 units above the point it is placed by, and took anything solid more than 32 units short of that for a wall. For a car, a sign
+or a machine that point is inside or behind its own collision, so its own side was the wall.
+
+**Change** (server only; no protocol or schema change), `server/hits.rs`:
+
+- the target's own collision never counts as a wall before it (`authority::walled`, `aimed`);
+- a thing with collision is looked for all over its box: middle, sides, edges and corners, at 0.8 of the way [design], 27 points beside the two above its place. One in sight is enough;
+- a blast's reach is measured to the nearest side of the box, not only to the point the thing is placed by.
+
+An actor is looked for as before: it has no such box here. A wall that hides all of a thing still refuses the hit. What this lets through that was refused: a hit on a thing of which only
+an edge is in sight, which is right.
+
+**Checked**: clippy (all targets, release) of the four branches of this audit (26.282 to 26.285) merged together: no warning in the files changed (Rust 1.101.0 has new
+lints that older files raise); a new test, `a_big_thing_is_no_wall_before_itself` (a wreck from the front, over its end and behind a wall, a shot and a blast), and the other online tests. **Not checked**: a build and
+a running game.
+
+**For the batch's live check**: shoot a car and a big sign from all sides, and throw a grenade beside a car: no "a wall between" in the server's log; behind a house there is one.
