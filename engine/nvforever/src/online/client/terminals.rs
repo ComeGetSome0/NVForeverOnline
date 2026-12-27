@@ -9,13 +9,16 @@ use nvf_net::repl::{self, Term};
 
 /// A player's game, each frame (module notes): the server's list and pages to the screen,
 /// what the screen asks to the server.
-pub(in crate::online) fn terminals_client(mut online_state: ResMut<OnlineState>, remote: Option<ResMut<nvf_play::terminal::RemoteTerminals>>, mut points: Option<ResMut<nvf_play::pipboy::data::travel::TravelPoints>>) {
+pub(in crate::online) fn terminals_client(mut online_state: ResMut<OnlineState>, remote: Option<ResMut<nvf_play::terminal::RemoteTerminals>>, mut points: Option<ResMut<nvf_play::pipboy::data::travel::TravelPoints>>, mut progress: ResMut<nvf_play::online::progress::OnlineProgress>) {
     let online_state = &mut *online_state;
     let heard = std::mem::take(&mut online_state.repl.term_in);
     let Some(mut remote) = remote else { return };
     if !online_state.server_heard() {
         remote.refs.clear();
         remote.out.clear();
+        if !progress.talkers.is_empty() {
+            progress.talkers.clear();
+        }
         // Off the server its travel points are terminals of their own again (§26.212).
         if let Some(p) = points.as_mut().filter(|p| !p.points.is_empty() || !p.out.is_empty()) {
             p.points.clear();
@@ -37,6 +40,10 @@ pub(in crate::online) fn terminals_client(mut online_state: ResMut<OnlineState>,
             Term::OpenContainer { reference } => {
                 info!("terminals: the server opens container {reference:08X} (a vault)");
                 remote.open_container = Some(reference);
+            }
+            Term::Talkers { bases } => {
+                info!("remote talk: {} NPCs have lines only the server has", bases.len());
+                progress.talkers = bases.into_iter().map(fnv_sim::FormId).collect();
             }
             Term::Points { points: told } => {
                 info!("terminals: the server's travel points: {}", told.iter().map(|(r, n)| format!("{n} ({r:08X})")).collect::<Vec<_>>().join(", "));

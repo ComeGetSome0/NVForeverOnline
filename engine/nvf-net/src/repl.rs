@@ -2572,6 +2572,10 @@ pub enum Term {
     Points { points: Vec<(u32, String)> },
     /// Client to server: the player at travel point `from` chose to go to point `to`.
     Travel { from: u32, to: u32 },
+    /// Server to client: the base forms of the NPCs the server has lines for that no plugin
+    /// holds (§26.276), after log-in and again when they change: a talk with one is the
+    /// server's to run, though the player's own data has nothing of the server's for it.
+    Talkers { bases: Vec<u32> },
 }
 
 /// A page of a server's terminal ([`Term::Page`]).
@@ -2605,6 +2609,8 @@ pub const TERM_LINES: usize = 16;
 pub const TERM_REMOTE: usize = 200;
 /// The most travel points a [`Term::Points`] names.
 pub const TERM_POINTS: usize = 64;
+/// The most NPCs a [`Term::Talkers`] names.
+pub const TERM_TALKERS: usize = 200;
 
 pub fn pack_term(m: &Term) -> Vec<u8> {
     let mut b = vec![kind::TERM];
@@ -2692,6 +2698,12 @@ pub fn pack_term(m: &Term) -> Vec<u8> {
             b.push(7);
             u(&mut b, *reference);
         }
+        Term::Talkers { bases } => {
+            b.push(10);
+            let l = &bases[..bases.len().min(TERM_TALKERS)];
+            b.push(l.len() as u8);
+            l.iter().for_each(|x| u(&mut b, *x));
+        }
         Term::Points { points } => {
             b.push(8);
             let p = &points[..points.len().min(TERM_POINTS)];
@@ -2760,6 +2772,11 @@ pub fn unpack_term(item: &[u8]) -> Option<Term> {
             Term::Points { points: (0..n).map(|_| Some((r.u32()?, line(&mut r)?))).collect::<Option<_>>()? }
         }
         9 => Term::Travel { from: r.u32()?, to: r.u32()? },
+        10 => {
+            let n = r.u8()? as usize;
+            (n <= TERM_TALKERS).then_some(())?;
+            Term::Talkers { bases: (0..n).map(|_| r.u32()).collect::<Option<_>>()? }
+        }
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -2908,6 +2925,8 @@ mod tests {
             Term::OpenContainer { reference: 3 },
             Term::Points { points: vec![(0x0100_080F, "Primm".into()), (0x0100_0826, "Good Springs".into())] },
             Term::Points { points: Vec::new() },
+            Term::Talkers { bases: vec![0x0010_4E84, 0x0100_1003] },
+            Term::Talkers { bases: Vec::new() },
             Term::Travel { from: 0x0100_080F, to: 0x0100_0826 },
         ] {
             let b = pack_term(&m);

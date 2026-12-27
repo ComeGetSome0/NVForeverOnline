@@ -1,31 +1,20 @@
-//! `OnlineQuests.esp`: the quests' topics and lines, written from the [`Book`].
+//! `OnlineQuests.esp`: the records of the NPCs of the editor's own (§26.269), written from
+//! the [`Book`]. What they say, as what everyone else says, is in no plugin: the server has it
+//! from the quests' files (`talk`, §26.276), so a plugin is written only where there is such
+//! an NPC, and changes only when one does.
 //!
-//! What a topic does is not in the plugin: the server's Lua gates each topic and hears of
-//! its choice by its Editor ID (docs/design/online-server.md §26.203, §26.205). So a topic
-//! has one line with no condition and no result script. Each NPC with topics gets one
-//! greeting that offers them all, of a quest of this plugin's whose priority (100) puts it
-//! before the masters' own; each line offers them again, so a player turns in one quest and
-//! takes the next in one conversation. While a diagram's talk goes on, its line offers the
-//! node's answers alone. The records' layouts are docs/spec-notes/dialogue.md's
-//! (§1.1, §2.1) and esm.md's; only names and numbers of the game's own records are written,
-//! none of its content.
-//!
-//! An NPC of the editor's own (§26.269) is an NPC_ record here and the one AI package it
-//! has. What it does not say itself it takes from the NPC it looks like by the record's
-//! template flags, so none of that NPC's data is copied (actors.md §1.1).
+//! An NPC is an NPC_ record here and the one AI package it has. What it does not say itself
+//! it takes from the NPC it looks like by the record's template flags, so none of that NPC's
+//! data is copied (actors.md §1.1): only names and numbers of the game's own records are
+//! written. The records' layouts are docs/spec-notes/esm.md's.
 
-use crate::model::{Body, Book, Lang, Npc, Part, Words, CARRIED_MAX};
-
-/// The subtitle of an answer in a diagram that the NPC says nothing to.
-const SILENCE: &str = "...";
+use crate::model::{Body, Book, Lang, Npc, CARRIED_MAX};
 use fnv_util::text::CodePage;
 
 pub const NAME: &str = "OnlineQuests.esp";
-/// FalloutNV.esm's topic GREETING [observed: `fnvtool esm inventory FalloutNV.esm`].
-const GREETING: u32 = 0x0000_00C8;
 const GAME: &str = "FalloutNV.esm";
-/// The plugin's own quest, whose lines all of them are.
-const TALK: u32 = 0x800;
+/// The first number a plugin of its own has.
+const FIRST: u32 = 0x800;
 /// Records' form version, as most of FalloutNV.esm's have [observed: esm.md].
 const FORM_VERSION: u16 = 15;
 
@@ -40,32 +29,10 @@ pub fn page(l: Lang) -> CodePage {
     }
 }
 
-/// The lines of a text box: each is one subtitle of the answer.
-pub fn responses(text: &str) -> Vec<&str> {
-    text.lines().map(str::trim).filter(|l| !l.is_empty()).collect()
-}
-
 fn sub(out: &mut Vec<u8>, sig: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(sig);
     out.extend_from_slice(&(data.len() as u16).to_le_bytes());
     out.extend_from_slice(data);
-}
-
-/// What follows a line: a choice of topics, or the conversation's end.
-enum Says<'a> {
-    Offers(&'a [u32]),
-    Leaves,
-}
-
-/// A topic to write: whose (its place among the people), its number and its lines.
-struct Line<'a> {
-    at: usize,
-    form: u32,
-    edid: &'a str,
-    say: String,
-    answer: String,
-    leaves: bool,
-    then: Vec<u32>,
 }
 
 /// The plugin's bytes as they are put together, with the count of records and groups.
@@ -108,56 +75,6 @@ impl Writer {
         out.extend_from_slice(&[0; 8]);
         out.extend_from_slice(body);
         out
-    }
-
-    /// A line of `speaker` and what comes after it. A topic's line is also
-    /// linked from GREETING (Link From): it is offered after another plugin's greeting of
-    /// that NPC too, which may be the one said.
-    fn info(&mut self, form: u32, speaker: u32, text: &str, says: Says<'_>, topic: bool) -> Result<Vec<u8>, String> {
-        let mut b = Vec::new();
-        // Its third byte: Goodbye, the actor leaves the dialogue after the line.
-        let (goodbye, choices) = match says {
-            Says::Offers(choices) => (0, choices),
-            Says::Leaves => (1, &[][..]),
-        };
-        sub(&mut b, b"DATA", &[0, 0, goodbye, 0]);
-        sub(&mut b, b"QSTI", &(self.own << 24 | TALK).to_le_bytes());
-        for (i, line) in responses(text).into_iter().enumerate() {
-            // Emotion neutral at 50, the response's number, no sound.
-            let mut trdt = [0u8; 24];
-            trdt[4] = 50;
-            trdt[12] = i as u8 + 1;
-            sub(&mut b, b"TRDT", &trdt);
-            sub(&mut b, b"NAM1", &self.text(line)?);
-            sub(&mut b, b"NAM2", &[0]);
-            sub(&mut b, b"NAM3", &[0]);
-        }
-        for t in choices {
-            sub(&mut b, b"TCLT", &t.to_le_bytes());
-        }
-        if topic {
-            sub(&mut b, b"TCLF", &GREETING.to_le_bytes());
-        }
-        // Its two result scripts, empty.
-        let mut script = [0u8; 20];
-        script[18] = 1;
-        sub(&mut b, b"SCHR", &script);
-        sub(&mut b, b"NEXT", &[]);
-        sub(&mut b, b"SCHR", &script);
-        sub(&mut b, b"ANAM", &speaker.to_le_bytes());
-        Ok(self.record(b"INFO", form, &b))
-    }
-
-    /// A topic, `say` as the player's choice, with its one line.
-    fn topic(&mut self, form: u32, edid: &str, say: &str, line: &[u8]) -> Result<Vec<u8>, String> {
-        let mut b = Vec::new();
-        sub(&mut b, b"EDID", &self.text(edid)?);
-        sub(&mut b, b"FULL", &self.text(say.trim())?);
-        sub(&mut b, b"PNAM", &50f32.to_le_bytes());
-        sub(&mut b, b"DATA", &[0, 0]);
-        let mut out = self.record(b"DIAL", form, &b);
-        out.extend(self.group(form.to_le_bytes(), 7, line));
-        Ok(out)
     }
 }
 
@@ -223,44 +140,15 @@ fn person(w: &mut Writer, n: &Npc, b: &Body, at: &dyn Fn(&str, u32) -> u32) -> R
     Ok((npc, w.record(b"PACK", form + 1, &p)))
 }
 
-/// The plugin of `book`'s quests and own NPCs in `lang`; `None`: it has none. `order` is the
-/// load order's plugins, by which its masters are put.
+/// The plugin of `book`'s own NPCs in `lang`; `None`: it has none. `order` is the load
+/// order's plugins, by which its masters are put. What is said is checked with it, so that a
+/// book with a plugin is one that can be served ([`crate::talk`]).
 pub fn write(book: &Book, lang: Lang, order: &[String]) -> Result<Option<Vec<u8>>, String> {
-    let said = |w: &Words, what: String| match w.shown(lang) {
-        "" => Err(format!("{what} has no text")),
-        t => Ok(t.to_string()),
-    };
-    // Who speaks: the topics each NPC has, in the quests' order.
-    let mut people: Vec<(&Npc, Vec<u32>)> = Vec::new();
-    let mut lines = Vec::new();
-    for q in book.live() {
-        for t in q.topics() {
-            let npc = book.npcs.get(t.who).ok_or_else(|| format!("the quest {} has an NPC that is not here: {:?}", q.id, t.who))?;
-            let at = people.iter().position(|(n, _)| n.key == npc.key).unwrap_or_else(|| {
-                people.push((npc, Vec::new()));
-                people.len() - 1
-            });
-            people[at].1.push(t.form);
-            let answer = t.answer.iter().map(|w| w.shown(lang)).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("\n");
-            let answer = match (t.part, answer.is_empty()) {
-                (_, false) => answer,
-                // Every line has a subtitle: the NPC only looks.
-                (Part::Answer(..), true) => SILENCE.to_string(),
-                _ => return Err(format!("the quest {}: the answer has no text", q.id)),
-            };
-            lines.push(Line { at, form: t.form, edid: t.edid, say: said(t.say, format!("the quest {}: what the player says", q.id))?, answer, leaves: t.leaves, then: t.then });
-        }
-    }
-    // Those made here are in it with no quest too: they greet, and that is all.
-    for n in book.npcs.values().filter(|n| n.own()) {
-        if !people.iter().any(|(p, _)| p.key == n.key) {
-            people.push((n, Vec::new()));
-        }
-    }
+    crate::talk::Talk::of(book, lang)?;
+    let people: Vec<(&Npc, &Body)> = book.npcs.values().filter(|n| n.own()).filter_map(|n| Some((n, n.body.as_ref()?))).collect();
     if people.is_empty() {
         return Ok(None);
     }
-    let gives: Vec<bool> = people.iter().map(|(n, _)| !n.status.is_empty() && book.live().any(|q| q.giver == n.key)).collect();
     // The masters: the game, and the plugins its people are of, in the load order.
     let mut masters = vec![GAME.to_string()];
     let place = |m: &String| order.iter().position(|o| o.eq_ignore_ascii_case(m)).unwrap_or(usize::MAX);
@@ -273,67 +161,19 @@ pub fn write(book: &Book, lang: Lang, order: &[String]) -> Result<Option<Vec<u8>
     others.sort_by_key(|m| (place(m), m.to_lowercase()));
     masters.extend(others);
     let mut w = Writer { page: page(lang), lang, own: masters.len() as u32, count: 0 };
-    let own = w.own << 24;
     // Past the masters is this plugin itself.
     let at = |plugin: &str, form: u32| (masters.iter().position(|m| m.eq_ignore_ascii_case(plugin)).unwrap_or(masters.len()) as u32) << 24 | (form & 0xFF_FFFF);
-    let speaker = |n: &Npc| at(&n.plugin, n.npc_form);
-    let choices: Vec<Vec<u32>> = people
-        .iter()
-        .zip(&gives)
-        .map(|((n, topics), status)| topics.iter().copied().chain(status.then_some(n.form + 1)).map(|t| own | t).collect())
-        .collect();
-
-    let mut topics = Vec::new();
-    for l in &lines {
-        // After a line that ends the conversation nothing is offered; in the middle of a
-        // diagram's talk, its answers alone.
-        let then: Vec<u32> = l.then.iter().map(|t| own | t).collect();
-        let after = match (l.leaves, then.is_empty()) {
-            (true, _) => Says::Leaves,
-            (false, true) => Says::Offers(&choices[l.at]),
-            (false, false) => Says::Offers(&then),
-        };
-        let line = w.info(own | (l.form + 1), speaker(people[l.at].0), &l.answer, after, true)?;
-        topics.extend(w.topic(own | l.form, l.edid, &l.say, &line)?);
-    }
-    let mut hellos = Vec::new();
-    for (at, (n, _)) in people.iter().enumerate() {
-        let hello = said(&n.greeting, format!("{}'s greeting", n.npc))?;
-        let after = if choices[at].is_empty() { Says::Leaves } else { Says::Offers(&choices[at]) };
-        hellos.extend(w.info(own | n.form, speaker(n), &hello, after, false)?);
-        if gives[at] {
-            let say = said(&n.status_say, format!("{}'s topic on how the quests stand", n.npc))?;
-            let answer = said(&n.status_answer, format!("{}'s answer on how the quests stand", n.npc))?;
-            let line = w.info(own | (n.form + 2), speaker(n), &answer, Says::Offers(&choices[at]), true)?;
-            topics.extend(w.topic(own | (n.form + 1), &n.status, &say, &line)?);
-        }
-    }
-    let mut b = Vec::new();
-    sub(&mut b, b"EDID", b"OnlineQuestsTalk\0");
-    // Start game enabled, priority 100, its script's delay (it has none) 5 s.
-    let mut data = vec![1, 100, 0, 0];
-    data.extend_from_slice(&5f32.to_le_bytes());
-    sub(&mut b, b"DATA", &data);
-    let talk = w.record(b"QUST", own | TALK, &b);
     let (mut bodies, mut packs) = (Vec::new(), Vec::new());
-    for (n, _) in &people {
-        if let Some(b) = &n.body {
-            let (npc, pack) = person(&mut w, n, b, &at)?;
-            bodies.extend(npc);
-            packs.extend(pack);
-        }
+    for (n, b) in &people {
+        let (npc, pack) = person(&mut w, n, b, &at)?;
+        bodies.extend(npc);
+        packs.extend(pack);
     }
-    let mut body = if bodies.is_empty() { Vec::new() } else { w.group(*b"NPC_", 0, &bodies) };
-    body.extend(w.group(*b"QUST", 0, &talk));
-    let mut dial = w.group(GREETING.to_le_bytes(), 7, &hellos);
-    dial.extend(topics);
-    body.extend(w.group(*b"DIAL", 0, &dial));
-    if !packs.is_empty() {
-        body.extend(w.group(*b"PACK", 0, &packs));
-    }
+    let mut body = w.group(*b"NPC_", 0, &bodies);
+    body.extend(w.group(*b"PACK", 0, &packs));
 
     // HEDR counts the records and groups after it [observed: esm.md].
-    let next = book.live().map(|q| q.form).chain(lines.iter().map(|l| l.form)).chain(people.iter().map(|(n, _)| n.form)).max().unwrap_or(TALK) + 8;
+    let next = people.iter().map(|(n, _)| n.form).max().unwrap_or(FIRST) + 8;
     let mut h = Vec::new();
     let mut hedr = 1.34f32.to_le_bytes().to_vec();
     hedr.extend_from_slice(&w.count.to_le_bytes());
@@ -351,7 +191,7 @@ pub fn write(book: &Book, lang: Lang, order: &[String]) -> Result<Option<Vec<u8>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Kind, Quest};
+    use crate::model::{Quest, Words};
     use fnv_esm::plugin::Plugin;
     use fnv_esm::raw::{visit_records, Record};
 
@@ -363,68 +203,6 @@ mod tests {
 
     fn texts(r: &Record, sig: &[u8; 4], page: CodePage) -> Vec<String> {
         r.subrecords().unwrap().iter().filter(|s| &s.sig == sig).map(|s| page.decode_z(&s.data)).collect()
-    }
-
-    fn words(q: &mut Quest) {
-        for (w, t) in [(&mut q.offer_say, "Work?"), (&mut q.offer_answer, "Yes.\nTen hides."), (&mut q.to_say, "Word"), (&mut q.to_answer, "Thanks"), (&mut q.done_say, "Here"), (&mut q.done_answer, "Good")] {
-            *w = Words::new(t, "");
-        }
-        q.off = false;
-    }
-
-    fn book() -> Book {
-        let mut b = Book::default();
-        let sunny = b.npc_for("GSSunnySmiles", "FalloutNV.esm", 0x104E84, Words::default());
-        let own = b.npc_for("MPTrader", "MPTown.esp", 0x801, Words::default());
-        let mut q = Quest::new("hides", &sunny);
-        q.receiver = own;
-        words(&mut q);
-        q.offer_say.ru = "Есть работа?".into();
-        b.quests.insert("hides".into(), q);
-        let mut q = Quest::new("talk", &sunny);
-        q.kind = Kind::Talk;
-        q.set_back(false);
-        q.settle();
-        words(&mut q);
-        b.quests.insert("talk".into(), q);
-        let mut draft = Quest::new("draft", "nobody");
-        draft.off = true;
-        b.quests.insert("draft".into(), draft);
-        b.settle_forms();
-        b
-    }
-
-    #[test]
-    fn the_plugin_has_each_topic_and_a_greeting() {
-        let b = book();
-        let bytes = write(&b, Lang::Ru, &["FalloutNV.esm".into(), "MPTown.esp".into()]).unwrap().unwrap();
-        let p = Plugin::parse(&bytes, NAME.into()).unwrap();
-        assert_eq!(p.to_bytes(), bytes);
-        assert_eq!(p.header.masters.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["FalloutNV.esm", "MPTown.esp"]);
-        let stats = fnv_esm::inventory::stats_json(&p);
-        assert_eq!(stats["hedr_matches_records_plus_groups_minus_one"], true, "{stats}");
-        let all = records(&p);
-        let page = page(Lang::Ru);
-        let topics: Vec<String> = all.iter().filter(|r| r.sig_str() == "DIAL").flat_map(|r| texts(r, b"EDID", page)).collect();
-        // `talk` has one NPC for both parts; the draft has nothing; the trader gives none, so no status.
-        assert_eq!(topics, ["MPE_hides_Offer", "MPE_hides_Done", "MPE_talk_Offer", "MPE_talk_To", "MPE_gssunnysmiles_Status"]);
-        assert_eq!(texts(all.iter().find(|r| r.sig_str() == "DIAL").unwrap(), b"FULL", page), ["Есть работа?"]);
-        let offer = all.iter().find(|r| r.header.form_id == 2 << 24 | (b.quests["hides"].form + 1)).unwrap();
-        assert_eq!(texts(offer, b"NAM1", page), ["Yes.", "Ten hides."], "a line of the box is a subtitle");
-        let subs = offer.subrecords().unwrap();
-        assert_eq!(subs.iter().filter(|s| &s.sig == b"TRDT").map(|s| s.data[12]).collect::<Vec<_>>(), [1, 2]);
-        assert_eq!(subs.iter().filter(|s| &s.sig == b"TCLT").count(), 4, "her two offers, the talk and the status");
-        let after = |r: &Record| r.subrecords().unwrap().iter().filter(|s| &s.sig == b"TCLF").count();
-        assert_eq!(all.iter().filter(|r| r.sig_str() == "INFO").map(|r| after(r)).sum::<usize>(), 5, "each topic, no greeting");
-        let done = all.iter().find(|r| r.header.form_id == 2 << 24 | (b.quests["hides"].form + 3)).unwrap();
-        let anam = |r: &Record| r.subrecords().unwrap().iter().find(|s| &s.sig == b"ANAM").map(|s| u32::from_le_bytes(s.data[..4].try_into().unwrap()));
-        assert_eq!((anam(offer), anam(done)), (Some(0x0010_4E84), Some(0x0100_0801)), "each by its own master");
-        // No number twice.
-        let mut forms: Vec<u32> = all.iter().map(|r| r.header.form_id).collect();
-        let n = forms.len();
-        forms.sort();
-        forms.dedup();
-        assert_eq!(forms.len(), n);
     }
 
     #[test]
@@ -460,21 +238,25 @@ mod tests {
             let pack = one(word(&get(r, b"PKID")[0], 0));
             assert_eq!((pack.sig_str(), get(pack, b"PKDT")[0][4], word(&get(pack, b"PLDT")[0], 0), word(&get(pack, b"PLDT")[0], 8)), ("PACK".into(), ty, 3, radius));
         }
-        // Each greets, says so itself, and the talk is over.
-        let hello = one(3 << 24 | i.form);
-        assert_eq!((get(hello, b"DATA")[0][2], word(&get(hello, b"ANAM")[0], 0)), (1, 3 << 24 | i.npc_form));
+        // What they say is not in it.
+        assert!(all.iter().all(|r| matches!(&r.header.sig, b"NPC_" | b"PACK")));
         b.npcs.get_mut(&ivan).unwrap().name = Words::default();
         assert!(write(&b, Lang::Ru, &order).unwrap_err().contains("own_ivan has no name"));
     }
 
     #[test]
-    fn what_cannot_be_written_is_said() {
-        let mut b = book();
-        b.quests.get_mut("talk").unwrap().to_answer = Words::default();
-        assert!(write(&b, Lang::En, &[]).unwrap_err().contains("the quest talk: the answer has no text"));
-        b.quests.get_mut("talk").unwrap().to_answer = Words::new("日本", "");
-        assert!(write(&b, Lang::En, &[]).unwrap_err().contains("cannot hold"));
-        b.quests.clear();
-        assert_eq!(write(&b, Lang::En, &[]).unwrap(), None);
+    fn quests_alone_are_no_plugin() {
+        let mut b = Book::default();
+        let sunny = b.npc_for("GSSunnySmiles", "FalloutNV.esm", 0x104E84, Words::default());
+        let mut q = Quest::new("hides", &sunny);
+        q.off = false;
+        b.quests.insert("hides".into(), q);
+        b.settle_forms();
+        assert!(write(&b, Lang::En, &[]).unwrap_err().contains("has no text"), "what cannot be said is told");
+        let q = b.quests.get_mut("hides").unwrap();
+        for w in [&mut q.offer_say, &mut q.offer_answer, &mut q.done_say, &mut q.done_answer] {
+            *w = Words::new("Text", "");
+        }
+        assert_eq!(write(&b, Lang::En, &[]), Ok(None));
     }
 }

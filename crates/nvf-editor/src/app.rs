@@ -359,8 +359,8 @@ impl App {
                 let what = match (self.folder.place.server, plugin) {
                     _ if self.remote() => self.t("Saved on this computer. Publish sends it to the server", "Сохранено на этом компьютере. Publish отправит на сервер"),
                     (false, _) => self.t("Saved beside the editor", "Сохранено рядом с редактором"),
-                    (true, true) => self.t("Saved. The dialogue changed: the server needs a restart", "Сохранено. Диалоги изменились: серверу нужен restart"),
-                    (true, false) if files > 0 => self.t("Saved. The dialogue is the same: `lua reload quests` on the server is enough", "Сохранено. Диалоги те же: на сервере достаточно `lua reload quests`"),
+                    (true, true) => self.t("Saved. NPCs of your own changed: they appear after the server's restart, the rest after `lua reload quests`", "Сохранено. Изменились свои NPC: они появятся после restart сервера, остальное после `lua reload quests`"),
+                    (true, false) if files > 0 => self.t("Saved: `lua reload quests` on the server is enough", "Сохранено: на сервере достаточно `lua reload quests`"),
                     _ => self.t("Nothing to save", "Сохранять нечего"),
                 };
                 (true, what.to_string())
@@ -409,7 +409,7 @@ impl App {
         self.take(true);
     }
 
-    /// Send what differs from the server's; `restart`: have it restart for new dialogue.
+    /// Send what differs from the server's; `restart`: have it restart for NPCs of the authors' own.
     pub fn send(&mut self, restart: bool) {
         let what = Put { restart, ..Put::of(&self.there, &self.book) };
         self.ask(true, true, move |a, k| Heard::Done(remote::publish(a, k, &what)));
@@ -441,9 +441,9 @@ impl App {
                     let text = match (done.restart_in, self.there.waits) {
                         (Some(s), _) => {
                             let min = s.div_ceil(60);
-                            format!("{} {min} {}", self.t("Published. The server restarts for the new dialogue in", "Опубликовано. Сервер перезапустится ради новых диалогов через"), self.t("min at most, the players are warned", "мин или раньше, игроков предупредят"))
+                            format!("{} {min} {}", self.t("Published: quests and lines are on the server already. For the new NPCs it restarts in", "Опубликовано: квесты и реплики уже на сервере. Ради новых NPC он перезапустится через"), self.t("min at most, the players are warned", "мин или раньше, игроков предупредят"))
                         }
-                        (None, true) => self.t("Published. There is new dialogue, so players see the changes after the server's next restart", "Опубликовано. Есть новые диалоги, поэтому игроки увидят изменения после следующего restart сервера").to_string(),
+                        (None, true) => self.t("Published: quests and lines are on the server already. NPCs of your own that are new or changed appear after its next restart", "Опубликовано: квесты и реплики уже на сервере. Новые и изменённые свои NPC появятся после его следующего restart").to_string(),
                         (None, false) if done.now => self.t("Published: it is on the server already, no restart needed", "Опубликовано: на сервере уже работает, restart не нужен").to_string(),
                         (None, false) => self.t("Published", "Опубликовано").to_string(),
                     };
@@ -743,7 +743,7 @@ impl App {
         let mut go = None;
         egui::ScrollArea::vertical().id_salt("problems").max_height(120.0).auto_shrink([false, true]).show(ui, |ui| {
             if self.stale {
-                ui.label(RichText::new(self.t("OnlineQuests.esp is not the one these quests make: press Save to write it", "OnlineQuests.esp не соответствует этим квестам: нажми «Сохранить», чтобы записать его")).color(AMBER));
+                ui.label(RichText::new(self.t("OnlineQuests.esp is not the one your own NPCs make: press Save to write it", "OnlineQuests.esp не соответствует своим NPC: нажми «Сохранить», чтобы записать его")).color(AMBER));
             }
             for p in read {
                 ui.label(RichText::new(p).color(RED));
@@ -922,7 +922,7 @@ impl App {
                 self.folder.package = there.package;
                 self.checked = None;
                 if key == "lang" && !self.changed() {
-                    // The dialogue in the other language: the plugin is written again.
+                    // The NPCs' names in the other language: the plugin is written again.
                     let order = self.game.as_ref().map(|g| g.order.clone()).unwrap_or_default();
                     if let Err(e) = self.folder.write_plugin(self.lang(), &order) {
                         self.said = Some((false, e));
@@ -1072,12 +1072,12 @@ mod tests {
         assert_eq!((said(&anna), anna.lang()), ("Taken from the server, quests: 0", Lang::En));
         write(&mut anna, "Hides");
         publish(&mut anna, true);
-        assert!(said(&anna).contains("after the server's next restart"), "{}", said(&anna));
-        assert!(dir.join("quests/quests/hides.toml").is_file() && dir.join("mods/OnlineQuests.esp.staged").is_file());
+        assert!(said(&anna).contains("no restart needed"), "{}", said(&anna));
+        assert!(dir.join("quests/quests/hides.toml").is_file() && !dir.join("mods/OnlineQuests.esp.staged").exists());
         // Bob, who has not seen it, sends his: hers comes to him on the way and stays.
         write(&mut bob, "Meat");
         publish(&mut bob, true);
-        assert!(said(&bob).contains("in 2 min"), "{}", said(&bob));
+        assert!(said(&bob).contains("no restart needed"), "{}", said(&bob));
         assert_eq!(bob.book.quests.keys().collect::<Vec<_>>(), ["hides", "meat"]);
         bob.look();
         assert_eq!((bob.book.quests["hides"].author.as_str(), bob.unsent), ("Anna", 0));

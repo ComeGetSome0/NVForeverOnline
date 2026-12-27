@@ -15228,3 +15228,30 @@ and detection, with the 300 random fights. Live, a release-quick server and two 
   the map with texture streaming on: memory and video memory stay level, no texture left blurred. In the same places the new build held 5.4 GB and the old one 5.8 GB.
 
 **Not checked**: dragging and turning an NPC with the mouse on Windows, a coward, DLSS and FSR with frame generation, a card without RT, a save loaded from the pause menu.
+
+### 26.276 New lines without a restart: the server sends what is said (2026-12-27, claude/project-thread-uazmhy)
+
+The owner, 2026-12-27: the server sends the text of the dialogue itself, and no ESP is needed for each new line. Until now a new line was a record of `OnlineQuests.esp`: written, kept aside for the
+server's next start, and fetched by every player.
+
+- **What is said** is read from the quests' files (`nvf-quests`, `talk.rs`: the topics, their lines, the greetings, in the server's language), as the server starts and each time the `quests` package is
+  read again. The server puts it on its running game (`fnv_game::served_talk`, `Game::set_served_talk`), where the dialogue finds it beside the records (`DialogueView`). So the rules are the game's own:
+  the gates and listeners of the Lua go by the same Editor IDs (they look among the served topics first), a greeting of ours comes before the plugins', our topics are offered after another plugin's greeting too.
+- **To the player**: the view of its conversation (`Progress::TalkView`) carries the words of the line said and of the topics listed, for those no plugin has; they stand in its game until the talk ends.
+  The server also names the NPCs that have such lines (`repl::Term::Talkers`), told with the terminals: a talk with Sunny Smiles is then the server's to run, though the player's own data says nothing of our quests.
+- **At once**: Publish, `lua reload quests` and `lua off quests` change what is said in the same frame. A conversation goes on if its line and choices are still there, with the new words from the next line on;
+  one whose line or choice was taken out ends. The numbers of topics and lines are of the run (0xFEC00000 up) and in no save: a served choice is not shaded as already made.
+- **A greeting of an NPC with nothing to offer** is now a conversation of one line, not a line said in the world: players read such lines from their own data.
+- **`OnlineQuests.esp`** has only the NPCs of the authors' own (26.269), and there is no such file without one. A new or changed NPC still waits for a restart; nothing else waits with it. While
+  an older plugin with the lines is loaded they are left out, so nothing is offered twice. A `plugins` list in server.toml needs the name only with NPCs of one's own.
+- The editor says so: Publish and Save speak of a restart only for own NPCs.
+
+**Protocol 214** (it was 213). The schema (16) and the editor's version (3) are unchanged: an editor of 26.269 can still publish to a new server, its words on restarts are only out of date.
+
+**Checked**: clippy (`-D warnings`) of `fnv-game`, `nvf-quests`, `nvf-editor` (all targets), `nvf-net`, `nvf-play` and `nvforever`; the tests of `nvf-quests`, `nvf-editor` and `nvf-net`, and the online dialogue's tests of `fnv-game`, one of
+them new (a served line said on the server and read by a player whose data has none; the line changed while the list is up; the talk ended as the topic goes).
+**Not checked**: a build and a running game.
+
+**For the batch**: (1) start with the `OnlineQuests.esp` of the test server and no change: Sunny Smiles offers each topic once, the texts are whole. (2) From the editor publish a new quest of Sunny's with new lines while a player stands by her:
+she offers it at the next talk with no restart, also to a player who had joined before. (3) Publish a changed line while a player is in the list. (4) Take the quest out while its list is up: the talk ends. (5) A diagram with several answers.
+(6) An own NPC: its record waits for the restart, its lines are said after it. (7) Take the plugin away on a server without own NPCs and start again: the quests work with no ESP at all. (8) A vendor with a quest (Chet): Trade is still in the list.

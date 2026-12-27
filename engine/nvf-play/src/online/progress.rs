@@ -74,6 +74,9 @@ pub struct OnlineProgress {
     /// (the player, the banker) for the bank to open its screen.
     pub bankers: std::collections::BTreeSet<u32>,
     pub banker_talks: Vec<(u8, u32)>,
+    /// A client of an online server: the NPCs whose lines the server alone has, as it told
+    /// (nvforever `online::client::terminals`; `Game::online_talkers`).
+    pub talkers: std::collections::BTreeSet<FormId>,
 }
 
 /// How often an online server sends an open conversation's view again, for a copy lost
@@ -143,8 +146,8 @@ fn take_inbox(
                 let conv = if view.is_empty() {
                     None
                 } else {
-                    match serde_json::from_slice::<fnv_game::dialogue::Conversation>(&view) {
-                        Ok(c) => Some(c),
+                    match serde_json::from_slice::<fnv_game::remote_talk::TalkView>(&view) {
+                        Ok(v) => Some(v),
                         Err(e) => {
                             warn!("remote talk: the server's view could not be read: {e}");
                             continue;
@@ -229,6 +232,9 @@ fn send_out(mut p: ResMut<OnlineProgress>, script: Option<ResMut<ScriptState>>) 
     let Some(mut st) = script else { return };
     let Some(rt) = st.rt.as_mut() else { return };
     let host = p.role == Role::Host;
+    if rt.game.online_talkers != p.talkers {
+        rt.game.online_talkers.clone_from(&p.talkers);
+    }
     // A client of an online server: its talk requests (`fnv_game::remote_talk`).
     for t in rt.game.take_remote_talk() {
         use fnv_game::remote_talk::TalkOut;
@@ -281,7 +287,7 @@ fn send_out(mut p: ResMut<OnlineProgress>, script: Option<ResMut<ScriptState>>) 
             // (the review of 2026-11-27): sent when what is said or offered changes.
             let key = conv
                 .map(|mut c| {
-                    if let Some(l) = c.line.as_mut() {
+                    if let Some(l) = c.talk.line.as_mut() {
                         l.remaining = 0.0;
                     }
                     serde_json::to_vec(&c).unwrap_or_default()

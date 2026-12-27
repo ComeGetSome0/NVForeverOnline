@@ -5,7 +5,8 @@
 //!   actor whose base form is not of the official masters (the server's own content,
 //!   where its personal quests are), or with an actor that has a line of a quest that is
 //!   not a master's: the line's speaker or a `GetIsID` in its or its quest's conditions
-//!   (a daily given by a master's NPC, [`Game::talks_on_server`]). The masters' vendors and
+//!   (a daily given by a master's NPC, [`Game::talks_on_server`]), or one the server says
+//!   it has lines for that no plugin holds ([`Game::online_talkers`], `crate::served_talk`). The masters' vendors and
 //!   doctors are still talked to in the player's own game, where their barter and
 //!   services work on the player's own inventory [design: until the server holds the
 //!   inventories, P7].
@@ -36,8 +37,10 @@
 //! from the view's line. Log: `remote talk: …`.
 
 use crate::dialogue::{Choice, Conversation};
+use crate::served_talk::Texts;
 use crate::Game;
 use fnv_sim::FormId;
+use serde::{Deserialize, Serialize};
 
 /// How far from the player's actor (units) an actor may be for the server to start a talk
 /// with it: the activation distance with a margin for the delay [design].
@@ -52,6 +55,16 @@ pub enum TalkOut {
     /// What is being said is cut short: response `response` of the conversation's line
     /// number `lines` ([`Conversation::lines`]).
     Skip { lines: u32, response: u8 },
+}
+
+/// A conversation as the server sends it to its player: with the words of the lines and
+/// topics the player's own data does not have (`crate::served_talk`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TalkView {
+    #[serde(flatten)]
+    pub talk: Conversation,
+    #[serde(default, skip_serializing_if = "Texts::is_empty")]
+    pub texts: Texts,
 }
 
 /// The list shown for a server's view that offers choices (module notes).
@@ -79,7 +92,7 @@ impl Game<'_> {
             return true;
         }
         let base = crate::functions::base_of(self, actor).unwrap_or(actor);
-        !self.story_plugins.contains(&((base.0 >> 24) as u8)) || self.server_talkers().contains(&base)
+        !self.story_plugins.contains(&((base.0 >> 24) as u8)) || self.server_talkers().contains(&base) || self.online_talkers.contains(&base)
     }
 
     /// The actors with a line of a quest that is not a master's (module notes), found once.
@@ -120,10 +133,10 @@ impl Game<'_> {
     /// menu's stamp, `dialogue_serial`) unless what it says or offers changed.
     ///
     /// Tab leaves it at any list ([`Conversation::topic_list`]), with a Goodbye or without.
-    pub fn apply_remote_talk(&mut self, view: Option<Conversation>) {
+    pub fn apply_remote_talk(&mut self, view: Option<TalkView>) {
         match view {
             Some(_) if self.remote_talk_left => {}
-            Some(c) => {
+            Some(TalkView { talk: c, texts }) => {
                 // This game runs a conversation of its own: one at a time (module notes).
                 if !self.remote_talk && self.dialogue.is_some() {
                     tracing::info!("remote talk: another conversation runs here; the server's with {} is left", self.data.name(c.actor));
@@ -131,6 +144,7 @@ impl Game<'_> {
                     self.remote_talk_left = true;
                     return;
                 }
+                self.hear_served(texts);
                 let c = self.with_own_services(c);
                 let c = Conversation { topic_list: true, ..c };
                 if !self.remote_talk {
@@ -151,6 +165,7 @@ impl Game<'_> {
                 self.remote_talk_left = false;
                 self.remote_talk_list = None;
                 self.dialogue = None;
+                self.forget_served();
             }
         }
     }
@@ -233,8 +248,8 @@ impl Game<'_> {
     }
 
     /// The server's view of `player`'s conversation, to send to it.
-    pub fn talk_view(&self, player: FormId) -> Option<Conversation> {
-        self.conversation_of(player).cloned()
+    pub fn talk_view(&self, player: FormId) -> Option<TalkView> {
+        self.conversation_of(player).map(|c| TalkView { talk: c.clone(), texts: self.served_texts(c) })
     }
 
     /// Run a client's request on the server, with its player as the subject.

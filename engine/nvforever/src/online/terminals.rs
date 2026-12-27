@@ -155,8 +155,8 @@ pub struct Terminals {
     /// `placed` (`bank place`) or `config` (`[bank] terminals`).
     pub(crate) sources: BTreeMap<u32, &'static str>,
     pub(crate) made: Option<u64>,
-    /// What each session was last told.
-    pub(crate) told: BTreeMap<SessionId, Vec<u32>>,
+    /// What each session was last told: the terminals, and the NPCs of [`Term::Talkers`].
+    pub(crate) told: BTreeMap<SessionId, (Vec<u32>, Vec<u32>)>,
     pub(crate) open: BTreeMap<(SessionId, u32), Screen>,
     pub(crate) last: BTreeMap<SessionId, Instant>,
     next_page: u32,

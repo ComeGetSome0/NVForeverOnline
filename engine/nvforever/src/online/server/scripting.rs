@@ -607,7 +607,8 @@ struct TopicsKept<'a> {
 /// The topics the scripts gate and hear (`nvf.dialogue.gate`, `nvf.dialogue.on`;
 /// online-server.md §26.203), on the server's game (`fnv_game::line_rules`):
 ///
-/// - the topics, by Editor ID, set on the game when the packages' lists change;
+/// - the topics, by Editor ID, set on the game when the packages' lists or the quests' own
+///   topics change (`quests::new_talk`);
 /// - a heard topic a player chose, told to the scripts (`dialogue`);
 /// - each talking player's gated topics asked when its talk starts or turns to another
 ///   actor, and every [`GATES_EVERY`] while it lasts: those the gates open are the game's
@@ -617,15 +618,17 @@ struct TopicsKept<'a> {
 fn topics(host: &mut nvf_lua::Host, kept: TopicsKept<'_>, online_state: &OnlineState, sessions: &Sessions, rt: &mut nvf_play::script::Runtime, now: f32) -> bool {
     let names = host.dialogue_topics();
     let game = &mut rt.game;
+    // The quests' own topics (`quests`, §26.276) are found by name before the plugins'.
+    let new = super::quests::new_talk(game);
     if names.0.is_empty() && names.1.is_empty() && game.line_rules.is_none() {
         return false;
     }
-    if names != *kept.set || game.line_rules.is_none() {
+    if new || names != *kept.set || game.line_rules.is_none() {
         let mut r = game.line_rules.take().unwrap_or_default();
-        let topic = |game: &fnv_game::Game<'_>, n: &str, what: &str| match form(game, n).filter(|f| game.data.topics.contains_key(f)) {
+        let topic = |game: &fnv_game::Game<'_>, n: &str, what: &str| match game.served_topic(n).or_else(|| form(game, n).filter(|f| game.data.topics.contains_key(f))) {
             Some(f) => Some(f),
             None => {
-                warn!("lua: {what} of topic {n:?}: no topic of that Editor ID in the load order");
+                warn!("lua: {what} of topic {n:?}: no topic of that Editor ID in the load order or the quests");
                 None
             }
         };
@@ -647,7 +650,7 @@ fn topics(host: &mut nvf_lua::Host, kept: TopicsKept<'_>, online_state: &OnlineS
     let chosen = game.line_rules.as_mut().map(|r| std::mem::take(&mut r.chosen)).unwrap_or_default();
     for c in chosen {
         let Some(s) = c.player.and_then(|p| actors.get(&p).copied()) else { continue };
-        let (topic, w) = (edid(game, c.topic), who(online_state, sessions, s));
+        let (topic, w) = (game.served_edid(c.topic).map_or_else(|| edid(game, c.topic), str::to_string), who(online_state, sessions, s));
         info!("lua: {} chose topic {topic} with {}", w.name, edid(game, game.world.placed.get(c.actor).map_or(FormId(0), |p| p.base)));
         host.emit(Event::Dialogue { who: w, topic, speaker: speaker(game, c.actor) });
         // The scripts hear of it this frame, and the player may skip the line: the gates are
@@ -698,7 +701,8 @@ fn speaks(game: &fnv_game::Game<'_>, topic: FormId, base: FormId) -> bool {
     if game.data.sig(base) != Some(*b"NPC_") {
         return true;
     }
-    game.data.lines_tried(topic).iter().any(|i| game.data.infos.get(i).and_then(|d| d.speaker).is_none_or(|s| s == base || game.data.sig(s) != Some(*b"NPC_")))
+    let dv = game.dialogue_view();
+    dv.lines_tried(topic).iter().any(|i| dv.info(i).and_then(|d| d.speaker).is_none_or(|s| s == base || game.data.sig(s) != Some(*b"NPC_")))
 }
 
 /// The skills and attributes a script reads (`p:av`), by name.
@@ -877,14 +881,25 @@ fn console_line(host: &mut nvf_lua::Host, line: &str) {
         }
         "reload" if rest.is_empty() || rest.eq_ignore_ascii_case("all") => {
             let loaded = host.load_all();
+            super::quests::read_talk();
             reply(format!("{} packages loaded again: {}", loaded.len(), loaded.join(", ")));
         }
         "reload" => match host.reload(rest) {
-            Ok(t) => reply(t),
+            Ok(t) => {
+                if rest.eq_ignore_ascii_case("quests") {
+                    super::quests::read_talk();
+                }
+                reply(t);
+            }
             Err(e) => reply(format!("error: {e} (the old one runs on)")),
         },
         "off" if !rest.is_empty() => match host.turn_off(rest) {
-            Ok(()) => reply(format!("{rest} is off until lua reload {rest}")),
+            Ok(()) => {
+                if rest.eq_ignore_ascii_case("quests") {
+                    super::quests::no_talk();
+                }
+                reply(format!("{rest} is off until lua reload {rest}"));
+            }
             Err(e) => reply(format!("error: {e}")),
         },
         "run" => {

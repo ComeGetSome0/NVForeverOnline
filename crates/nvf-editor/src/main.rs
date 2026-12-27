@@ -1,7 +1,8 @@
 //! NVForever Online's quest editor (docs/design/online-server.md §26.255): a window with a
 //! form for each quest of the server's `quests` package. It writes the quest's own file,
-//! which the server's Lua reads, and the plugin with the dialogue (`OnlineQuests.esp`),
-//! both from the same form, and says what is wrong before the server would.
+//! which the server reads (its Lua the rules, its game what is said, §26.276), and the plugin
+//! with the NPCs of the editor's own (`OnlineQuests.esp`), and says what is wrong before the
+//! server would.
 //!
 //! The quests themselves, their files, their checks and their plugin are the `nvf-quests`
 //! crate's, which the server has too. Here are the window (`app`, `form`, `windows`), the
@@ -15,7 +16,7 @@
 //! never writes there.
 //!
 //! `nvf-editor --write <package folder> <plugin> [en|ru]` writes the plugin of a package's
-//! quests without a window (exit code 1: what is wrong is told).
+//! own NPCs without a window (exit code 1: what is wrong is told).
 //!
 //! Test aid: `NVF_EDITOR_TEST="<seconds>:<what>;…"`, each at its time after the window
 //! opens: `shot <file.png>`, `quest <id>`, `open settings|export|import|pick`, `add [quest|dialogue]`,
@@ -57,9 +58,9 @@ fn write(args: &[String]) -> Result<(), String> {
     if !wrong.is_empty() {
         return Err(wrong.join("\n"));
     }
-    let bytes = plugin::write(&folder.kept, lang, &[])?.ok_or("no quest is on")?;
+    let bytes = plugin::write(&folder.kept, lang, &[])?.ok_or("no NPC of the editor's own: these quests need no plugin")?;
     folder::put(Path::new(out), &bytes)?;
-    println!("{out}: {} quests, {}", folder.kept.live().count(), lang.code());
+    println!("{out}: {} NPCs, {}", folder.kept.npcs.values().filter(|n| n.own()).count(), lang.code());
     Ok(())
 }
 

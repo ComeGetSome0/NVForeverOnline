@@ -373,9 +373,8 @@ impl<'a> Game<'a> {
     /// the case in which a script's Say or SayTo says a fixed speaker's line in the
     /// speaker's stead ([`Game::say_by_script`]). A topic with no lines is not one.
     pub(crate) fn no_line_for_speaker(&self, speaker: FormId, topic: FormId) -> bool {
-        let data = self.data;
         let dv = self.dialogue_view();
-        let lines = data.lines_tried(topic);
+        let lines = dv.lines_tried(topic);
         !lines.is_empty() && lines.iter().all(|i| dv.info(i).is_some_and(|def| self.fixed_speaker_refuses(def, speaker)))
     }
 
@@ -494,9 +493,11 @@ impl<'a> Game<'a> {
     /// to it would start with, [`Game::start_dialogue`]), without picking among Random
     /// lines (no random draw).
     pub fn has_greeting(&mut self, speaker: FormId) -> bool {
-        let data = self.data;
-        let Some(topic) = data.greeting else { return false };
-        data.lines_tried(topic).iter().any(|&i| self.can_say(speaker, Some(FormId::PLAYER_REF), i))
+        if self.served_greeting(speaker).is_some() {
+            return true;
+        }
+        let Some(topic) = self.data.greeting else { return false };
+        self.dialogue_view().lines_tried(topic).iter().any(|&i| self.can_say(speaker, Some(FormId::PLAYER_REF), i))
     }
 
     /// [`Game::select_line`] among the lines `keep` accepts: the others count as lines
@@ -512,8 +513,7 @@ impl<'a> Game<'a> {
 
     /// [`Game::select_line_where`] for an actor or a radio station ([`Game::can_say_as`]).
     pub(crate) fn select_line_as(&mut self, speaker: FormId, listener: Option<FormId>, topic: FormId, keep: impl Fn(&InfoDef) -> bool, says: Says) -> Option<FormId> {
-        let data = self.data;
-        let lines = data.lines_tried(topic);
+        let lines = self.dialogue_view().lines_tried(topic);
         self.select_among(speaker, listener, &lines, &keep, false, says)
     }
 
@@ -528,9 +528,8 @@ impl<'a> Game<'a> {
     /// 34]. Greetings and SayTo keep the plain rule: there the stored first line is said
     /// (the Legion's and Yes Man's chains need it).
     pub(crate) fn select_choice_line(&mut self, speaker: FormId, listener: Option<FormId>, topic: FormId, keep: impl Fn(&InfoDef) -> bool) -> Option<FormId> {
-        let data = self.data;
         let dv = self.dialogue_view();
-        let lines = data.lines_tried(topic);
+        let lines = dv.lines_tried(topic);
         if lines.iter().any(|i| dv.is_follow_up(i)) {
             if let Some(i) = self.select_among(speaker, listener, &lines, &keep, true, Says::Actor) {
                 return Some(i);
@@ -625,7 +624,8 @@ impl<'a> Game<'a> {
         // Said now: a value a script set for the session gives way [hypothesis: saying
         // the line sets the flag in the original].
         self.dialogue_edits.said_once.remove(&info);
-        if def.say_once || always {
+        // A form of this run (`crate::served_talk`) is not remembered: a save keeps the said lines.
+        if (def.say_once || always) && !crate::served_talk::served(info) {
             self.said.insert((speaker, info));
         }
         if def.has(info_flag::SAY_ONCE_A_DAY) {
@@ -777,7 +777,9 @@ impl<'a> Game<'a> {
         let listener = Some(FormId::PLAYER_REF);
         // IsActorTalkingThroughActivator holds while its lines are chosen.
         self.talking_through = through.map(|t| (actor, t));
-        let info = self.select_line(actor, listener, topic);
+        // An online server's own greeting comes before the plugins' (`crate::served_talk`).
+        let served = if Some(topic) == data.greeting { self.served_greeting(actor) } else { None };
+        let info = served.or_else(|| self.select_line(actor, listener, topic));
         self.talking_through = None;
         let Some(info) = info else {
             self.emit(EventKind::NoLine { speaker: actor, topic });
@@ -785,7 +787,7 @@ impl<'a> Game<'a> {
         };
         // Through a talking activator a Goodbye greeting opens a conversation too, which
         // the line ends (`crate::talking_activators`).
-        if !forced && through.is_none() && Some(topic) == data.greeting && dv.info(&info).is_some_and(|d| d.goodbye) {
+        if !forced && through.is_none() && served.is_none() && Some(topic) == data.greeting && dv.info(&info).is_some_and(|d| d.goodbye) {
             self.extra.entry(actor).or_default().talked_to_pc = true;
             self.say_line(actor, listener, topic, info, LineKind::Greeting);
             return Ok(info);
@@ -1059,10 +1061,10 @@ impl<'a> Game<'a> {
         if def.goodbye || self.data.goodbye != Some(topic) {
             return def.goodbye;
         }
-        let (data, dv, listener) = (self.data, self.dialogue_view(), Some(FormId::PLAYER_REF));
+        let (dv, listener) = (self.dialogue_view(), Some(FormId::PLAYER_REF));
         self.next_follow_up(actor, def).is_none()
             && !self.player_links(topic, def).iter().any(|l| {
-                let lines = data.lines_tried(l.topic);
+                let lines = dv.lines_tried(l.topic);
                 lines.iter().any(|i| dv.info(i).is_some_and(|d| l.takes_for_player(d)) && self.can_say(actor, listener, *i))
             })
     }

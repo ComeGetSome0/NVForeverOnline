@@ -224,13 +224,15 @@ row over a file for a farm and the notice board.
 **The editor.** `nvf-editor.exe`, beside `nvf-server.exe`, is a window with a form for each
 quest: bring, deliver, kill or talk; who gives it, the goal, the terms, the pay and the lines
 in both languages, the NPCs, creatures and items picked from the game's own data. It writes the
-files of `quests\` and `npcs\` and the dialogue's plugin, `home-server\mods\OnlineQuests.esp`,
-in the server's language, and says what is wrong before the server would. Turn the package on
-in its Settings. After a save it says whether the server needs a restart (the dialogue
-changed) or `lua reload quests` is enough.
+files of `quests\` and `npcs\` and says what is wrong before the server would. Turn the package on
+in its Settings. After a save `lua reload quests` is enough: the server reads what is said from
+the same files, in its own language, and sends each player the words of its talk, so new lines
+need no plugin and no restart. Only NPCs of your own are records of a plugin,
+`home-server\mods\OnlineQuests.esp`, and wait for a restart; without one there is no such file.
 
 A server whose server.toml has a `plugins` line loads what that line names and nothing else:
-write `OnlineQuests.esp` at its end (or in place of `OnlineQuestsSample.esp`, where it stood).
+with NPCs of your own write `OnlineQuests.esp` at its end (or in place of
+`OnlineQuestsSample.esp`, where it stood).
 The editor says so while the name is missing, and offers the NPCs, creatures and items of the
 plugins named there.
 
@@ -245,14 +247,14 @@ carried by hand and nobody gets the server's `update-key`.
 1. In the server's console: `quests add Anna`. The key is in `quest-authors.toml`, beside this
    scripts folder (`server\quest-authors.toml`); give it to Anna alone. `quests` lists the
    authors, `quests remove Anna` takes the key back at once, `quests restarts Anna on` lets Anna
-   have the server restart for new dialogue (off at first).
+   have the server restart for new NPCs of your own (off at first).
 2. Anna writes the server's address, as players join it, and the key in the editor's Settings.
    The server's quests come into a copy beside the editor (`quests-editor\<address>`), and Save
    keeps the work there.
 3. **Publish** first brings in what others have published, asks where both changed the same, shows
-   the list of what goes, and sends it. Rewards, goals and terms are there for the players at
-   once. New or changed lines are in the plugin, which waits for the server's next start: the
-   players' games fetch it as they join. While it waits, later changes wait with it.
+   the list of what goes, and sends it. It is there for the players at once, new lines too; a
+   talk under way whose line was taken out ends. NPCs of your own that are new or changed are in
+   the plugin, which waits for the server's next start: the players' games fetch it as they join.
 
 It goes over the server's HTTP port (the game's port + 1, the one the launcher uses), which must be open. The
 server checks everything again and writes the files and the plugin itself; an author can put
@@ -313,7 +315,7 @@ quest.define({
 A quest of steps has `kind = "graph"`, `start` and `nodes`; its file is the editor's to write
 (the fields: `crates/nvf-quests/src/graph.rs`).
 
-`offer` and `done` are dialogue topics of the plugin (DIAL Editor IDs): `offer` is among a
+`offer` and `done` are dialogue topics, the editor's or a plugin's (DIAL Editor IDs): `offer` is among a
 player's choices while the quest can be taken, `done` while its goal is met; choosing them
 starts and pays. Without topics, `quest.start(p, id)`, `quest.finish(p, id)`,
 `quest.drop(p, id)` do the same from a window or a command (`false, why` when refused);
@@ -339,14 +341,15 @@ Easy Pete (five pieces of scrap metal, six pieces of gecko meat, six mantis fore
 them, and the board's jobs, are paid for what is brought, not for kills. A quest's `giver`
 names a file of `npcs\`: `name`, where the player is told to take the goods, and `status`, a
 topic of that NPC listed once one of its quests is taken or waiting, which tells how they stand
-(a giver with no topic to offer closes the conversation after its greeting). A save of the
-editor writes their plugin; so does
+(a giver with no topic to offer closes the conversation after its greeting).
+
+The plugin of the NPCs of your own is written by a save of the editor; so does
 
 ```
 nvf-editor --write <server>/scripts/quests <server's mods folder>/OnlineQuests.esp [en|ru]
 ```
 
-The players' games fetch the plugin from the server.
+The players' games fetch it from the server.
 
 **A job board** gives quests no NPC's topic gives. A quest's `board` names one of
 `[config.boards.<key>]` (`terminal`: a placed terminal's Editor ID, `name`: the window's

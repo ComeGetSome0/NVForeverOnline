@@ -11,14 +11,14 @@
 # Rows of the older layout still work here: [[config.quests]], [config.givers.<key>],
 # [[config.farms]], [config.notice], [config.boards.<key>].
 #
-# Off until OnlineQuests.esp, the dialogue nvf-editor.exe writes from these files, is among
-# the server's plugins (home-server\mods). The farm's and the board's places are in plugins
-# of the owner's; one whose terminal is missing is only warned of.
+# What is said is read from these files too. OnlineQuests.esp (home-server\mods) has only the
+# NPCs made in nvf-editor.exe. The farm's and the board's places are in plugins of the
+# owner's; one whose terminal is missing is only warned of.
 enabled = false
 permissions = ["items", "quests", "world.write", "players.write"]
 
 [config]
-# "en" or "ru": the words players read. The editor writes the dialogue in the same one.
+# "en" or "ru": the words players read. What is said is in the same one.
 lang = "en"
 # false: jobs of a [config.boards.<key>] are taken and turned in only at that board.
 # true: `/jobs` too opens every board's jobs anywhere, for a server with no board placed.

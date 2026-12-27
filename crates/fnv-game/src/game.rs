@@ -1938,6 +1938,12 @@ pub struct Game<'a> {
     pub quest_rules: Option<crate::quest_rules::QuestRules>,
     /// An online server's rules for dialogue topics its Lua scripts set (`crate::line_rules`).
     pub line_rules: Option<crate::line_rules::LineRules>,
+    /// An online server's topics and lines that no plugin holds; on its client those of the
+    /// conversation shown (`crate::served_talk`). Not saved.
+    pub(crate) served: std::sync::Arc<crate::served_talk::ServedTalk>,
+    /// A client of an online server: the base forms whose talk is the server's, as it told
+    /// (`crate::remote_talk`). Not saved.
+    pub online_talkers: BTreeSet<FormId>,
     /// A player of an online server (its host's player is a ghost, nvforever `online.rs`):
     /// service lines are offered though their quest does not run (`crate::dialogue`,
     /// `line_verdict`). False everywhere else.
@@ -3121,6 +3127,8 @@ impl<'a> Game<'a> {
             quest_gate: None,
             quest_rules: None,
             line_rules: None,
+            served: Default::default(),
+            online_talkers: BTreeSet::new(),
             online_services: false,
             online_server: false,
             calm_script_ticks: 0,
