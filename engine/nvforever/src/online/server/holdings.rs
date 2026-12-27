@@ -19,6 +19,10 @@
 //!   only once it lies still, and a checksum between the two parts for no fault. For the
 //!   same reason a whole inventory that comes after the player's items changed again is
 //!   not taken ([`Tracker::outdated`]); the next checksum asks anew.
+//! - **A death** (§26.281): the server moves the player's things to its body, and what the
+//!   client had still to tell of them is dropped ([`Tracker::things_gone`]), as is what the
+//!   server had still to hear (`Kept::died`): told later, it was taken from the starting
+//!   kit of the next life, on one side only.
 //! - **What a checksum counts**: the items both sides' load order knows ([`sum`]). A row
 //!   whose form is no item (kept under an earlier load order) stays on the character but
 //!   cannot be given to the player's game, so it would part every checksum (§26.232).
@@ -259,6 +263,28 @@ impl Tracker {
             self.gains.retain(|g| g.1 != f);
             self.unpacked.retain(|u| u.0 != f);
         }
+    }
+
+    /// The player died and the server moved its things to its body, at `now`: it holds
+    /// `inv`, of which `stays` says what a death leaves with it. What the player did with
+    /// the others in its last moments is not told any more: the server's copies went to
+    /// the body as they were, and a spend told later was taken from the starting kit there
+    /// and not here (§26.281). The counts last checked stay, so a whole inventory sent
+    /// before the death is outdated.
+    pub fn things_gone(&mut self, inv: Option<&Inventory>, now: f32, stays: impl Fn(u32) -> bool) {
+        let new = snapshot(inv);
+        if let Some(last) = self.last.as_mut() {
+            last.retain(|f, _| stays(*f));
+            last.extend(new.into_iter().filter(|(f, _)| !stays(*f)));
+        }
+        self.pending.retain(|p| stays(p.0));
+        self.excused.retain(|e| stays(e.0));
+        self.out.retain(|o| stays(o.1));
+        self.gains.retain(|g| stays(g.1));
+        self.cares.clear();
+        self.unpacked.retain(|u| stays(u.0));
+        self.recent_falls.clear();
+        self.moved_at = Some(now);
     }
 
     /// The player's items are on their way between the player's game and the server
@@ -834,6 +860,38 @@ mod tests {
         t.rebase_some(Some(&inv(9, 88, None)), [STIM]);
         t.observe(Some(&inv(9, 88, None)), 0.25, |_, _| None);
         assert_eq!(list(&t.take(1.1, |f| f == STIM)), vec![(intent::SPENT, AMMO, 12)]);
+    }
+
+    /// A death takes what the player did in its last second with the things now in its body:
+    /// not told, and not taken from the starting kit; what stays with it is (§26.281).
+    #[test]
+    fn a_death_leaves_nothing_to_tell_of_the_things_lost() {
+        const QUEST: u32 = 0x7777;
+        const CASE: u32 = 0x0014_0AA7;
+        let with = |ammo: i32, cases: i32, quest: i32| {
+            let mut i = inv(0, ammo, None);
+            i.add(FormId(CASE), cases);
+            i.add(FormId(QUEST), quest);
+            i
+        };
+        let stays = |f: u32| f == QUEST;
+        let mut t = Tracker::default();
+        t.rebase(Some(&with(12, 0, 2)));
+        // The last rounds fired (none left), a case of them, and a quest item used.
+        t.observe(Some(&with(0, 1, 1)), 0.0, |_, _| None);
+        t.cases(vec![(AMMO, CASE, 1)], 0.0);
+        t.things_gone(Some(&with(0, 0, 1)), 0.2, stays);
+        assert!(t.outdated(Some(&with(0, 0, 1))), "a list from before the death is old");
+        // The kit, with rounds of the same kind: the server's gift, whatever was used.
+        t.rebase_some(Some(&with(50, 0, 1)), [AMMO]);
+        t.moving(1.2);
+        t.observe(Some(&with(50, 0, 1)), 1.25, |_, _| Some(0x0010_2A3B));
+        let msgs = t.take(3.0, |_| false);
+        assert_eq!(list(&msgs), vec![(intent::SPENT, QUEST, 1)]);
+        assert!(!msgs.iter().any(|m| matches!(m, net::Progress::Gain { .. })), "{msgs:?}");
+        // The next life's rounds are told as ever.
+        t.observe(Some(&with(47, 0, 1)), 4.0, |_, _| None);
+        assert_eq!(list(&t.take(5.1, |_| false)), vec![(intent::SPENT, AMMO, 3)]);
     }
 
     /// The cases the player's shots left are asked for once the rounds are told (§26.232),

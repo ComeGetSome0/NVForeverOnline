@@ -411,6 +411,8 @@ pub(in crate::online) fn lives_server(
                 warn!("life: {}'s things did not go to its body in one move ({why}): {moved} of {} stacks went one by one; left with it: [{}]", name(id), carried.len(), kept.join(", "));
             }
         }
+        // What its game had still to tell of them went with them (§26.281).
+        chars.characters.died(session);
         st.bodies.push((body, name(id), now));
         info!("life: {} died in {cell:#010X} at {pos:?} (the server's word): its body is {body}, {} stacks in it; it comes back in {} s at {}", name(id), carried.len(), set.respawn_seconds, points.first().map_or("where it fell (no spawn points)", String::as_str));
         super::scripting::emit(nvf_lua::Event::Death { who: super::scripting::who(online_state, &sessions, id), killer: None });

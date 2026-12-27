@@ -90,9 +90,11 @@ pub fn lives_client(
                     let n = sim.world.remove_item(FormId::PLAYER_REF, item, n).unwrap_or(0);
                     if n > 0 {
                         moved += 1;
-                        chars.characters.excuse(item.0, n);
                     }
                 }
+                // Nor is what the player did with them in its last moments told any more.
+                let inv = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref());
+                chars.characters.things_gone(inv, |f| left_with_player(&sim.world, FormId(f)));
                 info!("life: this player's things ({moved} stacks) are in its body {container:#010X}; it comes back in {wait} s at {}", st.points.first().map_or("where it fell", String::as_str));
             }
             Life::SpawnAt { world, interior, pos, yaw, kit } => {
@@ -105,6 +107,8 @@ pub fn lives_client(
                 for (item, n) in &kit {
                     let _ = sim.world.add_item(FormId::PLAYER_REF, FormId(*item), *n);
                 }
+                // The server's gift, never a gain of something the player used lately.
+                chars.characters.kit_given(sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()), kit.iter().map(|(f, _)| *f));
                 travel.write(TravelRequest(Travel { world: (world != 0).then_some(world), interior: (interior != 0).then_some(interior), feet: pos, heading_deg: yaw.to_degrees(), pitch_deg: None }));
                 st.placed = true;
                 info!("life: this player {} ({}) with {} stacks of the starting kit", if dead { "comes back" } else { "starts" }, if interior != 0 { format!("interior {interior:#010X}") } else { format!("worldspace {world:#010X}") }, kit.len());
