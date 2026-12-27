@@ -15228,3 +15228,25 @@ and detection, with the 300 random fights. Live, a release-quick server and two 
   the map with texture streaming on: memory and video memory stay level, no texture left blurred. In the same places the new build held 5.4 GB and the old one 5.8 GB.
 
 **Not checked**: dragging and turning an NPC with the mouse on Windows, a coward, DLSS and FSR with frame generation, a card without RT, a save loaded from the pause menu.
+
+### 26.275 A big thing is no wall before itself (2026-12-27, claude/project-thread-dim5rm-wall-between)
+
+**Seen**: about 200 hits at big things refused in the logs of 2026-12-23 with "a wall between the player and it" [observed].
+
+**Cause** [from the code]: the server looked for the target 60 and 100 units above the point it is placed by, and took anything solid more than 32 units short of that for a wall. For a car, a sign
+or a machine that point is inside or behind its own collision, so its own side was the wall.
+
+**Change** (server only; no protocol or schema change), `server/hits.rs`:
+
+- the target's own collision never counts as a wall before it (`authority::walled`, `aimed`);
+- a thing with collision is looked for all over its box: middle, sides, edges and corners, at 0.8 of the way [design], 27 points beside the two above its place. One in sight is enough;
+- a blast's reach is measured to the nearest side of the box, not only to the point the thing is placed by.
+
+An actor is looked for as before: it has no such box here. A wall that hides all of a thing still refuses the hit. What this lets through that was refused: a hit on a thing of which only
+an edge is in sight, which is right.
+
+**Checked**: clippy (all targets, release) of the four branches of this audit (26.274 to 26.277) merged together: no warning in the files changed (Rust 1.101.0 has new
+lints that older files raise); a new test, `a_big_thing_is_no_wall_before_itself` (a wreck from the front, over its end and behind a wall, a shot and a blast), and the other online tests. **Not checked**: a build and
+a running game.
+
+**For the batch's live check**: shoot a car and a big sign from all sides, and throw a grenade beside a car: no "a wall between" in the server's log; behind a house there is one.
