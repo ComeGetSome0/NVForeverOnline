@@ -417,6 +417,10 @@ fn note_device_lost(line: &str) {
     if let Some(what) = lost_in_line(line) {
         // Never waits: a line logged while the lock is held is not the first.
         if let Ok(mut lost) = DEVICE_LOST.try_lock() {
+            if lost.is_none() {
+                // The bounce light's room with work on the queue is marked for the next start (#7974).
+                crate::rtgi_volume::entry::lost::device_lost();
+            }
             lost.get_or_insert_with(|| if what.is_empty() { "no reason given".to_string() } else { what.to_string() });
         }
     }
@@ -431,6 +435,20 @@ pub fn device_lost() -> Option<String> {
 /// the reports group under the loss.
 fn lost_message(what: &str) -> String {
     format!("graphics device lost: {what}")
+}
+
+/// [`lost_message`] as the report gives it: with the words of a known crash that was possible as the
+/// device was lost (mesh_blend_rule.rs, #8607), so that those losses are grouped apart from the rest
+/// (the message is what a crash's signature is made of, player-reports.md §3.2).
+fn lost_report_message(what: &str) -> String {
+    with_known_crash(lost_message(what), crate::mesh_blend_rule::loss_note())
+}
+
+fn with_known_crash(message: String, note: Option<&str>) -> String {
+    match note {
+        Some(note) => format!("{message}; {note}"),
+        None => message,
+    }
 }
 
 /// A crash report's backtrace part for a lost device: the panic that followed, then its
@@ -601,6 +619,79 @@ pub fn native_crash_line(code: u32, dump: Option<&Path>) {
     }
 }
 
+/// STATUS_IN_PAGE_ERROR: Windows could not read a page of a mapped file (the program, a DLL,
+/// an archive) back from the disk when it was needed [documented: Microsoft, "NTSTATUS
+/// Values"; "EXCEPTION_RECORD", EXCEPTION_IN_PAGE_ERROR].
+pub const IN_PAGE_ERROR: u32 = 0xC000_0006;
+
+/// What [`IN_PAGE_ERROR`] means and what the player can do about it.
+pub const IN_PAGE_WORDS: &str = "a file could not be read back from the disk; check the drive the game and its data are on";
+
+/// A line in the run log at once, written straight to the file and flushed, from any thread,
+/// and to the console: for a run that is about to be ended (lost_exit.rs). The log's lock is
+/// waited on for at most 200 ms.
+pub(crate) fn write_now(level: &str, target: &str, text: &str) {
+    let line = format!("{} {level} {target}: {text}", stamp(now_secs()));
+    let _ = writeln!(std::io::stderr(), "{line}");
+    let Some(log) = RUN_LOG.get() else { return };
+    for _ in 0..40 {
+        if let Ok(mut w) = log.writer.try_lock() {
+            if let Some(f) = w.as_mut() {
+                let _ = writeln!(f, "{line}");
+                let _ = f.flush();
+            }
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// How [`end_process`] ends the process on Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EndBy {
+    /// `TerminateProcess` on itself, which runs no DLL's detach code (lost_exit.rs).
+    Terminate,
+}
+
+/// End the process now with `code`: a frame capture still running is closed first with a
+/// bounded wait (the App's teardown, which closes it otherwise, is skipped here), then
+/// `TerminateProcess` on Windows, `_exit` on Linux (the NVIDIA driver's own exit handlers can
+/// fault there), else `std::process::exit`. Takes no engine lock but the run log's
+/// ([`write_now`]) and makes no GPU call.
+pub(crate) fn end_process(code: i32, by: EndBy) -> ! {
+    const TARGET: &str = "nvforever::crash";
+    match crate::frame_telemetry::finish_at_process_end() {
+        Some(true) => write_now("INFO", TARGET, "frame telemetry: capture closed at the process end"),
+        Some(false) => write_now(
+            "WARN",
+            TARGET,
+            &format!(
+                "frame telemetry: the capture's writer had not ended {} ms after the process end began; its file may have no trailer",
+                crate::frame_telemetry::PROCESS_END_WAIT.as_millis()
+            ),
+        ),
+        None => {}
+    }
+    match by {
+        EndBy::Terminate => {
+            // SAFETY: ends this process with `code`; nothing after it runs. When it fails,
+            // `std::process::exit` below.
+            #[cfg(windows)]
+            unsafe {
+                use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+                TerminateProcess(GetCurrentProcess(), code as u32);
+            }
+            // SAFETY: libc's `_exit` ends the process at once with `code`; nothing after it runs.
+            #[cfg(target_os = "linux")]
+            unsafe {
+                libc::_exit(code)
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    std::process::exit(code)
+}
+
 /// The game stops before the log plugin is up: the reason goes into the run log.
 pub fn early_exit(why: &str) {
     let Some(log) = RUN_LOG.get() else { return };
@@ -621,11 +712,17 @@ pub fn tell_player_at_start(text: &str, handoff: bool) {
     tell_player(text);
 }
 
+/// Whether [`tell_player`] shows its message box in this run: on Windows, and no test aid
+/// drives the run.
+pub fn shows_player() -> bool {
+    cfg!(windows) && !cfg!(test) && !std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(nvf_play::drives_run))
+}
+
 /// A message box the player must see before the game ends (a reason it stops, such as a
 /// lost GPU device, gpu_lost.rs). None in unattended runs (a test aid drives them; they
 /// would wait on it).
 pub fn tell_player(text: &str) {
-    if cfg!(test) || std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(nvf_play::drives_run)) {
+    if !shows_player() {
         return;
     }
     // rfd is a Windows-only dependency; elsewhere the error line carries the reason.
@@ -719,7 +816,7 @@ fn set_hook() {
         }
         let text = match &lost {
             Some(what) => {
-                report_text("the graphics driver", &lost_message(what), "reported by wgpu", &place, COMMAND.get().map_or("", |s| s.as_str()), run_log_path(), &lost_backtrace(&thread, &location, &message, &backtrace))
+                report_text("the graphics driver", &lost_report_message(what), "reported by wgpu", &place, COMMAND.get().map_or("", |s| s.as_str()), run_log_path(), &lost_backtrace(&thread, &location, &message, &backtrace))
             }
             None => report_text(&thread, &message, &location, &place, COMMAND.get().map_or("", |s| s.as_str()), run_log_path(), &backtrace),
         };
@@ -765,7 +862,7 @@ fn set_hook() {
 /// message as the panic hook's, so both group together.
 fn write_lost_report(what: &str) {
     let place = PLACE.try_lock().map(|p| p.clone()).unwrap_or_default();
-    let text = report_text("the graphics driver", &lost_message(what), "reported by wgpu", &place, COMMAND.get().map_or("", |s| s.as_str()), run_log_path(), "none: no panic followed the loss");
+    let text = report_text("the graphics driver", &lost_report_message(what), "reported by wgpu", &place, COMMAND.get().map_or("", |s| s.as_str()), run_log_path(), "none: no panic followed the loss");
     let Some(dir) = LOG_DIR.get() else { return };
     let when = stamp(now_secs());
     let path = dir.join(format!("crash-{when}-{}.txt", std::process::id()));
@@ -906,6 +1003,17 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// A loss while the terrain blend was on, on a card with a known crash, is grouped apart (#8607).
+    #[test]
+    fn a_loss_with_a_known_crash_names_it() {
+        let plain = with_known_crash(lost_message("Unknown Device is lost"), None);
+        assert_eq!(plain, lost_message("Unknown Device is lost"));
+        let note = crate::mesh_blend_rule::LOSS_NOTE;
+        let blend = with_known_crash(lost_message("Unknown Device is lost"), Some(note));
+        assert_eq!(blend, format!("{plain}; {note}"));
+        assert!(note.contains("#8607") && !note.contains('\n'), "one line, naming the issue");
     }
 
     /// #2934: Bevy's line for a lost device is recognised, and its report names the loss

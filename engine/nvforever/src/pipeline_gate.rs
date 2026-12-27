@@ -112,6 +112,20 @@ impl PipelineGate {
         self.0.frames.load(Acquire)
     }
 
+    /// Tests: publish `busy` as a render frame's count would, and count that frame.
+    #[cfg(test)]
+    pub(crate) fn set_busy_for_test(&self, busy: u32) {
+        self.0.busy.store(busy, Relaxed);
+        self.0.frames.fetch_add(1, Release);
+    }
+
+    /// Tests: publish `asked` (pipelines ever asked for) as a render frame's count would.
+    #[cfg(test)]
+    pub(crate) fn set_asked_for_test(&self, asked: u32) {
+        self.0.asked.store(asked, Relaxed);
+        self.0.frames.fetch_add(1, Release);
+    }
+
     /// Have the next render frame log the labels of those still busy.
     pub fn list_busy(&self) {
         self.0.list_next.store(true, Relaxed);

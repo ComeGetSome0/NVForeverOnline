@@ -107,11 +107,6 @@ pub struct ImageSpaceGrade {
     /// Code Mods 0.2 post-process overrides: x chromatic aberration (0..1),
     /// y night-vision grade intensity (0..1), z/w reserved (all 0 when inactive).
     pub codemod: Vec4,
-    /// The part of the scene depth's width and height the main passes drew into (x, y):
-    /// 1 without an upscaler, the render size over the picture's with one, where the depth
-    /// texture has the picture's size and only its top-left part is drawn. Set in the render
-    /// world ([`depth_part`]); the blur passes read the depth through it.
-    pub depth_part: Vec4,
     /// Visual preset split-toning shadows (`[split_tone]`): RGB tint colour (0..1) and
     /// strength (0..1; 0 off) [design, #7524].
     pub split_shadows: Vec4,
@@ -161,7 +156,6 @@ impl Default for ImageSpaceGrade {
             photo: Vec4::ZERO,
             bokeh: Vec4::ZERO,
             codemod: Vec4::ZERO,
-            depth_part: Vec4::ONE,
             split_shadows: Vec4::ZERO,
             split_highlights: Vec4::ZERO,
             split_params: Vec4::ZERO,
@@ -222,6 +216,9 @@ pub struct ScreenModifiers {
     /// What held the screen black when it was logged last ([`black_text`]); `None` while
     /// the picture is not black.
     black_shown: Option<String>,
+    /// What hides the world on the screen this frame ([`hidden_text`]), for the black the
+    /// intro leaves up until the opening hides the world itself ([`publish_hidden`]).
+    hidden: Option<String>,
     /// The HDR values on the screen now: the image space's (with the weather's adapters)
     /// and the same with the modifiers on it ([`ScreenModifiers::hdr_ratio`]).
     hdr: Option<(Hdr, Hdr)>,
@@ -360,7 +357,7 @@ impl Plugin for ImageSpacePlugin {
         render_app
             .add_systems(RenderStartup, init_blur)
             .add_systems(Render, prepare_blur.in_set(RenderSystems::Prepare))
-            .add_systems(Render, depth_part.in_set(RenderSystems::PrepareViews))
+            .add_systems(Render, preserve_blur_main_depth.in_set(RenderSystems::PrepareResources))
             .add_systems(Core3d, blur_pass.in_set(Core3dSystems::PostProcess).after(tonemapping).after(bevy::anti_alias::fxaa::fxaa).after(bevy::anti_alias::smaa::smaa).before(fullscreen_material_system::<ImageSpaceGrade>));
     }
 }
@@ -493,7 +490,7 @@ struct DofSettings {
 
 impl DofSettings {
     fn read(sim: Option<&nvf_play::sim::SimState>) -> DofSettings {
-        let get = |name: &str, or: f32| sim.and_then(|s| s.forms.setting_f32(name)).unwrap_or(or);
+        let get = |name: &str, or: f32| sim.and_then(|s| s.world.setting_f32(name)).unwrap_or(or);
         DofSettings {
             vats_range: get("fVATSDOFRange", 500.0),
             vats_strength: get("fVATSDOFStrengthCap", 0.6),
@@ -515,9 +512,8 @@ fn engine_dof(s: &DofSettings, vats_grade: f32, vats_focus: Option<f32>, aim_ble
     let vats = vats_focus
         .filter(|_| vats_grade > 0.0 && s.vats_strength > 0.0)
         .map(|f| (Dof { strength: s.vats_strength * vats_grade, distance: 0.0, range: s.vats_range, use_target: true, flags: DOF_BACK }, f.max(0.0), "VATS"));
-    let sights = (aim_blend > 0.0 && s.sights_strength > 0.0).then(|| {
-        (Dof { strength: s.sights_strength * aim_blend, distance: s.sights_distance, range: s.sights_range, use_target: false, flags: 0 }, -1.0, "iron sights")
-    });
+    let sights = (aim_blend > 0.0 && s.sights_strength > 0.0)
+        .then_some((Dof { strength: s.sights_strength * aim_blend, distance: s.sights_distance, range: s.sights_range, use_target: false, flags: 0 }, -1.0, "iron sights"));
     let talk = talk.filter(|(blend, _)| *blend > 0.0).map(|(blend, f)| {
         (Dof { strength: TALK_DOF_STRENGTH * blend, distance: TALK_DOF_DISTANCE, range: TALK_DOF_RANGE, use_target: true, flags: DOF_BACK }, f.max(0.0), "dialogue")
     });
@@ -654,6 +650,22 @@ pub(crate) fn black_over(fade: [f32; 4], f: f32) -> [f32; 4] {
     let covered = a + (1.0 - a) * f;
     let keep = if covered > 0.0 { a * (1.0 - f) / covered } else { 0.0 };
     [fade[0] * keep, fade[1] * keep, fade[2] * keep, covered]
+}
+
+/// What hides the world on the screen, in words (`nvf_play::intro::WorldHidden`): a black
+/// screen (`black`, [`black_text`]'s answer), or a fade of any colour that covers the whole
+/// picture (the opening's WhiteISFX over MQ08AllBlackedOutISFX is white); `None` while
+/// anything of the world shows through. `modifiers` names the modifiers on the screen,
+/// asked only for a fade.
+fn hidden_text(fade: [f32; 4], black: Option<&str>, modifiers: impl FnOnce() -> Vec<String>) -> Option<String> {
+    if let Some(held) = black {
+        return Some(format!("a black screen ({held})"));
+    }
+    if fade[3] < 1.0 - BLACK_WITHIN {
+        return None;
+    }
+    let names = modifiers();
+    Some(if names.is_empty() { "a fade over the whole picture".to_string() } else { format!("a fade over the whole picture ({})", names.join(", ")) })
 }
 
 /// How near the grade must come to black to count as a black screen in [`black_text`].
@@ -798,7 +810,8 @@ pub(crate) fn update_grade(
     // A new game shows nothing of the world before its opening runs: until the scripts
     // have started the screen is white, as the opening's first modifier then holds it
     // [engineering choice: the script data loads while the room is already drawn].
-    if new_game.is_some() && script.as_deref().is_some_and(|s| s.rt.is_none() && s.off.is_none()) {
+    let own_white = new_game.is_some() && script.as_deref().is_some_and(|s| s.rt.is_none() && s.off.is_none());
+    if own_white {
         effect.fade = [1.0; 4];
     }
     // Sleeping fades the world to black under the menu (`nvf_play::wait`), and the dead
@@ -913,7 +926,6 @@ pub(crate) fn update_grade(
         photo: combine_post_look(preset_vals.post.finish(), photo.as_deref().map_or([0.0; 4], |p| p.finish())),
         bokeh,
         codemod: Vec4::ZERO,
-        depth_part: Vec4::ONE,
         split_shadows,
         split_highlights,
         split_params,
@@ -929,8 +941,20 @@ pub(crate) fn update_grade(
             Some(t) => info!("screen black: {t}"),
             None => info!("screen black: no longer"),
         }
-        mods.black_shown = held;
+        mods.black_shown = held.clone();
     }
+    // What hides the world, for the intro's black (`nvf_play::intro`, #8457): not the
+    // engine's own white above, which is gone the moment the scripts start, before the
+    // opening has put anything on the screen.
+    let hidden = if own_white {
+        None
+    } else {
+        hidden_text(g.fade.to_array(), held.as_deref(), || match &world {
+            Some(w) => forms.iter().map(|&f| mods.record(w, f).map_or_else(|| format!("{f:#010x}"), |m| m.edid.clone())).collect(),
+            None => Vec::new(),
+        })
+    };
+    mods.hidden = hidden;
     // A 3D scope's lens: a neutral grade with only the lens's modifiers on it.
     let lens = match &world {
         Some(w) if !mods.lens_held.is_empty() => {
@@ -1052,29 +1076,6 @@ fn init_blur(mut commands: Commands, device: Res<RenderDevice>, assets: Res<Asse
     commands.insert_resource(BlurPipelines { layouts: [single, multi], sampler, base, by_format: HashMap::default() });
 }
 
-/// The share of the picture the main passes draw ([`ImageSpaceGrade::depth_part`]): the
-/// upscaler's render size over the picture's size, each way; 1 where either is unknown.
-fn depth_share(render: Option<UVec2>, picture: Option<UVec2>) -> Vec2 {
-    match (render, picture) {
-        (Some(r), Some(p)) if p.x > 0 && p.y > 0 => (r.as_vec2() / p.as_vec2()).clamp(Vec2::splat(1.0 / 64.0), Vec2::ONE),
-        _ => Vec2::ONE,
-    }
-}
-
-/// Tells each graded view's blur passes which part of the scene depth is drawn. With an
-/// upscaler the main passes draw at the render size into the top-left of a depth texture
-/// that has the picture's size, and the blur runs on the upscaled picture: reading the depth
-/// across the whole texture kept sharp only what lay in that part of the screen, so the
-/// Pip-Boy's screen was blurred outside a rectangle from the top-left corner
-/// [observed: FSR Quality, the sharp rectangle two thirds of the screen each way]. Before
-/// the uniforms are written.
-fn depth_part(mut views: Query<(&mut ImageSpaceGrade, &bevy::render::camera::ExtractedCamera, Option<&bevy::camera::MainPassResolutionOverride>)>) {
-    for (mut grade, camera, render) in &mut views {
-        let share = depth_share(render.map(|r| r.0), camera.physical_target_size);
-        grade.depth_part = Vec4::new(share.x, share.y, 0.0, 0.0);
-    }
-}
-
 fn prepare_blur(
     mut commands: Commands,
     cache: Res<PipelineCache>,
@@ -1126,9 +1127,55 @@ fn reads_main_depth(usage: bevy::render::render_resource::TextureUsages, samples
     usage.contains(bevy::render::render_resource::TextureUsages::TEXTURE_BINDING) && (samples > 1) == multisampled
 }
 
+/// Which blur passes (`motion_blur`, `bokeh*`, `blur_across`/`blur_down`) run for `grade`.
+fn blur_passes_wanted(grade: &ImageSpaceGrade) -> (bool, bool, bool) {
+    (grade.motion.x > 0.0, grade.bokeh.x > 0.0, grade.blur > 0.0 || grade.dof.x != 0.0)
+}
+
+/// Returns whether [`blur_pass`] needs `ViewDepthStencilTexture` stored after
+/// `main_transparent_pass_3d` for this view's current [`ImageSpaceGrade`].
+pub(crate) fn blur_needs_main_depth(grade: &ImageSpaceGrade) -> bool {
+    let (smear, bokeh, blur) = blur_passes_wanted(grade);
+    smear || bokeh || blur
+}
+
+/// Marks `PreserveMainPassAttachments::depth` before `Core3dSystems::MainPass` so
+/// `main_transparent_pass_3d` keeps `ViewDepthStencilTexture` stored on frames where
+/// [`blur_pass`] samples main depth (motion blur, bokeh, depth of field, or
+/// Pip-Boy/menu blur), preserving `#6598` blended hair/beard depth on TBDR views.
+fn preserve_blur_main_depth(
+    mut commands: Commands,
+    mut views: Query<(
+        Entity,
+        &ImageSpaceGrade,
+        Option<&mut bevy::core_pipeline::core_3d::PreserveMainPassAttachments>,
+    )>,
+) {
+    for (entity, grade, preserve) in &mut views {
+        if !blur_needs_main_depth(grade) {
+            continue;
+        }
+        if let Some(mut preserve) = preserve {
+            preserve.depth = true;
+        } else {
+            commands.entity(entity).insert(
+                bevy::core_pipeline::core_3d::PreserveMainPassAttachments {
+                    depth: true,
+                    msaa_color: false,
+                },
+            );
+        }
+    }
+}
+
 /// Lets the main passes' depth of a graded camera be read by the blur passes
 /// ([`reads_main_depth`]); Bevy's default depth texture is a render attachment only. Set
 /// once: the camera is changed only while the flag is missing.
+///
+/// Kept enabled on [`bevy::core_pipeline::core_3d::DiscardUnusedMainPassAttachments`]
+/// cameras as well so `#6598` blended hair/beard depth stays readable when [`blur_pass`] is
+/// active; [`preserve_blur_main_depth`] requests `StoreOp::Store` only on frames that run a
+/// blur pass, leaving idle frames discardable (#5101).
 fn readable_scene_depth(mut cams: Query<&mut Camera3d, With<ImageSpaceGrade>>) {
     let binding = bevy::render::render_resource::TextureUsages::TEXTURE_BINDING;
     for mut cam in &mut cams {
@@ -1155,7 +1202,7 @@ pub(crate) fn blur_pass(
     mut ctx: RenderContext,
 ) {
     let (target, index, grade, ids, prepass, main_depth, upscaled) = view.into_inner();
-    let (smear, bokeh, blur) = (grade.motion.x > 0.0, grade.bokeh.x > 0.0, grade.blur > 0.0 || grade.dof.x != 0.0);
+    let (smear, bokeh, blur) = blur_passes_wanted(grade);
     if !(smear || bokeh || blur) || crate::ssao::depth_multisampled(prepass) != Some(ids.1) || !crate::ssao::format_matches(target, ids.2) {
         return;
     }
@@ -1174,7 +1221,9 @@ pub(crate) fn blur_pass(
     // picture's depth squeezed into the top-left render_size/output_size of the screen: with
     // the Pip-Boy up, only that rectangle stayed sharp [observed in NVForever: MetalFX
     // Balanced and Performance and FSR 3.1.4 Performance on macOS; the expansion is shared
-    // by every upscaler].
+    // by every upscaler]. Whatever is bound below therefore fills the whole texture, and the
+    // shader reads it across all of it (`imagespace_blur.wesl` `depth_texel`); scaling the read
+    // by the render share as well corrected it twice (#8173).
     let expanded = match (main_depth, upscaled, upscale.0.as_ref()) {
         (Some(main), Some(prepared), Some(common)) => common.expand_main_depth(device.wgpu_device(), ctx.command_encoder(), prepared, main),
         _ => None,
@@ -1224,25 +1273,49 @@ pub(crate) fn blur_pass(
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_preset_tint, black_over, black_text, bokeh_text, dof_text, effective_grade_base, engine_dof, graded, motion_blur, motion_frames, split_tone_uniforms,
+        apply_preset_tint, black_over, black_text, bokeh_text, hidden_text, dof_text, effective_grade_base, engine_dof, graded, motion_blur, motion_frames, split_tone_uniforms,
         tile_menu_blur, tile_menu_blur_text, DofSettings, Hdr, ImageSpaceGrade, LensGrade, ScreenEffect, TileMenuBlur, MOTION_EXPOSURE, PIPBOY_BLUR, TALK_DOF_DISTANCE,
         TALK_DOF_RANGE, TALK_DOF_STRENGTH, WAIT_MENU_BLUR,
     };
     use bevy::prelude::*;
 
-    /// The blur passes read the depth from the part the main passes drew: all of it without an
-    /// upscaler, the render size's share of the picture with one (FSR Quality: two thirds).
+    /// `imagespace_blur.wesl` `depth_texel`: the texel of the bound depth at the picture's point
+    /// `uv`, across the whole texture.
+    fn blur_depth_texel(uv: f32, dims: u32) -> u32 {
+        ((uv * dims as f32) as u32).min(dims - 1)
+    }
+
+    /// `fsr_depth.wgsl` `expand_depth`: the render-size texel an expanded display-size pixel
+    /// (its centre at `pixel + 0.5`) holds, by nearest texel.
+    fn expanded_from(pixel: u32, render: u32, output: u32) -> u32 {
+        (((pixel as f32 + 0.5) * render as f32 / output as f32) as u32).min(render - 1)
+    }
+
+    /// #8173: under an upscaler the blur reads a depth already expanded to the display size,
+    /// so a point of the picture reaches the render-size depth texel under that point at every
+    /// render scale, the same one as reading the render-size depth there directly. Scaling the
+    /// read by the render share as well (the old `depth_part`) moved it towards the top left:
+    /// at Performance a point at 90 % of the width read the depth at about 45 %, so the
+    /// Pip-Boy's gauge and a speaker's face took the depth of what lay elsewhere.
     #[test]
-    fn the_scene_depth_is_read_from_the_part_the_upscaler_draws() {
-        use super::depth_share;
-        assert_eq!(depth_share(None, Some(UVec2::new(2560, 1440))), Vec2::ONE);
-        assert_eq!(depth_share(Some(UVec2::new(1280, 720)), None), Vec2::ONE);
-        assert_eq!(depth_share(Some(UVec2::new(1280, 720)), Some(UVec2::ZERO)), Vec2::ONE);
-        let quality = depth_share(Some(UVec2::new(1707, 960)), Some(UVec2::new(2560, 1440)));
-        assert!((quality.x - 1707.0 / 2560.0).abs() < 1e-6 && (quality.y - 2.0 / 3.0).abs() < 1e-6, "{quality}");
-        // Never more than the whole texture.
-        assert_eq!(depth_share(Some(UVec2::new(4000, 3000)), Some(UVec2::new(2560, 1440))), Vec2::ONE);
-        assert_eq!(ImageSpaceGrade::default().depth_part, Vec4::ONE);
+    fn the_blur_reads_the_depth_under_the_point_at_every_render_scale() {
+        let output = 1280;
+        // Native AA, Quality, Balanced, Performance, Ultra Performance (render width at 1280).
+        for render in [1280, 853, 753, 640, 427] {
+            for pixel in 0..output {
+                let uv = (pixel as f32 + 0.5) / output as f32;
+                let read = expanded_from(blur_depth_texel(uv, output), render, output);
+                let direct = ((uv * render as f32) as u32).min(render - 1);
+                assert_eq!(read, direct, "render {render}, pixel {pixel}");
+                // The texel lies under the point: within one render texel of it.
+                let centre = (read as f32 + 0.5) / render as f32;
+                assert!((centre - uv).abs() <= 1.0 / render as f32, "render {render}, pixel {pixel}: {centre} for {uv}");
+            }
+        }
+        // The double correction, for the record: the share applied to the expanded depth.
+        let (render, uv) = (640, 0.9);
+        let doubled = expanded_from(((uv * output as f32 * render as f32 / output as f32) as u32).min(output - 1), render, output);
+        assert!(((doubled as f32 + 0.5) / render as f32 - uv).abs() > 0.4, "{doubled}");
     }
 
     /// What `update_grade` writes this frame: the screen's own blur and what stays sharp.
@@ -1328,6 +1401,195 @@ mod tests {
         app.update();
         app.update();
         assert_eq!(app.world().resource::<Changes>().0, 0, "set once, not touched every frame");
+    }
+
+    /// #5101 + #6598: a TBDR-discard camera (`Msaa::Off` + `ImageSpaceGrade` + `DepthPrepass` +
+    /// `DiscardUnusedMainPassAttachments`) keeps `TEXTURE_BINDING` on main depth so blur/DoF
+    /// passes still read blended hair/beard depth (#6598), while `main_pass_store_ops` selects
+    /// `StoreOp::Discard` when `PreserveMainPassAttachments::depth` is false (idle frames) and
+    /// `StoreOp::Store` when active blur/DoF or another downstream pass preserves it.
+    #[test]
+    fn tbdr_discard_camera_keeps_main_depth_readable_and_discards_when_idle() {
+        use bevy::core_pipeline::core_3d::{
+            main_pass_store_ops, DiscardUnusedMainPassAttachments, PreserveMainPassAttachments,
+        };
+        use bevy::core_pipeline::prepass::DepthPrepass;
+        use bevy::render::render_resource::{StoreOp, TextureUsages as U};
+
+        let mut app = App::new();
+        app.add_systems(Update, super::readable_scene_depth);
+        let android_cam = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                Msaa::Off,
+                ImageSpaceGrade::default(),
+                DepthPrepass,
+                DiscardUnusedMainPassAttachments,
+            ))
+            .id();
+        let desktop_cam = app
+            .world_mut()
+            .spawn((Camera3d::default(), ImageSpaceGrade::default(), DepthPrepass))
+            .id();
+        app.update();
+
+        // Mirror `prepare_core_3d_depth_textures`, which adds `COPY_SRC` when `DepthPrepass` is present.
+        let android_depth_usage =
+            U::from(app.world().get::<Camera3d>(android_cam).unwrap().depth_texture_usages)
+                | U::COPY_SRC;
+        let desktop_depth_usage =
+            U::from(app.world().get::<Camera3d>(desktop_cam).unwrap().depth_texture_usages)
+                | U::COPY_SRC;
+
+        assert!(
+            android_depth_usage.contains(U::TEXTURE_BINDING)
+                && super::reads_main_depth(android_depth_usage, 1, false),
+            "DiscardUnusedMainPassAttachments camera keeps TEXTURE_BINDING so blur passes can read main depth (#6598)"
+        );
+        assert_eq!(
+            main_pass_store_ops(
+                true,
+                false,
+                android_depth_usage,
+                false,
+                false,
+                false,
+                PreserveMainPassAttachments::default(),
+            ),
+            (StoreOp::Discard, StoreOp::Store),
+            "Android Msaa::Off TBDR camera with TEXTURE_BINDING must discard main depth when preserve.depth is false"
+        );
+        assert_eq!(
+            main_pass_store_ops(
+                true,
+                false,
+                android_depth_usage,
+                false,
+                true,
+                false,
+                PreserveMainPassAttachments::default(),
+            ),
+            (StoreOp::Discard, StoreOp::Discard),
+            "Android TBDR camera with MSAA resolve target discards both depth and MSAA color when preserve flags are false"
+        );
+        assert_eq!(
+            main_pass_store_ops(
+                true,
+                false,
+                android_depth_usage,
+                false,
+                false,
+                false,
+                PreserveMainPassAttachments { depth: true, msaa_color: false },
+            ),
+            (StoreOp::Store, StoreOp::Store),
+            "PreserveMainPassAttachments::depth must force StoreOp::Store"
+        );
+        assert!(
+            desktop_depth_usage.contains(U::TEXTURE_BINDING),
+            "camera without DiscardUnusedMainPassAttachments keeps readable main depth"
+        );
+        assert_eq!(
+            main_pass_store_ops(
+                false,
+                false,
+                desktop_depth_usage,
+                false,
+                false,
+                false,
+                PreserveMainPassAttachments::default(),
+            ),
+            (StoreOp::Store, StoreOp::Store),
+            "camera without DiscardUnusedMainPassAttachments keeps StoreOp::Store"
+        );
+    }
+
+    /// #5101 + #6598: `preserve_blur_main_depth` sets `PreserveMainPassAttachments::depth = true`
+    /// whenever any depth-reading blur mode (dialogue/modifier DoF, motion blur, Pip-Boy sharp
+    /// depth, or photo-mode bokeh blur) is active so main depth stays stored (`#6598`), and
+    /// `reset_preserve_main_pass_attachments` returns `preserve.depth` to `false` so
+    /// `StoreOp::Discard` resumes on the very next idle frame without clobbering sibling flags.
+    #[test]
+    fn tbdr_discard_camera_preserves_main_depth_for_blur_modes_and_resumes_discard_when_off() {
+        use bevy::core_pipeline::core_3d::{
+            main_pass_store_ops, reset_preserve_main_pass_attachments,
+            PreserveMainPassAttachments,
+        };
+        use bevy::render::render_resource::{StoreOp, TextureFormat, TextureUsages as U};
+        use bevy::render::view::{ExtractedView, RetainedViewEntity};
+
+        let mut app = App::new();
+        app.add_systems(
+            Update,
+            (reset_preserve_main_pass_attachments, super::preserve_blur_main_depth).chain(),
+        );
+        let view = app
+            .world_mut()
+            .spawn((
+                ExtractedView {
+                    retained_view_entity: RetainedViewEntity::new(Entity::PLACEHOLDER.into(), None, 0),
+                    clip_from_view: Mat4::IDENTITY,
+                    world_from_view: default(),
+                    clip_from_world: None,
+                    target_format: TextureFormat::Rgba8UnormSrgb,
+                    viewport: UVec4::new(0, 0, 32, 32),
+                    color_grading: default(),
+                    invert_culling: false,
+                },
+                ImageSpaceGrade::default(),
+            ))
+            .id();
+
+        let android_depth_usage = U::RENDER_ATTACHMENT | U::COPY_SRC | U::TEXTURE_BINDING;
+        let store_ops = |world: &World| {
+            let preserve = *world.get::<PreserveMainPassAttachments>(view).unwrap();
+            (
+                preserve,
+                main_pass_store_ops(true, false, android_depth_usage, false, false, false, preserve),
+            )
+        };
+
+        // Idle frame: main depth is bindable yet discarded.
+        app.update();
+        let (preserve, ops) = store_ops(app.world());
+        assert!(!preserve.depth);
+        assert_eq!(ops, (StoreOp::Discard, StoreOp::Store));
+
+        let cases = [
+            ("dialogue or modifier DoF", ImageSpaceGrade { dof: Vec4::new(1.0, 32.0, 512.0, 120.0), ..ImageSpaceGrade::default() }),
+            ("motion blur smear", ImageSpaceGrade { motion: Vec4::new(0.5, 0.02, 0.08, 0.0), ..ImageSpaceGrade::default() }),
+            ("Pip-Boy sharp depth blur", ImageSpaceGrade { blur: PIPBOY_BLUR, sharp: 0.05, ..ImageSpaceGrade::default() }),
+            ("photo-mode bokeh blur", ImageSpaceGrade { bokeh: Vec4::new(0.8, 250.0, 0.04, 0.0), ..ImageSpaceGrade::default() }),
+        ];
+
+        for (label, active_grade) in cases {
+            *app.world_mut().get_mut::<ImageSpaceGrade>(view).unwrap() = active_grade;
+            app.update();
+            let (preserve, ops) = store_ops(app.world());
+            assert!(preserve.depth, "{label}: preserve.depth must be true");
+            assert!(super::reads_main_depth(android_depth_usage, 1, false), "{label}: main depth stays readable");
+            assert_eq!(ops, (StoreOp::Store, StoreOp::Store), "{label}: StoreOp::Store required for #6598");
+
+            // Turning blur off next frame resets preserve.depth and resumes StoreOp::Discard.
+            *app.world_mut().get_mut::<ImageSpaceGrade>(view).unwrap() = ImageSpaceGrade::default();
+            app.update();
+            let (preserve, ops) = store_ops(app.world());
+            assert!(!preserve.depth, "{label}: preserve.depth must reset once off");
+            assert_eq!(ops, (StoreOp::Discard, StoreOp::Store), "{label}: StoreOp::Discard must resume");
+        }
+
+        // Preserve flags already set by another downstream pass are not cleared on an idle grade frame.
+        use bevy::ecs::system::RunSystemOnce as _;
+        app.world_mut().entity_mut(view).insert(PreserveMainPassAttachments {
+            depth: true,
+            msaa_color: true,
+        });
+        app.world_mut().run_system_once(super::preserve_blur_main_depth).unwrap();
+        assert_eq!(
+            *app.world().get::<PreserveMainPassAttachments>(view).unwrap(),
+            PreserveMainPassAttachments { depth: true, msaa_color: true }
+        );
     }
 
     /// The Pip-Boy's near depth stays sharp under the menu's blur, and a scope's lens keeps its
@@ -1459,6 +1721,18 @@ mod tests {
         // Half black over a half white fade: three quarters covered, a third of it white.
         let [r, _, _, a] = black_over([1.0, 1.0, 1.0, 0.5], 0.5);
         assert!((a - 0.75).abs() < 1e-6 && (r - 1.0 / 3.0).abs() < 1e-6, "{r} {a}");
+    }
+
+    #[test]
+    fn the_world_is_hidden_by_a_black_screen_or_a_fade_over_the_whole_picture() {
+        let opening = || vec!["WhiteISFX".to_string(), "MQ08AllBlackedOutISFX".to_string()];
+        assert_eq!(hidden_text([0.0; 4], None, Vec::new), None, "nothing on the screen: the world shows");
+        assert_eq!(hidden_text([1.0, 1.0, 1.0, 0.9], None, opening), None, "a fade the world shows through");
+        // The opening: white over a picture at no brightness, which is not a black screen.
+        assert_eq!(black_text([1.0, 1.0, 1.0, 1.0], 0.0, opening, 0.0, 0.0), None);
+        assert_eq!(hidden_text([1.0, 1.0, 1.0, 1.0], None, opening).as_deref(), Some("a fade over the whole picture (WhiteISFX, MQ08AllBlackedOutISFX)"));
+        assert_eq!(hidden_text([0.2, 0.3, 0.4, 1.0], None, Vec::new).as_deref(), Some("a fade over the whole picture"));
+        assert_eq!(hidden_text([0.0; 4], Some("held by the sleep fade (1.00)"), Vec::new).as_deref(), Some("a black screen (held by the sleep fade (1.00))"));
     }
 
     #[test]

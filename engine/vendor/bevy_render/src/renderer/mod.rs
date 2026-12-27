@@ -91,6 +91,9 @@ pub fn render_system(
     #[cfg(feature = "trace")]
     let _span = info_span!("main_render_schedule").entered();
 
+    use crate::nvf_waits::{render_stage, RENDER_PART};
+    RENDER_PART.set(render_stage::RECORD);
+    let _drawing = crate::nvf_waits::DRAWING.enter();
     world.run_schedule(RenderGraph);
 
     {
@@ -103,6 +106,7 @@ pub fn render_system(
         crate::view::screenshot::submit_screenshot_commands(world, screenshot_state, &mut encoder);
         crate::gpu_readback::submit_readback_commands(world, &mut encoder);
 
+        let _inside = crate::nvf_waits::SUBMIT.enter();
         render_queue.submit([encoder.finish()]);
     }
 
@@ -135,6 +139,7 @@ pub fn render_system(
     }
 
     crate::view::screenshot::collect_screenshots(world);
+    RENDER_PART.set(render_stage::CLEANUP);
 }
 
 wgpu_wrapper! {
@@ -161,6 +166,25 @@ const GPU_NOT_FOUND_ERROR_MESSAGE: &str = if cfg!(target_os = "linux") {
 } else {
     "Unable to find a GPU! Make sure you have installed required drivers!"
 };
+
+/// NVForever (#6636): the adapter [`WgpuSettings::adapter_choice`] picks among those that can
+/// draw to the window (all of them without a window), in wgpu's order.
+#[cfg(not(target_family = "wasm"))]
+async fn find_adapter_by_choice(
+    instance: &Instance,
+    options: &WgpuSettings,
+    compatible_surface: Option<&wgpu::Surface<'_>>,
+    choose: &crate::settings::AdapterChoice,
+) -> Option<Adapter> {
+    let Some(backends) = options.backends else {
+        return None;
+    };
+    let mut adapters: Vec<Adapter> = instance.enumerate_adapters(backends).await;
+    adapters.retain(|adapter| compatible_surface.is_none_or(|s| adapter.is_surface_supported(s)));
+    let infos: Vec<AdapterInfo> = adapters.iter().map(Adapter::get_info).collect();
+    let index = choose(&infos)?;
+    (index < adapters.len()).then(|| adapters.swap_remove(index))
+}
 
 #[cfg(not(target_family = "wasm"))]
 async fn find_adapter_by_name(
@@ -288,6 +312,15 @@ pub async fn initialize_renderer(
             options,
             request_adapter_options.compatible_surface,
             &adapter_name,
+        )
+        .await
+    } else if let Some(choose) = &options.adapter_choice {
+        // NVForever (#6636): the game's GPU choice.
+        find_adapter_by_choice(
+            &instance,
+            options,
+            request_adapter_options.compatible_surface,
+            choose,
         )
         .await
     } else {

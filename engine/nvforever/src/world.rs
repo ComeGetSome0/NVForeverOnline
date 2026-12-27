@@ -1216,6 +1216,30 @@ pub struct LateMeshes {
     waiting: Vec<(Entity, u32)>,
     /// Marks made, for the exit summary.
     marked: u64,
+    /// The upload limit was on at this frame's start ([`respecialize_late_meshes`]).
+    limited: bool,
+    /// Entities given a new mesh in place of their own ([`Self::replaced`]) and watched.
+    replaced: u64,
+}
+
+impl LateMeshes {
+    /// Entity `e` had its `Mesh3d` replaced by a mesh just added (its own entity, not a new
+    /// one: `Added<Mesh3d>` does not see it): while the upload limit is on, it is marked
+    /// changed again over the next frames as a new entity is. Bevy chose its pipeline again
+    /// for the new mesh and skipped it for good if that mesh was not on the GPU yet, so it
+    /// was not drawn at all until something else changed its mesh or material (the parent's
+    /// #8177: the shapes of a body cut apart at death vanished with the whole corpse).
+    /// Whether it is watched.
+    pub fn replaced(&mut self, e: Entity) -> bool {
+        if !self.limited {
+            return false;
+        }
+        if !self.waiting.iter().any(|&(w, at)| w == e && at == self.frame) {
+            self.waiting.push((e, self.frame));
+            self.replaced += 1;
+        }
+        true
+    }
 }
 
 /// Mark the meshes of new entities changed again over the next frames while the upload
@@ -1234,7 +1258,8 @@ pub fn respecialize_late_meshes(
 ) {
     let late = &mut *late;
     late.frame = late.frame.wrapping_add(1);
-    if bytes.is_some_and(|b| b.max_bytes.is_some()) {
+    late.limited = bytes.is_some_and(|b| b.max_bytes.is_some());
+    if late.limited {
         let frame = late.frame;
         late.waiting.extend(meshes.p0().iter().map(|e| (e, frame)));
     }
@@ -1260,10 +1285,13 @@ pub fn report(mut exit: MessageReader<AppExit>, streamer: Res<Streamer>, models:
     }
     let s = &streamer.stats;
     info!(
-        "streaming summary: {} cells loaded ({:.0} ms on the main thread), spread over {} frames; {} waited for their read-ahead, {} drawn before it was done; {} models cached, {} in flight; {} late-mesh marks",
-        s.cells_loaded, s.load_ms, s.spawn_frames, s.cells_waited, s.cells_forced, models.held(), models.in_flight(), late.marked
+        "streaming summary: {} cells loaded ({:.0} ms on the main thread), spread over {} frames; {} waited for their read-ahead, {} drawn before it was done; {} models cached, {} in flight; {} late-mesh marks ({} meshes replaced under the limit)",
+        s.cells_loaded, s.load_ms, s.spawn_frames, s.cells_waited, s.cells_forced, models.held(), models.in_flight(), late.marked, late.replaced
     );
     info!("{}", nvf_assets::tangents::summary());
+    // The textures whose larger levels the Texture size setting left unread on disk.
+    info!("{}", nvf_assets::texture::ranged_summary());
+    info!("{}", nvf_assets::tangents::actor_summary());
     // Shapes that asked to be blended and are drawn opaque (#3230).
     info!("{}", nvf_assets::nif_spawn::blend_opaque_summary());
     // Unlit shapes without a NiAlphaProperty that are blended all the same (#3443).
@@ -1504,6 +1532,10 @@ pub fn note_other_cameras(
     }
 }
 
+/// What [`travel`] asks of the memory budget: the budget, the release sweep, the caches' keep
+/// limits.
+type TravelMemory<'w> = (Option<ResMut<'w, crate::memory_budget::MemoryBudget>>, Option<ResMut<'w, nvf_assets::release::TravelTrim>>, Option<ResMut<'w, nvf_assets::KeepLimits>>);
+
 /// `nvf_play::Travel` (door teleports): drop the loaded cells, switch between the
 /// worldspace and an interior; streaming reloads around the camera, which the player
 /// systems have moved to the destination. With `--play` this happens behind a loading
@@ -1518,7 +1550,7 @@ pub fn travel(
     mut lod: ResMut<crate::lod::LodState>,
     args: Res<crate::Args>,
     script: Option<Res<nvf_play::script::ScriptState>>,
-    (budget, mut trim): (Option<Res<crate::memory_budget::MemoryBudget>>, Option<ResMut<nvf_assets::release::TravelTrim>>),
+    (mut budget, mut trim, mut limits): TravelMemory,
 ) {
     let Some(t) = msgs.read().last().copied() else { return };
     streamer.travels += 1;
@@ -1529,10 +1561,11 @@ pub fn travel(
         commands.entity(sp.entity).despawn();
     }
     despawn_all_dying(&mut commands, &mut streamer.dying);
-    // [design, #5439] With the GPU budget tight, the release sweep (`Last`, this frame:
-    // the despawns above are applied at the end of `Update`) drops what the place left
-    // alone used, behind the loading screen.
-    crate::memory_budget::ask_travel_trim(budget.as_deref(), trim.as_deref_mut());
+    // [design, #5439, #7877] When the load's peak would come near the GPU budget, the
+    // caches are pressed and the release sweep (`Last`, this frame: the despawns above are
+    // applied at the end of `Update`) drops what the place left alone used, behind the
+    // loading screen, before the place entered loads; the load is then watched.
+    crate::memory_budget::at_travel(budget.as_deref_mut(), trim.as_deref_mut(), limits.as_deref_mut());
     // The destination appears at once, as after a loading screen.
     streamer.fades.clear();
     streamer.settled = false;
@@ -2064,18 +2097,14 @@ fn spawn_placed_water(
     water: &mut WaterCtx,
     stats: &mut StreamStats,
 ) -> bool {
-    let Some(wid) = fnv_world::sky::placeable_water_type(world.lo, world.schema, base.form_id) else { return false };
     let Some(path) = base.world_model_path() else { return false };
     let Some(model) = models.model(&path) else { return false };
-    let reflects = fnv_world::sky::placeable_water_reflects(world.lo, world.schema, base.form_id);
-    let Some(mat) = water_material(world, wid, reflects, true, exterior_position, models, water) else { return false };
-    if !reflects {
-        info!("placed water {r:08X}: its PWAT {:08X} does not set Reflects, drawn without reflection", base.form_id);
-    }
+    let Some(mat) = crate::water::placed_water_material(world, r, base.form_id, exterior_position, models, water) else { return false };
     for s in &model.shapes {
         commands.entity(cell_e).with_child((
             Mesh3d(s.mesh.clone()),
             MeshMaterial3d(mat.clone()),
+            bevy::mesh::MeshTag::new(r),
             Transform::from_matrix(Mat4::from(rt * s.transform)),
             bevy::camera::visibility::RenderLayers::layer(crate::reflection::WATER_LAYER),
             RefVisual(r),
@@ -2287,6 +2316,19 @@ pub fn spawn_model(
     // Shapes below a billboard node go under an entity for it that turns to the camera
     // (#2549: a torch's glow card, else a flat sheet); a posed model stays as posed. Its
     // holder carries the reference's RefVisual, so moving and redrawing it take them along.
+    // [design, the parent's #4698] Keep the identity of room cards for a live Off / High switch
+    // of Interior light beams (room_beam.rs).
+    #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+    let survey_rays = crate::room_beam_census::enabled();
+    #[cfg(not(any(test, debug_assertions, feature = "dev-aids")))]
+    let survey_rays = false;
+    let ray_cell = if !scenery && posed.is_none() && (p.emittance.is_some() || survey_rays) {
+        world.index.refs.get(&r).and_then(|reference| {
+            world.index.cells.get(&reference.cell).filter(|cell| cell.is_interior()).map(|cell| cell.form_id)
+        })
+    } else {
+        None
+    };
     let mut boards = nvf_assets::model::BakedBillboards::default();
     for (index, s) in model.shapes.iter().enumerate() {
         let shape = nvf_play::clutter_pose::shape_transform(posed.as_ref(), s);
@@ -2347,6 +2389,20 @@ pub fn spawn_model(
             commands.entity(e).insert(tracked);
         }
         // A mine's light parts: shown and hidden by its state (`nvf_play::mines`).
+        if let Some(cell) = ray_cell.filter(|_| {
+            s.external_emittance && !billboard && stages.is_none()
+                && models.materials.get(&s.material).is_some_and(|m| m.base.unlit && m.base.alpha_mode == AlphaMode::Add)
+                && !models.cache.morphs.ids().any(|id| id == s.mesh.id())
+        }) {
+            commands.entity(e).insert(crate::room_beam::RaySource {
+                #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+                reference: r,
+                cell,
+                xemi: p.emittance,
+                path: path.as_str().into(),
+                block: s.block,
+            });
+        }
         if let Some(l) = nvf_play::mines::MineLight::of(s.name.as_deref(), &s.ancestors).filter(|_| !scenery) {
             commands.entity(e).insert(l);
         }
@@ -2626,6 +2682,12 @@ fn spawn_water(
     stats: &mut StreamStats,
 ) {
     if !c.has_water() {
+        return;
+    }
+    if c.is_interior() {
+        if c.water_surface(None).is_some() {
+            info!("water: interior {:08X}: its XCLW plane is not drawn (the placed water is its water)", c.form_id);
+        }
         return;
     }
     let ws = &world.index.worldspaces[&world.world];
@@ -3071,6 +3133,7 @@ pub(crate) mod tests {
             own,
             cpu: None,
             segments: Vec::new(),
+            skin: None,
             external_emittance: false,
             look: nvf_assets::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
             missing_diffuse: None,

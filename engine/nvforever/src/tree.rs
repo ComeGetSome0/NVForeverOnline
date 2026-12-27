@@ -10,7 +10,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
+use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError};
 use bevy::shader::ShaderRef;
 use nvf_assets::model::ModelCtx;
 use std::collections::HashMap;
@@ -32,23 +32,7 @@ const SHADER: &str = "embedded://nvforever/tree.wesl";
 /// docs/spec-notes/wind.md]. Was 30° [chosen] until then.
 const WIND_DIRECTION_DEG: f32 = 120.0;
 
-/// The `TreeWind` uniform of tree.wesl.
-#[derive(Clone, Copy, Debug, Default, ShaderType, Reflect)]
-pub struct WindParams {
-    /// xyz: wind direction (Bevy world space, horizontal, unit); w: strength 0-1.
-    pub wind: Vec4,
-    /// x: unused (time comes from the view globals); y: rock angular speed; z: rustle
-    /// angular speed (rad/s); w: tree height in the mesh's own units.
-    pub motion: Vec4,
-    /// Wind before the most recent change, used only on that rendered frame.
-    pub previous_wind: Vec4,
-    /// x: rendered frame of the change (FrameCount increments in Last).
-    pub change_frame: UVec4,
-    /// Leaf cards: the crown sphere in the mesh's own units (centre xyz, radius w), where
-    /// the sun's shadow on the cards is taken (tree.wesl `NVF_CROWN_SHADOW`); zero on
-    /// bark and billboards.
-    pub crown: Vec4,
-}
+pub use nvf_shader_types::WindParams;
 
 /// Leaf cards: camera-facing, rocking and rustling (vertex shaders of the main pass and
 /// the prepass, so depth and shadows match).
@@ -185,10 +169,22 @@ fn angular_speeds(rock: f32, rustle: f32) -> (f32, f32) {
     (tau * (0.2 + 0.6 * rock.max(0.0)), tau * (0.5 + 1.5 * rustle.max(0.0)))
 }
 
-/// The weather's wind: xyz its direction (Bevy world space, horizontal, unit), w its
-/// strength 0-1 (WTHR DATA wind speed / 255, faded with the weather; none indoors). Also
-/// the grass's wind (grass.rs).
+/// The weather's wind as drawn: xyz its direction (Bevy world space, horizontal, unit), w its
+/// strength 0-1 (WTHR DATA wind speed / 255, faded with the drawn weather fade, `sky::Look`;
+/// none indoors). Also the grass's, the dust's and every drawn thing's wind (grass.rs).
 pub fn wind_vector(sky: &crate::sky::SkyState) -> Vec4 {
+    wind_vector_by(sky, sky.look.prev.as_ref(), sky.look.fade)
+}
+
+/// [`wind_vector`] faded with the game's weather fade: the tumbleweeds' wind (tumble.rs), which
+/// is physics, not a picture, and may run up to 90 s ahead of the drawn wind in a stretched fade
+/// [design, #5492: the pull request author's decisions, 15 Dec 2026, after the maintainer's decision on #8079].
+pub fn game_wind_vector(sky: &crate::sky::SkyState) -> Vec4 {
+    wind_vector_by(sky, sky.prev.as_ref(), sky.fade)
+}
+
+/// The weather's wind with its speed faded from `prev` at `fade`.
+fn wind_vector_by(sky: &crate::sky::SkyState, prev: Option<&fnv_world::sky::Weather>, fade: f32) -> Vec4 {
     if let Some(wind_game) = sky.codemod_override.as_deref().and_then(|o| o.wind_vector_game) {
         if sky.interior.is_some() {
             return Vec4::new(1.0, 0.0, 0.0, 0.0);
@@ -202,8 +198,8 @@ pub fn wind_vector(sky: &crate::sky::SkyState) -> Vec4 {
     }
     let speed = |w: &fnv_world::sky::Weather| w.wind_speed as f32 / 255.0;
     let now = speed(&sky.weather);
-    let strength = match &sky.prev {
-        Some(p) => speed(p) + (now - speed(p)) * sky.fade.clamp(0.0, 1.0),
+    let strength = match prev {
+        Some(p) => speed(p) + (now - speed(p)) * fade.clamp(0.0, 1.0),
         None => now,
     };
     let strength = if sky.interior.is_some() { 0.0 } else { strength };

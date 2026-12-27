@@ -1,13 +1,12 @@
 //! FSR 3.1 frame generation (#1778): a frame made between each two real frames, from
 //! FidelityFX SDK 1.1.4's optical flow and frame interpolation (MIT, ported to wgpu in the
 //! vendored wgpu-ffx; docs/design/frame-generation.md). Off by default: Settings > Graphics >
-//! Frame generation, or `--frame-generation`. It needs FSR 3.1 upscaling drawing (any mode, Native
-//! AA too; not DLSS, whose output its passes do not take) and vsync (Vertical sync or Variable
-//! refresh).
+//! Frame generation, or `--frame-generation`. It needs FSR 3.1 or DLSS upscaling drawing (any mode, Native
+//! AA too) and vsync (Vertical sync or Variable refresh).
 //!
 //! Per real frame, in the camera's render schedule:
-//! - after FSR ([`crate::fsr::fsr_pass`]): frame interpolation's prepare pass dilates the
-//!   frame's depth and motion (the same inputs FSR gets);
+//! - after the upscaler ([`crate::fsr::fsr_pass`] or [`crate::dlss::dlss_pass`]): frame interpolation's prepare pass dilates the
+//!   frame's depth and motion (the same inputs the upscaler gets);
 //! - after the post passes and before the UI: a copy of the frame without the HUD;
 //! - after the UI, before Bevy's upscaling blit: the UI drawn a second time, alone, into a
 //!   texture of its own (`fg_ui_layer.rs`); optical flow on the HUD-less frame, then the frame
@@ -83,8 +82,8 @@ use wgpu_ffx::frameinterpolation::{
 };
 use wgpu_ffx::opticalflow::{OpticalFlowContext, OpticalFlowDispatchInfo, OpticalFlowView};
 
-use crate::fsr::PreparedFsr;
 use crate::upscaler::prep::PreparedUpscale;
+use crate::upscaler::{Upscaler, UpscalerChoice};
 
 /// Which frame generation the Frame generation row (`--frame-generation`) asks for: none, FSR
 /// 3.1's (this module) or NVIDIA's DLSS Frame Generation through Streamline (`dlss/frame_gen.rs`,
@@ -156,12 +155,73 @@ impl Default for DlssgFrames {
 }
 
 /// What the row asks of DLSS Frame Generation this frame, for the render world
-/// (`dlss/frame_gen.rs` `follow_request`): on when DLSS is chosen and can run
-/// ([`dlss_unavailable_reason`]), and the frames to generate.
+/// (`dlss/frame_gen.rs` `follow_request`): whether DLSS-G is to be loaded ([`dlssg_wanted`]),
+/// whether it is only held (loaded with its mode off, as in menus: no upscaler draws), and the
+/// frames to generate.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DlssgRequest {
     pub on: bool,
+    pub held: bool,
     pub frames: u32,
+}
+
+/// `NVF_DLSSG_LIVE_LOAD=1`: DLSS-G is loaded in play as soon as it is chosen, as before #9543,
+/// to look for the cause of that freeze on a card that can run it.
+static LIVE_LOAD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("NVF_DLSSG_LIVE_LOAD").is_ok_and(|v| v.trim() == "1"));
+
+/// What stands between a DLSS choice and generated frames, for [`dlssg_wanted`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DlssgBar {
+    None,
+    /// No upscaler DLSS-G can work with draws: its mode goes off, it may stay loaded.
+    Upscaler,
+    /// Anything else (the files, the GPU, vsync): it must not be loaded.
+    Other,
+}
+
+/// Whether DLSS-G is to be loaded, and whether it is only held with its mode off (#9543).
+///
+/// Loading it in play (`slSetFeatureLoaded(true)` and a new swapchain) froze two players' games
+/// as play resumed, one of them after minutes of generated frames before it was unloaded
+/// [observed: the logs of #9543]; what is waited for there is not known. So [design]:
+/// - it is loaded only at the start of the game, for a DLSS choice saved by then; chosen later
+///   it waits for the next start ([`dlssg_waits`]). `live` (`NVF_DLSSG_LIVE_LOAD=1`) loads it
+///   at once;
+/// - the upscaler going off no longer unloads it: its mode goes off, as in every menu, so it
+///   generates again when an upscaler draws again, with nothing loaded in between.
+fn dlssg_wanted(chosen: bool, bar: DlssgBar, loaded: bool, live: bool) -> (bool, bool) {
+    if !chosen {
+        return (false, false);
+    }
+    match bar {
+        DlssgBar::None => (loaded || live, false),
+        DlssgBar::Upscaler => (loaded, loaded),
+        DlssgBar::Other => (false, false),
+    }
+}
+
+/// Why a DLSS choice that could run does not yet, in the log's words.
+const DLSSG_WAITS: &str = "it starts at the next start of the game: loading it in play can freeze the game, #9543";
+
+/// The Frame generation row's note while its DLSS choice waits for the next start.
+pub(crate) const DLSSG_WAITS_NOTE: &str = "DLSS frame generation starts the next time the game starts; no frames are generated until then.";
+
+/// Whether DLSS is chosen and could run, but was not loaded at this start ([`dlssg_wanted`]).
+fn dlssg_waits(world: &World) -> bool {
+    waits(chosen_dlss(world), || dlss_unavailable_reason(world).is_none(), crate::dlss::frame_generation_loaded(), *LIVE_LOAD)
+}
+
+fn waits(chosen: bool, can_run: impl FnOnce() -> bool, loaded: bool, live: bool) -> bool {
+    chosen && !loaded && !live && can_run()
+}
+
+fn chosen_dlss(world: &World) -> bool {
+    world.get_resource::<FrameGeneration>().is_some_and(|f| f.kind == FrameGenKind::Dlss)
+}
+
+/// The Frame generation row's note now: [`DLSSG_WAITS_NOTE`] while it is true.
+pub(crate) fn note_now(world: &World) -> Option<String> {
+    dlssg_waits(world).then(|| fnv_util::words::tr(DLSSG_WAITS_NOTE).to_string())
 }
 
 /// Why the row's DLSS choice cannot run now, in the settings page's words: the loader's reason
@@ -175,14 +235,33 @@ pub struct DlssgRequest {
 pub fn dlss_unavailable_reason(world: &World) -> Option<&'static str> {
     if let Some(why) = crate::dlss::frame_generation_unavailable(|| crate::settings::dlss_download_offered(world)) {
         Some(why)
-    } else if crate::upscaler::effective(world).sgsr2().is_some() || crate::upscaler::effective(world).bilinear().is_some() {
-        Some("Needs FSR 3.1 or DLSS")
-    } else if !crate::upscaler::temporal_active(world) {
-        Some("Needs an upscaler")
+    } else if let Some(why) = dlssg_upscaler_reason(world) {
+        Some(why)
     } else if world.resource::<crate::frame_pace::FramePace>().sync == crate::frame_pace::DisplaySync::Vsync {
         Some("Needs vsync off")
     } else {
         None
+    }
+}
+
+/// Why DLSS-G cannot work with what draws the world now: it takes an upscaler's depth and motion.
+fn dlssg_upscaler_reason(world: &World) -> Option<&'static str> {
+    let effective = crate::upscaler::effective(world);
+    if effective.sgsr2().is_some() || effective.bilinear().is_some() {
+        Some("Needs FSR 3.1 or DLSS")
+    } else if !effective.is_temporal() {
+        Some("Needs an upscaler")
+    } else {
+        None
+    }
+}
+
+/// [`dlss_unavailable_reason`] for [`dlssg_wanted`]. Vertical sync bars DLSS-G whatever draws.
+fn dlssg_bar(world: &World) -> DlssgBar {
+    match dlss_unavailable_reason(world) {
+        None => DlssgBar::None,
+        Some(why) if dlssg_upscaler_reason(world) == Some(why) && world.resource::<crate::frame_pace::FramePace>().sync != crate::frame_pace::DisplaySync::Vsync => DlssgBar::Upscaler,
+        Some(_) => DlssgBar::Other,
     }
 }
 
@@ -191,18 +270,23 @@ pub fn dlss_unavailable_reason(world: &World) -> Option<&'static str> {
 #[derive(Resource, Clone, Copy, Default)]
 pub struct FrameGenSupport(pub bool);
 
-/// Whether frame generation can run: on, supported, FSR the effective upscaler
-/// (`graphics::fsr_active`: never with DLSS drawing, #2198) and vsync on. DLSS draws in its own
-/// pass (`dlss::dlss_pass`) and only on a camera without FSR's component, so with FSR effective
-/// (also in a session that loaded Streamline, `NVF_DLSS_PRELOAD=1`) FSR's pass drew the frame
-/// frame generation follows.
+/// Whether `world`'s effective upscaler supplies the depth, motion and render state FSR 3.1
+/// frame generation reads (FSR 3.1 or DLSS, any mode).
+fn upscaler_supported(world: &World) -> bool {
+    matches!(crate::upscaler::effective(world), UpscalerChoice::Fsr(_) | UpscalerChoice::Dlss(_))
+}
+
+/// Whether frame generation can run: on, supported, FSR 3.1 or DLSS the effective upscaler
+/// (`upscaler::effective`), and vsync on. DLSS draws in its own pass (`dlss::dlss_pass`)
+/// using the shared `PreparedUpscale` view, so FSR 3.1 frame generation works with either
+/// FSR 3.1 or DLSS while DLSS-G is unloaded.
 pub fn usable(world: &World) -> bool {
     world.resource::<FrameGeneration>().fsr()
         // Never while Streamline's DLSS Frame Generation is loaded (DLSS Frame Generation, #2317): its
         // proxy swapchain paces and presents, the presenter's two presents would be its app frames.
         && !crate::dlss::frame_generation_loaded()
         && world.get_resource::<FrameGenSupport>().is_some_and(|s| s.0)
-        && crate::graphics::fsr_active(world)
+        && upscaler_supported(world)
         && world.resource::<crate::frame_pace::FramePace>().sync.vsync()
 }
 
@@ -210,10 +294,8 @@ pub fn usable(world: &World) -> bool {
 pub fn unavailable_reason(world: &World) -> Option<&'static str> {
     if !world.get_resource::<FrameGenSupport>().is_some_and(|s| s.0) {
         Some("Not on this GPU")
-    } else if crate::upscaler::effective(world).is_dlss() {
-        Some("Not with DLSS")
-    } else if !crate::graphics::fsr_active(world) {
-        Some("Needs FSR 3.1")
+    } else if !upscaler_supported(world) {
+        Some("Needs FSR 3.1 or DLSS")
     } else if !world.resource::<crate::frame_pace::FramePace>().sync.vsync() {
         Some("Needs vsync")
     } else {
@@ -283,7 +365,7 @@ impl Plugin for FrameGenPlugin {
                 prepare.in_set(RenderSystems::PrepareViews).after(crate::fsr::prepare).before(prepare_view_targets),
             )
             .add_systems(Render, render_stall.in_set(RenderSystems::PrepareResources).after(prepare_windows))
-            .add_systems(Core3d, prepare_pass.in_set(Core3dSystems::EarlyPostProcess).after(crate::fsr::fsr_pass))
+            .add_systems(Core3d, prepare_pass.in_set(Core3dSystems::EarlyPostProcess).after(crate::fsr::fsr_pass).after(crate::dlss::dlss_pass))
             .add_systems(Core3d, capture_hudless.after(Core3dSystems::PostProcess).before(ui_pass))
             .add_systems(Core3d, generate.after(ui_pass).before(upscaling))
             .init_resource::<Blit>()
@@ -376,10 +458,14 @@ fn add_switch_systems(app: &mut App) {
 
 /// DLSS Frame Generation's request for the render world, before the frame pacing: with Variable
 /// refresh, the window's present mode follows it (`frame_pace::apply_vsync`), so the swapchain
-/// DLSS-G's load makes in this frame's extraction is already made with vsync off.
+/// DLSS-G's load makes in this frame's extraction is already made with vsync off. DLSS-G is
+/// loaded or unloaded only in an extraction, while this world waits, so whether it is loaded
+/// does not change under this system.
 fn request_dlssg(world: &mut World) {
+    let (on, held) = dlssg_wanted(chosen_dlss(world), dlssg_bar(world), crate::dlss::frame_generation_loaded(), *LIVE_LOAD);
     let request = DlssgRequest {
-        on: world.resource::<FrameGeneration>().kind == FrameGenKind::Dlss && dlss_unavailable_reason(world).is_none(),
+        on,
+        held,
         // At most what the GPU allows once it is known (`DLSSGState::numFramesToGenerateMax`).
         frames: world.resource::<DlssgFrames>().0.clamp(1, match crate::dlss::frame_generation_max() {
             0 => 3,
@@ -421,12 +507,17 @@ fn follow_switch(world: &mut World) {
 /// What [`log_switch`] last said: the choice, why it cannot run, the refresh rate.
 type SwitchState = (FrameGenKind, Option<&'static str>, Option<u32>);
 
+/// What [`log_switch`] says of a DLSS choice that could run but waits for the next start.
+fn dlss_waits_line() -> String {
+    format!("frame generation: DLSS chosen: {DLSSG_WAITS}")
+}
+
 fn log_switch(world: &World, mut said: Local<Option<SwitchState>>) {
     let kind = world.resource::<FrameGeneration>().kind;
     let reason = match kind {
         FrameGenKind::Off => None,
         FrameGenKind::Fsr => unavailable_reason(world),
-        FrameGenKind::Dlss => dlss_unavailable_reason(world),
+        FrameGenKind::Dlss => dlss_unavailable_reason(world).or_else(|| dlssg_waits(world).then_some(DLSSG_WAITS)),
     };
     let refresh = world.resource::<crate::frame_pace::Refresh>().millihertz;
     let now = (kind, reason, refresh);
@@ -437,6 +528,7 @@ fn log_switch(world: &World, mut said: Local<Option<SwitchState>>) {
     *said = Some(now);
     let on = kind == FrameGenKind::Fsr;
     match (kind, reason) {
+        (FrameGenKind::Dlss, Some(DLSSG_WAITS)) => return info!("{}", dlss_waits_line()),
         (FrameGenKind::Dlss, Some(why)) => return warn!("frame generation: DLSS chosen but not running ({why})"),
         (FrameGenKind::Dlss, None) => {
             return info!("frame generation: DLSS Frame Generation (NVIDIA, through Streamline; the generated frames per real frame on the Generated frames row; latency reduction on)")
@@ -708,12 +800,14 @@ fn prepare(
     queue: Res<RenderQueue>,
     request: Res<FrameGenRequest>,
     mut renderer: ResMut<FrameGenRenderer>,
-    mut views: Query<(Entity, Option<&PreparedUpscale>, Has<PreparedFsr>, &mut CameraMainTextureUsages, Option<&mut PreparedFrameGen>)>,
+    mut views: Query<(Entity, Option<&PreparedUpscale>, &mut CameraMainTextureUsages, Option<&mut PreparedFrameGen>)>,
 ) {
-    for (entity, prepared, fsr_draws, mut usages, old) in &mut views {
-        // Only a view FSR draws (frame generation is FSR's own); its sizes are the common
-        // prepared view's.
-        let Some(fsr) = prepared.filter(|f| fsr_draws && request.on && supports_size(f.output_size)) else {
+    for (entity, prepared, mut usages, old) in &mut views {
+        // Only a view FSR 3.1 or DLSS draws; its sizes are the common prepared view's.
+        let Some(upscaler) = prepared.filter(|u| {
+            let upscaler_draws = matches!(u.camera.settings.upscaler(), Upscaler::Fsr | Upscaler::Dlss);
+            upscaler_draws && request.on && supports_size(u.output_size)
+        }) else {
             if old.is_some() {
                 commands.entity(entity).remove::<PreparedFrameGen>();
             }
@@ -727,45 +821,45 @@ fn prepare(
             (OpticalFlowContext::new(device, true), FrameInterpolationContext::new(device, flags, FRAME_FORMAT))
         });
         match old {
-            Some(mut old) if old.render_size == fsr.render_size && old.output_size == fsr.output_size => {
+            Some(mut old) if old.render_size == upscaler.render_size && old.output_size == upscaler.output_size => {
                 old.playing = request.playing;
             }
             _ => {
-                info!("frame generation: {}x{} -> {}x{}, a generated frame between each two real frames", fsr.render_size.x, fsr.render_size.y, fsr.output_size.x, fsr.output_size.y);
-                commands.entity(entity).insert(PreparedFrameGen::new(pair, device.wgpu_device(), &queue, fsr.render_size, fsr.output_size, request.playing));
+                info!("frame generation: {}x{} -> {}x{}, a generated frame between each two real frames", upscaler.render_size.x, upscaler.render_size.y, upscaler.output_size.x, upscaler.output_size.y);
+                commands.entity(entity).insert(PreparedFrameGen::new(pair, device.wgpu_device(), &queue, upscaler.render_size, upscaler.output_size, request.playing));
             }
         }
     }
 }
 
-/// Frame interpolation's prepare pass: this frame's depth and motion, as FSR got them, with
-/// FSR's jitter (as FidelityFX SDK 1.1.4's `ffxFsr3ContextDispatchFrameGenerationPrepare`
+/// Frame interpolation's prepare pass: this frame's depth and motion, as the upscaler got them,
+/// with its jitter (as FidelityFX SDK 1.1.4's `ffxFsr3ContextDispatchFrameGenerationPrepare`
 /// passes the upscaler's on; AMD's pass reads it only for display-resolution motion vectors).
 fn prepare_pass(
-    view: ViewQuery<(&PreparedUpscale, &PreparedFrameGen, Option<&ViewPrepassTextures>, &TemporalJitter), With<PreparedFsr>>,
+    view: ViewQuery<(&PreparedUpscale, &PreparedFrameGen, Option<&ViewPrepassTextures>, &TemporalJitter)>,
     renderer: Res<FrameGenRenderer>,
     mut ctx: RenderContext,
 ) {
-    let (fsr, fg, prepass, jitter) = view.into_inner();
+    let (upscaler, fg, prepass, jitter) = view.into_inner();
     let Some((_, interpolation)) = &renderer.0 else { return };
     let motion = prepass.and_then(|p| p.motion_vectors.as_ref());
-    // A frame FSR did not reconstruct (its spatial fallback) has no inputs worth reading.
-    let (Some(motion), true) = (motion, fsr.history_valid.load(Ordering::Relaxed)) else {
+    // A frame the upscaler did not reconstruct (its spatial fallback) has no inputs worth reading.
+    let (Some(motion), true) = (motion, upscaler.history_valid.load(Ordering::Relaxed)) else {
         fg.prepared.store(false, Ordering::Relaxed);
         return;
     };
-    let camera = &fsr.camera;
+    let camera = &upscaler.camera;
     let recording = crate::frame_pace::recording();
     interpolation.prepare(
         &mut fg.interpolation.lock().unwrap(),
         ctx.command_encoder(),
         &FrameInterpolationPrepareInfo {
-            depth: &fsr.depth,
+            depth: &upscaler.depth,
             motion_vectors: &motion.texture.texture,
-            render_size: fsr.render_size.to_array(),
-            // Bevy's offset is minus FSR's (fsr.rs `prepare`).
+            render_size: upscaler.render_size.to_array(),
+            // Bevy's offset is minus the upscaler's (upscaler/prep.rs / fsr.rs / dlss).
             jitter_offset: (-jitter.offset).to_array(),
-            motion_vector_scale: (-fsr.render_size.as_vec2()).to_array(),
+            motion_vector_scale: (-upscaler.render_size.as_vec2()).to_array(),
             camera_near: f32::MAX,
             camera_far: camera.near,
             camera_fov_y: camera.fov,
@@ -799,7 +893,7 @@ pub(crate) fn capture_hudless(view: ViewQuery<(&ViewTarget, &PreparedFrameGen)>,
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn generate(
     world: &World,
-    view: ViewQuery<(&ViewTarget, &PreparedUpscale, &PreparedFrameGen, &ExtractedCamera, Option<&UiCameraView>), With<PreparedFsr>>,
+    view: ViewQuery<(&ViewTarget, &PreparedUpscale, &PreparedFrameGen, &ExtractedCamera, Option<&UiCameraView>)>,
     renderer: Res<FrameGenRenderer>,
     pending: Res<PendingReal>,
     pending_generated: Res<PendingGenerated>,
@@ -810,7 +904,7 @@ fn generate(
     windows: Query<(MainEntity, &ExtractedWindow, Option<&DeferredSwapchain>)>,
     mut ctx: RenderContext,
 ) {
-    let (target, fsr, fg, camera, ui) = view.into_inner();
+    let (target, upscaler, fg, camera, ui) = view.into_inner();
     let Some((optical_flow, interpolation)) = &renderer.0 else { return };
     if !fg.prepared.swap(false, Ordering::Relaxed) || !fg.playing {
         // Nothing to interpolate from next frame: it starts again with a reset.
@@ -821,7 +915,7 @@ fn generate(
         fg.history.store(false, Ordering::Relaxed);
         return;
     };
-    let reset = fsr.reset || !fg.history.load(Ordering::Relaxed);
+    let reset = upscaler.reset || !fg.history.load(Ordering::Relaxed);
     let recording = crate::frame_pace::recording();
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -866,12 +960,12 @@ fn generate(
         current_backbuffer_hudless: current_hudless,
         output,
         optical_flow: &of_view,
-        render_size: fsr.render_size.to_array(),
+        render_size: upscaler.render_size.to_array(),
         camera_near: f32::MAX,
-        camera_far: fsr.camera.near,
-        camera_fov_y: fsr.camera.fov,
+        camera_far: upscaler.camera.near,
+        camera_fov_y: upscaler.camera.fov,
         view_space_to_meters_factor: 1.0 / 70.0,
-        frame_time_delta: fsr.camera.delta_ms,
+        frame_time_delta: upscaler.camera.delta_ms,
         reset,
         backbuffer_transfer_function: 2,
         min_max_luminance: [0.0, 80.0],
@@ -1457,10 +1551,11 @@ mod tests {
         assert_eq!(srgb8(2.0), 255, "clamped");
     }
 
-    /// Frame generation follows the effective upscaler: held off with the DLSS reason while
-    /// DLSS draws, running on FSR while DLSS only waits for a restart.
+    /// Frame generation follows the effective upscaler: usable when FSR 3.1 or DLSS draws,
+    /// held off when SGSR 2 or no temporal upscaler draws, and running on FSR while DLSS waits
+    /// for a restart.
     #[test]
-    fn frame_generation_needs_fsr_drawing_and_says_so_with_dlss() {
+    fn frame_generation_needs_fsr_or_dlss_drawing() {
         use crate::upscaler::{DlssState, Session, UpscaleQuality, UpscalerChoice, UpscalerStatus};
         let mut app = App::new();
         app.insert_resource(crate::graphics::Graphics::preset(crate::graphics::Preset::Vanilla))
@@ -1468,25 +1563,25 @@ mod tests {
             .insert_resource(FrameGenSupport(true))
             .insert_resource(FrameGeneration { kind: FrameGenKind::Fsr })
             .insert_resource(crate::frame_pace::FramePace { sync: crate::frame_pace::DisplaySync::Vsync, cap: 0 });
-        assert_eq!(unavailable_reason(app.world()), Some("Needs FSR 3.1"));
+        assert_eq!(unavailable_reason(app.world()), Some("Needs FSR 3.1 or DLSS"));
         assert!(!usable(app.world()));
         let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None, metalfx: None };
         let mut status = UpscalerStatus::new(ready);
         status.update(UpscalerChoice::Dlss(UpscaleQuality::Quality));
         app.insert_resource(status);
         app.world_mut().resource_mut::<crate::graphics::Graphics>().upscaler = UpscalerChoice::Dlss(UpscaleQuality::Quality);
-        assert_eq!(unavailable_reason(app.world()), Some("Not with DLSS"));
-        assert!(!usable(app.world()), "DLSS effective: frame generation does not run");
+        assert_eq!(unavailable_reason(app.world()), None);
+        assert!(usable(app.world()), "DLSS effective: FSR 3.1 frame generation runs");
         // FSR asked for in the same session (Streamline loaded): FSR draws at once in its own
         // pass, through the interposer, so frame generation runs.
         app.world_mut().resource_mut::<crate::graphics::Graphics>().set_fsr(Some(UpscaleQuality::Quality));
         app.world_mut().resource_mut::<UpscalerStatus>().update(UpscalerChoice::Fsr(UpscaleQuality::Quality));
         assert_eq!(unavailable_reason(app.world()), None);
         assert!(usable(app.world()), "FSR effective with Streamline loaded");
-        // And back to DLSS: held off again.
-        app.world_mut().resource_mut::<crate::graphics::Graphics>().upscaler = UpscalerChoice::Dlss(UpscaleQuality::Quality);
-        app.world_mut().resource_mut::<UpscalerStatus>().update(UpscalerChoice::Dlss(UpscaleQuality::Quality));
-        assert_eq!(unavailable_reason(app.world()), Some("Not with DLSS"));
+        // SGSR 2 effective: frame generation stays held off.
+        app.world_mut().resource_mut::<crate::graphics::Graphics>().upscaler = UpscalerChoice::Sgsr2(UpscaleQuality::Quality);
+        app.world_mut().resource_mut::<UpscalerStatus>().update(UpscalerChoice::Sgsr2(UpscaleQuality::Quality));
+        assert_eq!(unavailable_reason(app.world()), Some("Needs FSR 3.1 or DLSS"));
         assert!(!usable(app.world()));
         // A session without Streamline, FSR drawing and DLSS asked for: FSR runs until the restart.
         let stock = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None, metalfx: None };
@@ -1556,6 +1651,33 @@ mod tests {
         app.world_mut().resource_mut::<DlssgFrames>().0 = 2;
         app.update();
         assert_eq!(app.world().resource::<Seen>().0, 2, "the frame pacing sees this frame's request");
+    }
+
+    /// #9543: DLSS-G is loaded in play only with the comparison aid; the upscaler going off
+    /// keeps it loaded with its mode off, anything else unloads it.
+    #[test]
+    fn dlssg_is_not_loaded_in_play() {
+        use DlssgBar::{None as Free, Other, Upscaler};
+        for live in [false, true] {
+            assert_eq!(dlssg_wanted(true, Free, true, live), (true, false), "loaded at the start: runs");
+            assert_eq!(dlssg_wanted(true, Upscaler, true, live), (true, true), "the upscaler off: held, not unloaded");
+            assert_eq!(dlssg_wanted(true, Other, true, live), (false, false), "Vertical sync: unloaded");
+            assert_eq!(dlssg_wanted(false, Free, true, live), (false, false), "the row off: unloaded");
+            assert_eq!(dlssg_wanted(true, Upscaler, false, live), (false, false), "nothing to hold");
+        }
+        assert_eq!(dlssg_wanted(true, Free, false, false), (false, false), "chosen in play: not loaded");
+        assert_eq!(dlssg_wanted(true, Free, false, true), (true, false), "the aid loads it at once");
+    }
+
+    /// The row says so exactly while the choice waits for the next start.
+    #[test]
+    fn a_dlss_choice_made_in_play_waits_for_the_next_start() {
+        assert!(waits(true, || true, false, false));
+        assert!(!waits(true, || true, true, false), "loaded at the start");
+        assert!(!waits(true, || true, false, true), "the aid loads it at once");
+        assert!(!waits(true, || false, false, false), "it cannot run: the row gives that reason");
+        assert!(!waits(false, || true, false, false), "not chosen");
+        assert!(DLSSG_WAITS_NOTE.chars().count() <= 200);
     }
 
     #[test]

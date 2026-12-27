@@ -298,6 +298,20 @@ off by default, saved in `NVForever.ini` `[Settings]` [design: #3305]).
 - Command-line switches: `--window`
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `gpu`: GPU
+
+- On the page: The graphics card the game runs on. Auto: the game picks, as before. Takes
+  effect at the next start.
+- In full: Shown only with two or more graphics cards to choose between (#6636). Auto leaves
+  the pick to the renderer, as before the row. A chosen card is kept by its vendor and device
+  ID and name (`gpu=10de:2786:NVIDIA GeForce RTX 4070`); when it is gone at a start, the game
+  logs it and starts on Auto, keeping the choice; on Windows the line asks for High
+  performance for nvforever.exe in Windows' graphics setting or the NVIDIA Control Panel
+  (#9135). `nvforever.exe` asks a laptop's switchable-graphics driver for the discrete GPU
+  itself (`NvOptimusEnablement`, `AmdPowerXpressRequestHighPerformance`, #9135), so on such a
+  laptop the dedicated card is listed. `WGPU_ADAPTER_NAME`, when set, wins.
+- Registered in `engine/nvforever/src/gpu_choice.rs`
+
 ### `resolution`: Resolution
 
 - On the page: The window's size, or in full screen the monitor's (its own size:
@@ -411,17 +425,22 @@ off by default, saved in `NVForever.ini` `[Settings]` [design: #3305]).
 
 ### `anti-aliasing`: Anti-aliasing
 
-- On the page: How edges are smoothed: multisampling 2x, 4x or 8x (dearer at each step) or
-  FXAA, SMAA or TAA afterwards. Shown while no upscaler is chosen.
+- On the page: Multisampling 2x, 4x or 8x (dearer each step; 2x, 8x where supported) or
+  FXAA, SMAA or TAA after. Shown with Upscaler Off or Bilinear (FXAA, SMAA).
 - In full: How edges are smoothed: multisampling Off, 2x, 4x or 8x (--msaa; the cut-out
-  edges of plants too), or the picture smoothed afterwards: FXAA (cheapest, softest), SMAA
+  edges of plants too; 2x and 8x only where the device's adapter lists that sample count
+  for the view's colour and depth formats — WebGPU guarantees only 1 and 4 — and a saved
+  or --msaa count the device lacks is lowered to the nearest it supports, logged once),
+  or the picture smoothed afterwards: FXAA (cheapest, softest), SMAA
   (sharper, a little dearer) or TAA (over the frames; plants too, soft while moving;
   --graphics-only fxaa, smaa or taa). Multisampling is the dearest, more at each step: at
   1920x1080 on an RTX 4070, 2x added about 0.8 ms a frame, 4x about 1.3 ms and 8x about 2.3
   ms (Goodsprings and Novac at noon); FXAA, SMAA and TAA cost less than 4x. Where the
   processor sets the pace (the Strip at night) the choice costs next to nothing. While an
-  upscaler (FSR 3.1 or DLSS) is on it does the anti-aliasing itself, so this row reads Off
-  (upscaling active); your choice comes back when Upscaler is Off.
+  upscaler is active it handles anti-aliasing. The row is hidden while an upscaler is
+  selected, except Bilinear, which only stretches the picture: under it FXAA and SMAA still
+  apply, while multisampling and TAA step aside. Your saved choice comes back when Upscaler
+  is Off.
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice.
 - Command-line switches: `--msaa`, `--graphics-only`
@@ -1070,6 +1089,21 @@ it and do nothing else; a key or button is swapped only with a control of the sa
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `no-interior-sun-shadows`: No sun shadows indoors
+
+- On the page: On: in a room with its own light the sun casts no shadows, which saves frame
+  time. Off keeps them. Whether the original casts them indoors is not known yet.
+- In full: In an interior with lighting of its own (XCLL or a lighting template) the sun's
+  light is the cell's directional light. Off (the default) it casts the day's shadow cascades
+  there, as before; On it casts no shadow maps indoors, which saves the cascades' culling and
+  drawing in every interior (#5246's trace: 2.1% + 5.1% of the CPU on the Lucky 38's casino
+  floor, 0.17 ms of GPU in Doc Mitchell's house). The cell's directional light then lights
+  every surface facing it unshadowed; lamps keep their own shadows and contact shadows stay.
+  Off by default until observer check #101 says whether the original shadows from that light
+  [design: maintainer 2026-12-13]. Greyed while Sun shadows is off. No quality preset sets
+  this row.
+- Registered in `engine/nvforever/src/settings.rs`
+
 ### `cloud-shadows`: Cloud shadows (experimental)
 
 - On the page: On: the weather's clouds cast soft shadows that drift over the land, only
@@ -1149,6 +1183,41 @@ it and do nothing else; a key or button is swapped only with a control of the sa
   true/false, on/off, yes/no) still loads as Quality or Off.
 - Command-line switches: `--graphics`, `--ambient-occlusion`
 - More: docs/design/graphics-enhanced.md
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `cloud-height`: Cloud height
+
+- On the page: How high the volumetric clouds float: higher, they look smaller and more of
+  them show. Physical lighting only. Not in the original.
+- In full: Default, High, Higher or Highest: the base of the volumetric clouds drawn under
+  Physical lighting stands 1, 1.5, 2.5 or 4 times as high over the land as before the row
+  (Default is the picture as before). The clouds keep their size, so higher ones look smaller
+  from the ground and more of them are in view; their shadows on the ground, their light,
+  the lightning in them and their reflection in water move with them. A change eases in over
+  a second and a half while the clouds are drawn. It does not move the clouds drawn without
+  Physical lighting, so it is greyed while they are not drawn: "Needs Volumetric Clouds."
+  while Volumetric clouds is Off. In the game Physical lighting counts as this run has it: a
+  run started with it keeps the row free, even with the Physical lighting row turned off
+  since. A run started without it: "Needs Physical Lighting." while that row is off,
+  otherwise "After a restart (Physical Lighting)". A material pack is not needed. The
+  launcher greys it while either row is off. The steps were chosen from
+  stills at a plain and on a peak (14 Dec 2026) [design]. Not in the original.
+- Kept in the INI by name (`cloud-height=Higher`); no command-line switch.
+- More: docs/design/graphics-enhanced.md §3.23 ("Cloud height")
+- Registered in `engine/nvforever/src/settings.rs` (engine/nvforever/src/cloud_height.rs)
+
+### `interior-beams`: Interior light beams (experimental)
+
+- On the page: Daylight through windows shows as soft beams in the air indoors, in place of the flat ray cards. Not in the original.
+- Choices: Off and High. Off is the default in every preset. The row takes effect in the current room.
+- In full: while the row is High, the whole view is drawn through the HDR picture (fp16),
+  indoors and outdoors alike, so going through a door does not switch the camera's picture
+  format; Off gives the view back to the other rows' choice [design, #4698]. So with High the
+  passes that run only on an HDR view (subsurface scattering's screen pass, when that row is
+  on) run outdoors too, as they do with the volumetric clouds or the light in the air.
+- Command-line switches: `--graphics-only` (`interior-beams` is High)
+- Kept in the INI by name (`interior-beams=High`).
+- More: docs/design/room-beams.md
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `light-shafts`: Sun shafts
@@ -1260,11 +1329,14 @@ it and do nothing else; a key or button is swapped only with a control of the sa
 
 ## Graphics › Water
 
-### `water-reflections`: Screen-space reflections
+### `water-reflections`: Water reflections
 
 - On the page: On: water the mirrored reflection does not reach (another height, interiors)
   reflects what is on the screen instead of only the sky.
-- Command-line switches: `--graphics`
+- In full: The row was labelled Screen-space reflections until the reflections on authored
+  materials (`screen-space-reflections`) took that name (#6151); its key and saved settings are
+  unchanged.
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1297,6 +1369,31 @@ stretches drift downstream. Vanilla leaves the switch off. Enhanced turns it on.
   (outdoors). Off: the world ends at the loaded cells.
 - Command-line switches: `--no-lod`
 - Registered in `engine/nvforever/src/settings.rs`
+
+### `texture-streaming`: Texture streaming
+
+- On the page: On: world textures load small and sharpen as you get close, which lowers
+  video memory use. Textures may be seen sharpening. Takes effect at the next start.
+- In full: [design] On: a texture a world model asks for first loads two mip levels
+  blurrier than Texture size allows (keeping at least 3 levels), and is reloaded sharper,
+  within about a second, once its object is seen big on screen; behind a loading screen (a
+  start, a door, a fast travel, a save load) the textures in view are reloaded before it
+  comes down, the screen waiting up to 3 s for them (#9020); while video memory is tight
+  a texture not seen for 10 seconds steps back one level at a time. Landscape, interface,
+  cube map, first-person and Pip-Boy textures load as before. On by default (the owner,
+  2026-12-15, #8266; off by default from #7502 until then): a start with no saved row
+  streams, and Defaults puts it back on. A saved `0` stays, even one written by an older
+  build while off was the default (the page saves every row when any changes). No quality
+  preset sets it; a benchmark does not read it and stays off (the test aid still works
+  there). Read once at the start, so a change
+  applies at the next start. Kept in the INI as `1` or `0`. The test aid
+  `NVF_TEXTURE_STREAMING` (`1` on, `0` off) overrides the saved row for a run; it stays
+  off while `NVF_PLAY_TEST_TEXTURE_SWAP` is set. On a GPU that draws the world's materials
+  without bindless textures, streaming stays off whatever the row or the test aid asks, the
+  log says why, and the row is greyed ("Needs a GPU with bindless textures."); with no
+  render device it also stays off, with a warning. Not in the original.
+- More: docs/design/streaming-hitches.md
+- Registered in `engine/nvforever/src/texture_streaming.rs`
 
 ### `full-detail`: Full-detail scenery
 
@@ -1390,6 +1487,47 @@ stretches drift downstream. Vanilla leaves the switch off. Enhanced turns it on.
 - Command-line switches: `--graphics-only` (`--graphics-only no-authored-reflections`)
 - More: docs/spec-notes/pbr-materials.md
 - Registered in `engine/nvforever/src/settings.rs`
+
+### `screen-space-reflections`: Screen-space reflections (experimental)
+
+- On the page: On: pack materials also reflect the screen, not only the sky and lamps. Costs
+  frame rate and memory. Takes effect at the next start. Not in the original.
+- In full: [design, #6151] Once the view's size is known the game's note gives the memory the
+  row takes there ("Uses about 121.6 MB at 1920x1080 with 4x multisampling"). Where an authored
+  material reflects the small cube of Reflections on authored materials and its roughness is
+  under the Reflection reach (below), the reflected ray is followed across the depth of what is
+  on the screen, and where it meets something the picture there takes the cube's place, blurred
+  as much as the surface's roughness and the distance to what it reflects spread the
+  reflection. Where it meets nothing, leaves the screen or faces the camera, the cube's
+  reflection stays as it was. Only what is on the screen can be reflected: the sky, water,
+  blended shapes and the first-person weapon are never reflected. Single-sample and
+  multisampled views alike; the world view is kept HDR while it runs. Memory: the thin surface
+  buffer (8 bytes a sample, plus a resolved copy with multisampling) and a copy of the picture
+  with its blur levels (8 bytes a pixel, about a third more for the levels), and on a view
+  without temporal anti-aliasing or an upscaler a texture for its smoothing filter (8 bytes a
+  pixel): about 38.7 MB at 1920x1080 with temporal anti-aliasing, 55.3 MB without
+  anti-aliasing, 121.6 MB with 4x multisampling. Greyed while Authored materials or
+  Reflections on authored materials is off, and, while off, where the GPU cannot draw the
+  buffer with the view's multisampling (8x is not guaranteed for every format). Off by default
+  and in every preset. Read at the start.
+- Command-line switches: `--graphics-only`
+- More: docs/design/graphics-enhanced.md §3.28
+- Registered in `engine/nvforever/src/settings.rs` (its rules: `engine/nvforever/src/surface_buffer/reflect.rs`)
+
+### `screen-space-reflections-reach`: Reflection reach
+
+- On the page: How rough a surface may be and still show screen reflections. Higher reaches
+  duller surfaces, at more cost and with softer reflections.
+- In full: [design, #6151] The roughness (0 smooth, 1 fully rough) from which the screen-space
+  reflections add nothing; they fade in from 0.15 below it. 0.30 to 0.90 in steps of 0.05, shown
+  as the roughness; 0.60 by default [design: to be tuned by eye]. A higher reach traces more of
+  the picture, so it costs more, and the duller surfaces it adds show blurred reflections.
+  Applies at once. Greyed unless Screen-space reflections is on (and so also while Authored
+  materials or Reflections on authored materials is off). The INI keeps the slider's part, 0 for
+  0.30 to 1 for 0.90.
+- Command-line switches: none
+- More: docs/design/graphics-enhanced.md §3.28
+- Registered in `engine/nvforever/src/surface_buffer/reflect.rs`
 
 ### `terrain-height-blend`: Terrain height blending
 

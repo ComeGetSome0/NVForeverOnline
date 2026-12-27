@@ -434,14 +434,16 @@ fn device_check(api: &Api, full: &Snapshot, narrowed: Option<&Snapshot>, frame_g
     // The same candidates `judge` checked, for the pin (preflight.rs `pin`); Bevy reads
     // `WGPU_ADAPTER_NAME` the same way (vendor/bevy_render/src/renderer/mod.rs:273-275).
     let picks = preflight::candidates(&snapshot.devices);
-    let user_name = std::env::var("WGPU_ADAPTER_NAME").ok();
+    // A GPU the player chose on the GPU row (gpu_choice.rs, #6636) stands as the variable does.
+    let user_name = std::env::var("WGPU_ADAPTER_NAME").ok().or_else(|| crate::gpu_choice::chosen().map(|g| g.name.clone()));
     let pin = match preflight::pin(&snapshot.devices, &picks, user_name.as_deref()) {
         Pin::Set(pin) => {
             note(Level::INFO, format!("adapter pin: the renderer is asked for {} (Bevy's adapter name), the one checked NVIDIA GPU", pin.name));
             Some(pin)
         }
         Pin::UserChose => {
-            note(Level::INFO, "adapter pin: none, WGPU_ADAPTER_NAME is set; every GPU Vulkan exposes passed the device check");
+            let by = if std::env::var_os("WGPU_ADAPTER_NAME").is_some() { "WGPU_ADAPTER_NAME is set" } else { "the GPU row chose one" };
+            note(Level::INFO, format!("adapter pin: none, {by}; every GPU Vulkan exposes passed the device check"));
             None
         }
         Pin::Declined(why) => {
@@ -458,14 +460,19 @@ fn device_check(api: &Api, full: &Snapshot, narrowed: Option<&Snapshot>, frame_g
 /// shows an NVIDIA GPU beside another maker's (#2921): a desktop CPU's integrated graphics,
 /// short of DLSS's extensions, otherwise keeps DLSS off on every such machine. The variable is
 /// set only for this probe; `keep_nvidia_only` sets it for the run when the device check needs
-/// it. `None` when the player set a filter or `WGPU_ADAPTER_NAME` (their choice stands), the
-/// GPUs are one maker's, or the second snapshot cannot stand in for the first.
+/// it. `None` when the player set a filter or `WGPU_ADAPTER_NAME`, or chose another maker's GPU
+/// on the GPU row (their choice stands), the GPUs are one maker's, or the second snapshot cannot stand in for the first.
 fn narrowed_probe(full: &Snapshot) -> Option<Snapshot> {
     if !preflight::mixed_vendors(&full.devices) {
         return None;
     }
     if let Some(set) = [preflight::DRIVERS_SELECT, preflight::DRIVERS_DISABLE, "WGPU_ADAPTER_NAME"].into_iter().find(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty())) {
         note(Level::INFO, format!("NVIDIA's driver alone: not tried, {set} is set"));
+        return None;
+    }
+    // A GPU of another maker chosen on the GPU row (#6636) would be hidden by the filter.
+    if let Some(g) = crate::gpu_choice::chosen().filter(|g| g.vendor != 0 && g.vendor != preflight::NVIDIA_VENDOR) {
+        note(Level::INFO, format!("NVIDIA's driver alone: not tried, the GPU row chose {}", g.describe()));
         return None;
     }
     // The loader reads the variable when an instance is made [documented: Vulkan-Loader
@@ -991,7 +998,8 @@ fn frame_generation_after_device(api: &Api, held: &Held, identity: Option<(vk::P
     // again once the window's swapchain is made (`frame_token.rs`, "Reflex and the swapchain").
     let reflex = super::frame_token::set_reflex_options(REFLEX_MODE_LOW_LATENCY, 0).map_or(SlResult::OK, |(_, _, r)| r);
     // DLSS-G stays loaded when the start's choice is DLSS; otherwise it is unloaded now, before
-    // the window's swapchain exists, and loaded when chosen (`frame_gen.rs`).
+    // the window's swapchain exists; chosen later it waits for the next start (#9543,
+    // `crate::frame_gen::dlssg_wanted`).
     let at_start = FG_AT_START.load(std::sync::atomic::Ordering::Relaxed);
     let unloaded = if at_start { None } else { Some(unload(api, FEATURE_DLSS_G)) };
     let loaded = unloaded.is_none_or(|r| !r.is_ok());
@@ -1004,7 +1012,7 @@ fn frame_generation_after_device(api: &Api, held: &Held, identity: Option<(vk::P
             reflex.name(),
             match unloaded {
                 None => "kept loaded: the start's Frame generation choice is DLSS".to_string(),
-                Some(r) => format!("unloaded before the window's swapchain ({}): loaded when DLSS is chosen", r.name()),
+                Some(r) => format!("unloaded before the window's swapchain ({}): loaded at a start with DLSS chosen", r.name()),
             },
             loaded_text(api, FEATURE_DLSS_G),
             loaded_text(api, FEATURE_REFLEX)
@@ -1326,6 +1334,14 @@ mod tests {
     use super::*;
     use crate::dlss::ffi::PREFERENCE_DISABLE_CL_STATE_TRACKING;
 
+    /// Held by every test that calls `sl_log`: the waiting lines and the folds are the
+    /// process's own, so a line from a test beside it would be counted as the test's.
+    static SL_LOG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn sl_log_alone() -> std::sync::MutexGuard<'static, ()> {
+        SL_LOG.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[test]
     fn preferences_for_the_spike() {
         let folder = wide(std::ffi::OsStr::new("C:\\nvf\\dlss"));
@@ -1370,6 +1386,7 @@ mod tests {
 
     #[test]
     fn log_callback_buffers_streamline_lines() {
+        let _alone = sl_log_alone();
         // SAFETY: a NUL-terminated message, as Streamline passes.
         unsafe { sl_log(LOG_TYPE_WARN, c"[sl] test line\n".as_ptr()) };
         // SAFETY: a null message is ignored.
@@ -1378,8 +1395,83 @@ mod tests {
         assert!(pending.iter().any(|(l, t)| *l == Level::WARN && t == "DLSS: sl: [sl] test line"));
     }
 
+    /// #8610: a Streamline line that repeats (ignoring its time stamps and numbers) is said
+    /// once and counted, so a per-frame warning stops flooding the log; the first occurrence
+    /// is pushed (the crash and report logs keep it), the repeats are not.
+    #[test]
+    fn repeated_streamline_lines_are_folded_to_the_first() {
+        let _alone = sl_log_alone();
+        let first = c"[16-36-15][sl][warn][tid:1][0s:0ms:0us]commonInterface.cpp:1[slEvaluateFeatureInternal] Exceeded VRAM budget, various performance issues including stuttering can be expected";
+        let second = c"[16-36-19][sl][warn][tid:1][0s:4ms:12us]commonInterface.cpp:1[slEvaluateFeatureInternal] Exceeded VRAM budget, various performance issues including stuttering can be expected";
+        let different = c"[16-36-19][sl][warn][tid:1][0s:4ms:12us]dlfgPresent.cpp:2[dlfgPresent] Out of order frame - will skip the present.";
+        let key = |line: &CStr| super::super::sl_key(line.to_str().unwrap());
+        assert_eq!(key(first), key(second), "only the time stamps differ");
+        assert_ne!(key(first), key(different));
+        super::super::SL_SAID.lock().unwrap().clear();
+        let pending_before = super::super::PENDING.lock().unwrap().len();
+        // SAFETY: NUL-terminated messages, as Streamline passes.
+        unsafe { sl_log(LOG_TYPE_WARN, first.as_ptr()) };
+        unsafe { sl_log(LOG_TYPE_WARN, second.as_ptr()) };
+        unsafe { sl_log(LOG_TYPE_WARN, different.as_ptr()) };
+        unsafe { sl_log(LOG_TYPE_WARN, different.as_ptr()) };
+        let pending = super::super::PENDING.lock().unwrap();
+        let sl: Vec<&String> = pending.iter().skip(pending_before).map(|(_, t)| t).filter(|t| t.starts_with("DLSS: sl: ")).collect();
+        assert_eq!(sl.len(), 2, "the repeats are not pushed: {sl:?}");
+        assert!(sl[0].contains("Exceeded VRAM budget") && sl[1].contains("Out of order frame"), "{sl:?}");
+        drop(pending);
+        let said = super::super::SL_SAID.lock().unwrap();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said.iter().any(|(_, count)| *count == 2), "the repeat is counted: {said:?}");
+        drop(said);
+        super::super::report_sl();
+        // `report_sl` takes the folds; a second call says nothing.
+        assert!(super::super::SL_SAID.lock().unwrap().is_empty());
+        super::super::report_sl();
+        super::super::SL_SAID.lock().unwrap().clear();
+    }
+
+    /// `line` as Streamline's log callback passes it, NUL-terminated.
+    fn say_sl(line: &str) {
+        let line = std::ffi::CString::new(line).expect("no NUL inside a log line");
+        // SAFETY: a NUL-terminated message that outlives the call, as Streamline passes.
+        unsafe { sl_log(LOG_TYPE_WARN, line.as_ptr()) };
+    }
+
+    /// #8610 follow-up: past `SL_SAID_CAP` distinct keys, lines are pushed unfolded instead of
+    /// adding more keys, so a line carrying a pointer or handle cannot slow every callback.
+    #[test]
+    fn the_fold_stops_adding_keys_past_the_cap() {
+        let _alone = sl_log_alone();
+        super::super::SL_SAID.lock().unwrap().clear();
+        let pending_before = super::super::PENDING.lock().unwrap().len();
+        // Fill to the cap with lines of different words: `sl_key` drops the digits, so a number
+        // is spelled in letters, base 16 as `a` to `p`.
+        for i in 0..super::super::SL_SAID_CAP {
+            let word: String = [i >> 8, i >> 4, i].iter().map(|n| char::from(b'a' + (n & 15) as u8)).collect();
+            say_sl(&format!("[16-36-15][sl][warn][tid:1][0s:0ms:0us]test.cpp:1[test] line {word}"));
+        }
+        let said = super::super::SL_SAID.lock().unwrap();
+        assert_eq!(said.len(), super::super::SL_SAID_CAP, "filled to the cap: {}", said.len());
+        drop(said);
+        // One more distinct line: past the cap, it is pushed unfolded, not added.
+        let over = "[16-36-19][sl][warn][tid:1][0s:4ms:12us]test.cpp:1[test] line over";
+        say_sl(over);
+        let said = super::super::SL_SAID.lock().unwrap();
+        assert_eq!(said.len(), super::super::SL_SAID_CAP, "the cap holds: {}", said.len());
+        assert!(!said.iter().any(|(k, _)| k.contains("line over")), "the over-cap line is not keyed");
+        drop(said);
+        let pending = super::super::PENDING.lock().unwrap();
+        let sl: Vec<&String> = pending.iter().skip(pending_before).map(|(_, t)| t).filter(|t| t.starts_with("DLSS: sl: ")).collect();
+        assert_eq!(sl.len(), super::super::SL_SAID_CAP + 1, "all lines pushed: {}", sl.len());
+        assert!(sl.last().unwrap().contains("line over"), "the over-cap line is pushed: {:?}", sl.last());
+        drop(pending);
+        super::super::report_sl();
+        super::super::SL_SAID.lock().unwrap().clear();
+    }
+
     #[test]
     fn an_ngx_evaluate_error_line_from_the_callback_is_latched() {
+        let _alone = sl_log_alone();
         // A line written here in the shape of `sl.common`'s format string
         // (`src/commonEntry.cpp:792`).
         let before = super::super::ngx_errors_total();

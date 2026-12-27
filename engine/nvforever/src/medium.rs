@@ -45,7 +45,8 @@
 //! upscaler or jitter changes, a new image); the render world echoes the epoch it traced for,
 //! and the volume is shown only while the echo is this epoch's and the write was whole
 //! ([`Written::ok`]). Every loss the main world can see hands back to the flat layers in the
-//! same frame. A frame the render world alone cannot draw leaves an image that has had a whole
+//! same frame, but for a new render size alone: the last image stays until the new one is
+//! written ([`Ledger::held`], #9934). A frame the render world alone cannot draw leaves an image that has had a whole
 //! write as it was (one frame of last frame's clouds), and clears one that never had.
 //!
 //! Debug aids (dev_aids.rs: not in release builds; read at the start, usable in a played run):
@@ -68,21 +69,23 @@ use crate::upscaler::prep::{UpscaleCamera, UpscaleSettings};
 use crate::volumetric_clouds::{needs_write, refined_rays_capped, variant_suffix, view_variant, CloudLevel, CloudVolumeUniform, RAY_BUDGET, VIEWS_DEF};
 use bevy::asset::{RenderAssetUsages, UntypedAssetId};
 use bevy::camera::MainPassResolutionOverride;
+use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::diagnostic::FrameCount;
 use bevy::image::ImageSampler;
 use bevy::pbr::{PreparedMaterial, SpecializedMaterialPipelineCache};
 use bevy::prelude::*;
 use bevy::render::camera::TemporalJitter;
-use bevy::render::diagnostic::RecordDiagnostics;
+use bevy::render::diagnostic::{DiagnosticsRecorder, RecordDiagnostics};
 use bevy::render::erased_render_asset::ErasedRenderAssets;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_3d, uniform_buffer};
+use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_3d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
 use bevy::render::render_resource::{
     AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedPipelineState, CachedRenderPipelineId,
-    ColorTargetState, ColorWrites, Extent3d, FilterMode, FragmentState, LoadOp, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, SamplerId, ShaderStages, ShaderType, StoreOp, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewId, UniformBuffer,
+    ColorTargetState, ColorWrites, CompareFunction, DepthStencilState, Extent3d, FilterMode, FragmentState, LoadOp, Operations, PipelineCache,
+    RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType,
+    SamplerDescriptor, SamplerId, ShaderStages, ShaderType, StoreOp, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    TextureView, TextureViewId, UniformBuffer,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::sync_world::{MainEntity, RenderEntity};
@@ -101,9 +104,17 @@ pub const FAR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 pub const DISTANCE_FORMAT: TextureFormat = TextureFormat::R32Float;
 /// The distance of a ray that met nothing (medium_trace.wesl, the march's `vc_empty`).
 pub const EMPTY_DISTANCE: f32 = -1.0;
+/// Sentinel stored in `trace_distance` / `history_aux.r` for a tile skipped by scene-depth sky
+/// culling (`medium_sky_cull.wesl`, `medium_resolve.wesl` `OCCLUDED_D = -1.5`; `#8587` slice 1).
+pub const OCCLUDED_DISTANCE: f32 = -2.0;
+/// Single-channel sky visibility mask written by `sky_reduce` (`1.0` sky present, `0.0` opaque).
+const SKY_MASK_FORMAT: TextureFormat = TextureFormat::R8Unorm;
+/// Hardware Early-Z depth buffer written by `sky_dilate` (`0.0` trace, `1.0` cull).
+const SKY_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 /// What a texel holds before anything is traced into it: no light, everything shows.
 const CLEAR_LIGHT: wgpu::Color = wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
 const CLEAR_DISTANCE: wgpu::Color = wgpu::Color { r: EMPTY_DISTANCE as f64, g: 0.0, b: 0.0, a: 0.0 };
+const CLEAR_OCCLUDED: wgpu::Color = wgpu::Color { r: OCCLUDED_DISTANCE as f64, g: 0.0, b: 0.0, a: 0.0 };
 /// The far end of the medium's stretch of each ray (world units): in this stage the rays are
 /// not cut by the scene (sky only), so the source's own range decides.
 pub const RAY_END: f32 = 1.0e30;
@@ -699,8 +710,26 @@ pub struct MediumOutput {
     /// The epoch the render world must echo ([`plan`]).
     pub epoch: u32,
     /// The buffer of this epoch was written whole at the right size: the volume may be shown
-    /// and the flat layers hidden.
+    /// and the flat layers hidden. Also while [`MediumOutput::held`] stands in.
     pub ready: bool,
+    /// The last drawn image, kept on the sky while a new one of another render size is made and
+    /// written ([`Ledger::held`], #9934); `None` otherwise.
+    pub held: Option<Handle<Image>>,
+    /// How many of the epoch's moves kept the volume on the sky ([`Ledger::carried`]).
+    pub carried: u32,
+}
+
+impl MediumOutput {
+    /// The image the composing material reads this frame.
+    pub fn drawn(&self) -> Option<&Handle<Image>> {
+        self.held.as_ref().or(self.image.as_ref())
+    }
+
+    /// The epoch without the moves that kept the volume on the sky: what follows the volume's
+    /// own hand-backs (the water's reflected clouds) starts again only when this moves.
+    pub fn handover_epoch(&self) -> u32 {
+        self.epoch.wrapping_sub(self.carried)
+    }
 }
 
 /// The render world's side of the gate: its systems run only while it is open. Opened when a
@@ -943,6 +972,10 @@ pub struct Ledger {
     pub key: Option<ViewKey>,
     /// The buffer was drawn last frame (a late whole report keeps it so).
     pub ready: bool,
+    /// The frame from which the last drawn image stands in for a new one of another render size.
+    pub held: Option<u32>,
+    /// The epoch's moves made while the volume stayed on the sky.
+    pub carried: u32,
 }
 
 /// What [`plan`] reads this frame.
@@ -971,6 +1004,8 @@ pub struct Plan {
     pub release: bool,
     /// The buffer may be drawn this frame.
     pub ready: bool,
+    /// Drawn from the last image, not the ledger's: the new one is not written yet.
+    pub held: bool,
     /// Why not, when it is not.
     pub why: Option<HandBack>,
 }
@@ -980,10 +1015,17 @@ pub struct Plan {
 /// image is made when the render world wants another size for this very epoch; the buffer may
 /// be drawn only while the render world's last report is for this epoch, whole and of the
 /// kept image's size.
+///
+/// A new size under the same key (the render world's own: the Sharp Pip-Boy screen row draws the
+/// view at the window's size while the Pip-Boy is up, upscaler/pipboy_native.rs) does not hand
+/// back: the last drawn image stays on the sky until the new one is written whole, for
+/// [`REPORT_STALE`] frames at most. It is read by screen position, so its size does not matter,
+/// and the flat layers never show between the two (#9934) [design].
 pub fn plan(prev: Ledger, now: Inputs) -> (Ledger, Plan) {
     let mut l = prev;
     let mut p = Plan::default();
     l.ready = false;
+    l.held = None;
     if !now.on {
         p.release = l.image.is_some();
         if l.tracing || p.release || l.key.is_some() {
@@ -1016,7 +1058,14 @@ pub fn plan(prev: Ledger, now: Inputs) -> (Ledger, Plan) {
             p.alloc = Some(w.size);
             l.image = Some(w.size);
             l.epoch = l.epoch.wrapping_add(1);
-            p.why = Some(HandBack::NewImage);
+            // The epoch matched, so neither the key nor the trace changed this frame.
+            if prev.ready && still_held(prev.held.unwrap_or(now.frame), now.frame) {
+                l.held = prev.held.or(Some(now.frame));
+                l.carried = l.carried.wrapping_add(1);
+                (l.ready, p.ready, p.held) = (true, true, true);
+            } else {
+                p.why = Some(HandBack::NewImage);
+            }
             return (l, p);
         }
     }
@@ -1035,12 +1084,26 @@ pub fn plan(prev: Ledger, now: Inputs) -> (Ledger, Plan) {
             age => (false, HandBack::TooOld(age)),
         },
     };
+    // The new image not written yet: the last one stays, unless the key changed or the proxy
+    // itself cannot be drawn.
+    if let Some(since) = prev.held.filter(|&since| !ready && !key_changed && still_held(since, now.frame)) {
+        if why != HandBack::NotWritten(WriteCause::ComposerNotReady) {
+            l.held = Some(since);
+            (l.ready, p.ready, p.held) = (true, true, true);
+            return (l, p);
+        }
+    }
     p.ready = ready;
     if !ready && p.why.is_none() {
         p.why = Some(why);
     }
     l.ready = ready;
     (l, p)
+}
+
+/// Whether an image held since frame `since` may still stand in at `now` ([`REPORT_STALE`]).
+fn still_held(since: u32, now: u32) -> bool {
+    now.wrapping_sub(since) <= REPORT_STALE
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1241,20 +1304,83 @@ pub fn describe_buffer(size: UVec2, mode: MediumMode, scale: impl Into<f64>, sid
 // The trace's uniform (pure)
 // ---------------------------------------------------------------------------------------
 
-/// medium_trace.wesl `MediumTrace`: the same fields in the same order.
+/// medium_sky_cull.wesl `SkyCull`: the same fields in the same order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
-pub struct MediumTraceUniform {
-    /// The camera's rotation times the inverse of its unjittered projection.
-    pub world_from_clip: Mat4,
-    /// xyz: the camera's position, w: the cast ray's spread ([`ray_spread`]).
-    pub origin: Vec4,
-    /// x, y: the buffer's size; z: the frame number modulo 64; w: [`RAY_END`].
-    pub grid: Vec4,
-    /// The default mode's cast pattern: x the phase (the cycle of [`corner`], advanced on each
-    /// whole reconstruction), y the start offsets ([`RayOffsets::code`]), z the tile side (1, 2 or
-    /// 3, [`TILE_SIDE`]); w is the height of the water plane above a mirror eye, zero for the main view.
-    pub tiles: Vec4,
+pub struct SkyCullUniform {
+    /// x, y: prepass depth viewport origin (pixels); z, w: prepass depth render size (pixels).
+    pub depth_rect: UVec4,
+    /// x, y: far buffer size (texels); z: tile side (1..=3); w: dilation radius (1 or 2).
+    pub grid_info: UVec4,
+    /// x: conservative reversed-Z NDC depth cutoff for sky (`<= cutoff` counts as sky); y, z, w unused.
+    pub depth_params: Vec4,
 }
+
+/// Conservative reversed-Z NDC depth threshold at or below which a prepass depth sample may
+/// belong to the opaque `SkyDome` (`sky::SKY_DEPTH_FROM`, radial distance from camera) or cleared
+/// sky (`0.0`). Returns `None` if `clip_from_view` is not a standard reverse-Z infinite
+/// perspective projection (causing `encode_sky_cull` to skip culling and trace every tile).
+pub fn sky_depth_cutoff(clip_from_view: Mat4) -> Option<f32> {
+    let fx = clip_from_view.x_axis.x.abs();
+    let fy = clip_from_view.y_axis.y.abs();
+    let near = clip_from_view.w_axis.z;
+    if !clip_from_view.is_finite()
+        || fx < 1e-4
+        || fy < 1e-4
+        || near <= 0.0
+        || clip_from_view.z_axis.z.abs() > 1e-5
+        || (clip_from_view.z_axis.w + 1.0).abs() > 1e-4
+        || clip_from_view.w_axis.w.abs() > 1e-5
+        || clip_from_view.x_axis.z.abs() > 1e-5
+        || clip_from_view.y_axis.z.abs() > 1e-5
+    {
+        return None;
+    }
+    let ray_len_max = (1.0 + 1.0 / (fx * fx) + 1.0 / (fy * fy)).sqrt();
+    let cutoff = (near * ray_len_max / crate::sky::SKY_DEPTH_FROM).clamp(0.0, 1.0);
+    cutoff.is_finite().then_some(cutoff)
+}
+
+/// Dilation radius (in trace tiles) for `medium_sky_cull.wesl` `sky_dilate` (`[design: #8587
+/// slice 1]`): 1 tile at `side >= 2` (covers `medium_resolve`'s 3x3 neighbourhood and
+/// `medium_upsample`'s 4-tap bicubic footprint plus jitter), 2 tiles at `side == 1` or
+/// `Reference` mode (2 texels covers `[-1.5, +1.5]` bicubic taps plus jitter).
+pub fn sky_cull_dilation(mode: MediumMode, side: u32) -> u32 {
+    match mode {
+        MediumMode::Default if side >= 2 => 1,
+        _ => 2,
+    }
+}
+
+/// Prepass depth pixel rectangle `(origin_x, origin_y, width, height)` for a view: under a
+/// temporal upscaler (`MainPassResolutionOverride`) the prepass renders at `(0, 0)..render`;
+/// otherwise at the view's own viewport rectangle.
+pub fn sky_cull_rect(viewport: UVec4, resolution: Option<UVec2>) -> UVec4 {
+    match resolution {
+        Some(r) => UVec4::new(0, 0, r.x.max(1), r.y.max(1)),
+        None => UVec4::new(viewport.x, viewport.y, viewport.z.max(1), viewport.w.max(1)),
+    }
+}
+
+/// CPU mirror of `medium_sky_cull.wesl` `sky_reduce`'s conservative full-resolution pixel range
+/// `[min, max)` covered by trace `tile` (aligned to the far buffer's `tile * side` grid of size
+/// `buf`) over a `depth`-sized prepass.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn sky_tile_footprint(tile: UVec2, buf: UVec2, side: u32, depth: UVec2) -> (UVec2, UVec2) {
+    let (bw, bh) = (buf.x.max(1), buf.y.max(1));
+    let side = side.clamp(1, 3);
+    let (dw, dh) = (depth.x.max(1), depth.y.max(1));
+    let bx0 = (tile.x * side).min(bw - 1);
+    let by0 = (tile.y * side).min(bh - 1);
+    let bx1 = ((tile.x + 1) * side).max(bx0 + 1).min(bw);
+    let by1 = ((tile.y + 1) * side).max(by0 + 1).min(bh);
+    let px0 = ((bx0 * dw) / bw).min(dw - 1);
+    let py0 = ((by0 * dh) / bh).min(dh - 1);
+    let px1 = (bx1 * dw).div_ceil(bw).max(px0 + 1).min(dw);
+    let py1 = (by1 * dh).div_ceil(bh).max(py0 + 1).min(dh);
+    (UVec2::new(px0, py0), UVec2::new(px1, py1))
+}
+
+pub use nvf_shader_types::MediumTraceUniform;
 
 /// The trace's uniform for a view (`world_from_view` its camera's transform, `clip_from_view`
 /// its projection **without** the upscalers' jitter, as `ExtractedView` holds it) and a buffer
@@ -1298,31 +1424,7 @@ pub fn prepared_trace_uniform(world_from_view: Mat4, clip_from_view: Mat4, size:
     uniform
 }
 
-/// medium_resolve.wesl `MediumResolve`: the same fields in the same order.
-#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
-pub struct MediumResolveUniform {
-    /// As [`MediumTraceUniform::world_from_clip`], this frame.
-    pub world_from_clip: Mat4,
-    /// Last frame's unjittered projection times the inverse of last frame's camera rotation: a
-    /// point relative to last frame's camera into last frame's clip space.
-    pub prev_clip_from_rel: Mat4,
-    /// Last frame's [`MediumTraceUniform::world_from_clip`]: the history's own rays, to carry its
-    /// distance into this frame's camera.
-    pub prev_world_from_clip: Mat4,
-    /// xyz: this frame's camera position minus last frame's; w: 1 while the history holds (no
-    /// cut), else 0.
-    pub delta: Vec4,
-    /// x, y: the buffer's size; z: the phase; w: the fresh share's floor.
-    pub grid: Vec4,
-    /// x: the debug view's code ([`DebugView::code`]); y, z: [`MOTION_FROM`], [`MOTION_FULL`];
-    /// w: the moving share (`NVF_PLAY_DEBUG_MEDIUM_FRESH_MOVING`).
-    pub params: Vec4,
-    /// x: the clamp's code ([`HistoryClamp::code`]); y: the variance clip's k; z: the history filter; w unused.
-    pub clamp_mode: Vec4,
-    /// x: the tile side (1, 2 or 3, as [`MediumTraceUniform::tiles`] z); y: the distance view's
-    /// white (the source's range, [`SourceFrame::distance_scale`]); z, w unused.
-    pub pattern: Vec4,
-}
+pub use nvf_shader_types::MediumResolveUniform;
 
 /// The camera-relative clip transform a reconstruction keeps for the next frame (`world_from_view`
 /// the camera's transform, `clip_from_view` its unjittered projection). Finite, else `None`.
@@ -1352,6 +1454,7 @@ impl Plugin for MediumPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "medium_trace.wesl");
         bevy::asset::embedded_asset!(app, "medium_resolve.wesl");
+        bevy::asset::embedded_asset!(app, "medium_sky_cull.wesl");
         bevy::asset::embedded_asset!(app, "volumetric_clouds_lightvol.wesl");
         bevy::asset::load_internal_asset!(app, UPSAMPLE_SHADER, "medium_upsample.wesl", |s, _| Shader::from_wesl(s, "embedded://nvforever/medium_upsample.wesl"));
         let link = MediumLink::default();
@@ -1501,9 +1604,16 @@ pub(crate) fn follow_medium(
         state.told_ready = None;
     }
     if let Some(size) = p.alloc {
-        // The old image goes when the material lets go of it (show_volume swaps it this frame).
-        output.image = Some(images.add(far_image(size)));
+        // The old image goes when the material lets go of it (show_volume swaps it this frame),
+        // or stays on the sky until the new one is written.
+        let old = output.image.replace(images.add(far_image(size)));
+        if p.held && output.held.is_none() {
+            output.held = old;
+        }
         info!("volumetric medium: far buffer {}", describe_buffer(size, *MODE, scale_in_force(request.level), medium_tile()));
+    }
+    if !p.held && output.held.is_some() {
+        output.held = None;
     }
     let ready = p.ready && output.image.is_some();
     // The hand-back lines: each hand-back from a drawn volume and each take-over
@@ -1539,10 +1649,11 @@ pub(crate) fn follow_medium(
     }
     if output.epoch != ledger.epoch || output.ready != ready || output.size != ledger.image {
         output.epoch = ledger.epoch;
+        output.carried = ledger.carried;
         output.ready = ready;
         output.size = ledger.image;
     }
-    if ready && state.told_ready != ledger.image {
+    if ready && !p.held && state.told_ready != ledger.image {
         state.told_ready = ledger.image;
         if let Some(size) = ledger.image {
             info!("volumetric medium: far buffer {}x{} written whole and {} ready, the clouds drawn from it", size.x, size.y, crate::volumetric_clouds::PIPELINE_LABEL);
@@ -1614,6 +1725,7 @@ pub(crate) struct MediumGpu {
     clouds: Option<UniformBuffer<CloudVolumeUniform>>,
     clouds_written: Option<CloudVolumeUniform>,
     resolve: Option<UniformBuffer<MediumResolveUniform>>,
+    sky_cull: Option<UniformBuffer<SkyCullUniform>>,
     /// The noise textures' sampler (repeating on all three axes, linear within and between levels):
     /// made with the first trace and released with the activation.
     noise_sampler: Option<Sampler>,
@@ -1628,6 +1740,8 @@ pub(crate) struct Pipelines {
     trace_layout: BindGroupLayoutDescriptor,
     aerial_layout: BindGroupLayoutDescriptor,
     resolve_layout: BindGroupLayoutDescriptor,
+    sky_reduce_layouts: [BindGroupLayoutDescriptor; 2],
+    sky_dilate_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     /// The trace without a view and its view variant (volumetric_clouds.rs `view_variant`), each queued the
     /// first time it is the one to draw with.
@@ -1636,6 +1750,8 @@ pub(crate) struct Pipelines {
     tiles: [Option<CachedRenderPipelineId>; 2],
     tiles_aerial: [Option<CachedRenderPipelineId>; 2],
     resolve: Option<CachedRenderPipelineId>,
+    sky_reduce: [Option<CachedRenderPipelineId>; 2],
+    sky_dilate: Option<CachedRenderPipelineId>,
 }
 
 /// What a history belongs to: the view (its main-world camera), the anti-aliasing actually in
@@ -1995,6 +2111,13 @@ pub(crate) struct MediumPass {
     /// mode, the trace size by default).
     trace_light: Option<CachedTexture>,
     distance: CachedTexture,
+    /// Scene-depth sky culling targets at the trace resolution (`#8587` slice 1): `sky_mask`
+    /// (`R8Unorm`) holds the per-tile sky reduction, `sky_depth` (`Depth32Float`) holds the
+    /// dilated Early-Z mask (`0.0` trace, `1.0` cull).
+    sky_mask: CachedTexture,
+    sky_depth: CachedTexture,
+    depth_rect: UVec4,
+    sky_cull_active: bool,
     /// The composing material is prepared and the proxy's own pipeline in this view is ready.
     composer_ready: bool,
     /// What the history becomes when this frame's reconstruction is whole.
@@ -2134,7 +2257,7 @@ fn prepare_medium(
     views: Query<(Entity, &MainEntity, &ExtractedView, Option<&MainPassResolutionOverride>, &Msaa, Has<TemporalJitter>), With<MediumView>>,
 ) {
     let Some(trace) = frame.0.as_ref() else {
-        if gpu.trace.is_some() || gpu.clouds.is_some() || gpu.resolve.is_some() || gpu.noise_sampler.is_some() {
+        if gpu.trace.is_some() || gpu.clouds.is_some() || gpu.resolve.is_some() || gpu.sky_cull.is_some() || gpu.noise_sampler.is_some() {
             *gpu = MediumGpu::default();
         }
         // Off (or nothing to trace) frees everything that holds a texture view of the history,
@@ -2179,19 +2302,23 @@ fn prepare_medium(
         let (label, entry) = trace_entry(mode);
         let views = view_variant(&trace.clouds);
         let use_aerial = nvf_assets::authored::physical_pbr();
+        let multi = usize::from(msaa.samples() > 1);
+        let cull_shader = || assets.load("embedded://nvforever/medium_sky_cull.wesl");
+        pl.sky_reduce[multi].get_or_insert_with(|| cache.queue_render_pipeline(sky_reduce_pipeline(&pl.sky_reduce_layouts[multi], cull_shader(), &fullscreen, multi == 1)));
+        pl.sky_dilate.get_or_insert_with(|| cache.queue_render_pipeline(sky_dilate_pipeline(&pl.sky_dilate_layout, cull_shader(), &fullscreen)));
         match mode {
             MediumMode::Reference => {
-                pl.reference[usize::from(views)].get_or_insert_with(|| cache.queue_render_pipeline(trace_pipeline(&pl.trace_layout, shader(), label, entry, &fullscreen, views)));
+                pl.reference[usize::from(views)].get_or_insert_with(|| cache.queue_render_pipeline(with_sky_depth_cull(trace_pipeline(&pl.trace_layout, shader(), label, entry, &fullscreen, views))));
                 if use_aerial {
                     let (tl, al) = (&pl.trace_layout, &pl.aerial_layout);
-                    pl.reference_aerial[usize::from(views)].get_or_insert_with(|| cache.queue_render_pipeline(aerial_trace_pipeline(tl, al, shader(), label, entry, &fullscreen, views)));
+                    pl.reference_aerial[usize::from(views)].get_or_insert_with(|| cache.queue_render_pipeline(with_sky_depth_cull(aerial_trace_pipeline(tl, al, shader(), label, entry, &fullscreen, views))));
                 }
             }
             MediumMode::Default => {
-                pl.tiles[usize::from(views)].get_or_insert_with(|| cache.queue_render_pipeline(trace_pipeline(&pl.trace_layout, shader(), label, entry, &fullscreen, views)));
+                pl.tiles[usize::from(views)].get_or_insert_with(|| cache.queue_render_pipeline(with_sky_depth_cull(trace_pipeline(&pl.trace_layout, shader(), label, entry, &fullscreen, views))));
                 if use_aerial {
                     let (tl, al) = (&pl.trace_layout, &pl.aerial_layout);
-                    pl.tiles_aerial[usize::from(views)].get_or_insert_with(|| cache.queue_render_pipeline(aerial_trace_pipeline(tl, al, shader(), label, entry, &fullscreen, views)));
+                    pl.tiles_aerial[usize::from(views)].get_or_insert_with(|| cache.queue_render_pipeline(with_sky_depth_cull(aerial_trace_pipeline(tl, al, shader(), label, entry, &fullscreen, views))));
                 }
                 pl.resolve.get_or_insert_with(|| cache.queue_render_pipeline(resolve_pipeline(&pl.resolve_layout, assets.load("embedded://nvforever/medium_resolve.wesl"), &fullscreen)));
             }
@@ -2277,7 +2404,40 @@ fn prepare_medium(
                 (Some(textures.get(&device, target("medium_trace_light", FAR_FORMAT, at))), textures.get(&device, target("medium_trace_distance", DISTANCE_FORMAT, at)), Some(next))
             }
         };
+        let (trace_at, cull_side) = match mode {
+            MediumMode::Reference => (size, 1u32),
+            MediumMode::Default => (trace_size(size, tile), tile),
+        };
+        let depth_rect = sky_cull_rect(view.viewport, resolution.map(|r| r.0));
+        let sky_cutoff = sky_depth_cutoff(view.clip_from_view);
+        let sky_cull_active = !views && *VIEW == DebugView::None && sky_cutoff.is_some();
+        let sky_cull_uniform = SkyCullUniform {
+            depth_rect,
+            grid_info: UVec4::new(size.x, size.y, cull_side, sky_cull_dilation(mode, cull_side)),
+            depth_params: Vec4::new(sky_cutoff.unwrap_or(0.0), 0.0, 0.0, 0.0),
+        };
+        let sky_mask = textures.get(&device, target("medium_sky_mask", SKY_MASK_FORMAT, trace_at));
+        let sky_depth = textures.get(
+            &device,
+            TextureDescriptor {
+                label: Some("medium_sky_depth"),
+                size: Extent3d { width: trace_at.x, height: trace_at.y, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: SKY_DEPTH_FORMAT,
+                usage: TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            },
+        );
         let gpu = &mut *gpu;
+        let cull_buf = gpu.sky_cull.get_or_insert_with(|| {
+            let mut b = UniformBuffer::from(sky_cull_uniform);
+            b.set_label(Some("nvf_medium_sky_cull"));
+            b
+        });
+        cull_buf.set(sky_cull_uniform);
+        cull_buf.write_buffer(&device, &queue);
         gpu.noise_sampler.get_or_insert_with(|| noise_sampler(&device));
         let buffer = gpu.trace.get_or_insert_with(|| {
             let mut b = UniformBuffer::from(uniform);
@@ -2355,6 +2515,10 @@ fn prepare_medium(
             jitter,
             trace_light,
             distance,
+            sky_mask,
+            sky_depth,
+            depth_rect,
+            sky_cull_active,
             composer_ready,
             next,
         });
@@ -2395,6 +2559,17 @@ fn make_pipelines(device: &RenderDevice) -> Pipelines {
             ),
         ),
     );
+    let sky_reduce_layout = |multi: bool| {
+        let depth = if multi { texture_depth_2d_multisampled() } else { texture_depth_2d() };
+        BindGroupLayoutDescriptor::new(
+            if multi { "medium_sky_reduce_msaa_layout" } else { "medium_sky_reduce_layout" },
+            &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (uniform_buffer::<SkyCullUniform>(false), depth)),
+        )
+    };
+    let sky_dilate_layout = BindGroupLayoutDescriptor::new(
+        "medium_sky_dilate_layout",
+        &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (uniform_buffer::<SkyCullUniform>(false), texture_2d(TextureSampleType::Float { filterable: false }))),
+    );
     let sampler = device.create_sampler(&SamplerDescriptor {
         label: Some("medium_history_sampler"),
         mag_filter: FilterMode::Linear,
@@ -2403,7 +2578,21 @@ fn make_pipelines(device: &RenderDevice) -> Pipelines {
         address_mode_v: AddressMode::ClampToEdge,
         ..default()
     });
-    Pipelines { trace_layout, aerial_layout: crate::physical_aerial::cloud_aerial_layout(), resolve_layout, sampler, reference: [None; 2], reference_aerial: [None; 2], tiles: [None; 2], tiles_aerial: [None; 2], resolve: None }
+    Pipelines {
+        trace_layout,
+        aerial_layout: crate::physical_aerial::cloud_aerial_layout(),
+        resolve_layout,
+        sky_reduce_layouts: [sky_reduce_layout(false), sky_reduce_layout(true)],
+        sky_dilate_layout,
+        sampler,
+        reference: [None; 2],
+        reference_aerial: [None; 2],
+        tiles: [None; 2],
+        tiles_aerial: [None; 2],
+        resolve: None,
+        sky_reduce: [None; 2],
+        sky_dilate: None,
+    }
 }
 
 /// The noise textures' sampler: repeating on all three axes, linear within and between levels
@@ -2472,6 +2661,59 @@ fn resolve_pipeline(layout: &BindGroupLayoutDescriptor, shader: Handle<Shader>, 
     }
 }
 
+/// Add hardware Early-Z scene-depth sky culling (`CompareFunction::Equal` against fullscreen
+/// `z = 0.0` in [`SKY_DEPTH_FORMAT`]) to a main-view trace pipeline (`#8587` slice 1).
+/// The water mirror (`reflection.rs`) keeps `depth_stencil: None` because it has no prepass depth.
+pub(crate) fn with_sky_depth_cull(mut desc: RenderPipelineDescriptor) -> RenderPipelineDescriptor {
+    desc.depth_stencil = Some(DepthStencilState {
+        format: SKY_DEPTH_FORMAT,
+        depth_write_enabled: Some(false),
+        depth_compare: Some(CompareFunction::Equal),
+        stencil: default(),
+        bias: default(),
+    });
+    desc
+}
+
+fn sky_reduce_pipeline(layout: &BindGroupLayoutDescriptor, shader: Handle<Shader>, fullscreen: &FullscreenShader, multisampled: bool) -> RenderPipelineDescriptor {
+    RenderPipelineDescriptor {
+        label: Some(if multisampled { "medium_sky_reduce_msaa_pipeline" } else { "medium_sky_reduce_pipeline" }.into()),
+        layout: vec![layout.clone()],
+        vertex: fullscreen.to_vertex_state(),
+        fragment: Some(FragmentState {
+            shader,
+            shader_defs: if multisampled { vec!["MULTISAMPLED".into()] } else { Vec::new() },
+            entry_point: Some("sky_reduce".into()),
+            targets: vec![Some(ColorTargetState { format: SKY_MASK_FORMAT, blend: None, write_mask: ColorWrites::ALL })],
+            ..default()
+        }),
+        ..default()
+    }
+}
+
+fn sky_dilate_pipeline(layout: &BindGroupLayoutDescriptor, shader: Handle<Shader>, fullscreen: &FullscreenShader) -> RenderPipelineDescriptor {
+    RenderPipelineDescriptor {
+        label: Some("medium_sky_dilate_pipeline".into()),
+        layout: vec![layout.clone()],
+        vertex: fullscreen.to_vertex_state(),
+        fragment: Some(FragmentState {
+            shader,
+            shader_defs: vec!["SKY_DILATE".into()],
+            entry_point: Some("sky_dilate".into()),
+            targets: Vec::new(),
+            ..default()
+        }),
+        depth_stencil: Some(DepthStencilState {
+            format: SKY_DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::Always),
+            stencil: default(),
+            bias: default(),
+        }),
+        ..default()
+    }
+}
+
 /// Add `@group(1)` physical aerial LUT layout and `NVF_AERIAL_LUT` shader def to a trace pipeline.
 pub(crate) fn with_aerial_trace(mut desc: RenderPipelineDescriptor, aerial_layout: &BindGroupLayoutDescriptor) -> RenderPipelineDescriptor {
     desc.layout.push(aerial_layout.clone());
@@ -2509,6 +2751,16 @@ fn fullscreen_pass_with_groups(
     targets: &[(&TextureView, wgpu::Color)],
     draw: Option<(&RenderPipeline, &BindGroup, Option<&BindGroup>, Option<&BindGroup>)>,
 ) {
+    fullscreen_pass_with_groups_depth(ctx, label, targets, None, draw);
+}
+
+fn fullscreen_pass_with_groups_depth(
+    ctx: &mut RenderContext,
+    label: &'static str,
+    targets: &[(&TextureView, wgpu::Color)],
+    depth: Option<RenderPassDepthStencilAttachment<'_>>,
+    draw: Option<(&RenderPipeline, &BindGroup, Option<&BindGroup>, Option<&BindGroup>)>,
+) {
     let mut attachments: [Option<RenderPassColorAttachment>; 3] = [None, None, None];
     for (slot, (view, clear)) in attachments.iter_mut().zip(targets) {
         *slot = Some(RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: Operations { load: LoadOp::Clear(*clear), store: StoreOp::Store } });
@@ -2516,7 +2768,7 @@ fn fullscreen_pass_with_groups(
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some(label),
         color_attachments: &attachments[..targets.len().min(3)],
-        depth_stencil_attachment: None,
+        depth_stencil_attachment: depth,
         timestamp_writes: None,
         occlusion_query_set: None,
         multiview_mask: None,
@@ -2532,6 +2784,72 @@ fn fullscreen_pass_with_groups(
         }
         pass.draw(0..3, 0..1);
     }
+}
+
+/// Run the 2-pass prepass depth reduction + conservative tile dilation into `p.sky_depth`
+/// (`0.0` where sky or silhouette margin is present, `1.0` where deep opaque). Returns
+/// `LoadOp::Load` when `p.sky_depth` was written, or `LoadOp::Clear(0.0)` to trace every tile
+/// cleanly on fallback frames (no prepass, debug views, compiling pipelines, or 1-frame
+/// resize/MSAA transition).
+#[allow(clippy::too_many_arguments)]
+fn encode_sky_cull(
+    ctx: &mut RenderContext,
+    p: &MediumPass,
+    prepass: Option<&ViewPrepassTextures>,
+    pl: &Pipelines,
+    gpu: &MediumGpu,
+    cache: &PipelineCache,
+    device: &RenderDevice,
+    diagnostics: Option<&DiagnosticsRecorder>,
+) -> LoadOp<f32> {
+    if !p.sky_cull_active {
+        return LoadOp::Clear(0.0);
+    }
+    let Some(prepass) = prepass else { return LoadOp::Clear(0.0) };
+    let (Some(depth_tex), Some(depth_view)) = (prepass.depth.as_ref(), prepass.depth_only_view()) else {
+        return LoadOp::Clear(0.0);
+    };
+    let tex = &depth_tex.texture.texture;
+    let samples = tex.sample_count();
+    if samples != p.samples
+        || p.depth_rect.x.saturating_add(p.depth_rect.z) > tex.width()
+        || p.depth_rect.y.saturating_add(p.depth_rect.w) > tex.height()
+    {
+        return LoadOp::Clear(0.0);
+    }
+    let multi = usize::from(samples > 1);
+    let (Some(reduce_pipe), Some(dilate_pipe), Some(cull_binding)) = (
+        pl.sky_reduce[multi].and_then(|id| cache.get_render_pipeline(id)),
+        pl.sky_dilate.and_then(|id| cache.get_render_pipeline(id)),
+        gpu.sky_cull.as_ref().and_then(UniformBuffer::binding),
+    ) else {
+        return LoadOp::Clear(0.0);
+    };
+    let reduce_layout = cache.get_bind_group_layout(&pl.sky_reduce_layouts[multi]);
+    let reduce_bg = device.create_bind_group("medium_sky_reduce_bg", &reduce_layout, &BindGroupEntries::sequential((cull_binding.clone(), depth_view)));
+    let dilate_layout = cache.get_bind_group_layout(&pl.sky_dilate_layout);
+    let dilate_bg = device.create_bind_group("medium_sky_dilate_bg", &dilate_layout, &BindGroupEntries::sequential((cull_binding, &p.sky_mask.default_view)));
+    let span = diagnostics.time_span(ctx.command_encoder(), "nvf_medium_sky_cull");
+    fullscreen_pass(ctx, "medium_sky_reduce_pass", &[(&p.sky_mask.default_view, wgpu::Color::WHITE)], Some((reduce_pipe, &reduce_bg)));
+    {
+        let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+            label: Some("medium_sky_dilate_pass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                view: &p.sky_depth.default_view,
+                depth_ops: Some(Operations { load: LoadOp::Clear(1.0), store: StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(dilate_pipe);
+        pass.set_bind_group(0, &dilate_bg, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    span.end(ctx.command_encoder());
+    LoadOp::Load
 }
 
 /// What draws the trace: the light volume's variant with its group when it drew (it needs nothing of the
@@ -2581,7 +2899,7 @@ fn pick_trace_draw<'a>(
 /// ([`Written`]): whole only when the passes completed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn medium_trace_pass(
-    view: ViewQuery<&MediumPass>,
+    view: ViewQuery<(&MediumPass, Option<&ViewPrepassTextures>)>,
     pipelines: Res<MediumPipelines>,
     gpu: Res<MediumGpu>,
     mut history: ResMut<MediumHistory>,
@@ -2592,7 +2910,7 @@ pub(crate) fn medium_trace_pass(
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
 ) {
-    let p = view.into_inner();
+    let (p, prepass) = view.into_inner();
     let Some(pl) = pipelines.0.as_ref() else { return };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -2639,8 +2957,14 @@ pub(crate) fn medium_trace_pass(
             &cache,
         ) {
             Some(draw) => {
+                let depth_load = encode_sky_cull(&mut ctx, p, prepass, pl, &gpu, &cache, &device, diagnostics);
+                let depth = RenderPassDepthStencilAttachment {
+                    view: &p.sky_depth.default_view,
+                    depth_ops: Some(Operations { load: depth_load, store: StoreOp::Discard }),
+                    stencil_ops: None,
+                };
                 let span = diagnostics.time_span(ctx.command_encoder(), "nvf_medium_trace");
-                fullscreen_pass_with_groups(&mut ctx, "medium_trace_pass", &[(&p.far, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_DISTANCE)], Some(draw));
+                fullscreen_pass_with_groups_depth(&mut ctx, "medium_trace_pass", &[(&p.far, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_OCCLUDED)], Some(depth), Some(draw));
                 span.end(ctx.command_encoder());
                 true
             }
@@ -2684,8 +3008,14 @@ pub(crate) fn medium_trace_pass(
                     };
                     match (resolve_found, history.set.as_ref()) {
                         (Some(resolve_group), Some(set)) => {
+                            let depth_load = encode_sky_cull(&mut ctx, p, prepass, pl, &gpu, &cache, &device, diagnostics);
+                            let depth = RenderPassDepthStencilAttachment {
+                                view: &p.sky_depth.default_view,
+                                depth_ops: Some(Operations { load: depth_load, store: StoreOp::Discard }),
+                                stencil_ops: None,
+                            };
                             let span = diagnostics.time_span(ctx.command_encoder(), "nvf_medium_trace");
-                            fullscreen_pass_with_groups(&mut ctx, "medium_trace_tiles_pass", &[(&trace_light.default_view, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_DISTANCE)], Some(draw));
+                            fullscreen_pass_with_groups_depth(&mut ctx, "medium_trace_tiles_pass", &[(&trace_light.default_view, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_OCCLUDED)], Some(depth), Some(draw));
                             span.end(ctx.command_encoder());
                             let span = diagnostics.time_span(ctx.command_encoder(), "nvf_medium_reconstruct");
                             let aux_clear = wgpu::Color { r: EMPTY_DISTANCE as f64, g: 0.0, b: 0.0, a: 0.0 };
@@ -3021,8 +3351,62 @@ mod tests {
         assert!(sim.written.is_some_and(|w| !w.ok));
         let p = sim.frame(true, true, key(1920, 1080), UVec2::new(1280, 720), true);
         assert_eq!(p.alloc, Some(UVec2::new(1280, 720)));
-        assert!(!p.ready);
-        assert!(sim.frame(true, true, key(1920, 1080), UVec2::new(1280, 720), true).ready);
+        assert!(p.ready && p.held, "the last image stays on the sky, not the new unwritten one");
+        let p = sim.frame(true, true, key(1920, 1080), UVec2::new(1280, 720), true);
+        assert!(p.ready && !p.held, "written whole: the new image");
+    }
+
+    /// #9934: the Pip-Boy raised and lowered with the Sharp Pip-Boy screen row on changes the
+    /// render size twice under the same key. No frame goes to the flat layers, however late the
+    /// new image is written; one never written hands back in the end, and so does a key change
+    /// or a lost trace at once.
+    #[test]
+    fn a_render_size_change_never_shows_the_flat_layers() {
+        let (small, full) = (UVec2::new(960, 540), UVec2::new(1920, 1080));
+        let k = key(1920, 1080);
+        let drawn = || {
+            let mut sim = Sim::new();
+            for _ in 0..4 {
+                sim.frame(true, true, k, small, true);
+            }
+            assert!(sim.ledger.ready && sim.ledger.held.is_none());
+            sim
+        };
+        let mut sim = drawn();
+        let handover = |l: &Ledger| l.epoch.wrapping_sub(l.carried);
+        let (epoch, followers) = (sim.ledger.epoch, handover(&sim.ledger));
+        for (size, late) in [(full, 0), (small, 4)] {
+            let mut held = 0;
+            for frame in 0..12 {
+                let p = sim.frame(true, true, k, size, frame > late);
+                assert!(p.ready, "{size}, frame {frame}: the volume stays");
+                held += u32::from(p.held);
+            }
+            assert!(held > 0 && sim.ledger.held.is_none(), "held, then the new image");
+            assert_eq!(sim.ledger.image, Some(size));
+        }
+        assert_eq!(sim.ledger.epoch, epoch + 2, "a report for an old image never counts");
+        assert_eq!(handover(&sim.ledger), followers, "the reflected clouds do not start again");
+        // Lowered again while the first new image is still not written: the same image stands in.
+        let mut sim = drawn();
+        for size in [full, full, small, small] {
+            assert!(sim.frame(true, true, k, size, false).ready);
+        }
+        // Never written: the flat layers come back, and stay until a whole write.
+        let mut sim = drawn();
+        let shown: Vec<bool> = (0..20).map(|_| sim.frame(true, true, k, full, false).ready).collect();
+        assert_eq!(shown.iter().filter(|s| **s).count() as u32, REPORT_STALE + 2, "{shown:?}");
+        assert!(!shown[19]);
+        assert!(!sim.frame(true, true, k, full, true).ready);
+        assert!(sim.frame(true, true, k, full, true).ready);
+        // The key or the trace lost while holding: handed back in that frame.
+        for (tracing, k) in [(true, key(1280, 720)), (false, k)] {
+            let mut sim = drawn();
+            sim.frame(true, true, key(1920, 1080), full, false);
+            assert!(sim.frame(true, true, key(1920, 1080), full, false).held);
+            let p = sim.frame(true, tracing, k, full, false);
+            assert!(!p.ready && !p.held && sim.ledger.held.is_none());
+        }
     }
 
     #[test]
@@ -3369,6 +3753,11 @@ mod tests {
         for views in [false, true] {
             for aerial in [false, true] {
                 let source = plain_trace_wgsl_variant(views, aerial);
+                // The air's description (#6469) is Physical lighting's alone: the variant without
+                // the aerial LUT names none of it.
+                for name in ["ArchAir", "medium_arch_air", "air_haze", "air_mie", "air_beam", ".air_sun", "air_sun:"] {
+                    assert_eq!(source.contains(name), aerial, "views {views}, aerial {aerial}: {name}");
+                }
                 let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
                     .validate(&module)
@@ -4556,7 +4945,7 @@ mod tests {
         }
         let src = include_str!("medium_resolve.wesl").replace("\r\n", "\n");
         assert!(src.contains("    if side == 1u {\n        return 1.0;\n    }\n    return exp(-sq / (2.0 * 0.36 * f32(side * side)));"));
-        assert!(src.contains("            ray_w[ray_count] = select(0.0, medium_ray_weight(sq, side), side == 1u || all(t == at));\n            ray_count += 1u;"));
+        assert!(src.contains("            ray_w[ray_count] = select(0.0, medium_ray_weight(sq, side), traced && (side == 1u || all(t == at)));\n            ray_count += 1u;"));
         assert!(src.contains("            let at = vec2<i32>(tile) + vec2<i32>(dx, dy);\n            let t = clamp(at, vec2<i32>(0), last);"));
         assert!(src.contains("        mean += ray_w[i] * rays[i];\n        weight_sum += ray_w[i];"));
         assert!(src.contains("    mean = mean / weight_sum;\n    let filled = mean;"));
@@ -4624,7 +5013,7 @@ mod tests {
             }
         }
         let src = include_str!("medium_resolve.wesl").replace("\r\n", "\n");
-        assert!(src.contains("            if sq < near_sq {\n                near_sq = sq;\n                near_d = textureLoad(trace_distance, t, 0).r;"));
+        assert!(src.contains("            if traced && sq < near_sq {\n                near_sq = sq;\n                near_d = d_tile;"));
     }
 
     /// An empty texel is canonical where it is written, so a bilinear read
@@ -4704,5 +5093,144 @@ mod tests {
         assert_eq!(write_cause(false, true, true, true), WriteCause::PassesNotReady);
         assert_eq!(write_cause(true, true, true, true), WriteCause::Whole);
         assert_eq!(write_cause(true, false, true, true), WriteCause::ComposerNotReady);
+    }
+
+    /// #8587 slice 1: every variant of `medium_sky_cull.wesl` (`sky_reduce` single-sampled and
+    /// multisampled, and `sky_dilate`) parses and validates as WGSL, and `medium_resolve.wesl`
+    /// handles the `OCCLUDED_DISTANCE` (-2.0) sentinel cleanly.
+    #[test]
+    fn sky_cull_shaders_are_valid_wgsl_and_resolve_respects_occluded_sentinel() {
+        use wgpu::naga;
+        let raw = include_str!("medium_sky_cull.wesl").replace("\r\n", "\n");
+        let resolve_variant = |dilate: bool, multi: bool| {
+            let mut out = String::from("struct FullscreenVertexOutput { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, }\n");
+            let mut lines = raw.lines();
+            while let Some(line) = lines.next() {
+                let t = line.trim();
+                if t.starts_with("import ") {
+                    continue;
+                }
+                if let Some(cond) = t.strip_prefix("@if(").and_then(|s| s.strip_suffix(')')) {
+                    let keep = match cond {
+                        "!SKY_DILATE && !MULTISAMPLED" => !dilate && !multi,
+                        "!SKY_DILATE && MULTISAMPLED" => !dilate && multi,
+                        "!SKY_DILATE" => !dilate,
+                        "SKY_DILATE" => dilate,
+                        other => panic!("unexpected @if condition: {other}"),
+                    };
+                    if !keep {
+                        // Skip the following item (single-line var or braced fn).
+                        let mut depth = 0i32;
+                        let mut saw_brace = false;
+                        for next in lines.by_ref() {
+                            depth += next.matches('{').count() as i32 - next.matches('}').count() as i32;
+                            if next.contains('{') {
+                                saw_brace = true;
+                            }
+                            if (!saw_brace && next.trim_end().ends_with(';')) || (saw_brace && depth <= 0) {
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                out.push_str(line);
+                out.push('\n');
+            }
+            out
+        };
+        for (dilate, multi, expected_entry) in [
+            (false, false, "sky_reduce"),
+            (false, true, "sky_reduce"),
+            (true, false, "sky_dilate"),
+        ] {
+            let source = resolve_variant(dilate, multi);
+            let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("dilate={dilate} multi={multi}:\n{}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("dilate={dilate} multi={multi}: {e:?}"));
+            assert_eq!(module.entry_points.len(), 1);
+            assert_eq!(module.entry_points[0].name, expected_entry);
+            assert_eq!(module.entry_points[0].stage, naga::ShaderStage::Fragment);
+        }
+        assert_eq!(SkyCullUniform::min_size().get(), 48);
+        const { assert!(OCCLUDED_DISTANCE < -1.5 && EMPTY_DISTANCE > -1.5) };
+        assert_eq!(CLEAR_OCCLUDED.r as f32, OCCLUDED_DISTANCE);
+        let resolve = include_str!("medium_resolve.wesl").replace("\r\n", "\n");
+        assert!(resolve.contains("const OCCLUDED_D: f32 = -1.5;"));
+        assert!(resolve.contains("if near_d < OCCLUDED_D {"));
+        assert!(resolve.contains("out.aux = vec2<f32>(-2.0, 0.0);"));
+        assert!(resolve.contains("let traced = d_tile >= OCCLUDED_D;"));
+        assert!(resolve.contains("if cubic_ok {"));
+        let refl = include_str!("medium/reflection.rs").replace("\r\n", "\n");
+        assert!(!refl.contains("pl.reference"), "mirror keeps its own depth-free reference pipeline");
+    }
+
+    /// #8587 slice 1: conservative full-res pixel footprints aligned to the far-buffer `tile * side`
+    /// grid partition every depth resolution (including odd/remainder sizes where `buf % side != 0`)
+    /// with no uncovered pixels and guarantee 4-tap bicubic coverage, `sky_depth_cutoff` conservatively
+    /// keeps the entire `SkyDome` traced while culling foreground geometry, and `with_sky_depth_cull`
+    /// sets the Early-Z `Equal` depth test.
+    #[test]
+    fn sky_cull_footprints_cover_every_pixel_and_depth_state_matches_early_z() {
+        for (depth, scale, side) in [
+            (UVec2::new(1280, 720), 2.0, 2u32),
+            (UVec2::new(1920, 1080), 2.0, 3u32),
+            (UVec2::new(1000, 720), 2.5, 3u32),
+            (UVec2::new(1279, 721), 2.5, 3u32),
+            (UVec2::new(853, 480), 2.5, 3u32),
+            (UVec2::new(320, 180), 4.0, 1u32),
+        ] {
+            let buf = buffer_size(depth, MediumMode::Default, scale);
+            let trace = trace_size(buf, side);
+            let mut covered_x = vec![false; depth.x as usize];
+            let mut covered_y = vec![false; depth.y as usize];
+            for ty in 0..trace.y {
+                for tx in 0..trace.x {
+                    let (lo, hi) = sky_tile_footprint(UVec2::new(tx, ty), buf, side, depth);
+                    assert!(lo.x < hi.x && hi.x <= depth.x, "x bounds {lo}..{hi} for {depth}");
+                    assert!(lo.y < hi.y && hi.y <= depth.y, "y bounds {lo}..{hi} for {depth}");
+                    for x in lo.x..hi.x {
+                        covered_x[x as usize] = true;
+                    }
+                    for y in lo.y..hi.y {
+                        covered_y[y as usize] = true;
+                    }
+                }
+            }
+            assert!(covered_x.iter().all(|&c| c), "every column covered at {depth}");
+            assert!(covered_y.iter().all(|&c| c), "every row covered at {depth}");
+        }
+        // Regression for buf % side != 0 (render=1000, buf=400, side=3): pixel 993 maps into
+        // tile 132 (buf 396..399), so 1-tile dilation keeps tile 131 (buf 393..396, bicubic tap 395) traced.
+        let (lo132, hi132) = sky_tile_footprint(UVec2::new(132, 0), UVec2::new(400, 288), 3, UVec2::new(1000, 720));
+        assert!((lo132.x..hi132.x).contains(&993), "tile 132 covers px 993: {}..{}", lo132.x, hi132.x);
+        // Sky depth cutoff conservatively includes SkyDome (>= SKY_DEPTH_FROM) and cleared 0.0
+        // at wide FOV while excluding foreground terrain and squeezed first-person geometry.
+        let clip = Projection::Perspective(PerspectiveProjection { fov: 90f32.to_radians(), aspect_ratio: 16.0 / 9.0, near: 5.0, ..default() }).get_clip_from_view();
+        let cutoff = sky_depth_cutoff(clip).expect("standard reverse-Z perspective");
+        let corner_ray_len = (1.0 + 1.0 / (clip.x_axis.x * clip.x_axis.x) + 1.0 / (clip.y_axis.y * clip.y_axis.y)).sqrt();
+        let dome_overhead_ndc = 5.0 / (crate::sky::SKY_DEPTH_FROM / corner_ray_len);
+        assert!(0.0 <= cutoff && dome_overhead_ndc <= cutoff + 1e-9, "sky dome passes cutoff: {dome_overhead_ndc} <= {cutoff}");
+        let midground_ndc = 5.0 / 40_000.0;
+        assert!(midground_ndc > cutoff, "midground terrain culled: {midground_ndc} > {cutoff}");
+        assert!(sky_depth_cutoff(Projection::Orthographic(OrthographicProjection::default_3d()).get_clip_from_view()).is_none());
+        assert_eq!(sky_cull_dilation(MediumMode::Default, 3), 1);
+        assert_eq!(sky_cull_dilation(MediumMode::Default, 2), 1);
+        assert_eq!(sky_cull_dilation(MediumMode::Default, 1), 2);
+        assert_eq!(sky_cull_dilation(MediumMode::Reference, 2), 2);
+        assert_eq!(sky_cull_rect(UVec4::new(640, 0, 640, 720), None), UVec4::new(640, 0, 640, 720));
+        assert_eq!(sky_cull_rect(UVec4::new(640, 0, 640, 720), Some(UVec2::new(853, 480))), UVec4::new(0, 0, 853, 480));
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default())).init_asset::<Shader>();
+        let fullscreen = FullscreenShader::from_world(app.world_mut());
+        let layout = BindGroupLayoutDescriptor::new("sky_cull_test", &[]);
+        let base = trace_pipeline(&layout, Handle::default(), "test", "medium_trace_tiles_refined", &fullscreen, false);
+        assert!(base.depth_stencil.is_none(), "mirror/base trace keeps no depth stencil");
+        let culled = with_sky_depth_cull(base);
+        let ds = culled.depth_stencil.expect("main-view trace has Early-Z depth stencil");
+        assert_eq!(ds.format, SKY_DEPTH_FORMAT);
+        assert_eq!(ds.depth_write_enabled, Some(false));
+        assert_eq!(ds.depth_compare, Some(CompareFunction::Equal));
     }
 }

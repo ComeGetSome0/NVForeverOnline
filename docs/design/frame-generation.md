@@ -16,11 +16,9 @@ the passes are in the vendored `wgpu-ffx` (`opticalflow.rs`, `frameinterpolation
 **Settings > Graphics > Frame generation: FSR 3.1**, or `--frame-generation`. Off by default,
 saved like every row. It runs when:
 
-- FSR 3.1 is the upscaler that draws, in any mode (Native AA too): it reads the depth and
-  motion FSR gets. Not with DLSS ([dlss-upscaling](dlss-upscaling.md)): frame generation
-  assumes FSR drew the frame, and DLSS's pass makes none of FSR's state; with FSR asked for
-  in a session that loaded Streamline (`NVF_DLSS_PRELOAD=1`), it runs as usual
-  (`frame_gen::usable`, `graphics::fsr_active`, by the effective upscaler);
+- FSR 3.1 or DLSS is the upscaler that draws, in any mode (Native AA too): it reads the
+  upscaled colour, depth and motion the upscaler gets (`frame_gen::usable`,
+  `frame_gen::upscaler_supported`, by the effective upscaler);
 - vsync is on (Vertical sync or Variable refresh): the two frames are paced by the swapchain;
 - the GPU runs the passes: Vulkan with SPIR-V passthrough and read-write storage textures in
   the formats they use (`frame_gen::FrameGenPlugin::finish`);
@@ -31,7 +29,7 @@ saved like every row. It runs when:
   capabilities [observed: their `OpCapability`s], and wgpu-hal 30 does not enable the Vulkan
   1.0 features that would allow them otherwise.
 
-Otherwise the FSR 3.1 choice is dimmed with the reason ("Not on this GPU", "Not with DLSS", "Needs FSR 3.1",
+Otherwise the FSR 3.1 choice is dimmed with the reason ("Not on this GPU", "Needs FSR 3.1 or DLSS",
 "Needs vsync", checked in that order)
 and the log says `frame generation: on but not running (...)`. While it runs, real frames are
 capped slightly below half the refresh rate (78 at 160 Hz) and latency reduction is on
@@ -94,6 +92,14 @@ layer is drawn over the generated frame (premultiplied "over"). The generated fr
 this real frame's HUD exactly, its see-through and faint parts included. Cost: the UI drawn
 twice and one full-screen blend a real frame. `NVF_FG_UI_LAYER=0` keeps the mode below, for
 comparisons.
+
+*A tool's panel* (2026-12-26, #8789): the visual preset editor and the Code Mod DevTools are
+drawn by egui in a pass of its own after `ui_pass`, not in the UI phase, so the layer had no
+panel and the panel was on the real frames only: it flashed at the real frame rate. While a
+panel is open egui's pass is now drawn a second time, alone, into the camera's second main
+texture, and put over the layer; DLSS's UI colour and alpha is made from the same layer. The
+order of egui's pass and the generated frame was also not fixed; it is now (the panel first).
+Nothing of it runs with frame generation off or no panel open.
 
 *Why it was needed* [observed: #3595, the HP bar's ticks doubled or
 smeared in motion]: the HUD-less mode below takes the HUD's pixel in proportion to how much the

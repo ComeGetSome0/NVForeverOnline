@@ -15,6 +15,11 @@
 //      the terrain shadow map (`terrain_map.r`) and the cloud shadow map (`cloud_map.r`).
 //    - Injects Physical windowed inverse-square local point/spot lamp halos with Mie forward
 //      scattering, gently enhanced by dusty air (`haze_sun.w`).
+//
+// The ground dust's noise, height fall-off, phase, colour and near fade (the mist shares the
+// fade, the noise and the phase) live in ground_dust.wesl, shared with a later near pass (#7083).
+
+import nvforever::ground_dust::{haze_phase, haze_wisps, ground_dust_density, ground_dust_colour, ground_dust_grid_weight};
 
 struct AirUniform {
     world_from_view: mat4x4<f32>,
@@ -54,8 +59,11 @@ struct AirLocalLights {
     // x: Mojave ground dust sigma_t (per world unit); y: dawn/dusk valley/water mist sigma_t;
     // z: worldspace water elevation (Bevy Y; < -1e19 when none); w: max haze distance (world units)
     haze_params: vec4<f32>,
-    // xy: accumulated wind drift XZ (world units); z: dust scale height; w: mist scale height
+    // xy: unused; z: dust scale height; w: mist scale height
     haze_wind: vec4<f32>,
+    // Wind drift of the haze noise in cells, each in [0, HAZE_LATTICE_PERIOD) (ground_dust.wesl):
+    // xy the coarse (1850-unit) layer's, zw the fine (680-unit) layer's
+    haze_drift: vec4<f32>,
     // rgb: Physical linear HDR sun/moon scatter light for dust/mist; w: local lamp dust boost
     haze_sun: vec4<f32>,
     // rgb: Physical linear HDR horizon/ambient scatter light; w: near camera clear-air fade start
@@ -76,6 +84,7 @@ const AIR_LOCAL_HDR_MAX: f32 = 60000.0;
 const AIR_LOCAL_MIE_G: f32 = 0.68;
 const HAZE_MIN_TRANS: f32 = 0.45;
 const INVALID_HEIGHT_CUTOFF: f32 = -1.0e18;
+const TERRAIN_NO_SHADOW_CUTOFF: f32 = -60000.0;
 
 fn air_local_depth_at(c: f32) -> f32 {
     let nz = max(air.grid.z, 1.0);
@@ -98,43 +107,6 @@ fn air_local_phase(cos_a: f32) -> f32 {
     return 0.20 + 0.80 * min(hg, 4.5);
 }
 
-// Dual-lobe Mie phase for Mojave dust and valley mist (forward golden rim + gentle isotropic body).
-fn haze_phase(cos_a: f32) -> f32 {
-    let g1 = 0.62;
-    let d1 = max(1.0 + g1 * g1 - 2.0 * g1 * cos_a, 0.05);
-    let fwd = min((1.0 - g1 * g1) / (d1 * sqrt(d1)), 5.5);
-    let g2 = -0.15;
-    let d2 = max(1.0 + g2 * g2 - 2.0 * g2 * cos_a, 0.05);
-    let back = (1.0 - g2 * g2) / (d2 * sqrt(d2));
-    return 0.55 * fwd + 0.45 * back;
-}
-
-fn hash21(p: vec2<f32>) -> f32 {
-    var q = fract(p * vec2<f32>(0.1031, 0.1030));
-    q += dot(q, q.yx + 33.33);
-    return fract((q.x + q.y) * q.x);
-}
-
-fn value_noise_2d(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = hash21(i);
-    let b = hash21(i + vec2<f32>(1.0, 0.0));
-    let c = hash21(i + vec2<f32>(0.0, 1.0));
-    let d = hash21(i + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-// 2-octave wind-drifted patchiness in [0.28, 1.38] so dust and valley mist read as organic
-// drifting veils rather than a uniform horizontal sheet.
-fn haze_wisps(world_xz: vec2<f32>, wind_drift: vec2<f32>) -> f32 {
-    let p1 = (world_xz - wind_drift) * (1.0 / 1850.0);
-    let p2 = (world_xz - wind_drift * 1.45) * (1.0 / 680.0) + vec2<f32>(13.7, -9.2);
-    let n = 0.65 * value_noise_2d(p1) + 0.35 * value_noise_2d(p2);
-    return 0.28 + 1.10 * smoothstep(0.18, 0.85, n);
-}
-
 // Bilinear ground height + soft terrain shadow visibility at world position `p`.
 // Returns vec3(ground_y, terrain_vis, relief); ground_y < INVALID_HEIGHT_CUTOFF when out of bounds.
 fn sample_terrain_haze(p: vec3<f32>) -> vec3<f32> {
@@ -155,23 +127,25 @@ fn sample_terrain_haze(p: vec3<f32>) -> vec3<f32> {
     let t01 = textureLoad(terrain_map, clamp(b + vec2<i32>(0, 1), vec2<i32>(0), max_i), 0);
     let t11 = textureLoad(terrain_map, clamp(b + vec2<i32>(1, 1), vec2<i32>(0), max_i), 0);
 
-    let w00 = (1.0 - frac.x) * (1.0 - frac.y) * select(0.0, 1.0, t00.w > INVALID_HEIGHT_CUTOFF);
-    let w10 = frac.x * (1.0 - frac.y) * select(0.0, 1.0, t10.w > INVALID_HEIGHT_CUTOFF);
-    let w01 = (1.0 - frac.x) * frac.y * select(0.0, 1.0, t01.w > INVALID_HEIGHT_CUTOFF);
-    let w11 = frac.x * frac.y * select(0.0, 1.0, t11.w > INVALID_HEIGHT_CUTOFF);
+    let base_y = air.terrain_light.w;
+    let w00 = (1.0 - frac.x) * (1.0 - frac.y) * select(0.0, 1.0, t00.w > TERRAIN_NO_SHADOW_CUTOFF);
+    let w10 = frac.x * (1.0 - frac.y) * select(0.0, 1.0, t10.w > TERRAIN_NO_SHADOW_CUTOFF);
+    let w01 = (1.0 - frac.x) * frac.y * select(0.0, 1.0, t01.w > TERRAIN_NO_SHADOW_CUTOFF);
+    let w11 = frac.x * frac.y * select(0.0, 1.0, t11.w > TERRAIN_NO_SHADOW_CUTOFF);
     let w_sum = w00 + w10 + w01 + w11;
     if w_sum <= 1e-4 {
         return vec3<f32>(-1.0e30, 1.0, 0.0);
     }
-    let ground_y = (t00.w * w00 + t10.w * w10 + t01.w * w01 + t11.w * w11) / w_sum;
+    let ground_y = (t00.w * w00 + t10.w * w10 + t01.w * w01 + t11.w * w11) / w_sum + base_y;
     let relief = (t00.z * w00 + t10.z * w10 + t01.z * w01 + t11.z * w11) / w_sum;
 
     var t_vis = 1.0;
     if air.terrain.x > 0.5 {
-        let s00 = select(1.0, smoothstep(t00.x - 45.0, t00.x + 75.0, p.y), t00.x > INVALID_HEIGHT_CUTOFF);
-        let s10 = select(1.0, smoothstep(t10.x - 45.0, t10.x + 75.0, p.y), t10.x > INVALID_HEIGHT_CUTOFF);
-        let s01 = select(1.0, smoothstep(t01.x - 45.0, t01.x + 75.0, p.y), t01.x > INVALID_HEIGHT_CUTOFF);
-        let s11 = select(1.0, smoothstep(t11.x - 45.0, t11.x + 75.0, p.y), t11.x > INVALID_HEIGHT_CUTOFF);
+        let p_rel = p.y - base_y;
+        let s00 = select(1.0, smoothstep(t00.x - 45.0, t00.x + 75.0, p_rel), t00.x > TERRAIN_NO_SHADOW_CUTOFF);
+        let s10 = select(1.0, smoothstep(t10.x - 45.0, t10.x + 75.0, p_rel), t10.x > TERRAIN_NO_SHADOW_CUTOFF);
+        let s01 = select(1.0, smoothstep(t01.x - 45.0, t01.x + 75.0, p_rel), t01.x > TERRAIN_NO_SHADOW_CUTOFF);
+        let s11 = select(1.0, smoothstep(t11.x - 45.0, t11.x + 75.0, p_rel), t11.x > TERRAIN_NO_SHADOW_CUTOFF);
         t_vis = (s00 * w00 + s10 * w10 + s01 * w01 + s11 * w11) / w_sum;
     }
     return vec3<f32>(ground_y, t_vis, relief);
@@ -292,7 +266,7 @@ fn air_local(@builtin(global_invocation_id) id: vec3<u32>) {
                     if h_g > -40.0 && h_g < 540.0 {
                         need_wisp = true;
                         let h_pos = max(h_g, 0.0);
-                        dust_rho = dust_sigma * exp(-h_pos / dust_h_scale) * (1.0 - smoothstep(260.0, 540.0, h_pos));
+                        dust_rho = ground_dust_density(dust_sigma, h_pos, dust_h_scale);
                     }
                 }
                 if mist_sigma > 1e-8 {
@@ -324,8 +298,8 @@ fn air_local(@builtin(global_invocation_id) id: vec3<u32>) {
                 }
 
                 if need_wisp {
-                    wisp = haze_wisps(p.xz, local_lights.haze_wind.xy);
-                    let near_fade = smoothstep(near_start, near_start * 3.4, dist);
+                    wisp = haze_wisps(p.xz, local_lights.haze_drift);
+                    let near_fade = ground_dust_grid_weight(dist, near_start);
                     let far_fade = 1.0 - smoothstep(haze_max_dist * 0.72, haze_max_dist, dist);
                     let env = wisp * near_fade * far_fade;
                     dust_rho *= env;
@@ -336,7 +310,7 @@ fn air_local(@builtin(global_invocation_id) id: vec3<u32>) {
                         let t_vis = terr.y;
                         let sun_lit = sun_rgb * (phase_h * t_vis * cloud_vis);
                         let amb_lit = amb_rgb * mix(0.65, 1.0, cloud_vis);
-                        let dust_col = sun_lit * 1.15 + amb_lit * 0.55;
+                        let dust_col = ground_dust_colour(sun_lit, amb_lit);
                         let mist_col = sun_lit * 0.82 + amb_lit * 0.88;
                         let scatter_col = (dust_col * dust_rho + mist_col * mist_rho) / total_rho;
                         let step_trans = exp(-total_rho * ds_slice);

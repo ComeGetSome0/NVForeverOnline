@@ -481,9 +481,16 @@ pub fn lv_sweep_evaluations(g: &LvGrid, ld_y: f32) -> u64 {
 /// the default time scale): the back sweeps restart from a new
 /// snapshot (the fronts stay while they are within [`LV_DROP_DEG`]).
 pub const LV_RESTART_DEG: f32 = 0.5;
-/// A front made for a light more than this from today's (degrees) is no longer read (a clock jump,
-/// the sun handing over to the moon).
+/// A front made for a light more than this from today's (degrees) is no longer read when the light
+/// stepped this frame ([`LV_RESTART_DEG`]: a clock jump, the sun handing over to the moon).
 pub const LV_DROP_DEG: f32 = 3.0;
+/// A front the light drifted away from by more than this (degrees), with no step, is no longer
+/// read. The sun's own drift past [`LV_DROP_DEG`] means the sweeps, counted in frames, could not
+/// keep up (8 near and 32 far frames against 3 degrees, 24 s at TimeScale 30: under about 1.7 fps):
+/// dropping the sets then put the legacy light (eight taps a sample) on a frame rate already that
+/// low, and they were dropped again and again as "the light jumped". A front a few degrees stale
+/// is kept until its replacement is whole [design, #5492: played on the stretched weather fade].
+pub const LV_DRIFT_DROP_DEG: f32 = 12.0;
 /// A weather or tuning input of the density that changed by more than this share (of its value
 /// or of one, whichever is larger) in one frame: a jump (a forced weather, a tuning file); a fade
 /// moves them by far less a frame (a one-second fade about 0.017 of a 0..1 input).
@@ -669,6 +676,8 @@ impl LvSchedule {
         let cfg = self.cfg;
         let field = DVec2::new(f64::from(cam.x), f64::from(cam.z)) + lv_drift_units(u);
         let light = u.light_dir.truncate();
+        // The light stepped this frame (a jump, not the sun's drift).
+        let stepped = self.last.is_some_and(|last| lv_angle(last.light_dir.truncate(), light) > LV_RESTART_DEG);
         let mut event = None;
         let had_front = |s: &LvSchedule| s.levels.iter().any(|l| l.front.is_some());
         // A plan that never reached the GPU: nothing written can be trusted.
@@ -696,7 +705,8 @@ impl LvSchedule {
             let moved = |b: &LvBake| (lv_node_pos(field, b.lo, &b.grid) - b.cam).abs().max_element();
             let fits = |b: &LvBake| b.grid.layers == g.layers && b.grid.across == g.across && moved(b) <= LV_GUARD;
             if let Some(b) = level.front {
-                let turned = lv_angle(b.light, light) > LV_DROP_DEG;
+                let off = lv_angle(b.light, light);
+                let turned = off > LV_DROP_DEG && (stepped || off > LV_DRIFT_DROP_DEG);
                 if turned || !fits(&b) {
                     event = Some(if turned { "the light jumped" } else { "the window jumped" });
                     level.front = None;
@@ -836,20 +846,7 @@ fn lv_start(i: usize, set: usize, u: &CloudVolumeUniform, (cam, field): (Vec3, D
 /// whole)].
 pub const LVR_ARRIVAL_SECS: f32 = 1.0;
 
-/// light_volume_reader.wesl `LightVolumeWindow`, field for field.
-#[derive(Clone, Copy, Debug, Default, PartialEq, bevy::render::render_resource::ShaderType)]
-pub struct LightVolumeWindow {
-    /// Per level: xy the camera's position in nodes from the front's lowest node, z the spacing
-    /// across, w the spacing up (units).
-    pub near: Vec4,
-    pub far: Vec4,
-    /// x, y: nodes across (near, far); z, w: layers.
-    pub size: Vec4,
-    /// xyz: the camera (world); w: the bend's radius.
-    pub cam: Vec4,
-    /// x: the slab floor (Bevy y), y: the guard band (cells), z, w: the levels' presence (0..1).
-    pub floor: Vec4,
-}
+pub use nvf_shader_types::LightVolumeWindow;
 
 /// One level as the reader sees it this frame: the set to bind, its window vector (the trace's
 /// `lv_near`/`lv_far` for that front: the camera's position in nodes from its corner, across, up),
@@ -1045,7 +1042,7 @@ pub(crate) mod gpu {
     use bevy::render::render_resource::binding_types::{sampler, texture_2d_array, texture_3d, uniform_buffer};
     use bevy::render::render_resource::{
         BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedRenderPipelineId, ColorTargetState, ColorWrites, DynamicUniformBuffer, Extent3d, FragmentState,
-        LoadOp, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerId, ShaderStages, ShaderType,
+        LoadOp, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerId, ShaderStages,
         StoreOp, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, TextureViewId, UniformBuffer,
     };
     use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
@@ -1058,13 +1055,7 @@ pub(crate) mod gpu {
     /// The trace's shader def for its light-volume variant.
     pub const LV_DEF: &str = "LIGHT_VOLUME";
 
-    /// volumetric_clouds_lightvol.wesl `LvSlice`: the same field.
-    #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
-    pub struct LvSliceUniform {
-        /// x: the level (0 near, 1 far), y: the layer written, z: the footprint (units), w: 1 to
-        /// take the far level beyond the window (when the sweep's snapshot has a far set, `lv.z`).
-        pub slot: Vec4,
-    }
+    pub use nvf_shader_types::LvSliceUniform;
 
     /// One set of a level: its texture and views: one attachment view and one sampled one-layer
     /// array view per layer, and the whole array for the readers.
@@ -1488,7 +1479,7 @@ pub(crate) mod gpu {
             if let Some(f) = desc.fragment.as_mut() {
                 f.shader_defs.push(LV_DEF.into());
             }
-            cx.cache.queue_render_pipeline(desc)
+            cx.cache.queue_render_pipeline(crate::medium::with_sky_depth_cull(desc))
         });
         if nvf_assets::authored::physical_pbr() {
             let aerial_layout = crate::physical_aerial::cloud_aerial_layout();
@@ -1499,7 +1490,7 @@ pub(crate) mod gpu {
                 if let Some(f) = desc.fragment.as_mut() {
                     f.shader_defs.push(LV_DEF.into());
                 }
-                cx.cache.queue_render_pipeline(crate::medium::with_aerial_trace(desc, &aerial_layout))
+                cx.cache.queue_render_pipeline(crate::medium::with_sky_depth_cull(crate::medium::with_aerial_trace(desc, &aerial_layout)))
             });
         }
         let taps = lv_near_taps(clouds, cfg.taps);

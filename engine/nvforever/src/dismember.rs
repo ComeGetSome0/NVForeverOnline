@@ -458,6 +458,7 @@ fn apply_skins(
     mut gore: ResMut<Gore>,
     globals: Query<&GlobalTransform>,
     mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
+    mut late: Option<ResMut<crate::world::LateMeshes>>,
 ) {
     let Some(game) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
     let mut respawned: HashSet<u32> = added.iter().map(|r| r.0).collect();
@@ -494,6 +495,7 @@ fn apply_skins(
         }
         let torso_gone = exploded.contains(&0);
         let mut redrawn = 0;
+        let mut watched = 0;
         let mut cut = (0, 0, 0);
         let mut whole = 0;
         for (e, r, shape, mut mesh, before, skin) in &mut shapes {
@@ -533,6 +535,7 @@ fn apply_skins(
                 let new = meshes.add(sever_mesh(&shape.cpu, &groups, &side, &fallback, &above, &anchors));
                 commands.entity(e).try_insert(CutMesh::new(&new, &mesh.0, before));
                 mesh.0 = new;
+                watched += u32::from(late.as_deref_mut().is_some_and(|l| l.replaced(e)));
                 redrawn += 1;
                 continue;
             }
@@ -554,7 +557,14 @@ fn apply_skins(
             let new = meshes.add(new);
             commands.entity(e).try_insert(CutMesh::new(&new, &mesh.0, before));
             mesh.0 = new;
+            watched += u32::from(late.as_deref_mut().is_some_and(|l| l.replaced(e)));
             redrawn += 1;
+        }
+        if watched > 0 {
+            // The parent's #8177: the new meshes wait for the GPU behind the frame's other
+            // uploads (the gore's models and textures); marked again over the next frames so
+            // that the body is drawn once they are there.
+            info!("dismember: {:08X}: {watched} shapes given new meshes under the GPU upload limit: watched until they are drawn", rig.reference);
         }
         if cut.0 > 0 {
             let undrawn = if cut.2 > 0 { format!(", {} triangles of shapes without partitions of a severed part not drawn", cut.2) } else { String::new() };

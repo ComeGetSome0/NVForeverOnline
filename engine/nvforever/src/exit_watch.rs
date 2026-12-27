@@ -45,6 +45,9 @@ pub fn words(code: u32) -> &'static str {
         // [documented: Rust's std, a panic that unwinds out of `main` exits with 101]
         101 => "a Rust panic in the main thread",
         0xC000_0005 => "access violation",
+        // STATUS_IN_PAGE_ERROR: a page of a mapped file (the program, a DLL, an archive) could
+        // not be read when it was needed (#9936).
+        crate::crash::IN_PAGE_ERROR => crate::crash::IN_PAGE_WORDS,
         0xC000_0017 => "no memory",
         0xC000_001D => "illegal instruction",
         0xC000_0094 => "integer division by zero",

@@ -207,6 +207,17 @@ pub struct Loading {
     /// it comes down. Set by nvforever every frame (`light_shadows`, its pre-draw, which gives
     /// up after a few seconds of its own); stays false without it.
     pub lamp_shadows_busy: bool,
+    /// Textures in view are still being reloaded sharper behind the screen, so the first view
+    /// is not soft. Set by nvforever (`texture_streaming`), which gives up after a few seconds
+    /// of its own; stays false without it, and with Texture streaming off.
+    pub textures_busy: bool,
+    /// The screen waits for nothing but the textures: they may be measured and reloaded now,
+    /// the place being whole. Written by [`finish`] only; false with no screen up, under a
+    /// cover, and until a travel has gone out.
+    pub textures_turn: bool,
+    /// Travels gone out since the start (wrapping): a screen's new travel is told from its
+    /// last one by it.
+    pub travels_sent: u32,
     /// The bounce light of the destination is being made under the screen (nvforever
     /// `rtgi_volume::entry`, the parent repository's render port), so the room is lit on its
     /// first frame. It gives up on its own within a limit of real time; stays false without it.
@@ -644,6 +655,7 @@ fn send(mut loading: ResMut<Loading>, mut travel: MessageWriter<Travel>, mut com
     }
     trip.sent = true;
     travel.write(trip.travel);
+    loading.travels_sent = loading.travels_sent.wrapping_add(1);
     if let Some(path) = std::env::var_os("NVF_PLAY_TEST_LOADING_SHOT").map(std::path::PathBuf::from) {
         let path = match (shown, path.file_stem().and_then(|s| s.to_str())) {
             (2.., Some(stem)) => path.with_file_name(format!("{stem}-{shown}.png")),
@@ -703,6 +715,9 @@ fn missing(loading: &Loading, phys: Option<&PhysState>, scripts: Option<&crate::
     if loading.lamp_shadows_busy {
         out.push("ALC shadows");
     }
+    if loading.textures_busy {
+        out.push(TEXTURES);
+    }
     if loading.rtgi_busy {
         out.push(BOUNCE_LIGHT);
     }
@@ -714,6 +729,33 @@ fn missing(loading: &Loading, phys: Option<&PhysState>, scripts: Option<&crate::
 
 /// What [`missing`] names for an online server's state of the place ([`Loading::server_busy`]).
 pub const ARRIVING_SERVER: &str = "the server's state of this place";
+
+/// What [`missing`] names for the textures in view still reloading sharper
+/// ([`Loading::textures_busy`]).
+pub const TEXTURES: &str = "textures to sharpen";
+
+/// Whether a screen whose wait is `wait` (its caps applied; `None`: the screen waits for the
+/// travel to go out, a cover, or none is up) gives the textures their turn: it waits for
+/// nothing else, and `start_beside` (a travel under the start's screen: the start's own waits,
+/// [`start_waits_beside`]) is false.
+fn turn_given(wait: Option<&[&'static str]>, start_beside: bool) -> bool {
+    !start_beside && wait.is_some_and(|w| w.iter().all(|n| *n == TEXTURES))
+}
+
+/// Whether the start's own waits (its residents to place, the scripts) still hold its screen
+/// beside a travel under it, whose wait list does not name them.
+fn start_waits_beside(loading: &Loading, scripts: Option<&crate::script::ScriptState>) -> bool {
+    let residents = loading.start_actors.is_some_and(|a| a.under_screen && a.left > 0) && !loading.placing_capped;
+    loading.start.is_some() && loading.trip.is_some() && (residents || scripts.is_some_and(|s| s.loading() || s.pending_game_waiting()))
+}
+
+/// Set [`Loading::textures_turn`], written only when it changes (so `Loading` is not marked
+/// changed every frame in play).
+fn set_turn(loading: &mut ResMut<Loading>, turn: bool) {
+    if loading.textures_turn != turn {
+        loading.textures_turn = turn;
+    }
+}
 
 /// What [`missing`] names for the bounce light of the destination ([`Loading::rtgi_busy`]).
 pub const BOUNCE_LIGHT: &str = "the bounce light";
@@ -822,6 +864,7 @@ fn finish(
 ) {
     // The player's tweak: the screen waits for a press once all is in [design: docs/design/tweaks.md].
     if loading.waiting_click {
+        set_turn(&mut loading, false);
         let pressed = keys.is_some_and(|k| k.get_just_pressed().next().is_some()) || mouse.is_some_and(|m| m.get_just_pressed().next().is_some());
         if !pressed {
             return;
@@ -847,6 +890,8 @@ fn finish(
     } else {
         None
     };
+    let turn = !loading.cover && turn_given(wait.as_deref(), start_waits_beside(&loading, scripts.as_deref()));
+    set_turn(&mut loading, turn);
     // Timed from the screen that is up: the start's for a travel under it.
     if let Some(origin) = loading.start.map(|s| s.started).or(loading.trip.map(|t| t.started)) {
         let noted = wait.clone().unwrap_or_else(|| vec!["the travel to go out"]);
@@ -894,6 +939,8 @@ fn finish(
     } else {
         return;
     }
+    // The screen comes down: no turn for one begun the next frame.
+    set_turn(&mut loading, false);
     let phases = std::mem::take(&mut loading.phases);
     info!("loading screen phases: {}", phases.text());
     loading.last_phases = Some(phases);
@@ -941,6 +988,27 @@ mod tests {
         assert!(missing(&loading, None, None, true).contains(&"the Pip-Boy warm-up"));
         loading.pipboy_warming = false;
         assert!(missing(&loading, None, None, true).is_empty());
+    }
+
+    #[test]
+    fn a_screen_waits_for_its_textures_to_sharpen() {
+        for start in [false, true] {
+            let mut loading = Loading { textures_busy: true, ..default() };
+            assert_eq!(missing(&loading, None, None, start), vec![TEXTURES]);
+            loading.textures_busy = false;
+            assert!(missing(&loading, None, None, start).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_textures_turn_comes_when_nothing_else_is_waited_for() {
+        let none: &[&'static str] = &[];
+        assert!(!turn_given(None, false), "no screen, a cover, or the travel not gone out");
+        assert!(turn_given(Some(none), false));
+        assert!(turn_given(Some(&[TEXTURES][..]), false), "their own wait keeps it");
+        assert!(!turn_given(Some(&[PIPELINES][..]), false));
+        assert!(!turn_given(Some(&["cells to draw", TEXTURES][..]), false));
+        assert!(!turn_given(Some(none), true), "a travel under the start's screen, the start still waiting");
     }
 
     #[test]
