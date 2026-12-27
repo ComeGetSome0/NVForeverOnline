@@ -203,7 +203,12 @@ impl Game<'_> {
                 let mut s = shapes(&self.vfs.read(path)?.ok()?, self.nif).ok()?;
                 for m in &mut s.shapes {
                     // Lit as the ground it stands on.
-                    m.mesh.vertices.iter_mut().for_each(|v| v.normal = [0.0, 0.0, 1.0]);
+                    // Its plants share one picture, and a tip a little past the picture's edge
+                    // would show the feet of another (the game clamps, `nvforever::grass`).
+                    for v in &mut m.mesh.vertices {
+                        v.normal = [0.0, 0.0, 1.0];
+                        v.uv = v.uv.map(|x| x.clamp(0.0, 1.0));
+                    }
                     (m.mesh.look.two_sided, m.mesh.look.even) = (true, true);
                     if !matches!(m.mesh.look.alpha, NifAlpha::Mask(_)) {
                         m.mesh.look.alpha = NifAlpha::Mask(0.5);

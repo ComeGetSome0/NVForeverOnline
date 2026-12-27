@@ -186,6 +186,8 @@ fn property(file: &NifFile, dec: &Decoded, r: i32, p: &mut Props) {
                 p.named = !f.is_empty();
             }
         }
+        // The game's grass names its texture so (docs/spec-notes/grass.md §2).
+        "TallGrassShaderProperty" => p.textures = s.text("file_name").map(str::to_string).into_iter().collect(),
         "NiTexturingProperty" if !p.named => {
             if let Some(f) = s.strukt("base_texture").and_then(|b| b.block_ref("source")).and_then(|r| dec.get(r)).and_then(|t| t.text("file_name")) {
                 p.textures = vec![f.to_string()];
