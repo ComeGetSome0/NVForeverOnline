@@ -4470,6 +4470,8 @@ mod tests {
         let mut srepl = ServerReplication::default();
         srepl.stream.loose_in.push((SessionId::new(1, 1), repl::Loose::Took { serial: 3, reference: 0xFF00_0200 }));
         world.insert_resource(srepl);
+        // The stash's asks who a faction's safe opens to.
+        world.insert_resource(server::factions::Factions::default());
         world.insert_resource(Time::<()>::default());
         // No `SimState` and no scripts: the world is loading.
         world.run_system_once(server::stash::share_containers_server).expect("the stash's system runs");
@@ -4492,7 +4494,10 @@ mod tests {
             add_shared(&mut app);
             add(&mut app);
             let world = app.world_mut();
-            let built = world.resource_scope(|world, mut schedules: Mut<bevy::ecs::schedule::Schedules>| schedules.get_mut(Update).expect("the Update schedule").initialize(world).map(|_| ()));
+            // Taken out: building it may look the world's schedules up, which a debug build
+            // of the engine refuses while they are in use.
+            let mut update = world.resource_mut::<bevy::ecs::schedule::Schedules>().remove(Update).expect("the Update schedule");
+            let built = update.initialize(world).map(|_| ());
             assert!(built.is_ok(), "the {role}'s schedule: {built:?}");
         }
     }

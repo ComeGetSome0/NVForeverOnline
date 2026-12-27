@@ -15600,3 +15600,14 @@ Other branches waiting for a batch took protocol 214 and 215 too: the batch give
 
 **For the batch's live check**, two players and a third who joins later: shoot an NPC's head off and blow up a car (both see the car burn and explode); the third joins and sees the body without its head
 and the wreck; the car can't be blown up again. One player carries a can from one house to another and drops it there: the player who stayed in the first house no longer sees it.
+
+### 26.285 The three unit tests behind the code (2026-12-27, claude/project-thread-dim5rm-unit-tests)
+
+26.254 named three tests of `nvforever` that failed on the branch before it: `a_change_of_place_needs_a_way`, `a_player_whose_moves_stay_refused_is_pulled_back_once_in_a_while` and
+`a_command_heard_while_the_world_loads_waits_for_it`. The first two were brought up to the code by 26.262. The third ran the stash's system in a world without the factions it asks about since the
+faction safes; it has them now. Test code only.
+
+`each_roles_schedule_builds_in_its_phases` passes in a debug build now too: it built the schedule with the world's schedules in use, which Bevy refuses there.
+
+**Checked**: the three pass, and so does that one. Six more online tests (five of `holdings`, `health_and_taken_effects_are_the_servers`) fail in a debug build alone: their own set-up adds 0 of an item, which `Inventory::add_extra`
+refuses there by a `debug_assert`. In a release build, as CI runs them, that check isn't there; left as they are.
