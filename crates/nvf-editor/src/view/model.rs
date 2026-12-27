@@ -4,7 +4,7 @@
 
 use fnv_dds::{Dds, Format};
 use fnv_nif::file::NifFile;
-use fnv_nif::scene::{geometry_order, mesh_data, scene_objects, Decoded, SceneObject, Transform, SHAPE_TYPES};
+use fnv_nif::scene::{geometry_order, mesh_data, scene_objects, segment_triangles, Decoded, SceneObject, Transform, SHAPE_TYPES};
 use fnv_nif::{Schema, Struct, Value};
 use fnv_pbr::shape::{is_decal, nif_alpha, refracts, stencil_double_sided, NifAlpha};
 use fnv_world::alt_textures::AltTexture;
@@ -34,13 +34,18 @@ pub struct Look {
     pub decal: bool,
     /// Ground painted over the ground under it.
     pub paint: bool,
+    /// Leaves: each corner is at its leaf's place, and `normal` says how far right and up of
+    /// it, as the eye sees it.
+    pub card: bool,
+    /// Lit the same from both sides.
+    pub even: bool,
     pub tint: [f32; 3],
     pub opacity: f32,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Look { texture: None, alpha: NifAlpha::Opaque, two_sided: false, unlit: false, decal: false, paint: false, tint: [1.0; 3], opacity: 1.0 }
+        Look { texture: None, alpha: NifAlpha::Opaque, two_sided: false, unlit: false, decal: false, paint: false, card: false, even: false, tint: [1.0; 3], opacity: 1.0 }
     }
 }
 
@@ -61,6 +66,9 @@ pub struct Mesh {
     pub look: Look,
     pub vertices: Vec<Vertex>,
     pub triangles: Vec<[u32; 3]>,
+    /// Of a block of the distant land's objects: how many triangles each of its cells has, in
+    /// their order.
+    pub cells: Vec<u32>,
 }
 
 /// A thing in one piece, in its own space.
@@ -76,10 +84,11 @@ impl Model {
     pub fn new(meshes: Vec<Mesh>) -> Option<Model> {
         let meshes: Vec<Mesh> = meshes.into_iter().filter(|m| !m.triangles.is_empty()).collect();
         let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-        for v in meshes.iter().flat_map(|m| &m.vertices) {
+        for (card, v) in meshes.iter().flat_map(|m| m.vertices.iter().map(|v| (m.look.card, v))) {
             let p = Vec3::from(v.at);
+            let wide = if card { Vec3::splat(v.normal[0].abs().max(v.normal[1].abs())) } else { Vec3::ZERO };
             if p.is_finite() {
-                (low, high) = (low.min(p), high.max(p));
+                (low, high) = (low.min(p - wide), high.max(p + wide));
             }
         }
         (low.x <= high.x).then_some(Model { meshes, low, high })
@@ -323,6 +332,7 @@ pub fn shapes(data: &[u8], schema: &Schema) -> Result<Shapes, String> {
             })
             .collect();
         let hidden: std::collections::HashSet<[u32; 3]> = hidden.into_iter().collect();
+        let cells = segment_triangles(s, m.triangles.len()).filter(|_| hidden.is_empty()).map(|c| c.iter().map(|r| r.len() as u32).collect()).unwrap_or_default();
         let triangles = m.triangles.into_iter().filter(|t| t.iter().all(|i| (*i as usize) < n) && !hidden.contains(&sorted(*t))).collect();
         let above: Vec<(String, Affine3A)> = chain[1..].iter().filter(|o| Some(o.block) != root).map(|o| (o.name.clone().unwrap_or_default(), affine(&o.transform))).collect();
         let own = affine(&o.transform);
@@ -333,7 +343,7 @@ pub fn shapes(data: &[u8], schema: &Schema) -> Result<Shapes, String> {
             own,
             above,
             skin: skin(&dec, s, n),
-            mesh: Mesh { look: p.look, vertices, triangles },
+            mesh: Mesh { look: p.look, vertices, triangles, cells },
             is_skin: p.skin,
             is_hair: p.hair,
             cap,
@@ -362,6 +372,14 @@ impl Mesh {
             v.at = t.transform_point3(Vec3::from(v.at)).into();
             v.normal = (turn * Vec3::from(v.normal)).normalize_or(Vec3::Z).into();
         }
+        self
+    }
+}
+
+impl Mesh {
+    /// Move it by `t`, its light left as it is.
+    pub fn moved_flat(mut self, t: &Affine3A) -> Mesh {
+        self.vertices.iter_mut().for_each(|v| v.at = t.transform_point3(Vec3::from(v.at)).into());
         self
     }
 }

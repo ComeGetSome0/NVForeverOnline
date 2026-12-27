@@ -15147,7 +15147,7 @@ Mods' plugins are read whole and let go, so Publish can write over `OnlineQuests
 
 [design] values: plain light with no shadows; textures are taken at 512 texels a side at most; the ground goes two cells further than the things; at most 12 MB of textures go to the card each frame.
 
-**Known**: no distant land, grass, SpeedTree trees, effects, sky or shadows; animated things stand still;
+**Known**: no distant land, grass, SpeedTree trees, effects, sky or shadows (all but the effects and the sky: 26.279); animated things stand still;
 A point put on a thing that a script moves stays where it was put. A new NPC still needs a restart of the server (26.269); a point moved is taken at once.
 
 **Checked**: clippy of `nvf-quests`, `nvf-editor` (Windows' target too), `nvforever`. Tests: `nvf-quests` 33, `nvf-editor` 15, `nvf-lua` 30. New ones write a small game of their own (plugin, models, textures;
@@ -15338,3 +15338,48 @@ zone moves. (4) A respawn point on a point: one who dies near comes back there. 
 `every = 2`: it opens; change its words while it is open, Publish: it goes on with the new words;
 delete it, its door is left unlocked. (6) Break loot.toml by hand and `rules reload`: the line is
 named, the merchants keep their goods. (7) The comments of the five files are all there after.
+
+### 26.279 The editor's world: trees, grass, the land far off, shadows; safe zones and respawn points by mouse (2026-12-27, claude/quest-editor-viewport)
+
+The owner (2026-12-27): "Viewport полнее. Добавить деревья, траву, дальнюю землю и тени. Ещё можно
+ставить в нём safe zones и точки respawn." Only `crates/nvf-editor` changes: no protocol, schema or
+editor version. It stands on 26.278 (the rows a zone and a spawn point are kept in).
+
+- **Trees** (`view/tree.rs`): a TREE's `.spt` is grown with the engine's own `fnv-spt`; the leaves
+  are cards turned to the eye by the card's shader. They stand still.
+- **Grass** (`fnv_world::grass`, as the game places it): with the ground of the cells brought,
+  drawn up to 5000 units away [design]. A click goes through it.
+- **The land far off** (`view/far.rs`): the game's own distant land and objects (the LOD files under
+  `landscape\lod`), land to 110,000 units, things to 60,000 [design], coarser further away, let go
+  behind. Where the cells themselves are brought there is a hole in it.
+- **Shadows**: of the sun, outdoors, from two pictures of the depth (2600 and 11,000 units wide)
+  that are drawn again only when the camera has gone on or something was moved. None indoors, where
+  the roof would keep the sun from everything.
+- **Shown** (a menu over the view): how many cells, and grass, land far off, shadows, the game's
+  NPCs on or off. What is off is kept in `nvf-editor.toml` (`hidden`).
+- **"+ Safe zone", "+ Respawn"**: a click makes a point and the row that goes by it. A zone is drawn
+  as the ball the server has, its edge is dragged to make it wider; the form beside it has its name,
+  its radius and the way to its card on the page Server. Both are moved, lifted, put down, deleted
+  and undone as points are. The buttons are grey, with the reason, when server.toml names no file for
+  such rules (26.278).
+- **Those already there**: the list on the left has all of the server's. One at a reference of the game
+  (`place`) is shown where the reference stands, and its radius can be dragged; it is moved by giving
+  it a point in its card. Red: the game has no such reference. A zone that is a whole cell
+  (`cell`) or the size of its reference's own box has no edge here.
+
+**Known**: no trees beyond the cells brought (the game's billboards there are not drawn), no effects,
+no sky but a colour; grass and leaves do not sway; the zones that plugins make by themselves
+(`NVFSafeZone*`, `NVFRespawn*`) are not in the list.
+
+**Checked**: clippy (`-D warnings`) of nvf-editor, Windows target too; its tests, with a new one that
+reads trees, grass and the distant land of a made-up game; in the window under Xvfb by mouse over that
+game: a zone put, its edge dragged, a respawn point put, moved, deleted, brought back, a zone renamed,
+all saved into the two files with their other rows kept. Not checked: the game's own data, so the
+look of its trees and distant land, the time and the memory; a real graphics card; Windows.
+
+**For the batch, live**: (1) Goodsprings from above: trees, grass, the distant hills and Vegas behind,
+shadows under the houses; no holes or double land where the near cells end; note the memory and the
+smoothness, then each switch of Shown. (2) Fly to Primm: the land gets finer ahead, memory stays level.
+(3) "+ Safe zone" at the camp, drag the edge, Publish: two players cannot hurt each other inside the
+ring and can outside it. (4) "+ Respawn", Publish, die near it: one comes back there, facing as the arrow.
+(5) The shipped zone and spawn points of Goodsprings stand where they are in the game.

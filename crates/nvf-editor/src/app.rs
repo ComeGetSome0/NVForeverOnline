@@ -43,11 +43,13 @@ pub struct Settings {
     pub lang: String,
     /// Where the camera of the world was left: its cell, its spot, the way it looks.
     pub place: String,
+    /// What of the world is not shown, for slower computers: `grass`, `far`, `shade`, `people`.
+    pub hidden: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { server: String::new(), address: String::new(), key: String::new(), data: String::new(), author: String::new(), words: "ru".into(), lang: "ru".into(), place: String::new() }
+        Settings { server: String::new(), address: String::new(), key: String::new(), data: String::new(), author: String::new(), words: "ru".into(), lang: "ru".into(), place: String::new(), hidden: String::new() }
     }
 }
 

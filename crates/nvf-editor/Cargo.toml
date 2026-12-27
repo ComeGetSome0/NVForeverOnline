@@ -20,6 +20,7 @@ fnv-esm = { path = "../fnv-esm" }
 fnv-nif = { path = "../fnv-nif" }
 fnv-pbr = { path = "../fnv-pbr" }
 fnv-sim = { path = "../fnv-sim" }
+fnv-spt = { path = "../fnv-spt" }
 fnv-util = { path = "../fnv-util" }
 fnv-vfs = { path = "../fnv-vfs" }
 fnv-world = { path = "../fnv-world" }
