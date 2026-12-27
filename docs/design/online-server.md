@@ -15228,3 +15228,23 @@ and detection, with the 300 random fights. Live, a release-quick server and two 
   the map with texture streaming on: memory and video memory stay level, no texture left blurred. In the same places the new build held 5.4 GB and the old one 5.8 GB.
 
 **Not checked**: dragging and turning an NPC with the mouse on Windows, a coward, DLSS and FSR with frame generation, a card without RT, a save loaded from the pause menu.
+
+### 26.274 Items that part in godmode and after a death (2026-12-27, branch claude/project-thread-e4ugy6, from b31c5bad0)
+
+The owner's list, 2026-12-27: "In godmode the inventory parts from the server's" (left open by §26.232 and §26.233), and the partings within ten seconds of a death in the logs of 2026-12-23.
+The number of this note may change in the batch. No protocol or schema change; the server and the clients are to be updated together. Four causes:
+
+- **A god's rounds** [observed: the client logs of 2026-12-27, a parting about every ten seconds while a god fires, up to 142 rounds at once]. The server takes a round off the stand-in for each hit it judges
+  (`server/hits.rs`); in godmode the player's game spends none. A hit by a player in godmode, or within 2 s of it (`Kept::god_lately`, [design]: its game hears of the end later, and its last shots are on their way), costs nothing now.
+- **Rounds waited for after it** [observed: a netcup log of 2026-12-23, ten more partings in the ten minutes after godmode went off]. A round the server spent ahead of the player's word (`Kept::advanced`) swallowed a real one later,
+  since a god never told it. The player sends a checksum only once it has told all it did, so the server now drops what it still waits for when a checksum agrees, and when it sends its own list.
+- **The weapon in hand** [observed: the client logs of 2026-12-27, the held weapon gone from the server's copy and a copy of it on the ground, three times; that this is the way it went is a hypothesis, no server log of those minutes was at hand]. An NPC's
+  shot on the weapon a stand-in holds wore it on the server alone [observed: a Riot Shotgun from 99.5 to 86.3 % in two shots, 2026-12-23], and one worn out broke and fell to the ground as an NPC's does. The player's game never knew of the wear, in godmode or not.
+  A stand-in's weapon is not worn by the server now: its player's game tells its wear (`intent::WEAR`). What was seen on the player's screen stays the same.
+- **Around a death** [observed: three partings, 8 to 9 s after a death; which of these made each is a hypothesis, all are in the code]. With a wait of one second, the player's game told the rounds of its last second after the server had given the starting kit, and they were taken from the kit on the
+  server alone; a case of its last shots was asked for and given after its things were in the body; rounds the server waited for from before the death swallowed those of the next life; the kit could pass for a gain of something used just before. The client now drops what
+  it had to tell of the things that went to the body (`Tracker::things_gone`; what a death leaves with the player is told as ever), the server what it still waited for (`Kept::died`), and the kit is known as the server's gift (`Kept::kit_given`). An arena's rule that keeps the things is as before.
+
+**Checked**: clippy (`-D warnings`, all targets) of `nvf-play` and `nvforever`. Two new unit tests (`a_death_leaves_nothing_to_tell_of_the_things_lost`, `a_death_ends_what_its_things_owed`) are compiled and not run.
+**Live check for the batch**: in godmode fire some hundred rounds at NPCs, then godmode off and fire on: no "the server's items taken ... changed here" in the client's log, and the count of rounds the same after a relog; stand in godmode under NPC fire
+for some minutes with a worn weapon in hand: it stays in hand; without godmode an NPC's fire does the same; die while firing (`respawn-seconds` = 1), three times, fire the kit's rounds at once: no parting in the next 20 s, and the body holds the things; a player not in godmode still spends a round a shot and is refused with none.

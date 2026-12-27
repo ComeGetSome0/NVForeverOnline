@@ -87,6 +87,9 @@ const GAIN_MAX: i32 = 10;
 /// (`Kept::fall_credit`, §26.31) [design: its game lands the fall about when the server
 /// does; its hurts wait for its look at its health].
 pub(super) const FALL_HURT_WINDOW: Duration = Duration::from_secs(3);
+/// How long after its godmode a player's hits still cost no rounds [design: the way of the
+/// server's word to its game and of its last shots back].
+const GOD_LINGERS: Duration = Duration::from_secs(2);
 /// How long a reference that gave a harvest gives none again, to any player [design: a
 /// plant's own regrowth is its script's, which only the harvesting player's game runs].
 const REGROW: Duration = Duration::from_secs(30 * 60);
@@ -209,6 +212,8 @@ pub struct Kept {
     /// player's intents of the same, when they come, do not take again.
     pub(super) spent_in: Vec<(SessionId, u32, i32)>,
     pub(super) advanced: std::collections::BTreeMap<(SessionId, u32), i32>,
+    /// The server: when each player was last in godmode ([`Kept::god_lately`], §26.274).
+    gods_at: std::collections::BTreeMap<SessionId, Instant>,
     /// The server: item mods each player spent (put on a weapon not in hand), not yet
     /// told on a weapon's mods (`intent::MODS`, §26.37).
     mod_credit: std::collections::BTreeMap<(SessionId, u32), i32>,
@@ -495,6 +500,41 @@ impl Kept {
         self.tracker.excuse(form, n, clock());
     }
 
+    /// The client: its player died and the server moved its things to its body; it holds
+    /// `inv` now, of which `stays` says what a death leaves with it (§26.274).
+    pub(super) fn things_gone(&mut self, inv: Option<&fnv_sim::Inventory>, stays: impl Fn(u32) -> bool) {
+        // The cases its last shots left are in the body too.
+        nvf_play::online::casings::take();
+        self.tracker.things_gone(inv, clock(), stays);
+    }
+
+    /// The client: the server gave its player the starting kit (`forms`); it holds `inv` now.
+    pub(super) fn kit_given(&mut self, inv: Option<&fnv_sim::Inventory>, forms: impl IntoIterator<Item = u32>) {
+        self.tracker.rebase_some(inv, forms);
+        self.tracker.moving(clock());
+    }
+
+    /// The server: player `id`'s things went to its body. The rounds spent ahead of its
+    /// game's word, the cases it may ask for and its checksums that parted were of those
+    /// things: kept, they would count against its next ones (§26.274).
+    pub(super) fn died(&mut self, id: SessionId) {
+        self.advanced.retain(|(s, _), _| *s != id);
+        self.mod_credit.retain(|(s, _), _| *s != id);
+        self.cases_owed.retain(|(s, _), _| *s != id);
+        self.parted.remove(&id);
+    }
+
+    /// The server: player `id` is in godmode in this frame.
+    pub(super) fn god_seen(&mut self, id: SessionId) {
+        self.gods_at.insert(id, Instant::now());
+    }
+
+    /// The server: player `id` is in godmode or was within [`GOD_LINGERS`]: its game
+    /// spends no rounds, so its hits cost none.
+    pub(super) fn god_lately(&self, id: SessionId) -> bool {
+        self.gods_at.get(&id).is_some_and(|t| t.elapsed() < GOD_LINGERS)
+    }
+
     /// The server: player `id` left; `copy` is its character as its stand-in had it (read
     /// before the stand-in goes), saved by [`keep_characters`].
     pub(super) fn left(&mut self, id: SessionId, copy: Option<fnv_game::online::character::OnlineCharacter>) {
@@ -524,6 +564,7 @@ impl Kept {
         self.shots.remove(&slot);
         self.spent_in.retain(|(id, _, _)| other(id));
         self.advanced.retain(|(id, _), _| other(id));
+        self.gods_at.remove(&slot);
         self.mod_credit.retain(|(id, _), _| other(id));
         self.cases_owed.retain(|(id, _), _| other(id));
         self.fall_credit.remove(&slot);
@@ -1549,6 +1590,10 @@ fn server_holdings(
         // A row that is no item of this load order is in neither side's sum (§26.232).
         if super::holdings::sum_of(&counts, |f| sim.forms.item(FormId(f)).is_some()) == sum {
             k.parted.remove(&id);
+            // Its game had told all it did when it reckoned this sum: a round the server
+            // spent ahead of it and still counts will never be told, and would swallow a
+            // real one (§26.274).
+            k.advanced.retain(|(s, _), _| *s != id);
             continue;
         }
         let parted = k.parted.entry(id).or_default();
@@ -1557,6 +1602,8 @@ fn server_holdings(
             continue;
         }
         k.parted.remove(&id);
+        // As with one that agrees: what its game never told of is not waited for.
+        k.advanced.retain(|(s, _), _| *s != id);
         warn!("holdings: {}'s items part from the server's twice in a row: the server's are sent ({} stacks)", name(k, id), counts.len());
         if let Some(store) = k.store.as_ref() {
             store.audit("sync", &name(k, id), &format!("{} stacks", counts.len()));
@@ -2443,6 +2490,28 @@ pub fn send_on_leaving(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A player's death drops what its things still owed, another's stays; godmode is kept
+    /// a moment by session and goes with it (§26.274).
+    #[test]
+    fn a_death_ends_what_its_things_owed() {
+        let (a, b) = (SessionId::new(1, 1), SessionId::new(2, 1));
+        let mut k = Kept::default();
+        for id in [a, b] {
+            k.advanced.insert((id, 0xA0), 3);
+            k.mod_credit.insert((id, 0xB0), 1);
+            k.cases_owed.insert((id, 0xA0), 2);
+            k.parted.insert(id, 1);
+        }
+        k.died(a);
+        assert_eq!(k.advanced.keys().chain(k.mod_credit.keys()).chain(k.cases_owed.keys()).map(|(id, _)| *id).collect::<Vec<_>>(), vec![b, b, b]);
+        assert_eq!(k.parted.keys().copied().collect::<Vec<_>>(), vec![b]);
+        assert!(!k.god_lately(a));
+        k.god_seen(a);
+        assert!(k.god_lately(a) && !k.god_lately(b));
+        k.forget(a);
+        assert!(!k.god_lately(a));
+    }
 
     #[test]
     fn only_a_character_never_in_the_world_starts_as_new() {

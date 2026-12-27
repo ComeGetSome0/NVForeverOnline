@@ -4699,7 +4699,9 @@ pub fn wear_weapon(
     }
     // On an online server the others' weapons wear and break in the server's world: one
     // broken here would leave a copy only this player sees (online-server.md §26.3).
-    if actor != FormId::PLAYER_REF && script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_remote_client) {
+    // A player's own game wears its weapon and tells the server, whose stand-in for it
+    // never wears it by itself (§26.274).
+    if actor != FormId::PLAYER_REF && script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_remote_client || rt.game.is_online_actor(actor)) {
         return None;
     }
     // The player's tweak: the companions' weapons do not wear [design: docs/design/tweaks.md].
@@ -4833,6 +4835,12 @@ fn strike_weapon(
     at: V3,
 ) {
     let Some(item) = parts.by_ref.get(&target.0).and_then(|p| p.weapon) else { return };
+    // Another player's actor in an online game: its items are its game's and the server's
+    // to change. Worn down here, a stand-in's weapon broke and fell to the ground, and its
+    // player lost it (online-server.md §26.274).
+    if script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_online_actor(target)) {
+        return;
+    }
     // The player's tweak: shots do not wear the weapon in hand [design: docs/design/tweaks.md].
     if script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.weapons_unhurt_by_hits) {
         return;

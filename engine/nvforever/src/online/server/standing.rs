@@ -22,6 +22,12 @@ pub fn standing_server(mut online_state: ResMut<OnlineState>, mut chars: ResMut<
         }
     }
     let gods: BTreeSet<FormId> = online_state.peers.slots().filter(|(id, _)| sessions.session(*id).is_some_and(|s| roles::is_god(&sessions, s))).filter_map(|(_, p)| p.actor).collect();
+    // Their hits cost no rounds (`online::server::hits`, §26.274).
+    for (id, _) in online_state.peers.slots() {
+        if let Some(s) = sessions.session(id).filter(|s| roles::is_god(&sessions, *s)) {
+            chars.characters.god_seen(s);
+        }
+    }
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
         if rt.game.online_gods != gods {
             info!("standing: stand-ins in godmode: {gods:?}");

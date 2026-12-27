@@ -21,7 +21,9 @@
 //!   rounds, when they come, do not take them again); with none paid and none held, the hit
 //!   is refused. So each hit costs a round the player holds, told or not. A blast's hits cost
 //!   nothing more (one shot strikes many) but need the ammunition held or paid. A thrown
-//!   weapon or a mine: held, or spent within [`THROWN_WINDOW`].
+//!   weapon or a mine: held, or spent within [`THROWN_WINDOW`]. A player in godmode, now or
+//!   a moment ago (`Kept::god_lately`), pays nothing: its game spends no rounds, and the
+//!   ones the server took for its hits parted the two inventories (§26.274).
 //! - **Damage by the game's rules** on the player's character as the game's player
 //!   (`characters::as_character`, `nvf_play::combat::rules_hit`): the weapon's damage, its
 //!   condition on the stand-in, the character's skill, Strength, Luck, arms and perks, the
@@ -380,7 +382,9 @@ pub(in crate::online) fn judge(
     // Ammunition (a shot's), or the thing thrown.
     let held = |f: u32| crate::online::server::characters::held_by(kept, Some(by), &sim.world, id, f).unwrap_or(0);
     let kinds: Vec<FormId> = c.forms.ammo_choices(&ws);
-    if thrown {
+    if kept.god_lately(id) {
+        // Its game spends nothing (module notes).
+    } else if thrown {
         let choices = [(weapon.0, held(weapon.0))];
         if !hits.has_spent(session, &choices, now, THROWN_WINDOW) {
             return Err(("hit", format!("thrown {name}: none held or thrown lately")));
