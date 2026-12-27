@@ -15228,3 +15228,37 @@ and detection, with the 300 random fights. Live, a release-quick server and two 
   the map with texture streaming on: memory and video memory stay level, no texture left blurred. In the same places the new build held 5.4 GB and the old one 5.8 GB.
 
 **Not checked**: dragging and turning an NPC with the mouse on Windows, a coward, DLSS and FSR with frame generation, a card without RT, a save loaded from the pause menu.
+
+### 26.276 Limbs, wrecks and moved things for who comes later (2026-12-27, claude/project-thread-dim5rm-late-joiners)
+
+**Seen in the audit of 2026-12-23** [from the code]:
+
+- A body part that goes was told once, to who was connected then (`Effect::Dismember`). Who joined later saw the body whole.
+- How far a car is destroyed wasn't told at all. Each client did the damage of its own blasts to its own copy, so a car burnt out for one player was whole for another, and the server's explosion of
+  it was shown to nobody.
+- Only what is in a player's area is sent. A thing carried out of it was sent to nobody there, so its copy stayed at the old place: a ghost.
+
+**Change** (protocol **214**; server and clients are updated together; no schema change):
+
+- **Limbs**: `Value::Limbs`, a component of the actor stream: the parts an actor lost, sent to who has it near and again when they change. The gore still comes from `Dismember`, which goes before it in
+  the same tick; who comes later gets the body as it is, with no gore. An NPC that comes back whole is told so too.
+- **Destruction**: `Value::Damage`, a component: the stage reached, whether the thing is destroyed and whether it burns. The server's damage itself isn't sent: a burning car's changes every frame. A stage
+  reached is told as `Effect::Broke`, and a client near it shows that stage's explosion and debris. By the owner's rule (the server has the last word) a client no longer damages things: its own blast on one goes to the
+  server as a hit, as a shot already did, and `damage_object` does nothing there.
+- **The ghost**: what left a player's area while their game still has it there (where it was last sent, or where the data files put it) is sent once more with its new place (`left_behind`). A made thing that
+  goes to another cell gets its collision there.
+
+**Known limits**:
+
+- A placed (not made) thing a script moves between an interior and the outside is still drawn at those coordinates by the engine, offline too.
+- Gas clouds that a client's blast reaches go off on that client only.
+- The batch should take this together with 26.275: without it the server refuses many blasts at cars ("a wall between").
+
+**Checked**: clippy (all targets, release) of the four branches of this audit (26.274 to 26.277) merged together: no warning in the files changed (Rust 1.101.0 has new
+lints that older files raise); the 121 tests of `nvf-net` (the recorded packets differ in the version alone); new tests of `fnv-game` (`another_games_destruction_and_limbs_are_taken_as_they_are`) and
+`nvforever` (`what_left_a_guests_area_is_not_left_behind_there`), the schedule test of both roles, and the other online tests. **Not checked**: a build and a running game.
+
+Other branches waiting for a batch took protocol 214 and 215 too: the batch gives this one the next free number and writes `golden-packets.txt` anew (`NVF_GOLDEN_WRITE=1`).
+
+**For the batch's live check**, two players and a third who joins later: shoot an NPC's head off and blow up a car (both see the car burn and explode); the third joins and sees the body without its head
+and the wreck; the car can't be blown up again. One player carries a can from one house to another and drops it there: the player who stayed in the first house no longer sees it.

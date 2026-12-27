@@ -393,7 +393,7 @@ pub(in crate::online) fn follow_npcs(
             link.send_hit(super::super::wire::encode_hit_on(&h, player));
             // Struck, it knows of this player: the server's word says so a moment later
             // (`server::noticed`, §26.252), after a next shot already on its way.
-            if let Some(w) = g.detection.server_word.as_mut().filter(|_| player.is_none() && h.location != nvf_play::combat::OBJECT_LOCATION) {
+            if let Some(w) = g.detection.server_word.as_mut().filter(|_| player.is_none() && sim.as_deref().is_some_and(|s| s.is_actor(h.target.0))) {
                 w.insert(h.target);
             }
         }

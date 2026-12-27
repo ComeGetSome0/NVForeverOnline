@@ -258,7 +258,11 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// intents.
 /// 213 (26.268, a line of a server's conversation cut short): a player's click is told
 /// (`Progress::TalkSkip`); a server of 212 would drop it.
-pub const VERSION: u16 = 213;
+/// 214 (26.276, limbs and wrecks for who comes later): an actor's gone body parts and a
+/// thing's destruction stage are components of the stream (`repl::Value::Limbs`,
+/// `repl::Value::Damage`), a stage reached is told (`repl::Effect::Broke`); a game of 213
+/// would drop the rest of the message with them.
+pub const VERSION: u16 = 214;
 /// A game's state sent for this long with none newer is its last again: it is behind a
 /// loading screen, or stalled ([`more_flag::STILL`]) [design: longer than a slow frame].
 const STATE_OLD: Duration = Duration::from_millis(500);

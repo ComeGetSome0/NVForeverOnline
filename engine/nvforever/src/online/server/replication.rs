@@ -207,6 +207,20 @@ pub(super) fn dismember_out(mut online_state: ResMut<OnlineState>, mut gone: Mes
     }
 }
 
+/// The server's: each destruction stage a thing came to here goes to the players
+/// (`Effect::Broke`), who show its explosion and debris if they are near it; what it is then
+/// is the stream's (`Value::Damage`, §26.276). A game hosted by a player tells its explosions
+/// itself (`nvf_play::online::social`).
+pub(super) fn broken_out(mut online_state: ResMut<OnlineState>, combat: Option<ResMut<nvf_play::combat::Combat>>) {
+    let Some(mut combat) = combat.filter(|c| !c.broke.is_empty()) else { return };
+    let broke = std::mem::take(&mut combat.broke);
+    if !super::server() || !online_state.peers.values().any(|p| !p.lost) {
+        return;
+    }
+    let index = |i: i32| i.clamp(-1, i32::from(i8::MAX)) as i8;
+    online_state.repl.dismembered.extend(broke.into_iter().map(|(r, before, after)| Effect::Broke { reference: r.0, before: index(before), after: index(after) }));
+}
+
 /// The host's: the grass patches its fires light go to the guests (`Effect::GrassFire`):
 /// the host decides where a fire starts and how it spreads, each guest burns the same
 /// patches [design: owner 2026-11-14, online grass fires].

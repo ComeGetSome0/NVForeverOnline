@@ -964,6 +964,37 @@ fn get_destruction_stage_counts_from_one_as_the_zeta_core_needs() {
     assert_eq!(call(&mut g, 0x11D7, Some(ACTI_REF), &[]), 7.0);
 }
 
+/// An online player's game shows what the server's world did to a thing or an actor and
+/// does none of it itself (online-server.md §26.276).
+#[test]
+fn another_games_destruction_and_limbs_are_taken_as_they_are() {
+    let f = capped_destruction_fixture();
+    let (mut server, mut client) = (game(&f), game(&f));
+    client.is_remote_client = true;
+    let acti = FormId(ACTI_REF);
+    assert!(client.damage_object(acti, 5.0).is_none() && client.damaged_refs().next().is_none(), "the server's word only");
+    assert!(!client.set_destruction(acti, None), "whole already");
+    for hit in [0.1, 0.4, 1.0, 20.0] {
+        let c = server.damage_object(acti, hit).unwrap();
+        let now = server.destruction_reached(acti);
+        assert!(client.set_destruction(acti, now), "{now:?}");
+        assert_eq!(client.destruction_reached(acti), now);
+        assert!(!client.set_destruction(acti, now), "told twice");
+        assert!(client.destruction_tick(100.0).is_empty(), "burns on the server alone");
+        assert_eq!(client.destruction_effects(acti, c.before, c.after), (c.explosions, c.debris));
+        assert_eq!(call(&mut client, 0x11D7, Some(ACTI_REF), &[]), call(&mut server, 0x11D7, Some(ACTI_REF), &[]));
+    }
+    assert!(client.extra[&acti].destroyed && client.burning_explosives().is_empty());
+    assert!(client.set_destruction(acti, None));
+    assert_eq!((client.destruction_reached(acti), client.extra[&acti].destroyed), (None, false));
+    // Limbs: as told, those back too.
+    let npc = FormId(0x0200);
+    assert!(!client.set_limbs_gone(npc, &[]));
+    assert!(client.set_limbs_gone(npc, &[(1, true), (13, false)]) && !client.set_limbs_gone(npc, &[(1, true), (13, false)]));
+    assert_eq!(client.limbs_gone(npc), vec![(1, true), (13, false)]);
+    assert!(client.set_limbs_gone(npc, &[]) && client.limbs_gone(npc).is_empty());
+}
+
 fn destruction_roundtrip<'a>(f: &'a Fixture, g: &Game<'_>) -> Game<'a> {
     let saved = serde_json::to_string(&g.snapshot()).unwrap();
     let back = serde_json::from_str::<fnv_game::game::GameSnapshot>(&saved).unwrap();
