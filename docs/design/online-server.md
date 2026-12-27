@@ -15228,3 +15228,14 @@ and detection, with the 300 random fights. Live, a release-quick server and two 
   the map with texture streaming on: memory and video memory stay level, no texture left blurred. In the same places the new build held 5.4 GB and the old one 5.8 GB.
 
 **Not checked**: dragging and turning an NPC with the mouse on Windows, a coward, DLSS and FSR with frame generation, a card without RT, a save loaded from the pause menu.
+
+### 26.277 The three unit tests behind the code (2026-12-27, claude/project-thread-dim5rm-unit-tests)
+
+26.254 named three tests of `nvforever` that failed on the branch before it: `a_change_of_place_needs_a_way`, `a_player_whose_moves_stay_refused_is_pulled_back_once_in_a_while` and
+`a_command_heard_while_the_world_loads_waits_for_it`. The first two were brought up to the code by 26.262. The third ran the stash's system in a world without the factions it asks about since the
+faction safes; it has them now. Test code only.
+
+`each_roles_schedule_builds_in_its_phases` passes in a debug build now too: it built the schedule with the world's schedules in use, which Bevy refuses there.
+
+**Checked**: the three pass, and so does that one. Six more online tests (five of `holdings`, `health_and_taken_effects_are_the_servers`) fail in a debug build alone: their own set-up adds 0 of an item, which `Inventory::add_extra`
+refuses there by a `debug_assert`. In a release build, as CI runs them, that check isn't there; left as they are.
