@@ -15608,3 +15608,37 @@ faction safes; it has them now. Test code only.
 
 **Checked**: the three pass, and so does that one. Six more online tests (five of `holdings`, `health_and_taken_effects_are_the_servers`) fail in a debug build alone: their own set-up adds 0 of an item, which `Inventory::add_extra`
 refuses there by a `debug_assert`. In a release build, as CI runs them, that check isn't there; left as they are.
+
+### 26.286 Batch 43: rules in the editor, lines without a restart, the upstream NPC AI, live (2026-12-27, online/batch-43)
+
+Pull requests 63 to 74 in one branch (26.274 to 26.285). Protocol 214, schema 16, the editor's version 5, the quest files' form 4.
+
+**Changed in the batch**:
+
+- **A player killed with health left dies.** A stand-in killed by a script or by the console (`player.kill`, KillActor) has the dead flag with its health left, and the server
+  asked for the health only: its player went on playing while its body lay on the server, was drawn anew each frame (30 lines a second in the log) and was kept so with the
+  character over a restart. `lives_server` takes either as a death now. The code is older than this batch.
+- The grass of the editor's world tab was white: `TallGrassShaderProperty`'s texture was not read, and its UV wrapped.
+- The golden packets are written again for protocol 214.
+
+**Checked**: clippy (`-D warnings`, all targets), root and engine; the root tests, but for three that the branches name as failing before (`fnv-nif`
+`lighting30_shader_property_decodes_round_trips_and_inherits_pplt`, `fnv-game` `player_ref_guard` and `save_pairs`; the base was not run here); `nvf-net` and `nvf-lua` tests. Live,
+a release-quick server and two clients on the owner's data:
+
+- **63** An NPC killed while the other player was away lies at the same place for both. **64** 468 rounds each fired in godmode left the count as it was, 70 after it took 70 or 71; three deaths in
+  the middle of a burst left body and kit as the server has them.
+- **65** A line changed under an open topic list is said in its new words; quests give and take with no OnlineQuests.esp at all.
+- **66** Walking along walls, through doors and up steps: no place refused; 36 s with `predict = on` and no correction. With `npc schedule on` Goodsprings goes home at 22:00 through its load
+  doors and is back at 9:00. The server's work a frame, median, before and after, in turn, twice: 40 netbots in eight busy places 21.3 and 20.4 ms, 22.5 and 20.7 after; 25 NCR against 25
+  Legion 20.4 and 19.9 ms, 21.0 and 26.1 after (more of them were in that fight: 237 shots begun, 167 to 199 in the others).
+- **67** The mark is on the compass, the World Map and the Local Map, follows the active quest picked, and moves with the diagram's step. **68** Things dropped on a slope lie 0 units apart.
+- **69, 71** A car shot at goes up with its neighbours; who joins later sees the three wrecks, and a body without its head.
+- **72** Seven things published with no restart; the files keep their comments, only the lines changed differ; a broken loot.toml is refused with its line and the rules before it stay;
+  the merchant's, loot's and own NPC's forms; in a zone round a point a player's shots do nothing to another, outside they do.
+- **73** Trees, distant land, shadows, grass. **74** An NPC of our own walks home, r1, r2 and home for both clients, is level 12 with its health, keeps its things when killed, and stands once after a restart.
+- **The fix**: `player.kill` on a player leaves a body with its things, and it is back with the kit after its 6 s; one kept half dead by the build before is put right at its next login.
+
+**Open**: an enemy of a quest killed by an NPC counts for nobody, so it comes again (the `kill` event is told for players only); with `predict = on` an admin's teleport of 4000 units or less in one
+space is taken back; `p:kill()` of a script was not tried again after the fix; a raven in the editor's world tab is drawn as white boxes.
+
+**Not checked**: a courier's mark, a mark inside a house, crates with `still-things = off`, a carried thing left behind by who leaves, an event changed in its form, Chet's trade beside a quest of his.
