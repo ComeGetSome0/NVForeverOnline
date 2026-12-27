@@ -13,6 +13,9 @@ pub enum What {
     Npc,
     Creature,
     Item,
+    /// A list the game rolls items from, for loot.
+    List,
+    Container,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +100,8 @@ pub fn read(paths: &[PathBuf]) -> Game {
                 b"NPC_" => What::Npc,
                 b"CREA" => What::Creature,
                 b"MISC" | b"ALCH" | b"AMMO" | b"WEAP" | b"ARMO" | b"BOOK" | b"KEYM" | b"IMOD" | b"NOTE" | b"CHIP" | b"CMNY" | b"CCRD" => What::Item,
+                b"LVLI" => What::List,
+                b"CONT" => What::Container,
                 b"ACHR" | b"ACRE" => {
                     let mut base = None;
                     let _ = r.visit_subrecords(|sig, data| {
@@ -128,7 +133,7 @@ pub fn read(paths: &[PathBuf]) -> Game {
         }
     }
     // Those in the world first, then by name; the nameless last.
-    game.entries.sort_by_cached_key(|e| (!e.placed && e.what != What::Item, e.name.is_empty(), e.name.to_lowercase(), e.edid.to_lowercase()));
+    game.entries.sort_by_cached_key(|e| (!e.placed && matches!(e.what, What::Npc | What::Creature), e.name.is_empty(), e.name.to_lowercase(), e.edid.to_lowercase()));
     game
 }
 
@@ -165,7 +170,7 @@ impl Game {
     pub fn targets(&self, target: &[String], part: &[String], names: &[String]) -> Vec<&Entry> {
         self.entries
             .iter()
-            .filter(|e| e.what != What::Item)
+            .filter(|e| matches!(e.what, What::Npc | What::Creature))
             .filter(|e| {
                 let (edid, name) = (e.edid.to_lowercase(), e.name.to_lowercase());
                 target.iter().any(|t| t.to_lowercase() == edid) || part.iter().any(|t| edid.contains(&t.to_lowercase())) || names.iter().any(|t| t.to_lowercase() == name)

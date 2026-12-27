@@ -5,9 +5,12 @@
 //! - **Who**: a request signed with a key of `quest-authors.toml`. The word it is signed
 //!   over is the server's own, good for [`NONCE_LIVES`] and once. A wrong signature waits
 //!   [`Host::wrong_wait`] before its refusal.
-//! - **What**: quests, NPCs and points only, as their fields; the files' names, the plugin and the
+//! - **What**: quests, NPCs and points, as their fields, and the server's rules (loot,
+//!   merchants, events, safe zones, respawn points: `rows`) as keys their files may have; the files' names, the plugin and the
 //!   author's name in a quest are the server's own doing, so a key gives no way to write
 //!   anything else here.
+//! - **Rules** are read by the server's own code before they are kept ([`Host::try_rules`]):
+//!   what it would not start with is refused with its words.
 //! - **Another's work**: each change names what it was made from ([`wire::mark`]); one that
 //!   is something else by now is refused whole, and so is one with an error in it.
 //! - **At once**: the quests and all that is said change as soon as they are kept (§26.276).
@@ -19,11 +22,12 @@ use crate::folder::{Folder, Place, Saved, Thing};
 use crate::graph::{Node, ANSWERS_MAX, NODES_MAX};
 use crate::model::{good_folder, good_id, now, Book, Carried, Kind, Lang, Npc, Quest, Words, CARRIED_MAX};
 use crate::points::{self, Point};
+use crate::rows::{self, Named, Sort};
 use crate::wire::{self, Done, Put, Refused, There, VERSION};
 use crate::{check, plugin};
 use fnv_util::sha256;
 use serde::Serialize;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -38,6 +42,9 @@ const MOST_TEXT: usize = 4000;
 /// The longest Editor ID or name of a record.
 const MOST_NAME: usize = 128;
 
+/// The server's reading of the texts of its files of rules: what is wrong in them.
+pub type TryRules = Box<dyn Fn(&BTreeMap<Sort, String>) -> Vec<String> + Send + Sync>;
+
 pub struct Host {
     /// Its quests ([`Place::aside`] set).
     pub place: Place,
@@ -51,6 +58,8 @@ pub struct Host {
     pub warn_seconds: u32,
     /// How long a wrong signature waits.
     pub wrong_wait: Duration,
+    /// Reads new rules before they are kept; none: whatever has the right keys is.
+    pub try_rules: Option<TryRules>,
     secret: [u8; 32],
     /// The words used, and until when each would be good.
     used: Mutex<HashMap<String, u64>>,
@@ -65,6 +74,8 @@ pub struct Then {
     pub log: Vec<(bool, String)>,
     /// The quests' package is read again (`lua reload quests`).
     pub reload: bool,
+    /// The files of rules that changed, or whose points moved: the server reads them again.
+    pub rules: BTreeSet<Sort>,
     /// The server restarts for the authors' own NPCs: asked by this author.
     pub restart: Option<String>,
 }
@@ -104,7 +115,7 @@ impl Host {
     pub fn new(place: Place, authors: PathBuf, order: Vec<String>, loaded: Option<[u8; 32]>, warn_seconds: u32) -> Result<Host, String> {
         let mut secret = [0u8; 32];
         getrandom::fill(&mut secret).map_err(|e| format!("no random numbers from the system: {e}"))?;
-        Ok(Host { place: Place { aside: true, ..place }, authors, order, loaded, warn_seconds, wrong_wait: Duration::from_secs(2), secret, used: Mutex::default(), busy: Mutex::default() })
+        Ok(Host { place: Place { aside: true, ..place }, authors, order, loaded, warn_seconds, wrong_wait: Duration::from_secs(2), try_rules: None, secret, used: Mutex::default(), busy: Mutex::default() })
     }
 
     /// Answer the request `head` (its lines, no body); `r` holds what follows it.
@@ -238,6 +249,7 @@ impl Host {
             npcs: book.npcs.values().cloned().collect(),
             quests: book.quests.values().cloned().collect(),
             points: book.points.values().cloned().collect(),
+            rows: book.rows.iter().map(|(id, r)| Named::of(id, r)).collect(),
         }
     }
 
@@ -269,7 +281,15 @@ impl Host {
         }
         let book = changed(&folder.kept, &put, &author.name);
         let lang = Self::lang(&folder);
-        let bad = self.errors(&book, &folder, lang);
+        let mut bad = self.errors(&book, &folder, lang);
+        let mut rules: BTreeSet<Sort> = BTreeSet::new();
+        match folder.rules_of(&book) {
+            Ok(texts) => {
+                rules.extend(texts.keys());
+                bad.extend(self.try_rules.iter().filter(|_| !texts.is_empty()).flat_map(|t| t(&texts)).map(|e| Words::new(&e, &format!("Сервер не примет такое правило: {e}"))));
+            }
+            Err(e) => bad.push(Words::new(&e, &e)),
+        }
         if !bad.is_empty() {
             return wrong(bad);
         }
@@ -284,12 +304,17 @@ impl Host {
             Err(e) => return (500, "the server could not write the quests: its log says why\n".into(), Then::say(true, format!("{who}: {e}"))),
         };
         let waits = self.waits();
-        let then = Then { reload: files > 0 && folder.package.on, restart: (put.restart && author.restart && waits).then(|| author.name.clone()), log: Vec::new() };
-        let done = Done { files, now: then.reload, restart_in: then.restart.as_ref().map(|_| self.warn_seconds), there: self.there(&folder, author) };
+        // A point under a zone or a respawn may have moved.
+        if !put.points.is_empty() {
+            rules.extend(book.rows.iter().filter(|(_, r)| r.has("point")).map(|((s, _), _)| *s));
+        }
+        let quests = put.things().iter().any(|t| !matches!(t, Thing::Row(_)));
+        let then = Then { reload: files > 0 && quests && folder.package.on, rules, restart: (put.restart && author.restart && waits).then(|| author.name.clone()), log: Vec::new() };
+        let done = Done { files, now: then.reload || !then.rules.is_empty(), restart_in: then.restart.as_ref().map(|_| self.warn_seconds), there: self.there(&folder, author) };
         let names = |l: Vec<String>| if l.is_empty() { "nothing".to_string() } else { l.join(", ") };
         let line = format!(
             "{who} publishes {}{}; {files} files written; {}",
-            names(put.quests.iter().map(|q| q.id.clone()).chain(put.npcs.iter().map(|n| format!("npc {}", n.key))).chain(put.points.iter().map(|p| format!("point {}", p.id))).collect()),
+            names(put.quests.iter().map(|q| q.id.clone()).chain(put.npcs.iter().map(|n| format!("npc {}", n.key))).chain(put.points.iter().map(|p| format!("point {}", p.id))).chain(put.rows.iter().map(|r| format!("{} {}", r.sort.word(), r.name))).collect()),
             if put.gone.is_empty() { String::new() } else { format!(", takes out {}", put.gone.join(", ")) },
             match (&then.restart, waits) {
                 (Some(_), _) => "the server restarts for the authors' own NPCs",
@@ -356,6 +381,9 @@ fn changed(kept: &Book, put: &Put, name: &str) -> Book {
     for p in &put.points {
         book.points.insert(p.id.clone(), Point { author: name.into(), made: when.clone(), ..p.clone() });
     }
+    for r in &put.rows {
+        book.rows.insert(r.id(), r.row());
+    }
     for q in &put.quests {
         let mut q = q.clone();
         q.trim();
@@ -420,7 +448,7 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
     let text = |w: &Words| [&w.en, &w.ru].iter().all(|t| t.chars().count() <= MOST_TEXT);
     let ids = put.npcs.iter().map(|n| &n.key).chain(put.quests.iter().map(|q| &q.id)).chain(put.points.iter().map(|p| &p.id)).cloned();
     let mut seen = BTreeSet::new();
-    for (id, name) in ids.map(|i| (i.clone(), i)).chain(put.gone.iter().map(|n| (n.split_once(':').map_or("", |x| x.1).to_string(), n.clone()))) {
+    for (id, name) in ids.map(|i| (i.clone(), i)).chain(put.gone.iter().filter(|n| !matches!(wire::thing_of(n), Some(Thing::Row(_)))).map(|n| (n.split_once(':').map_or("", |x| x.1).to_string(), n.clone()))) {
         if !good_id(&id) {
             bad(&name, "not a name for a file", "не подходит для имени файла");
         }
@@ -429,6 +457,14 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
         if !seen.insert(wire::name_of(&t)) {
             bad(&wire::name_of(&t), "it comes twice", "прислано дважды");
         }
+    }
+    for r in &put.rows {
+        if !rows::good_name(r.sort, &r.name) || !r.row().fits(r.sort) {
+            bad(&r.name, "this rule is not as it should be", "неверное правило сервера");
+        }
+    }
+    if rows::SORTS.iter().any(|s| kept.rows.keys().filter(|(k, _)| k == s).count() + put.rows.iter().filter(|r| r.sort == *s).count() > rows::MOST) {
+        bad("rules", "too many for one server", "слишком много для одного сервера");
     }
     for (id, f) in &put.folders {
         if !good_folder(f) {
@@ -568,6 +604,48 @@ mod tests {
         q.form = b.free_form(&format!("quest:{id}"));
         b.quests.insert(id.into(), q);
         b
+    }
+
+    #[test]
+    fn rules_are_changed_in_their_files_and_read_by_the_server_first() {
+        use crate::rows::Row;
+        let mut h = host("rules");
+        let (anna, bob) = (key(&h, "Anna"), key(&h, "Bob"));
+        let at = |n: &str| h.place.package.join("..").join(n);
+        let (loot, zones) = (at("loot.toml"), at("zones.toml"));
+        std::fs::write(&loot, "# ours\n[box]\nitems = ['Caps001 5'] # few\n\n# for Chet\n[guns]\nitems = ['A']\n").unwrap();
+        // With no file of merchants in its settings it takes none; zones have no file yet.
+        h.place.files = [(Sort::Loot, loot.clone()), (Sort::Zone, zones.clone())].into();
+        h.try_rules = Some(Box::new(|t| t.get(&Sort::Loot).filter(|t| t.contains("Bad")).map(|_| "loot: Bad is bad".to_string()).into_iter().collect()));
+        let there = all(&h, &anna);
+        assert_eq!((there.rows.len(), there.package.sorts.len()), (2, 2));
+        let id = |s: Sort, n: &str| (s, n.to_string());
+        let mut mine = there.book();
+        mine.rows.get_mut(&id(Sort::Loot, "box")).unwrap().set_list("items", vec!["Bad".into()]);
+        let (code, text, then) = put(&h, &anna, &Put::of(&there, &mine));
+        assert!(code == 422 && text.contains("Bad is bad") && then.rules.is_empty(), "{text}");
+        mine.rows.get_mut(&id(Sort::Loot, "box")).unwrap().set_list("items", vec!["Caps001 9".into()]);
+        mine.rows.insert(id(Sort::Zone, "Camp"), Row::with(&[("cell", &["GSSaloon"]), ("name", &["Camp"])]));
+        let (code, text, then) = put(&h, &anna, &Put::of(&there, &mine));
+        assert_eq!((code, then.reload, then.rules), (200, false, [Sort::Loot, Sort::Zone].into()), "{text}");
+        assert_eq!(std::fs::read_to_string(&loot).unwrap(), "# ours\n[box]\nitems = [\n  'Caps001 9',\n] # few\n\n# for Chet\n[guns]\nitems = ['A']\n");
+        assert_eq!(std::fs::read_to_string(&zones).unwrap(), "zones = [\n  { cell = \"GSSaloon\", name = \"Camp\" },\n]\n");
+        // The same preset changed by another who had not seen it; another preset is free.
+        let mut other = there.book();
+        other.rows.get_mut(&id(Sort::Loot, "box")).unwrap().set_list("items", vec!["Caps001 1".into()]);
+        assert_eq!(put(&h, &bob, &Put::of(&there, &other)).0, 409);
+        let mut other = there.book();
+        other.rows.remove(&id(Sort::Loot, "guns"));
+        assert_eq!(put(&h, &bob, &Put::of(&there, &other)).0, 200);
+        assert_eq!(all(&h, &anna).rows.len(), 2);
+        let mut other = all(&h, &bob).book();
+        other.rows.insert(id(Sort::Vendor, "chet"), Row::with(&[("merchant", &["GSChet"])]));
+        assert_eq!(put(&h, &bob, &Put::of(&all(&h, &bob), &other)).0, 422, "no file for merchants");
+        // A key that is none of the file's, and a name that would be.
+        for (name, row) in [("x", Row::with(&[("run", &["1"])])), ("two words", Row::with(&[("items", &["A"])]))] {
+            let p = Put { version: VERSION, rows: vec![Named::of(&id(Sort::Loot, name), &row)], ..Default::default() };
+            assert_eq!(put(&h, &bob, &p).0, 422);
+        }
     }
 
     #[test]

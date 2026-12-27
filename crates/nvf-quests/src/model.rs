@@ -10,6 +10,7 @@
 
 use crate::graph::{Node, Step};
 use crate::points::Point;
+use crate::rows::{self, Row, Sort};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -584,6 +585,7 @@ fn free_form(taken: &BTreeSet<u32>, what: &str) -> u32 {
 pub enum By<'a> {
     Quest(&'a Quest),
     Npc(&'a Npc),
+    Row(&'a rows::Id),
 }
 
 /// All the quests, NPCs and points of a package.
@@ -597,6 +599,8 @@ pub struct Book {
     pub folders: BTreeMap<String, String>,
     /// Ids of quests taken out: characters may still have them, so none is given again.
     pub retired: BTreeSet<String>,
+    /// The server's rules: loot, merchants, events, safe zones, respawn points (`rows`).
+    pub rows: BTreeMap<rows::Id, Row>,
 }
 
 impl Book {
@@ -650,10 +654,11 @@ impl Book {
     }
 
     /// Who goes by the point `id`: the quests with a node there, then the own NPCs who
-    /// stand there.
+    /// stand there, then the server's rules.
     pub fn by_point<'a>(&'a self, id: &'a str) -> impl Iterator<Item = By<'a>> {
         let quests = self.quests.values().filter(move |q| q.nodes.iter().any(|n| n.point == id)).map(By::Quest);
-        quests.chain(self.npcs.values().filter(move |n| n.body.as_ref().is_some_and(|b| b.point == id)).map(By::Npc))
+        let npcs = self.npcs.values().filter(move |n| n.body.as_ref().is_some_and(|b| b.point == id)).map(By::Npc);
+        quests.chain(npcs).chain(self.rows.iter().filter(move |(_, r)| r.text("point") == id).map(|(i, _)| By::Row(i)))
     }
 
     /// A free id for a point called `name`.
@@ -675,9 +680,63 @@ impl Book {
         for at in nodes.chain(self.npcs.values_mut().filter_map(|n| n.body.as_mut()).map(|b| &mut b.point)).filter(|p| *p == from) {
             at.clone_from(&id);
         }
+        for r in self.rows.values_mut().filter(|r| r.text("point") == from) {
+            r.set("point", &id);
+        }
         p.id.clone_from(&id);
         self.points.insert(id.clone(), p);
         id
+    }
+
+    /// A free name for a row of `sort` called about `name`.
+    pub fn free_row(&self, sort: Sort, name: &str) -> String {
+        let name: String = name.trim().chars().filter(|c| !c.is_control()).take(70).collect();
+        let base = if sort.one_word() { name.split_whitespace().collect::<Vec<_>>().join("-") } else { name };
+        let base = if base.is_empty() { sort.word().to_string() } else { base };
+        // The server takes two names that differ in case for one.
+        let taken = |n: &str| rows::of(&self.rows, sort).any(|(t, _)| t.eq_ignore_ascii_case(n));
+        if !taken(&base) {
+            return base;
+        }
+        (2..).map(|n| if sort.one_word() { format!("{base}-{n}") } else { format!("{base} {n}") }).find(|n| !taken(n)).expect("a number is free")
+    }
+
+    /// Call the row `from` by another name, in the rows that go by it too; its new name.
+    pub fn rename_row(&mut self, from: &rows::Id, to: &str) -> String {
+        let Some(mut row) = self.rows.remove(from) else { return from.1.clone() };
+        let (sort, old) = from;
+        let name = self.free_row(*sort, to);
+        match sort {
+            Sort::Loot => {
+                let is = |g: &str| g.trim().eq_ignore_ascii_case(old);
+                for (_, r) in self.rows.iter_mut().filter(|((s, _), _)| *s == Sort::Vendor) {
+                    if r.list("goods").iter().any(|g| is(g)) {
+                        let new = r.list("goods").iter().map(|g| if is(g) { name.clone() } else { g.clone() }).collect();
+                        r.set_list("goods", new);
+                    }
+                }
+                for (_, r) in self.rows.iter_mut().filter(|((s, _), _)| *s == Sort::Event) {
+                    if r.list("loot").iter().any(|l| l.rsplit_once(':').is_some_and(|(_, p)| is(p))) {
+                        let new = r.list("loot").iter().map(|l| l.rsplit_once(':').filter(|(_, p)| is(p)).map_or_else(|| l.clone(), |(c, _)| format!("{c}: {name}"))).collect();
+                        r.set_list("loot", new);
+                    }
+                }
+            }
+            Sort::Event => {
+                let is = |g: &str| g.trim().eq_ignore_ascii_case(old);
+                for (_, r) in self.rows.iter_mut().filter(|((s, _), _)| *s == Sort::Event) {
+                    if r.list("needs").iter().any(|l| l.rsplit_once(':').is_some_and(|(e, _)| is(e))) {
+                        let new = r.list("needs").iter().map(|l| l.rsplit_once(':').filter(|(e, _)| is(e)).map_or_else(|| l.clone(), |(_, w)| format!("{name}:{w}"))).collect();
+                        r.set_list("needs", new);
+                    }
+                }
+            }
+            // Its name is what players read.
+            Sort::Zone | Sort::Respawn => row.set("name", &name),
+            Sort::Vendor => {}
+        }
+        self.rows.insert((*sort, name.clone()), row);
+        name
     }
 
     /// The NPC for a record, made when there is none: its key.

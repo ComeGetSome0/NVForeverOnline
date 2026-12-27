@@ -15294,3 +15294,47 @@ when it is met. A point inside a house: the mark is at its door from outside, at
 "Talk to" an NPC of the game and one of one's own: the mark is on them and follows them. Two quests
 at once: pick the other in DATA > Quests, the mark changes. A courier's parcel: the recipient is
 marked. The log says `quest targets: the server's quest ... leads to 1 place(s)`.
+
+### 26.278 Forms for loot, merchants, events, safe zones and respawn points (2026-12-27, claude/quest-editor-forms)
+
+The owner (2026-12-27): "Формы для лута, торговцев, событий и safe zones. Сейчас всё это правится
+в TOML или GECK." Protocol 215 and schema unchanged; the editor's own version is **4** (3 before):
+server and every author's editor together.
+
+- **The rows** (nvf-quests `rows`): a preset, a merchant's rule, an event, a zone, a spawn point
+  is one row of the server's file, held as its keys and their words. A file is read and written
+  with `toml_edit` (new dependency of nvf-quests, MIT/Apache-2.0): the comments, the order and the
+  rows nobody touched stay byte for byte. They are part of the authors' book: Publish, the merge
+  of two authors' work, Export and Import have them, each row a thing of its own.
+- **Which files.** Those server.toml names (`loot`, `vendors`, `events`, `safe-zones`,
+  `spawn-points`); a kind it names none for is not the editor's, and not an author's to publish.
+  The editor shows the line to add. A `.txt` file of old is left alone.
+- **The editor's Server tab** (nvf-editor `rules`): a list and a form for each of the five. What
+  the form shows for a key that is not written is the server's default, and only touched keys are
+  written. Items, lists, containers and merchants are picked from the game's data. A preset and an
+  event list who goes by them; a new name is followed there. What the server would refuse is said
+  before the save (nvf-quests `check`), tested against the shipped templates.
+- **Points.** A zone or a spawn point may have `point = "<name>"` in place of `place`: a point of
+  the World tab. Moved there, it moves on the server with the Publish.
+- **No restart.** The five rule sets are read anew by a Publish and by the console's `rules reload`
+  (server `rules`). A text with a mistake is refused whole, with its line, and the rules before go
+  on. A merchant whose rule did not change keeps its next restock; one whose goods or caps did is
+  restocked. An event whose rule did not change goes on; a changed one keeps its state; one that is
+  gone leaves its door unlocked. A world container's new preset fills it at the
+  world's next respawn of it, and at once where nobody has been.
+- **What an author may do** grows with it: whoever has a key can publish loot and prices where
+  server.toml names those files. Quests gave any item before too [design].
+
+**Checked**: clippy (`-D warnings`) of nvf-quests, nvf-editor (Windows target too), nvforever; the
+tests of nvf-quests and nvf-editor, nvforever's of these modules; the five forms in the editor's
+window on a made-up game. Not checked: a build and a running server.
+
+**For the batch, live**: in server.toml `loot = 'economy/loot.toml'`, `vendors =
+'economy/vendors.toml'`, `events = 'world/events.toml'`, `safe-zones`, `spawn-points`, then start.
+(1) The Server tab shows the shipped rows; pick a Stimpak from the search. (2) Give Chet a preset
+and 5000 caps, Publish: his window has them with no restart, the other merchants keep theirs.
+(3) A safe zone on a point: two players cannot hurt each other there; move the point, Publish, the
+zone moves. (4) A respawn point on a point: one who dies near comes back there. (5) An event
+`every = 2`: it opens; change its words while it is open, Publish: it goes on with the new words;
+delete it, its door is left unlocked. (6) Break loot.toml by hand and `rules reload`: the line is
+named, the merchants keep their goods. (7) The comments of the five files are all there after.

@@ -18,7 +18,7 @@
 //! A container a preset fills loses what it held first (`RemoveAllItems`), so the preset
 //! is its loot. Rolled with the server's own random source (not saved).
 
-use std::sync::OnceLock;
+use super::rules::Live;
 
 /// A count or a range of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,9 +119,9 @@ pub fn parse(text: &str) -> Result<Vec<Preset>, String> {
     Ok(out)
 }
 
-static PRESETS: OnceLock<Vec<Preset>> = OnceLock::new();
+pub(super) static PRESETS: Live<Preset> = Live::new();
 
-/// Read the loot file (main, at start). No file: no presets.
+/// Read the loot file (main, at start, and `rules`). No file: no presets.
 pub fn set_file(path: Option<&std::path::Path>) -> Result<usize, String> {
     let presets = match path {
         Some(p) => {
@@ -132,18 +132,23 @@ pub fn set_file(path: Option<&std::path::Path>) -> Result<usize, String> {
         None => Vec::new(),
     };
     let n = presets.len();
-    let _ = PRESETS.set(presets);
+    PRESETS.put(presets);
     Ok(n)
 }
 
 /// Every preset of the loot file.
 pub fn presets() -> &'static [Preset] {
-    PRESETS.get().map_or(&[], Vec::as_slice)
+    PRESETS.get()
 }
 
 /// The preset `name`.
 pub fn preset(name: &str) -> Option<&'static Preset> {
-    PRESETS.get()?.iter().find(|p| p.name.eq_ignore_ascii_case(name))
+    find(PRESETS.get(), name)
+}
+
+/// The preset `name` of `presets`.
+pub fn find<'a>(presets: &'a [Preset], name: &str) -> Option<&'a Preset> {
+    presets.iter().find(|p| p.name.eq_ignore_ascii_case(name))
 }
 
 /// A small random source (xorshift64*), seeded from the clock.

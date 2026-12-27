@@ -14,6 +14,7 @@
 use crate::model::{good_id, Book, Lang, Npc, Quest};
 use crate::plugin;
 use crate::points::{self, Point};
+use crate::rows::{self, Row, Sort};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -39,10 +40,18 @@ pub struct Place {
     /// plugins to joining players as it read them, so it changes one only at its next start
     /// ([`Place::put_staged`]).
     pub aside: bool,
+    /// The files of the server's rules (`rows`), those its settings name.
+    pub files: BTreeMap<Sort, PathBuf>,
 }
 
 /// The plugin that waits for the server's next start; empty: none is wanted any more.
 pub const STAGED: &str = "OnlineQuests.esp.staged";
+
+/// Whether a file named in server.toml is one whose rows are changed here: the older text
+/// files are converted by the server's own start.
+pub fn rules_file(name: &str) -> bool {
+    Path::new(name.trim()).extension().is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+}
 
 /// The value of `key` in `t` or in a table of it.
 fn setting<'a>(t: &'a toml::Table, key: &str) -> Option<&'a str> {
@@ -76,6 +85,7 @@ impl Place {
             server: true,
             scripts: named.is_some(),
             plugins: named_plugins(&table),
+            files: rows::SORTS.into_iter().filter_map(|s| Some((s, beside.join(setting(&table, s.key()).filter(|f| rules_file(f))?)))).collect(),
             ..Default::default()
         })
     }
@@ -88,7 +98,8 @@ impl Place {
     /// The copy an author at `dir` has of the quests of the server `name` (a folder's name).
     pub fn copy_of(dir: &Path, name: &str) -> Place {
         let at = dir.join("quests-editor").join(name);
-        Place { package: at.clone(), mods: at, remote: Some(Package::default()), ..Default::default() }
+        let files = rows::SORTS.into_iter().map(|s| (s, at.join("rules").join(format!("{}.toml", s.key())))).collect();
+        Place { package: at.clone(), mods: at, remote: Some(Package::default()), files, ..Default::default() }
     }
 
     pub fn plugin(&self) -> PathBuf {
@@ -135,6 +146,8 @@ pub struct Package {
     pub reads_files: bool,
     /// The topics of the quests that are rows of package.toml, by quest.
     pub rows: BTreeMap<String, usize>,
+    /// The server's rules that may be changed: those its settings name a file for.
+    pub sorts: BTreeSet<Sort>,
 }
 
 impl Package {
@@ -149,6 +162,7 @@ impl Package {
             lang: config.get("lang").and_then(toml::Value::as_str).and_then(Lang::from_code),
             reads_files: std::fs::read_to_string(dir.join("main.luau")).is_ok_and(|m| m.contains("nvf.files")),
             rows: config.get("quests").and_then(toml::Value::as_array).into_iter().flatten().filter_map(toml::Value::as_table).filter_map(|q| Some((q.get("id")?.as_str()?.to_string(), topics(q)))).collect(),
+            sorts: BTreeSet::new(),
         }
     }
 
@@ -181,6 +195,7 @@ pub enum Thing {
     Npc(String),
     Quest(String),
     Point(String),
+    Row(rows::Id),
     Retired,
 }
 
@@ -214,6 +229,9 @@ pub struct Folder {
     /// The book as the files have it.
     pub kept: Book,
     seen: BTreeMap<Thing, Seen>,
+    /// The texts the rows were read from: a server's file with a row that has gone wrong
+    /// is not here, and stays as it is.
+    rules: BTreeMap<Sort, String>,
     /// The files that could not be read: they stay as they are.
     pub problems: Vec<String>,
 }
@@ -348,7 +366,60 @@ impl Folder {
                 f.seen.insert(Thing::Retired, Seen { path, text });
             }
         }
+        if f.place.remote.is_none() {
+            f.package.sorts = f.place.files.keys().copied().collect();
+        }
+        for (sort, path) in f.place.files.clone() {
+            // A name in the settings with no file yet: an empty one.
+            let text = if path.is_file() { std::fs::read_to_string(&path).map_err(|e| e.to_string()) } else { Ok(String::new()) };
+            match text.and_then(|t| Ok((rows::read(sort, &t)?, t))) {
+                Ok((all, text)) => {
+                    f.kept.rows.extend(all.into_iter().map(|(n, r)| ((sort, n), r)));
+                    f.rules.insert(sort, text);
+                }
+                Err(e) => f.problems.push(format!("{}: {e}", path.display())),
+            }
+        }
         f
+    }
+
+    /// The server's rules that differ in `book`.
+    fn changed_rows<'a>(&'a self, book: &'a Book) -> BTreeSet<&'a rows::Id> {
+        self.kept.rows.keys().chain(book.rows.keys()).filter(|k| self.kept.rows.get(*k) != book.rows.get(*k)).collect()
+    }
+
+    /// Each kind's rules as they are in the files this moment.
+    fn rules_now(&self, sort: Sort) -> Result<String, String> {
+        let path = self.place.files.get(&sort).ok_or_else(|| format!("server.toml names no {} file", sort.key()))?;
+        if !path.is_file() {
+            return Ok(String::new());
+        }
+        std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// The texts of the files of rules `book` changes; those in `clashes` are another's now.
+    fn rule_texts(&self, book: &Book, clashes: &mut Vec<Clash>) -> Result<BTreeMap<Sort, String>, String> {
+        let mut want: BTreeMap<Sort, BTreeMap<String, Option<Row>>> = BTreeMap::new();
+        for id in self.changed_rows(book) {
+            want.entry(id.0).or_default().insert(id.1.clone(), book.rows.get(id).cloned());
+        }
+        let mut out = BTreeMap::new();
+        for (sort, want) in want {
+            let text = self.rules_now(sort)?;
+            if self.rules.get(&sort) != Some(&text) {
+                let now: BTreeMap<String, Row> = rows::read(sort, &text)?.into_iter().collect();
+                let other = want.keys().filter(|n| now.get(*n) != self.kept.rows.get(&(sort, n.to_string())));
+                clashes.extend(other.map(|n| Clash { thing: Thing::Row((sort, n.clone())), theirs: now.contains_key(n).then(String::new) }));
+            }
+            out.insert(sort, rows::write(sort, &text, &want)?);
+        }
+        Ok(out)
+    }
+
+    /// The server's rules as they would be with `book` kept, a text a file it changes: what
+    /// the server's own reading is asked about first.
+    pub fn rules_of(&self, book: &Book) -> Result<BTreeMap<Sort, String>, String> {
+        self.rule_texts(book, &mut Vec::new())
     }
 
     fn quest_path(&self, book: &Book, id: &str) -> PathBuf {
@@ -411,7 +482,8 @@ impl Folder {
     /// the folder again. `order`: the load order, for the plugin's masters.
     pub fn save(&mut self, book: &Book, lang: Lang, order: &[String]) -> Result<Saved, String> {
         let changes = self.changes(book)?;
-        let clashes: Vec<Clash> = changes.iter().filter_map(|(t, to)| self.clash(t, to.as_ref().map(|(p, _)| p.as_path()))).collect();
+        let mut clashes: Vec<Clash> = changes.iter().filter_map(|(t, to)| self.clash(t, to.as_ref().map(|(p, _)| p.as_path()))).collect();
+        let rules = self.rule_texts(book, &mut clashes)?;
         if !clashes.is_empty() {
             return Ok(Saved::Clashes(clashes));
         }
@@ -420,6 +492,10 @@ impl Folder {
             plugin::write(book, lang, order)?;
         }
         let mut files = 0;
+        for (sort, text) in &rules {
+            put(&self.place.files[sort], text.as_bytes())?;
+            files += 1;
+        }
         for (thing, to) in &changes {
             let was = self.seen.get(thing).map(|s| s.path.clone());
             if let Some((path, text)) = to {
@@ -516,6 +592,18 @@ impl Folder {
                     set(&mut book.folders, k, there.kept.folders.get(k));
                 }
             }
+            Thing::Row(k) => {
+                match there.kept.rows.get(k) {
+                    Some(r) => self.kept.rows.insert(k.clone(), r.clone()),
+                    None => self.kept.rows.remove(k),
+                };
+                if !mine {
+                    match there.kept.rows.get(k) {
+                        Some(r) => book.rows.insert(k.clone(), r.clone()),
+                        None => book.rows.remove(k),
+                    };
+                }
+            }
             Thing::Retired => {}
         }
     }
@@ -550,6 +638,39 @@ mod tests {
         }
         q.form = book.free_form(&format!("quest:{id}"));
         book.quests.insert(id.into(), q);
+    }
+
+    #[test]
+    fn a_server_s_rules_are_kept_beside_its_owner_s_hand() {
+        let dir = std::env::temp_dir().join(format!("nvf-quests-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let server = dir.join("server");
+        std::fs::create_dir_all(server.join("economy")).unwrap();
+        std::fs::write(server.join("server.toml"), "[world]\nloot = 'economy/loot.toml'\nvendors = ''\nsafe-zones = 'world/zones.txt'\nspawn-points = 'players/points.toml'\n").unwrap();
+        let loot = server.join("economy/loot.toml");
+        std::fs::write(&loot, "[a]\nitems = ['X']\n\n[b]\nitems = ['Y']\n").unwrap();
+        let mut f = Folder::read(Place::of_server(&dir).unwrap());
+        assert_eq!(f.package.sorts, [Sort::Loot, Sort::Respawn].into(), "no older text file, no key left empty");
+        let mut book = f.kept.clone();
+        let id = |n: &str| (Sort::Loot, n.to_string());
+        assert_eq!(book.rename_row(&id("a"), "my preset"), "my-preset");
+        book.rows.insert((Sort::Respawn, "Camp".into()), Row::with(&[("place", &["GSMark"]), ("name", &["Camp"])]));
+        // The owner wrote in another preset meanwhile: both stay.
+        std::fs::write(&loot, "[a]\nitems = ['X']\n\n[b]\nitems = ['Y', 'Z'] # by hand\n").unwrap();
+        assert!(matches!(f.save(&book, Lang::En, &[]), Ok(Saved::Done { files: 2, .. })));
+        let text = std::fs::read_to_string(&loot).unwrap();
+        assert!(text.contains("'Z'] # by hand") && text.contains("[my-preset]") && !text.contains("[a]"), "{text}");
+        assert_eq!(f.kept.rows[&id("b")].list("items").len(), 2);
+        // In the same one: it is asked whose stays.
+        let mut book = f.kept.clone();
+        book.rows.get_mut(&id("b")).unwrap().set("picks", "1");
+        std::fs::write(&loot, text.replace("'Z'", "'W'")).unwrap();
+        let Ok(Saved::Clashes(c)) = f.save(&book, Lang::En, &[]) else { panic!("no clash") };
+        assert_eq!(c, [Clash { thing: Thing::Row(id("b")), theirs: Some(String::new()) }]);
+        f.settle_clash(&c[0].thing, true, &mut book);
+        assert!(matches!(f.save(&book, Lang::En, &[]), Ok(Saved::Done { files: 1, .. })));
+        assert_eq!(f.kept.rows[&id("b")].text("picks"), "1");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

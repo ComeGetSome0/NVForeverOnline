@@ -51,6 +51,8 @@ pub struct WorldLoot {
     /// loot file.
     found: Option<Vec<(FormId, usize)>>,
     rng: Option<super::loot::Rng>,
+    /// Which reading of the loot file `found` is of (`rules`).
+    turn: u32,
 }
 
 /// Whether Editor ID `edid` begins with one of `starts` (any case).
@@ -96,6 +98,11 @@ pub(in crate::online) fn world_loot_server(time: Res<Time>, mut online_state: Re
         return;
     }
     st.last = now;
+    let turn = super::loot::PRESETS.turn();
+    if st.turn != turn {
+        st.turn = turn;
+        st.found = None;
+    }
     let presets = super::loot::presets();
     if !presets.iter().any(|p| !p.containers.is_empty()) {
         return;

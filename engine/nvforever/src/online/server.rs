@@ -44,6 +44,7 @@ pub(super) mod replication;
 pub(super) mod content_http;
 pub mod update;
 pub mod quests;
+pub mod rules;
 pub(super) mod plugins;
 pub(super) mod keys;
 pub(super) mod characters;

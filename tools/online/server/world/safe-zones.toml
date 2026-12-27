@@ -4,8 +4,12 @@
 #   { place = "<reference>", radius = 500, name = "..." }    round a placed reference, by
 #       Editor ID or hex FormID; without a radius, its trigger box when it has one, else
 #       500 units
+#   { point = "<name>", radius = 500, name = "..." }        round a point of the quest
+#       editor (scripts/quests/points)
 # A plugin's references whose Editor ID starts with NVFSafeZone are zones too, with no line
 # here (section 26.155). Remove the # in front of a line to use it.
+# The quest editor (nvf-editor.exe, its Server tab) has a form for these. A file changed by
+# hand works at the server's next start, or at once with the command `rules reload`.
 
 zones = [
   # { cell = "GSProspectorSaloonInterior", name = "Prospector Saloon" },

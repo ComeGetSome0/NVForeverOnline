@@ -4,6 +4,8 @@
 //! - `model`: a quest and an NPC, and quests sent between authors.
 //! - `graph`: a quest or a dialogue drawn as nodes and wires. `points`: places marked in
 //!   the game.
+//! - `rows`: the server's rules an author changes too: loot, merchants, events, safe zones,
+//!   respawn points.
 //! - `folder`: the files, and saving beside another author.
 //! - `talk`: what their people say. `plugin`: the bytes of the plugin with the NPCs of the
 //!   editor's own. `check`: what is wrong.
@@ -23,5 +25,6 @@ pub mod merge;
 pub mod model;
 pub mod plugin;
 pub mod points;
+pub mod rows;
 pub mod talk;
 pub mod wire;

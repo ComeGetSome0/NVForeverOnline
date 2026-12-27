@@ -5,7 +5,9 @@ use crate::data::{Game, What};
 use crate::folder::Folder;
 use crate::graph::{Node, Step, ANSWERS_MAX, NODES_MAX, SKILLS};
 use crate::model::{Body, Book, Kind, Lang, Npc, Part, Quest, Words, CARRIED_MAX};
+use crate::rows::{self, Row, Sort};
 use crate::{plugin, talk};
+use std::collections::BTreeSet;
 
 /// Topics one package may gate (engine/nvf-lua/src/api.rs, `TOPICS_MAX`).
 const TOPICS_MAX: usize = 1024;
@@ -26,6 +28,8 @@ pub struct Problem {
     pub node: Option<String>,
     /// The NPC of the editor's own it is of.
     pub npc: Option<String>,
+    /// The server's rule it is of.
+    pub row: Option<rows::Id>,
     pub error: bool,
     /// In English and in Russian.
     pub text: Words,
@@ -35,6 +39,7 @@ struct Out {
     quest: Option<String>,
     node: Option<String>,
     npc: Option<String>,
+    row: Option<rows::Id>,
     list: Vec<Problem>,
     /// This computer lacks a plugin the server has: a record not found may be in it.
     unsure: bool,
@@ -42,7 +47,7 @@ struct Out {
 
 impl Out {
     fn add(&mut self, error: bool, en: String, ru: String) {
-        self.list.push(Problem { quest: self.quest.clone(), node: self.node.clone(), npc: self.npc.clone(), error, text: Words { en, ru } });
+        self.list.push(Problem { quest: self.quest.clone(), node: self.node.clone(), npc: self.npc.clone(), row: self.row.clone(), error, text: Words { en, ru } });
     }
     fn error(&mut self, en: impl Into<String>, ru: impl Into<String>) {
         self.add(true, en.into(), ru.into());
@@ -79,7 +84,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
         (Some(_), Some(named), Some(g)) => named.iter().filter(ours).filter(|n| !g.order.iter().any(|o| o.eq_ignore_ascii_case(n))).collect(),
         _ => Vec::new(),
     };
-    let mut out = Out { quest: None, node: None, npc: None, list: Vec::new(), unsure: !lacks.is_empty() };
+    let mut out = Out { quest: None, node: None, npc: None, row: None, list: Vec::new(), unsure: !lacks.is_empty() };
     if !lacks.is_empty() {
         let l = lacks.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ");
         out.warn(format!("The server has plugins that are not on this computer, so their NPCs and items cannot be picked or checked here: {l}. The game fetches them when it joins the server"), format!("На сервере есть плагины, которых нет на этом компьютере, их NPC и предметы здесь не выбрать и не проверить: {l}. Игра скачает их, когда зайдёт на сервер"));
@@ -120,6 +125,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
         }
     }
     out.npc = None;
+    rules(&mut out, book, game);
     let rows: usize = folder.package.rows.iter().filter(|(id, _)| !book.quests.contains_key(*id)).map(|(_, n)| n).sum();
     let topics = rows + book.live().map(|q| q.topics().len()).sum::<usize>() + book.npcs.values().filter(|n| !n.status.is_empty()).count();
     if topics > TOPICS_MAX {
@@ -400,7 +406,7 @@ fn node(out: &mut Out, q: &Quest, n: &Node, book: &Book, game: Option<&Game>) {
             for (who, k) in &n.spawn {
                 if who.is_empty() {
                     out.error("Nobody chosen to appear", "Не выбрано, кто появится");
-                } else if game.is_some_and(|g| g.find(who).is_none_or(|e| e.what == What::Item)) {
+                } else if game.is_some_and(|g| g.find(who).is_none_or(|e| !matches!(e.what, What::Npc | What::Creature))) {
                     out.unknown(format!("Nobody called {who} in the game"), format!("В игре нет никого с Editor ID {who}"));
                 }
                 if *k < 1 {
@@ -425,6 +431,125 @@ fn node(out: &mut Out, q: &Quest, n: &Node, book: &Book, game: Option<&Game>) {
     }
 }
 
+/// The least and the most of a count: `5`, `2-10`.
+pub fn span(text: &str) -> Option<(u32, u32)> {
+    let (a, b) = text.split_once('-').unwrap_or((text, text));
+    let (a, b) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+    (a <= b && b <= 10_000).then_some((a, b))
+}
+
+/// A record named by its number and not by an Editor ID: nothing here can be said of it.
+fn by_number(form: &str) -> bool {
+    form.contains(':') || form.strip_prefix("0x").unwrap_or(form).len() == 8 && form.strip_prefix("0x").unwrap_or(form).chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The server's rules (`rows`): what its own reading would refuse, and what goes nowhere.
+fn rules(out: &mut Out, book: &Book, game: Option<&Game>) {
+    let known: Option<BTreeSet<String>> = game.filter(|_| book.rows.keys().any(|k| k.0 == Sort::Loot)).map(|g| g.entries.iter().filter(|e| matches!(e.what, What::Item | What::List)).map(|e| e.edid.to_lowercase()).collect());
+    let has = |sort: Sort, name: &str| rows::of(&book.rows, sort).any(|(n, _)| n.eq_ignore_ascii_case(name.trim()));
+    for (id, r) in &book.rows {
+        out.row = Some(id.clone());
+        match id.0 {
+            Sort::Loot => loot(out, r, known.as_ref()),
+            Sort::Vendor => {
+                let default = id.1.eq_ignore_ascii_case("default");
+                let who = !r.list("merchant").is_empty() || !r.list("merchants").is_empty();
+                if !default && !who {
+                    out.error("No merchant is chosen", "Не выбран торговец");
+                } else if default && who {
+                    out.error("The rule \"default\" is for all the others: it names no merchant", "Правило default действует на всех остальных, торговец в нём не указывается");
+                }
+                for g in r.list("goods").iter().filter(|g| !has(Sort::Loot, g)) {
+                    out.error(format!("There is no loot preset {g}"), format!("Нет пресета лута {g}"));
+                }
+                if !r.text("caps").is_empty() && span(r.text("caps")).is_none() {
+                    out.error("Caps are a number or a-b, 10000 at most", "Крышки: число или a-b, не больше 10000");
+                }
+            }
+            Sort::Event => event(out, &id.1, r, &has),
+            Sort::Zone | Sort::Respawn => {
+                let on = ["cell", "place", "point"].iter().filter(|k| !r.text(k).is_empty()).count();
+                if on == 0 {
+                    out.error("No place is chosen", "Не выбрано место");
+                } else if on > 1 {
+                    out.error("It stands on one thing: a cell, a reference or a point", "Место должно быть одно: ячейка, ссылка или точка");
+                }
+                for k in ["cell", "place"] {
+                    if r.text(k).contains(char::is_whitespace) {
+                        out.error("An Editor ID is one word", "Editor ID пишется одним словом");
+                    }
+                }
+                let p = r.text("point");
+                if !p.is_empty() && !book.points.contains_key(p) {
+                    out.error(format!("There is no point {p}: put it on the World tab"), format!("Нет точки {p}: поставь её на вкладке «Мир»"));
+                }
+                if r.has("radius") && r.text("radius").parse::<i64>().map_or(true, |n| n < 1) {
+                    out.error("The radius is a whole number above 0", "Радиус: целое число больше 0");
+                }
+                if id.0 == Sort::Zone && !r.has("radius") && !r.has("cell") && r.text("name").split_whitespace().next().is_some_and(|w| w.parse::<f32>().is_ok()) {
+                    out.error("A name that begins with a number needs a radius", "Если название начинается с числа, нужен радиус");
+                }
+            }
+        }
+    }
+    out.row = None;
+}
+
+fn loot(out: &mut Out, r: &Row, known: Option<&BTreeSet<String>>) {
+    if r.list("items").is_empty() {
+        out.error("There is nothing in it: add an item", "Пусто: добавь предмет");
+    }
+    if !r.text("picks").is_empty() && span(r.text("picks")).is_none_or(|s| s.1 == 0) {
+        out.error("How many lines are drawn: a number or a-b", "Сколько строк выпадает: число или a-b");
+    }
+    for line in r.list("items") {
+        let mut w = line.split_whitespace();
+        let Some(form) = w.next() else {
+            out.error("A line with no item", "Строка без предмета");
+            continue;
+        };
+        let good = w.all(|w| match w.strip_suffix('%') {
+            Some(c) => c.parse::<f32>().is_ok_and(|c| (0.0..=100.0).contains(&c)),
+            None => span(w).is_some_and(|s| s.1 > 0),
+        });
+        if !good {
+            out.error(format!("{line}: a count is a number or a-b, a chance is 0% to 100%"), format!("{line}: количество пишется числом или a-b, шанс от 0% до 100%"));
+        }
+        if known.is_some_and(|k| !k.contains(&form.to_lowercase())) && !by_number(form) {
+            out.warn(format!("{form}: no such item in the game's data"), format!("{form}: нет такого предмета в данных игры"));
+        }
+    }
+}
+
+fn event(out: &mut Out, name: &str, r: &Row, has: &dyn Fn(Sort, &str) -> bool) {
+    let minutes = |k: &str, or: f32| if r.has(k) { r.text(k).parse::<f32>().ok() } else { Some(or) };
+    if r.text("door").is_empty() && (!r.text("cell").is_empty() || !r.list("loot").is_empty()) {
+        out.error("A dungeon or loot needs a door", "Для подземелья или лута нужна дверь");
+    }
+    match (minutes("every", 120.0), minutes("first", 5.0), minutes("open", 30.0)) {
+        (Some(every), Some(_), Some(open)) => {
+            if r.list("needs").is_empty() && open >= every {
+                out.error("It is open for less time than from one opening to the next", "Открыто должно быть меньше, чем проходит от открытия до открытия");
+            }
+        }
+        _ => out.error("The times are minutes", "Время пишется в минутах"),
+    }
+    for n in r.list("needs") {
+        let (other, _) = n.rsplit_once(':').unwrap_or((n, ""));
+        if other.trim().eq_ignore_ascii_case(name) {
+            out.error("It cannot wait for itself", "Событие не может ждать само себя");
+        } else if !has(Sort::Event, other) {
+            out.error(format!("There is no event {other}"), format!("Нет события {other}"));
+        }
+    }
+    for l in r.list("loot") {
+        let (_, preset) = l.rsplit_once(':').unwrap_or(("", l));
+        if !has(Sort::Loot, preset) {
+            out.warn(format!("There is no loot preset {}: that container stays as it is", preset.trim()), format!("Нет пресета лута {}: контейнер останется как есть", preset.trim()));
+        }
+    }
+}
+
 fn victims(out: &mut Out, target: &[String], part: &[String], names: &[String], game: Option<&Game>) {
     if target.is_empty() && part.is_empty() && names.is_empty() {
         out.error("Nobody to kill is chosen", "Не выбрано, кого убивать");
@@ -439,6 +564,38 @@ fn victims(out: &mut Out, target: &[String], part: &[String], names: &[String], 
 mod tests {
     use super::*;
     use crate::data::Entry;
+
+    #[test]
+    fn a_rule_the_server_would_refuse_is_told_here_first() {
+        let mut b = Book::default();
+        let mut put = |s: Sort, n: &str, r: Row| b.rows.insert((s, n.to_string()), r);
+        put(Sort::Loot, "box", Row::with(&[("items", &["Caps001 5-10 20%", "0x0000000F 1"]), ("picks", &["1-2"])]));
+        put(Sort::Vendor, "chet", Row::with(&[("merchant", &["GSChet"]), ("goods", &["BOX"])]));
+        put(Sort::Event, "a", Row::with(&[("door", &["D"]), ("loot", &["Box: box"])]));
+        put(Sort::Zone, "Saloon", Row::with(&[("cell", &["GSSaloon"])]));
+        assert!(!check(&b, &Folder::default(), Lang::En, None).iter().any(|p| p.row.is_some()));
+        // The server's own templates have nothing wrong in them.
+        let mut b = Book::default();
+        for s in rows::SORTS {
+            let t = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/server").join(s.template())).unwrap();
+            b.rows.extend(rows::read(s, &t).unwrap().into_iter().map(|(n, r)| ((s, n), r)));
+        }
+        assert_eq!(check(&b, &Folder::default(), Lang::En, None).iter().find(|p| p.row.is_some()), None);
+        let mut b = Book::default();
+        for (s, r) in [
+            (Sort::Loot, Row::default()),
+            (Sort::Loot, Row::with(&[("items", &["A 5-1"])])),
+            (Sort::Vendor, Row::with(&[("merchant", &["X"]), ("goods", &["none"])])),
+            (Sort::Event, Row::with(&[("every", &["5"]), ("open", &["5"])])),
+            (Sort::Event, Row::with(&[("needs", &["none: passed"])])),
+            (Sort::Zone, Row::with(&[("point", &["none"])])),
+            (Sort::Respawn, Row::with(&[("name", &["A"])])),
+        ] {
+            b.rows = [((s, "x".to_string()), r)].into();
+            let p = check(&b, &Folder::default(), Lang::En, None);
+            assert_eq!(p.iter().filter(|p| p.error && p.row.is_some()).count(), 1, "{:?}: {p:?}", b.rows);
+        }
+    }
 
     #[test]
     fn what_is_wrong_is_said() {

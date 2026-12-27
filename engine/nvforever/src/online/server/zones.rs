@@ -90,14 +90,20 @@ pub fn safe_zones_server(online_state: Res<OnlineState>, mut zones: ResMut<Zones
     };
     let (Some(rt), Some(sim)) = (script.as_deref().and_then(|s| s.rt.as_ref()), sim.as_deref()) else { return };
     let st = &mut *zones;
+    if st.turn != LINES.turn() {
+        st.turn = LINES.turn();
+        st.zones = None;
+    }
     if st.zones.is_none() {
-        let lines = LINES.get().cloned().unwrap_or_default();
+        let lines = LINES.get();
         let play = play.as_deref().map(|p| &p.0);
         let mut zones = Vec::new();
-        for l in &lines {
+        for l in lines {
             let (cell, form, radius, name) = parse(l);
             let shape = if cell {
                 sim.refs.cell_by_edid(form).or_else(|| fnv_game::functions::console::form(&rt.game, form).ok()).map(Shape::Cell)
+            } else if let Some(id) = super::rules::point_named(form) {
+                super::rules::spot(&rt.game, id).map_err(|e| warn!("zones: {e}")).ok().map(|(cell, at, _)| Shape::Sphere { cell, at, radius: radius.unwrap_or(DEFAULT_RADIUS) })
             } else {
                 fnv_game::functions::console::form(&rt.game, form).ok().and_then(|r| ref_zone(rt, play, r, radius))
             };
@@ -106,7 +112,7 @@ pub fn safe_zones_server(online_state: Res<OnlineState>, mut zones: ResMut<Zones
                     let name = name.map(str::to_string).unwrap_or_else(|| form.to_string());
                     zones.push(Zone { shape, name });
                 }
-                None => warn!("zones: {l:?}: no such cell or placed reference: left out"),
+                None => warn!("zones: {l:?}: no such cell, placed reference or point: left out"),
             }
         }
         // A plugin's: every reference whose Editor ID, or its base's, starts with

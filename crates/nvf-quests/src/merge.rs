@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 /// Everything with a file of its own in any of `books`.
 fn things(books: &[&Book]) -> BTreeSet<Thing> {
-    books.iter().flat_map(|b| b.npcs.keys().cloned().map(Thing::Npc).chain(b.quests.keys().cloned().map(Thing::Quest)).chain(b.points.keys().cloned().map(Thing::Point))).collect()
+    books.iter().flat_map(|b| b.npcs.keys().cloned().map(Thing::Npc).chain(b.quests.keys().cloned().map(Thing::Quest)).chain(b.points.keys().cloned().map(Thing::Point)).chain(b.rows.keys().cloned().map(Thing::Row))).collect()
 }
 
 /// `thing` is the same in both, but for who changed it, when, and its numbers.
@@ -26,6 +26,7 @@ pub fn same(a: &Book, b: &Book, thing: &Thing) -> bool {
             (Some(x), Some(y)) => x.same_as(y),
             (x, y) => x.is_none() && y.is_none(),
         },
+        Thing::Row(k) => a.rows.get(k) == b.rows.get(k),
         Thing::Retired => a.retired == b.retired,
     }
 }
@@ -76,6 +77,14 @@ pub fn take(book: &mut Book, from: &Book, thing: &Thing) {
                 book.points.remove(k);
             }
         },
+        Thing::Row(k) => match from.rows.get(k) {
+            Some(r) => {
+                book.rows.insert(k.clone(), r.clone());
+            }
+            None => {
+                book.rows.remove(k);
+            }
+        },
         Thing::Retired => {}
     }
 }
@@ -84,7 +93,7 @@ pub fn take(book: &mut Book, from: &Book, thing: &Thing) {
 pub fn last(t: &Thing) -> u8 {
     match t {
         Thing::Quest(_) => 0,
-        Thing::Npc(_) => 1,
+        Thing::Npc(_) | Thing::Row(_) => 1,
         Thing::Point(_) | Thing::Retired => 2,
     }
 }
@@ -109,6 +118,7 @@ pub fn merge(base: &Book, mine: &Book, theirs: &Book) -> (Book, Vec<Clash>) {
             Thing::Quest(k) => theirs.quests.get(k).map(|q| q.author.clone()),
             Thing::Npc(k) => theirs.npcs.get(k).map(|_| String::new()),
             Thing::Point(k) => theirs.points.get(k).map(|p| p.author.clone()),
+            Thing::Row(k) => theirs.rows.get(k).map(|_| String::new()),
             Thing::Retired => None,
         };
         clashes.push(Clash { thing: t, theirs: who });

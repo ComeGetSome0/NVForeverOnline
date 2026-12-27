@@ -90,8 +90,22 @@ pub(super) fn point_line(l: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// Spawn points on no reference (`Resolved::spots`).
+pub(super) type Spots = std::collections::BTreeMap<FormId, (FormId, [f32; 3], f32)>;
+
+/// The number of the spawn point on the quest editor's point `id`: the same each time the
+/// list is read, and of no plugin's record and nothing made in the game [design: no load
+/// order has 0xFD plugins].
+fn spot_number(id: &str) -> FormId {
+    let h = id.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    FormId(0xFD00_0000 | ((h >> 24) ^ h) & 0x00FF_FFFF)
+}
+
 /// A spawn point's place: (cell, feet, heading).
-pub(super) fn point_at(world: &fnv_sim::World<'_>, r: FormId) -> Option<(FormId, [f32; 3], f32)> {
+pub(super) fn point_at(world: &fnv_sim::World<'_>, spots: &Spots, r: FormId) -> Option<(FormId, [f32; 3], f32)> {
+    if let Some(s) = spots.get(&r) {
+        return Some(*s);
+    }
     world.placed.get(r).and_then(|p| Some((p.cell?, p.pos, p.rot[2])))
 }
 
@@ -104,14 +118,14 @@ pub(super) fn point_at(world: &fnv_sim::World<'_>, r: FormId) -> Option<(FormId,
 /// - with no place the doors lead to that has one (or nowhere known), the list's first.
 ///
 /// `None` only with no spawn points at all [design].
-pub(super) fn nearest(world: &fnv_sim::World<'_>, doors: &DoorGraph, spawns: &[FormId], fell: Option<(FormId, [f32; 3])>) -> Option<FormId> {
+pub(super) fn nearest(world: &fnv_sim::World<'_>, doors: &DoorGraph, spots: &Spots, spawns: &[FormId], fell: Option<(FormId, [f32; 3])>) -> Option<FormId> {
     let mut by_place: std::collections::BTreeMap<Place, Vec<(FormId, [f32; 3])>> = Default::default();
     for r in spawns {
-        if let Some((cell, pos, _)) = point_at(world, *r) {
+        if let Some((cell, pos, _)) = point_at(world, spots, *r) {
             by_place.entry(Place::of_cell(world.placed, cell)).or_default().push((*r, pos));
         }
     }
-    let first = spawns.iter().copied().find(|r| point_at(world, *r).is_some());
+    let first = spawns.iter().copied().find(|r| point_at(world, spots, *r).is_some());
     let Some((cell, pos)) = fell else { return first };
     let start = Place::of_cell(world.placed, cell);
     let mut seen = std::collections::BTreeSet::from([start]);
@@ -135,9 +149,9 @@ pub(super) fn nearest(world: &fnv_sim::World<'_>, doors: &DoorGraph, spawns: &[F
 /// A [`Life::SpawnAt`] for `point` (or the server's own place), with `kit`.
 /// Where `point` is, else where the player fell (`fell`): never the server's start place
 /// (online-server.md §20: no player context, no place).
-pub(super) fn spawn_at(world: &fnv_sim::World<'_>, point: Option<FormId>, fell: Option<(FormId, [f32; 3], f32)>, kit: &[(FormId, i32)]) -> Option<(Life, FormId)> {
+pub(super) fn spawn_at(world: &fnv_sim::World<'_>, spots: &Spots, point: Option<FormId>, fell: Option<(FormId, [f32; 3], f32)>, kit: &[(FormId, i32)]) -> Option<(Life, FormId)> {
     let (cell, pos, yaw) = match point {
-        Some(r) => point_at(world, r)?,
+        Some(r) => point_at(world, spots, r)?,
         None => fell?,
     };
     let (w, interior) = match world.placed.world_of(cell) {
@@ -184,13 +198,23 @@ pub(in crate::online) fn lives_server(
     let now = time.elapsed_secs();
     let set = settings();
     let st = &mut chars.life;
-    if st.resolved.is_none() {
+    let turn = SPAWN_POINTS.turn();
+    if st.resolved.as_ref().is_none_or(|r| r.turn != turn) {
+        let listed = SPAWN_POINTS.get();
         let find = |name: &str| fnv_game::functions::console::form(&rt.game, name).map_err(|e| warn!("life: {name:?} is no form of this load order ({e}): left out"));
         let mut names = std::collections::BTreeMap::new();
+        let mut spots = Spots::new();
         let mut placed = |list: &[String]| -> Vec<FormId> {
             list.iter()
                 .filter_map(|l| {
                     let (r, name) = point_line(l);
+                    if let Some(id) = super::rules::point_named(r) {
+                        let at = super::rules::spot(&rt.game, id).map_err(|e| warn!("life: {e}: left out")).ok()?;
+                        let n = spot_number(id);
+                        spots.insert(n, at);
+                        names.entry(n).or_insert_with(|| name.map(str::to_string).or_else(|| super::quests::point_of(id).map(|p| p.name)).unwrap_or_else(|| id.to_string()));
+                        return Some(n);
+                    }
                     let r = find(r).ok().filter(|r| sim.world.placed.get(*r).is_some())?;
                     // Shown as written, else as its cell is named (an interior), else
                     // as the reference is.
@@ -202,7 +226,7 @@ pub(in crate::online) fn lives_server(
                 })
                 .collect()
         };
-        let (mut spawns, first) = (placed(&set.spawn_points), placed(&set.first_join));
+        let (mut spawns, first) = (placed(listed), placed(&set.first_join));
         // A plugin's: every reference whose Editor ID, or its base's, starts with
         // `NVFRespawn` ([`ESP_POINT`]), by Editor ID, never by FormID.
         let prefix = ESP_POINT.to_ascii_lowercase();
@@ -219,8 +243,10 @@ pub(in crate::online) fn lives_server(
             spawns.push(*r);
             plugin += 1;
         }
-        let r = Resolved { spawns, names, first, kit: set.kit.iter().filter_map(|(n, c)| find(n).ok().map(|f| (f, *c))).collect(), doors: std::sync::Arc::new(DoorGraph::build(sim.world.placed)) };
-        info!("life: {} spawn points ({plugin} of plugins by {ESP_POINT}*, {} listed), {} first-join points (of {}), a starting kit of {} stacks, bodies go after {} minutes, a dead player waits {} s", r.spawns.len(), set.spawn_points.len(), r.first.len(), set.first_join.len(), r.kit.len(), set.corpse_minutes, set.respawn_seconds);
+        // The doors are the load order's: the same for as long as the server runs.
+        let doors = st.resolved.take().map_or_else(|| std::sync::Arc::new(DoorGraph::build(sim.world.placed)), |r| r.doors);
+        let r = Resolved { spawns, names, first, spots, turn, kit: set.kit.iter().filter_map(|(n, c)| find(n).ok().map(|f| (f, *c))).collect(), doors };
+        info!("life: {} spawn points ({plugin} of plugins by {ESP_POINT}*, {} listed), {} first-join points (of {}), a starting kit of {} stacks, bodies go after {} minutes, a dead player waits {} s", r.spawns.len(), listed.len(), r.first.len(), set.first_join.len(), r.kit.len(), set.corpse_minutes, set.respawn_seconds);
         st.resolved = Some(r);
     }
     let res = st.resolved.clone().unwrap_or_default();
@@ -228,7 +254,7 @@ pub(in crate::online) fn lives_server(
     // Characters new here start at the first-join list's point.
     for id in chars.characters.take_new_here() {
         let Some(first) = res.first.first().copied() else { continue };
-        if let Some((m, cell)) = spawn_at(&sim.world, Some(first), None, &res.kit) {
+        if let Some((m, cell)) = spawn_at(&sim.world, &res.spots, Some(first), None, &res.kit) {
             info!("life: {} is new here: it starts at {} ({cell}) with {} stacks", name(id), res.names.get(&first).map_or("?", String::as_str), res.kit.len());
             // The kit is the server's gift: on the player's character, one operation
             // (`server::ops`), kept at once.
@@ -315,7 +341,7 @@ pub(in crate::online) fn lives_server(
             continue;
         }
         // Only the nearest is offered (the owner's rule, §26.103).
-        let order: Vec<FormId> = nearest(&sim.world, &res.doors, &res.spawns, (cell != 0).then_some((FormId(cell), pos))).into_iter().collect();
+        let order: Vec<FormId> = nearest(&sim.world, &res.doors, &res.spots, &res.spawns, (cell != 0).then_some((FormId(cell), pos))).into_iter().collect();
         let points: Vec<String> = order.iter().take(repl::POINTS_MAX).map(|r| res.names.get(r).map_or("?", String::as_str).chars().take(NAME_MAX).collect()).collect();
         st.order.insert(session, order);
         // The body has no collision and does not fall: on the ground under a player who
@@ -465,9 +491,9 @@ pub(in crate::online) fn lives_server(
         // The nearest where it fell, as told with its body.
         let point = match st.order.get(&id) {
             Some(o) => o.first().copied(),
-            None => nearest(&sim.world, &res.doors, &res.spawns, None),
+            None => nearest(&sim.world, &res.doors, &res.spots, &res.spawns, None),
         };
-        let Some((m, cell)) = spawn_at(&sim.world, point, st.fell_at.get(&id).copied(), &res.kit) else {
+        let Some((m, cell)) = spawn_at(&sim.world, &res.spots, point, st.fell_at.get(&id).copied(), &res.kit) else {
             warn!("life: {}'s wait is over, and there is no spawn point and no place it fell: nowhere to send it, tried again in {RETRY_AFTER:.0} s", name(id));
             st.died_at.insert(id, later);
             persist.ops.refuse(act);
