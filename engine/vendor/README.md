@@ -36,6 +36,14 @@ PC's keyboard and mouse are player 1's, whichever window has the focus, while in
 app writes as messages itself (test aids) still arrives. Off by default; nothing else
 changes.
 
+Third change (split screen on Linux), `src/window_system.rs` and two lines in `src/lib.rs`
+(`WinitPlugin::build`): `window_system::set_x11(true)` makes the event loop X11's (winit's
+`EventLoopBuilderExtX11::with_x11`), XWayland under a Wayland desktop, though
+`WAYLAND_DISPLAY` is set. Split screen's games ask for it on Linux where X11 is there
+(nvforever `split.rs`, `window_system_at_start`): each window goes on its half of the
+screen, and under Wayland a program cannot place its own windows. Off by default; other
+systems ignore it.
+
 Source: crates.io `bevy_winit` 0.20.1, archive SHA-256
 `397c685e6ab6d4d87b89fb4ce11993c223d0e3c7b34c415cb4b9f69f213d85b6`.
 
@@ -116,6 +124,12 @@ The crate ships no licence files of its own; its `Cargo.toml` names Apache-2.0/M
 bundled `SDL_GameControllerDB` keeps its LICENSE. `Cargo.lock` and `Cargo.toml.orig` from
 the archive are left out.
 
+The upstream examples (`examples/`) are left out too, with their `[[example]]` entries and
+the dev-dependencies only they use (eframe, egui_plot, env_logger and the like): cargo
+refuses to test a crate outside the workspace that has dev-dependencies, and CI runs this
+crate's unit tests with `cargo test --release --locked -p gilrs --lib` in `engine/`
+(#8773). When the crate is upgraded, drop them again.
+
 Source: crates.io `gilrs` 0.11.2, archive SHA-256
 `902fb00d3f6398e635be22e5c837b303c501835cca7ac11a47bba138f7aafdd8`.
 
@@ -165,7 +179,8 @@ HDR output (docs/design/hdr-output.md). Changes, marked `NVForever HDR output`:
 - `src/upscaling/mod.rs`: the statics `NVF_HDR_PAPER_WHITE_NITS`, `NVF_HDR_HUD_NITS` and
   `NVF_HDR_GAMMA22` (set by nvforever's settings), and the upscaling pipeline's key takes
   them for a window camera whose target is `Rgba16Float` while the window's surface is
-  HDR (`bevy_render`'s `NVF_HDR_SURFACE_ACTIVE`).
+  HDR (`bevy_render`'s `NVF_HDR_SURFACE_ACTIVE`). For all other targets the key clears
+  `hdr_gamma22`, matching the shader and the prewarmed mirror blit (#9046).
 
 Why: the window blit is the last pass that writes the swapchain, and the HUD is drawn
 into the picture before it, so the HUD's brightness in nits can only be set there.
@@ -198,25 +213,44 @@ the vendored crate is upgraded to a release that has it. The test
 `sectional_color_grading_blends_shadows_into_midtones` (nvforever `tone_presets.rs`) guards
 the line.
 
-The thin surface buffer, slice S1 (#6151; docs/design/graphics-enhanced.md §3.28), marked
-`NVForever surface buffer`, in `src/core_3d/main_opaque_pass_3d_node.rs` [design]:
+[design] Android's main camera opts into `DiscardUnusedMainPassAttachments`. The
+transparent pass still loads opaque depth and resolves into single-sample color.
+At the end of the pass it may discard the private main depth and multisampled
+color source. Shared attachments, order-independent transparency, and views with
+per-frame `PreserveMainPassAttachments` flags (set before
+`Core3dSystems::MainPass` by downstream attachment loaders or depth readers such
+as `imagespace::blur_pass`, `fsr::particle_layer`, `bevy_pbr`'s `wireframe_3d`,
+and `mip_generation::late_downsample_depth`, and reset in
+`RenderSystems::Specialize`) keep their stores; `TextureUsages::TEXTURE_BINDING`
+keeps main depth shader-bindable for frames that preserve it without forcing
+`StoreOp::Store` on idle frames. Earlier passes still preserve attachment
+contents for subsequent passes. wgpu 30.0.1 documents
+[`StoreOp::Discard`](https://docs.rs/wgpu/30.0.1/wgpu/enum.StoreOp.html#variant.Discard)
+and the single-pass restrictions on
+[`TRANSIENT_ATTACHMENT`](https://docs.rs/wgpu/30.0.1/wgpu/struct.TextureUsages.html#associatedconstant.TRANSIENT_ATTACHMENT).
+
+The thin surface buffer, slices S1 and S2 (#6151; docs/design/graphics-enhanced.md §3.28),
+marked `NVForever surface buffer`, in `src/core_3d/main_opaque_pass_3d_node.rs` [design]:
 `NVF_SURFACE_BUFFER_TARGETS` (the one list of the buffer's extra colour targets, a label, a
-format and a resolve method `NvfSurfaceResolve` each, at fragment locations 1, 2, ...; today
-one, `Rgb10a2Unorm`, resolved by `Average`) and the render-world view component
+format and a resolve method `NvfSurfaceResolve` each, at fragment locations 1, 2, ...; since S2
+two, `nvf_surface_0` `Rgb10a2Unorm` and `nvf_surface_1` `Rgba8Unorm`, both resolved by
+`FirstSample`; nvf-assets `surface_buffer.wesl` has their encoding) and the render-world view component
 `NvfSurfaceBuffer` (a target's `NvfSurfaceTexture`: on a multisampled view an attachment with
 the view's sample count, and on any view the single-sample texture readers bind,
 `reader_view`). The main opaque pass attaches them after the main target, cleared to 0, when
 the view has the component: on a single-sample view the texture itself, stored; on a
-multisampled one the multisampled texture with the single-sample one as its `resolve_target`,
-its samples discarded (`Average`, the one method today: the hardware's average, right for a
-colour, not for encoded values, for which a later slice adds a method that stores the samples
-and keeps one in a pass of its own). When they do not fit this frame (another sample count,
+multisampled one, by the target's method, either the multisampled texture with the
+single-sample one as its `resolve_target`, its samples discarded (`Average`: the hardware's
+average, right for a colour, not for encoded values), or the multisampled texture alone, its
+samples stored, and nvforever `surface_buffer/resolve.rs` copies sample 0 of each pixel into the
+single-sample texture in a pass of its own right after this one (`FirstSample`, for encoded
+values; the enum's arm is all this crate has of it). When they do not fit this frame (another sample count,
 textures missing or of another size or format) it draws no opaque or alpha-mask phase that
 frame and says so once, rather than run pipelines that name the targets in a pass without
 them. The main target's resolve (NVForever's one resolve, `bevy_render`) is not touched. A Bevy skybox (one target)
 is left out while they are attached, said once; NVForever draws none. Without the component
-the pass is upstream's. nvforever `surface_buffer.rs` inserts it, only behind its developer
-aid. Why vendored: the pass's attachments are fixed inside this node and have no extension
+the pass is upstream's. nvforever `surface_buffer.rs` inserts it while the screen-space
+reflections run or a developer aid asks (`asked_at_start`). Why vendored: the pass's attachments are fixed inside this node and have no extension
 point.
 
 Source: crates.io `bevy_core_pipeline` 0.20.1, archive SHA-256
@@ -288,6 +322,14 @@ groups, cleans up bloom components when `Bloom` or the viewport is removed, and 
 uniform-buffer lookups without panicking.
 
 ## bevy_pbr 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
+
+Mirrored-camera depth prepass culling fix: `src/prepass/mod.rs`
+`check_prepass_views_need_specialization` now sets
+`MeshPipelineKey::INVERT_CULLING` when `view.invert_culling` is true, matching
+`src/render/mesh.rs`. Without it, `ReflectionCamera` (`invert_culling: true` +
+`DepthPrepass`) wrote un-inverted faces into the prepass depth buffer while the
+main pass drew inverted faces with `depth_compare: Equal`, leaving opaque
+reflected meshes culled to `ClearColor`.
 
 Motion-vector prepass work ([design, #4934]): `src/prepass/mod.rs` updates
 previous mesh transforms only while an active 3D or shadow view uses
@@ -401,6 +443,29 @@ phase draws these decals over the opaque receivers before its first texture copy
 The game selects this for submerged world marks so the water shades their color
 with the lakebed. Cameras without screen-space transmission use the decal's usual
 alpha blending.
+
+Transmission after readers (#8959), marked `NVForever transmission after readers` in
+`src/material.rs`, `src/extended_material.rs` and `src/transmission/`: a material whose
+`reads_view_transmission_texture_after_readers` is true (on `Material` and on
+`MaterialExtension`, default false; the game's refracting NIF shapes, nvf_assets
+`nif_material::refracts_after_water`) lists a marker draw function,
+`MainPassTransmissiveAfterReadersDrawFunction`, beside its transmissive one (the same
+draw function; `bevy_material`'s `MaterialProperties` is not vendored, so the marker
+carries the flag). Its `Transmissive3d` items get `after_readers` and sort after the other
+readers (sort key: before the copy, after the readers, distance). The transmissive pass
+splits the two groups of readers into ranges of their own (`reader_ranges`), so a fresh
+copy (or resolve) of the main texture is made before the late group and it sees what the
+first readers drew: a refracting shape in front of water bends the water instead of
+repainting it with the frame without it. Upstream's split is unchanged for a phase without
+such items. A reader that draws nothing (`Material::transmission_reader_draws_nothing`,
+marker `MainPassTransmissiveDrawsNothingDrawFunction`, `Transmissive3d::draws_nothing`:
+the game's always-visible transmission anchor) does not count as a first reader
+(`late_group_start`): with only such readers before the late group, all the readers share
+one copy. So the extra copy (or MSAA resolve) is made only when a first reader that draws
+(water) and a late reader (a refracting shape) are in view together. Tests:
+`transmission::node::tests::readers_after_the_others_get_a_copy_of_their_own` and
+`a_reader_that_draws_nothing_costs_no_second_copy` (run as the other node tests, outside
+the workspace).
 
 Decal front fade (#6939), marked `NVForever decal front fade` in `src/decal/forward.rs`
 and `forward.wesl`: `ForwardDecalMaterialExt::front_fade_factor` (`Option<f32>`, `None` by
@@ -565,7 +630,7 @@ shadows, nvforever light_shadows.rs, docs/design/graphics-enhanced.md §3.17), m
   past 1 a place the map shades in full gets less than none of the light, which nvforever's
   display sum takes off the other light there (its edits make Bevy's own sum take
   `max(shadow, 0)`). The weight is applied here, not in `pbr_functions.wesl`, whose
-  `apply_pbr_lighting` nvforever's lights/display_shader.rs patches by text anchors.
+  `apply_pbr_lighting` holds nvforever's light loop hooks (below, #6219).
   `pbr_functions.wesl` does fade the contact shadows of point and spot lights
   (2026-11-24), since 2026-11-25 with the map's shadow in one:
   `mix(1 - fade, shadow, contact)`, and only where the map leaves light
@@ -821,8 +886,8 @@ marked `NVForever sun visibility`, for nvforever's `sun_visibility.rs`:
   so they cannot disagree; the component is inserted, changed and removed only during
   extraction.
 
-The shaders that use the bindings are nvforever's (`sun_visibility.wesl`, patched into
-`apply_pbr_lighting` at run time like lights.rs's edits). Bevy inserts neither component;
+The shaders that use the bindings are nvforever's (`sun_visibility.wesl`, imported by its
+hook in `apply_pbr_lighting`, "Light loop hooks" below). Bevy inserts neither component;
 without them the flags, layouts and shader defs are upstream's, and so is every view while
 the game's switches are off; the pipeline keys are the same keys numbered differently (the
 packed fields above the new bits moved up by three). The meshlet path (feature off here) builds its
@@ -854,8 +919,8 @@ nvforever's `ssao_lighting.rs`, built the same way as the sun visibility's:
   `MeshPipelineKey::NVF_AMBIENT_OCCLUSION`, since forward decals project onto the prepass
   depth surface without writing depth (#5169).
 
-The shader that reads the bindings is nvforever's (`ssao_lighting.wesl`, patched into
-`apply_pbr_lighting` at run time after the sun visibility's hook). Bevy inserts no such
+The shader that reads the bindings is nvforever's (`ssao_lighting.wesl`, imported by its
+hook in `apply_pbr_lighting`, "Light loop hooks" below). Bevy inserts no such
 component; without it the layouts and shader defs are upstream's, and the pipeline keys are
 the same keys numbered differently (the packed fields above the new bit moved up by one).
 As for the sun visibility, a meshlet view must not get the component.
@@ -881,7 +946,8 @@ the component only where something asks for a volume, which a developer aid alon
   group was made with (`MeshViewBindGroup::nvf_rtgi_texture`, set where the group is made: the
   group bound, not the component, which a view whose group was not made again could disagree
   with). nvforever's bounce light on entry (`rtgi_volume/entry`, behind its row or developer aid) inserts
-  the resource once and fills its pipelines only while a volume waits for its first draw; without
+  the resource once and fills its pipelines only while a volume waits for its first draw and for
+  its first seconds of steady frames after it (`entry/lost.rs` `SHOWN_SECS`, #8069); without
   the resource the command does nothing and draws are upstream's.
 
 Bevy inserts no such component; without it the layouts and shader defs are upstream's, and the
@@ -910,8 +976,8 @@ Why vendored: the mesh view layout is bevy_pbr's own and has no extension point;
 component has to drive the key, the layout and the bind group in one frame (review of the plan,
 R1.2.2).
 
-The thin surface buffer, slice S1 (#6151; docs/design/graphics-enhanced.md §3.28), each part
-marked `NVForever surface buffer` [design]; it takes no view binding and no texture of the
+The thin surface buffer, slices S1 and S2 (#6151; docs/design/graphics-enhanced.md §3.28), each
+part marked `NVForever surface buffer` [design]; it takes no view binding and no texture of the
 budget:
 
 - `src/render/mesh.rs`: `MeshPipelineKey::NVF_SURFACE_BUFFER` (bit 35; the packed fields move
@@ -921,12 +987,14 @@ budget:
   `nvf_surface_buffer_fragment`: with the bit, the fragment stage alone gets the def
   `NVF_SURFACE_BUFFER` (`NVF_SURFACE_BUFFER_DEF`) and one colour target an entry of
   `NVF_SURFACE_BUFFER_TARGETS` after the main one (no blend, all channels written); without it,
-  nothing. One bit for any number of targets: a later slice grows the list, not the key. The
+  nothing. One bit for any number of targets: S2 grew the list to two, not the key. The
   public `nvf_surface_buffer_writes_off` keeps the targets but writes none of them, for a
-  material whose fragment entry point returns no `nvf_surface_<n>` (nvf-assets' first-person
-  shapes).
-- `src/render/forward_io.wesl`: `FragmentOutput` has `@location(1) nvf_surface_0` under the def,
-  one member an entry of the list. A shader that sets none of them writes zero, "no data": a
+  material whose fragment entry point returns no `nvf_surface_<n>`; no caller since S2 (nvf-assets'
+  first-person shapes write "no data" from their own output struct, so the arms and weapon mask
+  what the world wrote under them).
+- `src/render/forward_io.wesl`: `FragmentOutput` has `@location(1) nvf_surface_0` and
+  `@location(2) nvf_surface_1` under the def, one member an entry of the list. A shader that
+  sets none of them writes zero, "no data": a
   `var` is zero-initialised (nvf-shader-tests `surface_buffer` checks what Naga writes on
   SPIR-V, HLSL and MSL).
 - `src/material.rs`: `queue_material_meshes`' phase rule moved, unchanged, into the public
@@ -935,11 +1003,19 @@ budget:
   refracting and blended shapes, the sky, clouds, distant lights), whose pass has no such
   targets.
 - `src/wireframe.rs`: wireframe pipelines (drawn in a pass of their own) never take the bit.
+- `src/render/pbr.wesl` (#8634, slice a): the general writer of Bevy's own material, the one
+  block after `apply_pbr_lighting` in the lit branch under the def (and not in the prepass), with
+  its import of nvf-assets' `surface_buffer.wesl` (imported under the def as `pbr_functions.wesl`
+  imports nvforever's hooks): the shading normal and perceptual roughness, mark 0, weight 0 and
+  the bounce light's kind, solid. It gives the tree trunks (nvforever `tree.rs` `BarkWind` sets no
+  fragment shader of its own) and the code mods' stock content their data; without the def the
+  file composes as upstream's.
 
 Prepass and shadow pipelines have keys of their own and never see the bit. Tests: nvforever
 `surface_buffer.rs` (the key, the targets, the phase rule, the list against `FragmentOutput`)
 and nvf-shader-tests `surface_buffer.rs` (without the def every world material composes to the
-text it had before; with it each validates with an output at location 1).
+text it had before; with it each validates with outputs at locations 1 and 2; the NIF writer is
+compiled only where the reflection gate lets the fragment read the view's cube, and every opaque material's general writer stores both targets).
 Two more for the ALCS row (the ALC shadows' rewrite, 2026-11-24;
 docs/design/graphics-enhanced.md §3.17 "Rewrite of 2026-11-24"):
 
@@ -1200,6 +1276,58 @@ storage capacities (`storage_buffer_capacity`), and `src/cluster/gpu.rs` uses
 `StoreOp::Store` on desktop GPUs for the tiny dummy cluster color attachment (keeping
 `StoreOp::Discard` on Android) so `wgpu_core`'s encoder `discards` list stays empty.
 
+### Light loop hooks in `src/render/pbr_functions.wesl` (#6219)
+
+nvforever's light loop is written in this file, each part under `@if` with a run-wide
+shader def that nvforever lights.rs (`patch_display_sum`, `pbr_functions_defs`) sets on
+this one shader once its run's choices are known. Bevy's shader cache adds an imported
+shader's own defs to every composition that imports it (bevy_shader `ShaderCache`), so
+every lit shader gets them with no change to any pipeline key. Until #6219 six text
+patchers made the same text at run time, in turn, by string anchors; they are retired:
+
+| Stage (until #6219, in this order) | Now |
+| --- | --- |
+| The display-value sum, lights/display_shader.rs `display_patched` (`DISPLAY_HELPERS`, `DISPLAY_EDITS`) | `NVF_LIGHTS_DISPLAY`: the helpers (`nvf_linear_to_display` ...) and the sum's lines |
+| Physical lighting's light loop, `physical_patched` (`PHYSICAL_HELPERS`, `PHYSICAL_EDITS`) | `NVF_LIGHTS_PHYSICAL`, in its place |
+| The sun visibility, sun_visibility.rs `hook_patched` (`HOOK_EDITS`) | unconditional: its own `NVF_SUN_VISIBILITY` |
+| The ambient occlusion, ssao_lighting/hook.rs `hook_patched` / `physical_hook_patched` | `NVF_LIGHTS_DISPLAY` / `NVF_LIGHTS_PHYSICAL`, then its own `NVF_AMBIENT_OCCLUSION` |
+| Subsurface scattering, sss/hook.rs `hook_patched` | `NVF_LIGHTS_SSS` (where the run has it), then `NVF_SKIN_SSS`, `NVF_FOLIAGE_SSS`, `NVF_HAIR`, `NVF_OUTFIT` |
+| The bounce light, rtgi_volume/hook.rs `hook_patched` / `physical_hook_patched` | `NVF_LIGHTS_DISPLAY` / `NVF_LIGHTS_PHYSICAL`, then its own `NVF_RTGI_VOLUME` |
+| The RT lamp shadows, rt_shadows/hook.rs `hook_patched` (their aid's hard arm) | `NVF_LIGHTS_RT_SHADOWS` (display-value only), then `NVF_RT_SHADOWS` |
+| The reflection gate, lights/reflection_gate.rs `gate_patched` | `NVF_LIGHTS_DISPLAY`: both environment blocks under `NVF_PBR_REFLECT` |
+| The reflection pairing, lights/reflection_gate.rs `physical_pair_patched` | `NVF_LIGHTS_PAIRING` (Physical lighting with the reflection cube) |
+
+Without any `NVF_LIGHTS_*` def the lighting is Bevy's: `apply_pbr_lighting` calls
+`nvf_apply_pbr_lighting` with weights of 1, which only the hooks read (a test aid's or
+another application's use; the game always sets one of the two light loops). The display
+sum's sRGB decode is also copied into pbr_lighting.wesl by `lighting_patched`
+(lights/display_shader.rs `DISPLAY_TO_LINEAR_FN`, held to this file's by a test), which is
+a text patch still, as are haze.rs's, aerial.rs's and physical_aerial_hook.rs's fog edits.
+nvf-shader-tests `pbr_hooks.rs` holds the hooks to what the patchers made: for every run it
+compares this file's conditional translation with the frozen patchers' output
+(`tests/legacy_pbr_hooks/`), as WESL syntax trees, once with every other condition kept and
+for 64 seeded assignments of all the flags; nvforever's tests read the hooks through
+lights/hook_resolve.rs, which that test holds to WESL's own translation. When rebasing on a
+later Bevy, port the hooks with the rest of the file and delete that one comparison test
+(it is pinned to this file as vendored). A change main makes to a retired patcher while this
+lands goes into its hook here and into the frozen copy alike: the copy's `display_shader.rs`
+carries the flashlight's near ramp on the display sum (#5647, `nvf_flashlight_near_diffuse`
+in `NVF_LIGHTS_DISPLAY`).
+
+Another change (shadow far fade, #8996), each part marked `NVForever shadow far fade`, for
+nvforever's `graphics.rs` `ShadowFarFade` (the moon's one cascade):
+
+- `src/render/light.rs`: the render-world component `NvfShadowFarFade`. `prepare_lights` sets
+  the new `DirectionalLightFlags::NVF_FAR_FADE` (bit 6; `mesh_view_types.wesl`
+  `DIRECTIONAL_LIGHT_FLAGS_NVF_FAR_FADE_BIT`) in the GPU flags of the directional light
+  whose render entity has it.
+- `src/render/shadows.wesl` `fetch_directional_shadow`: on the last cascade (no next one to
+  blend into) of a light with that bit, the shadow is mixed towards 1 (unshadowed) from
+  `(1 - cascades_overlap_proportion) * far_bound` to `far_bound`, the same share over which
+  upstream blends a cascade into the next, instead of ending in a hard edge at the far
+  bound. Without the bit the shadows are as upstream's. nvf-shader-tests
+  `shadow_far_fade.rs` compiles it.
+
 ## Slots NVForever takes
 
 The numbers NVForever adds to Bevy's mesh pipeline and to its own sky material, in one place
@@ -1416,17 +1544,87 @@ fixture), and the only maps set now are the authored `_p` and the game's own slo
 maps (#2979; nvf-assets `authored.rs`, `nif_spawn.rs`). Keep it while NVForever's height maps
 are heights; drop it if they are ever converted to depth on the CPU instead.
 
-A third change in the same file (#2979, #6375), in `parallaxed_uv`, marked `NVForever grazing
-attenuation & clamp`: the step is multiplied by `smoothstep(0.10, 0.45, view_steepness)`
-(`PARALLAX_GRAZING_FADE_LO = 0.10`, `PARALLAX_GRAZING_FADE_HI = 0.45`) and its divisor is
-`max(view_steepness, 0.35)` (`PARALLAX_MIN_STEEPNESS = 0.35`) instead of `view_steepness`. Views
-steeper than ~63 deg (`|Vt.z| >= 0.45`) keep exact ray-cast parallax, while shallower views cap
-the divisor and smoothly taper to zero at rock and prop silhouettes so curved edges never stretch
-and a view along the surface stays finite. The layer count still mixes by the unclamped
-steepness. nvf-assets `authored::Parallax::full_depth_shift` mirrors the step on the CPU and its
-test checks these lines. Drop it when upstream bounds and attenuates grazing parallax. It applies
-to every height map, the authored `_p` too: an intentional change to authored materials, kept for
-both so no view gives runaway shifts, silhouette swimming, or non-finite coordinates.
+A third change in the same file and `src/render/pbr_fragment.wesl` (#2979, #6375, #8229), marked
+`NVForever monotonic grazing offset limiting & world-space depth cap` and `NVForever parallax UV
+Jacobian derivatives`:
+
+- `parallax_mapping.wesl` replaces upstream's unbounded `/ view_steepness` (and `#6403`'s
+  non-monotonic `smoothstep(0.10, 0.45, c) / max(c, 0.35)`, which peaked at `~2.18x` near 68 deg
+  and snapped backward to `0` by 84 deg across curved rocks) with a strictly monotonic denominator
+  `sqrt(c^2 + PARALLAX_GRAZING_K * (1 - c^2)^2)` (`PARALLAX_GRAZING_K = 0.40`, plateau
+  `1 / sqrt(k) ~ 1.58x`, `df/dtheta -> 0` at 90 deg) and adds `parallax_full_shift` +
+  `parallaxed_uv_from_shift`.
+- `pbr_fragment.wesl` captures `dpdx`/`dpdy` of the fragment's camera-relative position and of
+  the transformed `uv` in uniform control flow before the `DEPTH_MAP_BIT` branch. The position
+  (#8261, `parallax_camera_relative_position`, marked `NVForever parallax Jacobian precision`; not
+  in a shader with `NVF_RT_SHADOWS` or `NVF_RTGI_VOLUME`, which keeps `in.world_position`, #8437:
+  [observed] a Radeon 780M lost the device with the rebuild beside the ray-traced lighting's code) is
+  rebuilt from the frag coord (against `main_pass_viewport`) and its depth through
+  `view_from_clip`, then turned to world axes by the linear part of `world_from_view` (w = 0, no
+  translation: a rotation for an ordinary camera, a reflection for the mirrored water reflection
+  camera, either way the map from view-space to world-space offsets the derivatives need; an
+  added import of
+  `view_transformations::{uv_to_ndc, position_ndc_to_view, direction_view_to_world}`), because
+  the absolute f32 `in.world_position` steps 0.0078 units at x ~ 70,000, so its per-pixel
+  differences close up can be off by tens of percent (nvf-assets
+  `absolute_f32_positions_cannot_hold_a_close_up_pixel_step`). [observed 2026-12-15, RTX 5070 Ti,
+  Vulkan, 1920x1080, Goodsprings roofs with a pack's height maps at x ~ -71,680: upstream main
+  cfaa095bcb drew the close roof tiles' relief edges serrated in blocks of a pixel or two, this
+  change draws them smooth as main with #8233 reverted does, and on the far roof it matches main
+  (mean difference 0.2 of 255 against 8.8 between main and the revert).] nvf-shader-tests
+  `parallax_jacobian.rs` checks the rebuild's numbers against ray-plane hits on the CPU. A forward decal
+  (`FORWARD_DECAL`, whose `world_position` pbr.wesl moves onto the surface behind it) and a
+  depth-clamping pass (`UNCLIPPED_DEPTH_ORTHO_EMULATION`) keep `in.world_position.xyz`.
+  `parallax_full_shift` projects the
+  tangent-plane ray displacement through the smooth-normal (`normalize(pbr_input.world_normal)`)
+  screen-space UV Jacobian (`grad_u`, `grad_v`) with a world-space depth cap
+  (`PARALLAX_MAX_WORLD_DEPTH = 8.0` game units, ~11.4 cm) and a Gram-Schmidt orthonormalized
+  vertex-TBN fallback (`select(1.0, -1.0, world_tangent.w < 0.0)`) on degenerate triangles. This
+  prevents warping from mixed vertex handedness (`w = +/-1`), unnormalized/non-orthogonal
+  MikkTSpace TBN, flipped stored tangents, anisotropic UV stretch/skew, `uv_transform`, and
+  coarsely-mapped exterior rocks/vehicles.
+- nvf-assets `authored::Parallax::full_depth_shift` and `full_shift_jacobian` mirror these on the
+  CPU and their tests check these lines. It applies to every height map, the authored `_p` and
+  game slot-3 maps alike. Drop when upstream bounds grazing parallax monotonically and handles
+  UV-space anisotropy/TBN orthonormalization.
+- Outside a shader with the ray-traced lighting compiled in (`NVF_RT_SHADOWS`,
+  `NVF_RTGI_VOLUME`), the same rebuild feeds the NIF main pass's other screen derivatives of the
+  position (#8261's siblings; nvf-assets `nif_material.wesl` imports
+  `parallax_camera_relative_position`, so dropping this change means giving it a copy there).
+  A shader with the ray-traced lighting keeps `in.world_position` for every one of them, as it
+  does for `parallax_p` above (#8437: the rebuild does not go into those shaders without a run
+  on the Radeon 780M's driver; the cost is that these sites keep the absolute position's
+  precision with the ray-traced rows on). [design] Each site took `dpdx`/`dpdy`
+  (or `fwidth`) of the absolute `in.world_position` and so had the same f32 steps close up; each
+  uses only the derivatives (a direction, a ratio or a cross product), in which the camera's
+  position cancels, so their meaning is unchanged: the hair strand direction (`hair_strand`,
+  into `anisotropy_T`: the strand glint, seen closest in dialogue), the iris shift
+  (`eye_iris_shift`), the mesh-to-terrain blend's face steepness and layer gradients
+  (`mesh_terrain_face_up`, `MeshTerrainInputs`), the skin, leather and weave micro normal
+  (`micro_uv_bump` and the outfit's cotangent frame), the skin curvature's screen-space
+  fallback (a mesh without `VERTEX_UVS_B`), and the soft intersections' two facings (`soft_fade`: the shape's own at its frag coord, the surface
+  behind rebuilt at the prepass depth, in place of `position_ndc_to_world`), and the anti-tiled
+  landscape's coordinate change (nvf-assets `terrain_pbr.wesl`
+  `terrain_footprint_from_derivatives`: the coordinate is affine in the position, so its change
+  per pixel is the map's linear part applied to the rebuild's derivatives; the coordinate itself
+  stays absolute, and terrain.wesl keeps `terrain_footprint`). The rebuild is taken once at the
+  top of `nif_fragment`, before any discard, for every site but the soft fade, whose two
+  rebuilds sit in `soft_fade` where its derivatives were always taken; and only in the variants
+  with one of those sites and without the ray-traced lighting. In those with it `camera_p` is
+  `in.world_position.xyz` and `soft_fade` keeps its absolute facings, and the bounce volume's
+  face (nvforever `rtgi_volume.wesl` `nvf_rtgi_face`, only in such shaders) is of the absolute
+  position; every variant without a site composes the text it did (nvf-assets
+  `position_derivatives_are_camera_relative`, nvf-shader-tests `camera_relative_derivatives.rs`).
+  [hypothesis, as to drivers] `frag_coord.z` may carry the rasterizer's depth bias (the NIF
+  decals' and coincident shapes'); that bias is constant over a triangle, so it bends the rebuilt
+  surface, and with it the derivatives, far less than the f32 steps this fixes.
+  [observed in code] Every view these materials draw in renders with the vertex stage's own
+  `clip_from_world` (no NIF vertex shader of NVForever's; the first-person arms take their 55
+  degrees by being scaled in the world, nvforever `player_body.rs` `arms_magnification`, and
+  their depth squeeze is written by the fragment, so `in.position.z` is the camera's), and the
+  rebuild reads that view's own uniform: the water reflection, scope, lens, scene-cube and extra
+  cameras alike. [hypothesis] Not seen on screen yet: the hair glint and the micro normal close
+  up should lose blocks of a pixel or two at Mojave coordinates.
 
 Two guards in the same file (#2979): `sample_depth_map` holds the sampled height to 0..1
 before the inversion (`1.0 - clamp(r, 0.0, 1.0)`, comment `NVForever height range`), so a
@@ -1436,7 +1634,7 @@ brackets a hit (last layer at or below the surface, the one before above it, a n
 denominator), keeping the last layer's coordinates otherwise instead of extrapolating or
 dividing by zero. The relief refinement is unchanged.
 
-A further guard in `parallaxed_uv` (#5134, comment `NVForever top guard`): when the first tap
+A further guard in `parallaxed_uv_from_shift` (#5134, comment `NVForever top guard`): when the first tap
 reads depth 0 (a texel at full height), the function returns the original coordinates at
 once. Upstream's march exits its loop there too, but the relief refinement then still steps
 back half a layer and binary-searches forward, ending a sub-texel shift behind the surface
@@ -1518,8 +1716,27 @@ envelope (`build_active_ortho_envelope`) when they support it.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
+[design] Preserve the fourth global uniform word across Bevy upgrades.
+In `src/globals.rs`, `extract_time` copies the optional `SurfaceWeather` resource
+into the render world each frame. `GlobalsUniform::surface_weather` carries
+wetness and rainfall as two packed UNORM16 values. Keep the matching
+`surface_weather: u32` in `src/globals.wesl`. Missing weather defaults to
+`0u` for dry views. Faithful RTGI omits the shader field and retains the
+original WebGL2 padding. Ordinary views and non-Faithful RTGI looks set
+`NVF_SURFACE_WEATHER` on the material fragment pipeline.
+
+[design] The shared CPU buffer also reserves 4,288 bytes after the 16-byte
+prefix for an optional weather grid. Keep two vec4s for parameters and
+origin, 256 packed uvec4 cells, eight vec4 impulses and two vec4 radius
+groups in that order. The uniform is 4,304 bytes in total even on dry
+frames. Dry frames update only the 16-byte prefix after allocation and
+after a one-time reset on deactivation. Only shaders with the weather
+definition read the additional data.
+The resource defaults to zero and a zero enable flag selects the original
+packed wetness path. The grid takes 16 rows of 16 cells in world XZ.
+
 [documented: `Cargo.toml`, `src/settings.rs`, `src/view/window/mod.rs`]
-macOS defaults to Metal; `WGPU_BACKEND` still overrides it. Only Apple targets enable
+macOS and iPadOS default to Metal; `WGPU_BACKEND` still overrides it. Only Apple targets enable
 wgpu's `vulkan-portability` so the shared `raw_vulkan_init` code compiles there. On Apple, the
 frame pacing diagnostic asks the existing window surface for its present modes rather
 than constructing another surface from an AppKit view on the render thread.
@@ -1534,6 +1751,19 @@ layout and every pipeline using it.
 base material's 64-entry binding arrays. [observed: M5 Pro, PR #3092] `TerrainLayers`
 hit the same limit in the 9×9 full-detail view. On macOS and iOS, `NifSurface`,
 `NifSurfaceBlend` and `TerrainLayers` use the base material's default slab limit.
+
+[design, #6636] The game's GPU choice (the Display row GPU, nvforever `gpu_choice.rs`):
+`WgpuSettings::adapter_choice` (`src/settings.rs`) is a function given the adapters that can
+draw to the window, in wgpu's order, that returns the index of the one to use;
+`initialize_renderer` (`src/renderer/mod.rs`, `find_adapter_by_choice`) asks it when no
+adapter name is asked for (`WGPU_ADAPTER_NAME`, `adapter_name`), before wgpu's own pick. No
+function, or `None` from it, is upstream's path.
+
+[design, #7983] `src/batching/gpu_preprocessing.rs`: `is_preprocessing_only_android_device`
+includes Adreno GPUs (for models not already routed to `GpuPreprocessingMode::None` by
+`is_non_supported_android_device`) alongside Pixel 10, selecting
+`GpuPreprocessingMode::PreprocessingOnly` so `SortedRenderPhase<Transmissive3d>` water draws
+use direct `draw_indexed` instead of compute-culled indirect draws.
 
 [design] `src/view/window/screenshot.rs` clears the destination before the
 screenshot blit. Its fullscreen triangle replaces every pixel with all color
@@ -1576,6 +1806,16 @@ not `Send`).
 `profile` build] Alone it took 0.2-0.5 ms a frame off finishing the encoders' wall time
 (Goodsprings 0.88 → 0.58 ms, battle-50 2.3 → 1.8 ms). The blended pass is recorded last
 among the big ones and finishes in 0.8-1.8 ms, so it is what is still waited for.
+
+[design, #6165] Each early-finish slot carries the name of the render system that recorded
+its encoder (`EarlyFinish::system`, from `SystemMeta::name`, readable in release builds
+because the workspace enables Bevy's `debug` feature). If `CommandEncoder::finish` panics on a
+compute thread, the slot's unwind guard logs an error naming that system, and the
+submission's panic names it too ("finishing a command encoder failed on a compute thread
+(recorded by `…`)"). A release backtrace names no caller, so without this a panic inside
+wgpu-core's replay of an encoder's passes cannot be traced to a pass. Three GPU-free unit
+tests in `render_context.rs` (`early::tests`) cover the unwind path; this crate is not a
+workspace member, so they run only from a standalone copy (docs/handoff/crash-6165-texture-tracker.md).
 
 Another change (one resolve, docs/design/frame-rate-audit.md §9), in `src/view/mod.rs`,
 marked `NVForever one resolve`: `ViewTarget::set_resolve_deferred` and
@@ -1658,6 +1898,13 @@ Frames of 20 ms or more: 176 of 16,433 before, 79 of 16,961 after;
 allocation 1,365 ms of their 1,730 ms) and of 8 after (longest 4.4 ms). Mean frame 8.62 →
 8.36 ms, 1 % low 25.5 → 22.5 ms.
 
+Startup pipeline cache reads (Part of #5054) [design], in
+`bevy_render/src/lib.rs`: the cache plugin can ask for the selected adapter's
+driver-cache key during plugin readiness. The lookup uses the initialized
+resources when available and reports pending initialization without waiting.
+The cache plugin uses that key to read and verify the file on the I/O pool
+before installing it for the first pipeline request.
+
 A measuring aid for the encoder spans (`NVF_PLAY_TEST_PROFILE_ENCODERS=1`, `enc:<system>`, #2060),
 in `src/diagnostic/internal.rs` (marked `NVForever encoder gaps`), adds
 `zz:wall` (the frame's first encoder to its last), `zz:gaps` (time inside that no encoder
@@ -1733,7 +1980,9 @@ docs/design/frame-generation.md "Presentation and pacing", h9x000/NVForever#1). 
   `present`). `create_surfaces` reconfigures under the same lock, so never while that thread
   holds an image (wgpu allows one per surface).
 - `SWAPCHAIN_WAITS`: the time spent in the swapchain's acquires and presents, for frame
-  generation's log line.
+  generation's log line; and (2026-12-14, #8069) `misses()`, the takes through
+  `SurfaceGuard::acquire` that gave no image, so that nvforever's bounce light counts only frames a
+  presenter thread really presented (`rtgi_volume/entry/lost.rs` `Present`).
 
 Review fixes (2026-11-09, h9x000/NVForever#6), marked `NVForever (2026-11-09)`:
 
@@ -1859,8 +2108,16 @@ each part marked by a comment starting `NVForever`:
   modules is handed over, else the task builds it and the list keeps the recipe.
   `process_queue` feeds the list's recipes whose shaders have loaded (only those asked in
   the last `REBUILD_RUNS` runs, at most `MAX_REBUILT`) to a pool of its own
-  (`nvf_list_pool`, half the compile pool's default threads), which builds each inside a
-  validation error scope. For the JSON of the recipes the crate depends on `serde` and
+  (`nvf_list_pool`), which builds each inside a validation error scope.
+  [design] To finish more recipes before loading ends, the list pool matches the
+  compile pool's default budget (a quarter of logical cores, clamped to 2-8 workers).
+  [observed #8550] On a 10-core/20-thread desktop, the earlier build with lower
+  worker priority and 2 to 5 workers increased builds from the list from 280 to 364
+  in TTW and 109 to 189 on the Strip. TTW early 1% low went from 849.6 to 785.4 ms.
+  With sizing alone (1 to 2 workers) on a busy 4-core/8-thread i7-7700HQ, two warm
+  Goodsprings runs per build averaged 16.825 vs 15.795 s to screen down and 54.5 vs
+  105.5 builds from the list. Peak foreground lock wait rose from 1.6 to 38.2 ms.
+  For the JSON of the recipes the crate depends on `serde` and
   `serde_json` and on `wgpu-types` with `serde` (all already in the build).
   Recipes that need ray queries (`Recipe::needs_ray_queries`: an acceleration structure in a
   layout, or a stage def beginning `RAY_QUERY_DEF_PREFIX`, `NVF_RT_`) are held at load and
@@ -1913,9 +2170,17 @@ spaces from `SurfaceCapabilities::color_spaces`), that format is chosen and conf
 configured format and colour space are logged. Upstream prefers an sRGB format.
 `SurfaceData` keeps the SDR format and whether fp16 in scRGB is offered; `nvf_hdr_changed`
 compares the asked-for output with the configured format each frame, and a change
-reconfigures the surface at once (no restart). Test aids `NVF_PLAY_TEST_SDR_SURFACE=1`: the
+reconfigures the surface at once (no restart). Every reconfigure reads the surface's formats
+again (#9326: another screen may offer no fp16, or offer it again): `nvf_surface_formats` picks
+the format, `nvf_set_format` writes it into the configuration with its colour space and view
+format. `NVF_SURFACE_RECHECK` (set by nvforever when the window's monitor changes) and a change
+of `NVF_HDR_SURFACE` have the formats read again without a size change; `extract_windows` takes
+both once a frame into `ExtractedWindow::nvf_recheck` and `nvf_hdr_asked`, and
+`SurfaceData::reconfigure_pending` counts them, so DLSS-G is off first. `prepare_windows` marks
+an outdated surface whose format has to change instead of configuring it as it was. Test aids `NVF_PLAY_TEST_SDR_SURFACE=1`: the
 surface counts as offering no `Rgba16Float`; `NVF_PLAY_TEST_NO_SCRGB=1`: it offers
-`Rgba16Float` in plain sRGB only. The two functions' tests are in nvforever `hdr.rs`.
+`Rgba16Float` in plain sRGB only; `NVF_TEST_SDR_SURFACE` is the first aid switched during a run
+(nvforever `hdr.rs`). The functions' tests are in nvforever `hdr.rs`.
 
 MeshAllocator in-place reuse and dense index cache (`#4792`, `[design]`), marked
 `NVForever (#4792)` in `src/mesh/allocator.rs` and `src/slab_allocator.rs`:
@@ -1979,6 +2244,61 @@ fields except `label`) so textures with identical sampler settings share one GPU
 sampler per device without retaining handles after the last owning `GpuImage`
 unloads, pruning dead entries on cache misses (covered by noop-renderer unit tests).
 
+Texture view swap ([design]; nvf-assets `texture/view_swap.rs`, `TextureCache::reload_at`),
+two changes, each part marked `NVForever texture view swap`, so a texture reloaded in place
+at another size (the same `Handle<Image>`, a new `GpuImage` texture and view) is drawn by
+every material at once:
+
+- `src/render_asset.rs`: `RenderAsset::keep_previous_while_deferred` (default `false`), and
+  `prepare_assets` leaves the previous prepared asset in `RenderAssets` for a type that says
+  `true` until the new one is prepared (the per-frame byte budget or a retry may defer it a
+  frame or more); the queued path then finds it with `get` and passes it to `prepare_asset`,
+  and `insert` replaces it. `src/texture/gpu_image.rs`: `GpuImage` says `true`. Upstream
+  removes the previous asset as soon as a new version is extracted, so a replaced image had
+  no `GpuImage` while its upload waited, and every material prepared in the gap waited and
+  its meshes vanished. Every other asset type keeps upstream's order. One difference for
+  `GpuImage` alone: a version deferred and then prepared is handed the previous `GpuImage`
+  (upstream: none), so one of the same descriptor is written into the previous texture, as
+  an upload not deferred always was. Noop-device unit test
+  `a_deferred_image_keeps_its_previous_gpu_image_until_the_new_one_is_prepared`.
+  Also exposes read-only `PrepareNextFrameAssets::len` and `is_empty` (marked `NVForever
+  loading drain (#8433)`) so `pipeline_gate::count` can report deferred mesh and image
+  uploads still queued behind `RenderAssetBytesPerFrame` to `world::AndroidLoadDrain`.
+- `src/material_bind_groups.rs`: `MaterialBindGroupAllocators::replace_texture_view(old,
+  &new)` puts the new view into every slot of every bindless slab's texture binding arrays
+  that holds the old view id, keeping each slot's reference count, re-keys the id-to-slot
+  map, marks each changed slab's bind group to be made again (as an allocation does) and
+  returns the slots changed. A bindless slab keeps its own clone of each view a material
+  bound when it was prepared, so upstream draws the old texture until every material using
+  it is prepared again. Non-bindless allocators are left unchanged (their prepared bind
+  groups keep the old view until the material is prepared again). Because the new view may
+  already have a slot of its own (a material prepared after it existed), two slots can hold
+  the same view for a while: `MaterialBindlessBindingArray::remove` now deletes an id's map
+  entry only when it points at the slot removed. GPU-free unit tests
+  (`tests::slab_accounting::texture_view_swap`, the noop backend), run like the slab
+  accounting ones. Nothing calls it unless the game reloads a texture in place: the texture
+  streaming system (nvforever `texture_streaming.rs`, on by default since #8266) and the test aid
+  `NVF_PLAY_TEST_TEXTURE_SWAP`. Drop both when upstream follows a
+  changed image's view in material bind groups.
+
+Present mode choice (marked `NVForever (2026-12-13, #7875)`, `src/view/window/mod.rs`): when
+a window's present mode changes, `create_surfaces` logs the mode asked, the one taken and the
+ones the surface offers (`window surface present mode: ...`), so a report shows what a Display
+sync change did. `present_mode` gives FIFO with a warning when the surface offers none of the
+fallbacks (an empty list, e.g. capabilities not read); upstream panics there (`unreachable!`).
+FIFO is the one present mode every Vulkan surface must offer [documented: Vulkan spec,
+`VkPresentModeKHR`]. Nothing else changes.
+
+Marks for the stall watch (marked `NVForever (#9254)` or by `crate::nvf_waits`; the new
+`src/nvf_waits.rs` holds them): counters around the calls that can hold a frame up
+(`block_on_render_pipeline`, a pipeline's compile task from its asking to its end, the
+swapchain's take and present, the frame's submissions, a screenshot's readback) and where the
+main and the render thread are in their frame (`pipelined_rendering.rs`). Relaxed atomics
+only, read by nvforever's `stall_watch.rs` from a thread of its own; nothing else changes.
+Since #3043 each call and each stage also adds up its time (two clock reads a call, one and an
+uncontended lock a stage), and the render thread's stages are marked too (`RENDER_PART`: before,
+in and after `render_system`), for a long frame's parts (nvforever `frame_parts.rs`).
+
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 The shader cache, for composed shaders kept between runs (perf/pipeline-cache, 2026-11-19).
@@ -1999,8 +2319,10 @@ make the module), and the composer orders a module's declarations differently fr
 run, which hands the driver new SPIR-V. At a Novac start, with NVIDIA's cache warm, the
 screen's wait for pipelines went from 3.8 to 2.3 s and the 45 pipelines asked in the first
 seconds after it from 6.3 s to 1.2 s (asked to ready, all together) [observed, nvforever
-`pipeline_disk_cache.rs`]. Composing on several threads instead was tried and is slower
-(wesl 0.6's identifiers share reference counts). The test `composed_store_skips_compositions_of_unchanged_sources`
+`pipeline_disk_cache.rs`]. Composing distinct WESL modules concurrently off the shader cache lock is faster
+(on head `76ac8aa77`, paired ABAB 255-plugin TTW loading on a 10-core CPU: cache
+lock wait 26.2 s -> 0.01 s, composing thread time -53%, loading screen 26.1 s ->
+19.0 s [observed, nvforever `pipeline_disk_cache.rs`]). The test `composed_store_skips_compositions_of_unchanged_sources`
 checks a second cache composes nothing the first kept and composes again after a change.
 In `src/nvf_composed.rs` (`#4785`, `[design]`): entries hold `Arc<str>` WGSL and
 `Arc<[(String, Option<u64>)]>` deps so `to_bytes` snapshots handles under the mutex and
@@ -2009,20 +2331,29 @@ tracks newly inserted compositions separately from cache-hit `used` touches so c
 throttle mid-session rewrites.
 Drop it when Bevy caches compositions itself.
 
-`NVForever modules off the lock` (`src/shader_cache.rs`): `get` is split into `prepare`
-(compose under the lock; returns `ModuleStep::Ready`, `Build` with the composed source, or
-`Wait` on the `ModuleSlot` of the thread making the same module) and `finish` (keep the
-module made, unless the shader was replaced meanwhile: each shader's data has a
-`generation` that `clear` bumps, and `clear` drops the slots being made). A `ModuleBuild`
-dropped unfinished (its maker panicked or stopped early) fills its slot with
-`ShaderImportNotYetAvailable`, an error the pipeline cache retries, so a waiter's pipeline
-is queued again rather than failed for the run. `get` is
-`prepare`, the module made holding the lock, and `finish`, as before. `ShaderCacheError` is
-`Clone` for the waiters. For the pipeline list (bevy_render above): `shader_path`,
-`shader_by_path` (a path two shaders share is neither) and `shaders_set`, and `prepare`
-takes the pipeline as an `Option` (`None` for the list's builds, which are not compiled
-again when a shader changes). Tests: `a_module_asked_twice_at_once_is_made_once_and_a_stale_one_is_not_kept`,
-`a_build_dropped_unfinished_wakes_its_waiters`, `shaders_are_found_by_a_path_only_they_have`.
+`NVForever modules off the lock` (`src/shader_cache.rs`): `get` is split into
+`prepare_deferred` (reserves the `ModuleSlot` under the lock and snapshots copy-on-write
+`Arc` resolver maps + the `shaders_set` revision, returning `ModuleStep::Ready`,
+`Compose(PreparedModule)` for WESL, `Build` with the composed source, or `Wait` on the
+`ModuleSlot` of the thread making the same module), `PreparedModule::compose` (runs WESL
+composition outside the shader cache lock), and `commit` / `finish` (publishes the
+composed WGSL and module only if the `shaders_set` revision and per-shader `generation`
+still match; a mismatch rejects publication before touching the composed store or module
+slot, while `clear` bumps `generation` and drops in-flight slots). A `ModuleBuild` or
+`PreparedModule` dropped unfinished (its maker panicked or stopped early) fills its slot
+with `ShaderImportNotYetAvailable`, an error the pipeline cache retries, so a waiter's
+pipeline is queued again rather than failed for the run. `get` runs `prepare_deferred`,
+composes/builds, and commits/finishes as before. `ShaderCacheError` is `Clone` for the
+waiters. For the pipeline list (bevy_render above): `shader_path`, `shader_by_path` (a
+path two shaders share is neither) and `shaders_set`, and `prepare_deferred` takes the
+pipeline as an `Option` (`None` for the list's builds, which are not compiled again when
+a shader changes). Tests:
+`a_module_asked_twice_at_once_is_made_once_and_a_stale_one_is_not_kept`,
+`a_build_dropped_unfinished_wakes_its_waiters`,
+`shaders_are_found_by_a_path_only_they_have`,
+`distinct_compositions_overlap_and_identical_requests_share_one_module`,
+`compiler_panic_releases_waiters_and_allows_retry`,
+`changed_resolver_rejects_composition_before_store_and_module_publication`.
 
 ## bevy_transform 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
@@ -2120,6 +2451,16 @@ Windows swapchain acquire-fence timeout and diagnostics (marked `NVForever (2026
 - `vulkan::get_unexpected_err`: logs the raw `vk::Result` (`log::error!`) before returning
   `DeviceError::Unexpected` so any remaining unexpected driver error code is preserved in run
   logs.
+
+[documented: `src/metal/device.rs`, Apple SDK `MTLLibrary.h`] On macOS and iPadOS,
+Naga-generated shader code goes straight to the native Metal compiler, with Apple's
+performance optimization level (`Default`, not `Size`) on macOS 13 and iPadOS 16 or
+newer. Shader math and position invariance are unchanged. Pipeline variants reuse
+the Metal library only when the entire generated MSL matches. Each shader module
+retains at most 16 variants and coordinates concurrent requests for the same
+source without serializing different variants. Pipeline state is still built
+separately, and native MSL/metallib passthrough is unchanged. Trace target:
+`wgpu_hal::metal::shader_cache`.
 
 Budget-eligible heap filtering for Vulkan `CpuToGpu` staging ([design,
 #5866 / #5940]): `src/vulkan/device.rs` (`budgeted_resource_memory_type_bits`,

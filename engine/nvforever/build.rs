@@ -21,6 +21,8 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/nvforever.ico");
     // Official release builds may send player reports to the project's server (reports/mod.rs).
     println!("cargo:rerun-if-env-changed=NVF_OFFICIAL_BUILD");
+    apple_cfgs();
+    optimus_exports();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/nvforever.ico");
@@ -37,5 +39,29 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bin=nvforever=/DELAYLOAD:steam_api64.dll");
         println!("cargo:rustc-link-arg-bin=nvforever=delayimp.lib");
+    }
+}
+
+/// The GPU-switching drivers' requests: main.rs declares `NvOptimusEnablement` and
+/// `AmdPowerXpressRequestHighPerformance` as 1, and the drivers look for them among the
+/// executable's exports, which a Rust executable has none of on its own: MSVC's linker
+/// exports them on `/EXPORT`. Other Windows targets (GNU) are not built for players.
+const GPU_SWITCH_EXPORTS: [&str; 2] = ["NvOptimusEnablement", "AmdPowerXpressRequestHighPerformance"];
+
+fn optimus_exports() {
+    let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    if windows && msvc {
+        for name in GPU_SWITCH_EXPORTS {
+            println!("cargo:rustc-link-arg-bin=nvforever=/EXPORT:{name}");
+        }
+    }
+}
+
+/// `apple_metal` on macOS and iOS, as in nvf-assets' build.rs. Off Apple it is not set.
+fn apple_cfgs() {
+    println!("cargo::rustc-check-cfg=cfg(apple_metal)");
+    if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("macos" | "ios")) {
+        println!("cargo::rustc-cfg=apple_metal");
     }
 }

@@ -5,8 +5,9 @@
 //!
 //! A camera of its own renders into a texture [design: as `crate::reflection`], active
 //! only in the frames the window asks for a render: orthographic, straight down over the
-//! player, north up, `_FrustumSize` game units each way, the world layer only (not the
-//! player's body or arms, not the water's own layer), no fog, black where nothing is. The
+//! player, north up, `_FrustumSize` game units each way, the world layer (not the
+//! player's body or arms, not the water's own layer) and the layer an interior's rooms out
+//! of the player's view are moved to ([`layers`]), no fog, black where nothing is. The
 //! file's classic tint (`systemcolor`, `brightness`) is applied by the tiles themselves.
 //! The picture is 1024 texels square [hypothesis: the plugin's INI default,
 //! `NVSE\Plugins\ModernMinimap.ini` `textureSize=1024`].
@@ -30,6 +31,14 @@ const DEPTH: f32 = 20000.0;
 
 #[derive(Component)]
 struct MinimapCamera;
+
+/// What the minimap's camera draws: the world, and what the rooms, portals and occlusion
+/// planes hide from the player's eye (`crate::rooms::CULL_LAYER`). Those are worked out from
+/// where the player looks, and this camera looks down from above: without them the picture
+/// lost the walls and floors of every room not in the player's view (#8923) [design].
+fn layers() -> RenderLayers {
+    RenderLayers::from_layers(&[0, crate::rooms::CULL_LAYER])
+}
 
 #[derive(Resource)]
 struct MinimapImage(Handle<Image>);
@@ -80,7 +89,9 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         RenderTarget::Image(image.clone().into()),
         Msaa::Off,
         Projection::Orthographic(OrthographicProjection::default_3d()),
-        RenderLayers::layer(0),
+        layers(),
+        // The current seamless doors place's world layer (place_layers.rs).
+        crate::place_layers::SlotAware,
     ));
     commands.insert_resource(MinimapImage(image));
 }

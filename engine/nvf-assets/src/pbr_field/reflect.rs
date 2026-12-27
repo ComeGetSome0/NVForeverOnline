@@ -270,7 +270,9 @@ fn advance(world: &mut World, field: &mut ReflectField, elapsed: Duration) -> Re
     }
     check_layer(world)?;
     if field.scene.is_none() {
-        // The gate decides whether a cube can be attached at all; wait for lights.rs. Under
+        // The gate decides whether a cube can be attached at all (nvforever
+        // environment_light.rs gives camera A its cube's light as it gives any entity with a
+        // cube of its own, in either state of the switch); wait for lights.rs. Under
         // Physical lighting with a mount of no `_orm` set (vanilla data) the run's switch is
         // off, no gate goes in and this waits for ever (nvforever reflection_sky.rs
         // `run_switch`, #5131): the aid needs the display-value lighting or such a mount.
@@ -694,6 +696,32 @@ pub fn mount_pack_home(value: Option<std::ffi::OsString>) -> Result<PathBuf, Str
         Some(home) => Ok(PathBuf::from(home)),
         None => Err(format!("{MOUNT_PACK_ENV}=1 needs an explicit, non-empty NVFOREVER_HOME")),
     }
+}
+
+/// A panel of the mount pack's smooth authored metal (`metal20`: white, metallic, roughness
+/// 51/255 = 0.2) for a world view, from the real NIF material path: the quad of the field's
+/// panels (2 x 2 units facing +Z) and its material, which is authored only where the mount pack
+/// is mounted ([`MOUNT_PACK_ENV`]). For nvforever's screen-space reflections (its developer aid
+/// `NVF_PLAY_DEBUG_SSR_PANEL`): a surface in the world the reflection pass traces, which nothing
+/// the game draws gives with the generated sets [engineering policy: no game-derived file].
+pub fn mount_pack_panel(world: &mut World) -> Result<(Mesh, NifMaterial), String> {
+    let data = world.get_resource::<GameData>().cloned().ok_or("no game data")?;
+    let formats = world.get_resource::<CompressedImageFormatSupport>().map(|s| s.0).ok_or("missing the device's compressed format support")?;
+    let support = CompressedImageFormatSupport(formats);
+    let mut cache = TextureCache::default();
+    world.resource_scope(|_, mut images: Mut<Assets<Image>>| {
+        let mut mesh = mesh();
+        let mut props = Props::default();
+        props.textures = vec!["textures\\reflect\\metal20.dds".to_string()];
+        let (material, missing) = shape_material(&props, &mut mesh, &mut cache, &data, &mut images, Some(&support));
+        if let Some(missing) = missing {
+            return Err(format!("the panel's texture is missing: {missing}"));
+        }
+        if !crate::authored::is_authored(&material) {
+            return Err("the panel's material is not authored (is the mount pack mounted?)".to_string());
+        }
+        Ok((mesh, material))
+    })
 }
 
 /// Write [`fixture`]'s files into a fresh folder of this run under the explicit home

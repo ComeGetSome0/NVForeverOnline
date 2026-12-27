@@ -14,7 +14,7 @@
 //! 1. The skin's shaders (nif_material.rs `skin_split_applies`, def `NVF_SKIN_SPLIT`) leave
 //!    their light unblurred and write alpha -1 (any alpha below sss_screen.wesl `SKIN_MARK`
 //!    is skin) and, as their colour, only the diffuse share with the post-scatter colour
-//!    divided out (sss/hook.rs: the diffuse light of each light and of the image-based
+//!    divided out (the hook in pbr_functions.wesl, `NVF_LIGHTS_SSS`: the diffuse light of each light and of the image-based
 //!    light is added up apart; the rest is specular); the full RGB specular light goes to
 //!    bevy_pbr's binding 52 (sss.wesl `nvf_skin_spec_buf`), the pass's binding 4.
 //! 2. `blur_h` (after the opaque pass, before the transmissive pass and FSR's capture of the
@@ -67,7 +67,7 @@ use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BindGroupLayoutId, Buffer,
     BufferId, CachedPipelineState, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d,
     FragmentState, LoadOp, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, ShaderStages, ShaderType, StoreOp, TextureDescriptor, TextureDimension,
+    RenderPipelineDescriptor, ShaderStages, StoreOp, TextureDescriptor, TextureDimension,
     TextureFormat, TextureSampleType, TextureUsages, TextureViewId, UniformBuffer,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
@@ -81,7 +81,7 @@ use crate::fly::FlyCam;
 use bevy::shader::ShaderCacheError;
 
 /// The kernel's taps (`sss_screen.wesl` `TAPS`): the centre and 8 on each side.
-pub const TAPS: usize = 17;
+pub use nvf_shader_types::TAPS;
 /// The kernel's widest offset (mm): three standard deviations of the profile's widest
 /// Gaussian (variance 7.41 mm², σ ≈ 2.72 mm) is 8.2 mm; past 8 mm the red weight left is
 /// under 1% of the channel [checked: tests, `the_reach_leaves_under_one_percent_of_red_beyond_it`].
@@ -167,12 +167,7 @@ pub fn kernel() -> [Vec4; TAPS] {
     std::array::from_fn(|i| Vec4::new(w[i][0] / sum[0], w[i][1] / sum[1], w[i][2] / sum[2], o[i]))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, ShaderType)]
-struct SsssUniform {
-    params: Vec4,
-    rect: Vec4,
-    kernel: [Vec4; TAPS],
-}
+use nvf_shader_types::SsssUniform;
 
 #[derive(Resource, Default)]
 struct SsssUniformBuffers(HashMap<Entity, (UniformBuffer<SsssUniform>, SsssUniform)>);
@@ -204,6 +199,11 @@ struct AlbedoPlaceholder {
     spec: TextureView,
 }
 
+/// The set of the pass that draws the blurred skin over the main texture, for the passes that read
+/// the picture after it (the screen-space reflections, surface_buffer/reflect.rs).
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ScreenSssPass;
+
 pub struct ScreenSssPlugin;
 
 impl Plugin for ScreenSssPlugin {
@@ -233,6 +233,7 @@ impl Plugin for ScreenSssPlugin {
                 Core3d,
                 screen_sss_pass
                     .in_set(Core3dSystems::MainPass)
+                    .in_set(ScreenSssPass)
                     .after(main_opaque_pass_3d)
                     .before(bevy::pbr::main_transmissive_pass_3d)
                     .before(crate::fsr::capture_opaque),
@@ -563,6 +564,93 @@ struct SsssBindGroupCache {
     views: EntityHashMap<SsssViewBindGroupCache<SsssBlurHScope, TextureViewId, SsssBlurVKey, BindGroup>>,
 }
 
+/// Why [`screen_sss_pass`] drew nothing in a frame whose view had the pass prepared
+/// ([`SsssView`]): the view's skin pipelines split their light all the same (nif_material.rs
+/// `skin_split_applies` reads only the pipeline key), so the skin drawn in that frame is left as
+/// its diffuse light with its colour divided out (sss/hook.rs `SKIN_MARK_TEXT`): bright, flat,
+/// untextured, as if unlit. One such frame on a settings change goes unseen; a run of them
+/// is a figure that glows, which is one candidate for #5450 [hypothesis: not reproduced,
+/// read from the code].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SkipReason {
+    /// The view's format and its main texture disagree (`ssao::format_matches`).
+    Format,
+    /// The main texture or the prepass depth is multisampled.
+    Multisampled,
+    /// No depth prepass texture, or no depth-only view of it.
+    NoDepth,
+    /// The depth, the blur target or the skin buffers are not the main texture's size.
+    Size,
+    /// A blur pipeline is not compiled (yet, or it failed).
+    Pipelines,
+}
+
+impl SkipReason {
+    fn describe(self) -> &'static str {
+        match self {
+            SkipReason::Format => "the view's format and its picture disagree",
+            SkipReason::Multisampled => "the picture or its depth is multisampled",
+            SkipReason::NoDepth => "no depth prepass to read",
+            SkipReason::Size => "the depth or the skin buffers are not the picture's size",
+            SkipReason::Pipelines => "the blur pipelines are not ready",
+        }
+    }
+}
+
+/// Frames in a row the pass may skip before [`SkipLog`] reports it: about two seconds at 60
+/// frames a second, far longer than the frame or two a settings change or a pipeline's
+/// compilation takes [engineering choice].
+const SKIP_REPORT_FRAMES: u32 = 120;
+
+/// The diagnostic of #5450: counts the frames in a row the pass skipped and says, once a run
+/// reaches [`SKIP_REPORT_FRAMES`] and again when it ends, how long it was and why, so a run
+/// log tells whether glowing figures were skin left unrecombined.
+#[derive(Default)]
+struct SkipLog {
+    streak: u32,
+    reason: Option<SkipReason>,
+    detail: String,
+}
+
+impl SkipLog {
+    /// A frame skipped for `reason`; the line to log, if one is due.
+    fn skipped(&mut self, reason: SkipReason, detail: impl FnOnce() -> String) -> Option<String> {
+        self.streak = self.streak.saturating_add(1);
+        if self.reason != Some(reason) {
+            self.reason = Some(reason);
+            self.detail = detail();
+        }
+        (self.streak == SKIP_REPORT_FRAMES).then(|| {
+            format!(
+                "screen-space skin scattering: skipped {} frames in a row ({}{}); skin drawn meanwhile shows its light without its colour, bright and flat (#5450)",
+                self.streak,
+                reason.describe(),
+                self.suffix(),
+            )
+        })
+    }
+
+    /// A frame drawn; the line to log when it ends a reported run.
+    fn drew(&mut self) -> Option<String> {
+        let line = (self.streak >= SKIP_REPORT_FRAMES).then(|| {
+            format!(
+                "screen-space skin scattering: drawing again after {} skipped frames (last: {}{})",
+                self.streak,
+                self.reason.map_or("unknown", SkipReason::describe),
+                self.suffix(),
+            )
+        });
+        self.streak = 0;
+        self.reason = None;
+        self.detail.clear();
+        line
+    }
+
+    fn suffix(&self) -> String {
+        if self.detail.is_empty() { String::new() } else { format!(": {}", self.detail) }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn screen_sss_pass(
     view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &SsssView)>,
@@ -573,19 +661,29 @@ fn screen_sss_pass(
     mut ctx: RenderContext,
     mut active_logged: Local<bool>,
     mut error_logged: Local<bool>,
+    mut skips: Local<SkipLog>,
 ) {
     let view_entity = view.entity();
     let (target, prepass, ssss) = view.into_inner();
+    let mut skip = |reason: SkipReason, detail: &dyn Fn() -> String| {
+        if let Some(line) = skips.skipped(reason, detail) {
+            warn!("{line}");
+        }
+    };
     // Checked against this frame's textures: in the frame the anti-aliasing changes the
     // view's settings and its textures may disagree (ssao.rs `depth_multisampled`).
-    if !crate::ssao::format_matches(target, ssss.format)
-        || target.sampled_main_texture().is_some()
-        || crate::ssao::depth_multisampled(prepass) != Some(false)
-    {
+    if !crate::ssao::format_matches(target, ssss.format) {
+        skip(SkipReason::Format, &|| format!("view {:?}, picture {:?}", ssss.format, target.main_texture_format()));
+        bg_cache.views.remove(&view_entity);
+        return;
+    }
+    if target.sampled_main_texture().is_some() || crate::ssao::depth_multisampled(prepass) == Some(true) {
+        skip(SkipReason::Multisampled, &String::new);
         bg_cache.views.remove(&view_entity);
         return;
     }
     let Some(depth_tex) = prepass.depth.as_ref() else {
+        skip(SkipReason::NoDepth, &String::new);
         bg_cache.views.remove(&view_entity);
         return;
     };
@@ -595,6 +693,17 @@ fn screen_sss_pass(
         || ssss.albedo.texture.size() != size
         || ssss.spec.texture.size() != size
     {
+        skip(SkipReason::Size, &|| {
+            let wh = |e: Extent3d| format!("{}x{}", e.width, e.height);
+            format!(
+                "picture {}, depth {}, blur {}, colour {}, specular {}",
+                wh(size),
+                wh(depth_tex.texture.texture.size()),
+                wh(ssss.blurred_x.texture.size()),
+                wh(ssss.albedo.texture.size()),
+                wh(ssss.spec.texture.size()),
+            )
+        });
         bg_cache.views.remove(&view_entity);
         return;
     }
@@ -609,13 +718,18 @@ fn screen_sss_pass(
                 }
             }
         }
+        skip(SkipReason::Pipelines, &String::new);
         bg_cache.views.remove(&view_entity);
         return;
     };
     let Some(depth_view) = prepass.depth_only_view() else {
+        skip(SkipReason::NoDepth, &|| "no depth-only view".to_string());
         bg_cache.views.remove(&view_entity);
         return;
     };
+    if let Some(line) = skips.drew() {
+        info!("{line}");
+    }
     if !*active_logged {
         info!("screen-space skin scattering: active (separable 17-tap diffusion profile blur after the opaque pass)");
         *active_logged = true;
@@ -716,6 +830,44 @@ fn screen_sss_pass(
 mod tests {
     use super::*;
 
+    /// #5450's diagnostic: a frame or two skipped (a settings change, a pipeline compiling)
+    /// says nothing; a run of skips is reported once, with its reason and detail, and its end
+    /// once; a new run starts counting again.
+    #[test]
+    fn skip_log_reports_long_runs_once_and_their_end() {
+        let mut log = SkipLog::default();
+        assert!(log.skipped(SkipReason::Format, String::new).is_none());
+        assert!(log.drew().is_none(), "a short run ends unreported");
+        let mut lines = Vec::new();
+        for _ in 0..SKIP_REPORT_FRAMES * 3 {
+            lines.extend(log.skipped(SkipReason::Size, || "picture 3840x2160, depth 1920x1080".to_string()));
+        }
+        assert_eq!(lines.len(), 1, "one line for the run: {lines:?}");
+        assert!(lines[0].contains(&format!("skipped {SKIP_REPORT_FRAMES} frames")), "{}", lines[0]);
+        assert!(lines[0].contains(SkipReason::Size.describe()) && lines[0].contains("depth 1920x1080"), "{}", lines[0]);
+        assert!(lines[0].contains("#5450"), "{}", lines[0]);
+        let end = log.drew().expect("the end of a reported run");
+        assert!(end.contains(&format!("after {} skipped frames", SKIP_REPORT_FRAMES * 3)), "{end}");
+        assert!(log.drew().is_none(), "said once");
+        for _ in 0..SKIP_REPORT_FRAMES - 1 {
+            assert!(log.skipped(SkipReason::Pipelines, String::new).is_none());
+        }
+        let line = log.skipped(SkipReason::Pipelines, String::new).expect("a new run counts from 0");
+        assert!(line.contains(SkipReason::Pipelines.describe()) && !line.contains(": )"), "{line}");
+    }
+
+    /// The detail is the latest reason's: a run that changes reason reports the one it has
+    /// when it is reported.
+    #[test]
+    fn skip_log_keeps_the_latest_reason() {
+        let mut log = SkipLog::default();
+        for _ in 0..SKIP_REPORT_FRAMES - 1 {
+            assert!(log.skipped(SkipReason::Format, || "view Rgba16Float, picture Rgba8UnormSrgb".to_string()).is_none());
+        }
+        let line = log.skipped(SkipReason::NoDepth, String::new).expect("reported at the threshold");
+        assert!(line.contains(SkipReason::NoDepth.describe()) && !line.contains("Rgba8"), "{line}");
+    }
+
     #[test]
     fn the_kernel_adds_to_one_per_channel_is_symmetric_and_red_reaches_farthest() {
         let k = kernel();
@@ -771,7 +923,7 @@ mod tests {
         assert!(at.windows(2).all(|w| w[0] < w[1]), "uniform fields in Rust order");
         assert!(source.contains(&format!("const TAPS: u32 = {TAPS}u;")));
         assert!(source.contains(&format!("const MM_PER_UNIT: f32 = {MM_PER_UNIT};")));
-        assert_eq!(<SsssUniform as ShaderType>::min_size().get(), (2 + TAPS as u64) * 16);
+        assert_eq!(<SsssUniform as bevy::render::render_resource::ShaderType>::min_size().get(), (2 + TAPS as u64) * 16);
     }
 
     #[test]
@@ -925,7 +1077,7 @@ mod tests {
 
     #[test]
     fn the_hook_mark_is_what_the_pass_reads() {
-        let hook = include_str!("hook.rs");
+        let hook = include_str!("../../../vendor/bevy_pbr/src/render/pbr_functions.wesl");
         assert!(hook.contains("let nvf_skin_spec_hdr = view_bindings::view.exposure * nvf_skin_spec;"));
         assert!(hook.contains("output_color = vec4(max(output_color.rgb - nvf_skin_spec_hdr, vec3(0.0)) / nvf_skin_post, -1.0);"));
         // #6854: the fog's split, as `fog_split` and `recombine` above mirror it.

@@ -4,7 +4,9 @@
 //!
 //! Shapes whose object or ancestors are hidden (flag bit 0), editor markers and helper
 //! geometry (see `Props::is_helper`) are dropped. Skinned shapes are drawn in their bind
-//! pose: their vertices are stored in the shape's own space (docs/spec-notes/nif.md §6).
+//! pose: their vertices are stored in the shape's own space (docs/spec-notes/nif.md §6). A
+//! reference posed from its `XRGD` draws them from its posed bones instead ([`ShapeSkin`],
+//! issue #8961).
 //!
 //! Models with an embedded `Idle` (or, failing that, `SpecialIdle`) sequence also get a
 //! [`Rig`]: their node hierarchy, spawned per reference so the sequence can move nodes
@@ -37,6 +39,8 @@ use std::sync::Arc;
 pub use fnv_world::alt_textures::AltTexture;
 mod attachment;
 pub mod geometry;
+mod posed_skin;
+pub use posed_skin::ShapeSkin;
 pub use attachment::ModelObject;
 
 #[derive(Debug, Clone)]
@@ -75,6 +79,10 @@ pub struct PreparedShape {
     /// The number of its block in the file, the same in every variant of the model
     /// ([`geometry`]).
     pub block: u32,
+    /// A skinned shape's skin and bind-pose mesh, for a reference that poses its bones
+    /// ([`ShapeSkin::posed`], issue #8961); `None` for unskinned shapes and skins whose
+    /// bones are not all nodes of the model.
+    pub skin: Option<Arc<ShapeSkin>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -120,6 +128,12 @@ pub struct PreparedModel {
     /// the blast throws them. Its rig is built too, so that the bodies can move its nodes
     /// once they fall (nvforever `wrecks.rs`).
     pub loose: bool,
+    /// Where a door's handle stands, in model space below the root (as the shapes'
+    /// `transform`): the middle of the slice across the model's width where it is
+    /// thickest, when one slice is clearly thicker than the leaf around it (a knob or
+    /// lever stands out of the face; [`handle_point`]). Read by nvforever's ajar door to
+    /// hinge on the other edge [design, #8227].
+    pub handle: Option<Vec3>,
 }
 
 /// An active standalone NiLightDimmerController and its target's rest values.
@@ -239,6 +253,19 @@ pub fn billboard_above(nodes: &[ModelNode], n: Option<usize>) -> Option<usize> {
         at = nodes[i].parent;
     }
     None
+}
+
+/// Whether a clip of the model scales node `name` (stored scale `stored`; `root`: the
+/// model's root) so that its drawn scale is not the reference's scale alone (#8385,
+/// `nif_spawn::Props::scale_animated`): a scale channel with keys (`keyed`, names in lower
+/// case); a pose scale (`posed`) that differs from the stored one by more than
+/// `nif_material::SOFT_SCALE_SAME`; and on the root any scale channel at all, a pose
+/// equal to the stored scale included: a reference's transform replaces the root's, and
+/// the pose then replaces that.
+fn clip_scales_node(keyed: &HashSet<String>, posed: &[(String, f32)], name: Option<&str>, stored: f32, root: bool) -> bool {
+    name.map(str::to_ascii_lowercase).is_some_and(|n| {
+        keyed.contains(&n) || posed.iter().any(|(m, v)| *m == n && (root || (v - stored).abs() > crate::nif_material::SOFT_SCALE_SAME))
+    })
 }
 
 /// Node `n`'s transform from the model's root (the root's own excluded, as in
@@ -419,7 +446,9 @@ pub struct Rig {
     pub door: Option<DoorClips>,
     /// Every named sequence that moves a node or drives a material of this file, in file
     /// order: the animation groups scripts play by name (PlayGroup, nvforever
-    /// `object_anims.rs`; docs/spec-notes/activators.md §5).
+    /// `object_anims.rs`; docs/spec-notes/activators.md §5). Sequences that drive only
+    /// the file's particle systems are among them when a script plays one (#7223,
+    /// `particle_only_groups`).
     pub groups: Vec<Clip>,
     /// What the model plays once from when it is put in the world as an effect (an
     /// explosion, an impact, a muzzle flash; `nvforever::shot_fx`): its `Idle` or
@@ -437,7 +466,7 @@ impl Rig {
     /// Whether the model has a sequence besides those played by themselves or by doors
     /// (Idle, SpecialIdle, Open, Close): one only a script plays.
     pub fn has_script_groups(&self) -> bool {
-        self.groups.iter().any(|c| !["idle", "specialidle", "open", "close"].iter().any(|n| c.name.eq_ignore_ascii_case(n)))
+        self.groups.iter().any(|c| !NOT_SCRIPT_GROUPS.iter().any(|n| c.name.eq_ignore_ascii_case(n)))
     }
 }
 
@@ -779,6 +808,40 @@ fn model_light(file: &NifFile, dec: &Decoded) -> Option<ModelLight> {
 
 /// `clip` when it can be played ([`Clip::check`]); a broken one is logged and dropped
 /// (once per model: prepared models are cached).
+/// The names of the groups a model's own idle and door logic plays, not a script
+/// (`Rig::has_script_groups`).
+const NOT_SCRIPT_GROUPS: [&str; 4] = ["idle", "specialidle", "open", "close"];
+
+/// Whether `seq` has a track on a particle system of the file (`systems`, their names):
+/// a `NiPSys…` controller, the emitter's birth rate and on/off or one of its speed,
+/// radius, life span or gravity [observed: #7223, `dlc04fxceilingcrashdebris.nif`'s
+/// `Forward`].
+fn drives_particles(seq: &fnv_nif::anim::Sequence, systems: &HashSet<String>) -> bool {
+    seq.tracks.iter().any(|t| t.controller_type.as_deref().is_some_and(|c| c.starts_with("NiPSys")) && t.node_name.as_ref().is_some_and(|n| systems.contains(n)))
+}
+
+/// [design, #7223] The named sequences of a model that drive its particle systems and
+/// nothing `moves` counts (no node, material, visibility, light or morph of the file),
+/// as clips: every one of them when at least one is a group only scripts play
+/// (`Forward`, not Idle, SpecialIdle, Open or Close), else none, so a model whose
+/// particle-only sequence is just its Idle keeps emitting on its own, unrigged, as before.
+fn particle_only_groups(seqs: &[fnv_nif::anim::Sequence], systems: &HashSet<String>, moves: impl Fn(&Clip) -> bool) -> Vec<Clip> {
+    let found: Vec<Clip> = seqs
+        .iter()
+        .filter(|s| s.name.as_deref().is_some_and(|n| !n.is_empty()) && drives_particles(s, systems))
+        .map(Clip::from_sequence)
+        .filter(|c| !moves(c))
+        .collect();
+    let scripted = found.iter().any(|c| !NOT_SCRIPT_GROUPS.iter().any(|n| c.name.eq_ignore_ascii_case(n)));
+    if scripted { found } else { Vec::new() }
+}
+
+/// The Idle among particle-only groups, else the SpecialIdle: what a rigged particle
+/// model plays from load, so its idle emitters keep running.
+fn particle_idle(groups: &[Clip]) -> Option<Clip> {
+    ["idle", "specialidle"].iter().find_map(|want| groups.iter().find(|c| c.name.eq_ignore_ascii_case(want)).cloned())
+}
+
 fn playable(path: &str, clip: Clip) -> Option<Clip> {
     match clip.check() {
         Ok(()) => Some(clip),
@@ -1216,7 +1279,7 @@ pub(crate) type GeometryKey = (u32, u64);
 type DrawnGeometry = Vec<(GeometryKey, AssetId<Mesh>)>;
 
 /// The path part of a cache key: the marks of the variants follow it (`model_key`, `|cpu`,
-/// `|swap…`, `|1stperson`, `|attachment`, `|actor-idle-…`). Archive paths hold no `|`.
+/// `|swap…`, `|1stperson`, `|attachment`, `|overlay`, `|actor-idle-…`). Archive paths hold no `|`.
 fn path_of_key(key: &str) -> &str {
     key.split_once('|').map_or(key, |(path, _)| path)
 }
@@ -1589,7 +1652,7 @@ const COPLANAR_CELL: f32 = 128.0;
 /// touching more than [`MAX_CELLS`] cells is kept once, by plane alone.
 #[derive(Default)]
 struct CoplanarTriangles {
-    cells: HashMap<(PlaneKey, [i32; 3]), Vec<Extent>>,
+    cells: HashMap<PlaneKey, PlaneCells>,
     large: HashMap<PlaneKey, Vec<Extent>>,
 }
 
@@ -1615,31 +1678,77 @@ fn extents_overlap(a: Extent, b: Extent) -> bool {
     o.min_element() > -0.01 && [o.x, o.y, o.z].iter().filter(|&&v| v > 0.5).count() >= 2
 }
 
+/// Small triangles on one plane. Most planes have only one or a handful.
+/// Keep dense floors and walls indexed by cell, as before.
+enum PlaneCells {
+    One(Extent),
+    Few(Vec<Extent>),
+    Grid(HashMap<[i32; 3], Vec<Extent>>),
+}
+
+impl PlaneCells {
+    fn insert(&mut self, e: Extent) {
+        match self {
+            Self::One(first) => *self = Self::Few(vec![*first, e]),
+            // [design]: up to here a scan is cheaper than a grid. Only speed depends on it.
+            Self::Few(v) if v.len() < 32 => v.push(e),
+            Self::Few(v) => {
+                let mut grid = HashMap::new();
+                for &extent in v.iter().chain(std::iter::once(&e)) {
+                    Self::file(&mut grid, extent);
+                }
+                *self = Self::Grid(grid);
+            }
+            Self::Grid(grid) => Self::file(grid, e),
+        }
+    }
+
+    fn file(grid: &mut HashMap<[i32; 3], Vec<Extent>>, e: Extent) {
+        if let Some(cells) = coplanar_cells(e.0, e.1) {
+            for c in cells {
+                grid.entry(c).or_default().push(e);
+            }
+        }
+    }
+
+    fn overlaps(&self, e: Extent) -> bool {
+        // Overlap tolerates a 0.01 gap. Two small extents just across a cell
+        // boundary still need a common cell. Large queries see the whole plane.
+        let hit = |x: Extent| {
+            extents_overlap(e, x)
+                && ((e.0.max(x.0) / COPLANAR_CELL).floor().as_ivec3().cmple((e.1.min(x.1) / COPLANAR_CELL).floor().as_ivec3()).all()
+                    || coplanar_cells(e.0, e.1).is_none())
+        };
+        match self {
+            Self::One(x) => hit(*x),
+            Self::Few(v) => v.iter().copied().any(hit),
+            Self::Grid(grid) => {
+                let any = |v: &Vec<Extent>| v.iter().any(|&x| extents_overlap(e, x));
+                match coplanar_cells(e.0, e.1) {
+                    Some(mut cells) => cells.any(|c| grid.get(&c).is_some_and(any)),
+                    None => grid.values().any(any),
+                }
+            }
+        }
+    }
+}
+
 impl CoplanarTriangles {
     /// Whether `tri` lies on a triangle taken before: the same plane and extents that
     /// overlap ([`extents_overlap`]).
     fn overlaps(&self, tri: &PlaneTriangle) -> bool {
         let e = (tri.min, tri.max);
-        let hit = |list: Option<&Vec<Extent>>| list.is_some_and(|l| l.iter().any(|&x| extents_overlap(e, x)));
-        if hit(self.large.get(&tri.plane)) {
-            return true;
-        }
-        match coplanar_cells(tri.min, tri.max) {
-            Some(mut cells) => cells.any(|cell| hit(self.cells.get(&(tri.plane, cell)))),
-            // A large triangle: against every filed one of its plane.
-            None => self.cells.iter().any(|((plane, _), l)| *plane == tri.plane && l.iter().any(|&x| extents_overlap(e, x))),
-        }
+        self.large.get(&tri.plane).is_some_and(|v| v.iter().any(|&x| extents_overlap(e, x)))
+            || self.cells.get(&tri.plane).is_some_and(|plane| plane.overlaps(e))
     }
 
     fn extend(&mut self, tris: Vec<PlaneTriangle>) {
         for t in tris {
-            match coplanar_cells(t.min, t.max) {
-                Some(cells) => {
-                    for cell in cells {
-                        self.cells.entry((t.plane, cell)).or_default().push((t.min, t.max));
-                    }
-                }
-                None => self.large.entry(t.plane).or_default().push((t.min, t.max)),
+            let e = (t.min, t.max);
+            if coplanar_cells(t.min, t.max).is_some() {
+                self.cells.entry(t.plane).and_modify(|plane| plane.insert(e)).or_insert(PlaneCells::One(e));
+            } else {
+                self.large.entry(t.plane).or_default().push(e);
             }
         }
     }
@@ -1761,6 +1870,23 @@ impl ModelCtx<'_> {
         self.load(path, false)
     }
 
+    /// [design, #7980] A model prepared from `bytes` the caller has read itself (a code
+    /// mod's own mesh, read from its package by `nvf_play::codemod_p2a::Phase2aBridge`),
+    /// parsed and prepared as [`Self::model`] prepares a file of the game's archives.
+    /// `name` names it in the log (it is not looked up in the archives); the textures it
+    /// names are still found in the game's data. Not kept in the model cache (no path
+    /// there can read it again): the caller keeps the model it gets.
+    pub fn model_from_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<PreparedModel, String> {
+        let mut share = SharedGeometry::default();
+        let mut stores = Stores {
+            textures: StoreTextures { textures: &mut self.textures, data: &self.data, images: &mut self.images, formats: self.formats.as_deref() },
+            meshes: &mut self.meshes, materials: &mut self.materials,
+            bindposes: &mut self.bindposes, morphs: &mut self.cache.morphs,
+        };
+        let asked = Asked { bytes: Some(bytes), ..default() };
+        crate::guard::guarded(|| prepare_unguarded(&mut stores, name, asked, &mut share))
+    }
+
     /// Attachment variant: capture node/property identities in the same decode as
     /// geometry. Stored in the ordinary model cache/sweeper under its own key, so
     /// ordinary world streaming does not retain an unused second scene graph.
@@ -1822,25 +1948,34 @@ impl ModelCtx<'_> {
     /// Like [`Self::model`], drawn with the first-person form of each texture that has
     /// one (`crate::texture::first_person_texture`): the weapon in the arms rig's hands.
     pub fn model_first_person(&mut self, path: &str) -> Option<Arc<PreparedModel>> {
-        self.load_as(path, false, true, &[])
+        self.load_as(path, Asked { first_person: true, ..default() })
     }
 
     /// Like [`Self::model`] (or [`Self::model_first_person`]), with a record's alternate
     /// textures on the shapes they name (`fnv_world::alt_textures`; texture-swaps.md):
     /// a copy of the model of its own, cached by the list. No list: the plain model.
     pub fn model_swapped(&mut self, path: &str, first_person: bool, swaps: &[AltTexture]) -> Option<Arc<PreparedModel>> {
-        self.load_as(path, false, first_person, swaps)
+        self.load_as(path, Asked { first_person, swaps, ..default() })
     }
 
     fn load(&mut self, path: &str, keep_cpu: bool) -> Option<Arc<PreparedModel>> {
-        self.load_as(path, keep_cpu, false, &[])
+        self.load_as(path, Asked { keep_cpu, ..default() })
     }
 
-    fn load_as(&mut self, path: &str, keep_cpu: bool, first_person: bool, swaps: &[AltTexture]) -> Option<Arc<PreparedModel>> {
+    /// [design] Close-up overlays have their own near camera, far from the player
+    /// camera that drives streaming. Pin their textures at the configured floor.
+    pub fn model_pinned(&mut self, path: &str) -> Option<Arc<PreparedModel>> {
+        self.load_as(path, Asked { overlay: true, ..default() })
+    }
+
+    /// Like [`Self::model_pinned`], retaining CPU meshes for the monitor screen.
+    pub fn model_with_cpu_pinned(&mut self, path: &str) -> Option<Arc<PreparedModel>> {
+        self.load_as(path, Asked { overlay: true, keep_cpu: true, ..default() })
+    }
+
+    fn load_as(&mut self, path: &str, asked: Asked<'_>) -> Option<Arc<PreparedModel>> {
         let path = fnv_vfs::normalize(path);
-        // The first-person copy is kept apart from the model's own, and so is each
-        // retextured copy (by its list's hash).
-        let key = model_key(&path, keep_cpu, first_person, swaps);
+        let key = asked.cache_key(&path);
         if let Some(m) = self.cache.map.get(&key) {
             return m.clone();
         }
@@ -1859,15 +1994,14 @@ impl ModelCtx<'_> {
             }
         }
         let mut share = self.cache.shared_geometry(&path);
-        let m = match self.prepare(&path, keep_cpu, first_person, swaps, &mut share) {
+        let m = match self.prepare(&path, asked, &mut share) {
             Ok(m) => Some(Arc::new(m)),
             Err(e) => {
                 crate::guard::failed(&mut self.cache.failures, "model", format!("{key}: {e}"));
                 None
             }
         };
-        self.cache.put(key, m.clone(), share.drawn);
-        m
+        self.cache_prepared(key, m, share.drawn)
     }
 
     /// Whether every model of `wanted` (path, alternate textures) is prepared (or known
@@ -1966,7 +2100,7 @@ impl ModelCtx<'_> {
         let mut share = self.cache.shared_geometry(&path);
         let asked = std::time::Instant::now();
         let (task, ticket) = crate::read_pool::spawn_at(priority, async move {
-            let m = prepare_into(&mut sink, &path, keep_cpu, false, &swaps, &mut share);
+            let m = prepare_into(&mut sink, &path, Asked { keep_cpu, swaps: &swaps, ..default() }, &mut share);
             crate::read_pool::record_ready(asked);
             (m, sink.out, share.drawn)
         });
@@ -2101,6 +2235,17 @@ impl ModelCtx<'_> {
                 None
             }
         };
+        self.cache_prepared(key, m, drawn)
+    }
+
+    fn cache_prepared(&mut self, key: String, m: Option<Arc<PreparedModel>>, drawn: DrawnGeometry) -> Option<Arc<PreparedModel>> {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let Some(model) = m.as_ref().filter(|_| crate::texture::terrain_bc1_prototype()) {
+            // Only the final shape materials count, after swaps and authored replacements.
+            let normals = model.shapes.iter().filter_map(|s| self.materials.get(&s.material))
+                .filter_map(|m| m.base.normal_map_texture.as_ref()).map(Handle::id);
+            self.textures.record_mesh_normals(normals);
+        }
         self.cache.put(key, m.clone(), drawn);
         m
     }
@@ -2126,7 +2271,7 @@ impl ModelCtx<'_> {
         model
     }
 
-    fn prepare(&mut self, path: &str, keep_cpu: bool, first_person: bool, swaps: &[AltTexture], share: &mut SharedGeometry) -> Result<PreparedModel, String> {
+    fn prepare(&mut self, path: &str, asked: Asked<'_>, share: &mut SharedGeometry) -> Result<PreparedModel, String> {
         let mut stores = Stores {
             textures: StoreTextures { textures: &mut self.textures, data: &self.data, images: &mut self.images, formats: self.formats.as_deref() },
             meshes: &mut self.meshes,
@@ -2134,7 +2279,7 @@ impl ModelCtx<'_> {
             bindposes: &mut self.bindposes,
             morphs: &mut self.cache.morphs,
         };
-        prepare_into(&mut stores, path, keep_cpu, first_person, swaps, share)
+        prepare_into(&mut stores, path, asked, share)
     }
 }
 
@@ -2142,8 +2287,8 @@ impl ModelCtx<'_> {
 /// thread ([`Stores`]) or on a worker thread ([`Deferred`]), taking the meshes `share`
 /// offers where they are the same ([`SharedGeometry`]).
 /// A panic while preparing is that model's failure, not the game's (guard.rs).
-fn prepare_into(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, first_person: bool, swaps: &[AltTexture], share: &mut SharedGeometry) -> Result<PreparedModel, String> {
-    crate::guard::guarded(|| prepare_unguarded(sink, path, Asked { keep_cpu, first_person, swaps, ..default() }, share))
+fn prepare_into(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, share: &mut SharedGeometry) -> Result<PreparedModel, String> {
+    crate::guard::guarded(|| prepare_unguarded(sink, path, asked, share))
 }
 
 /// Which variant of a model [`prepare_unguarded`] makes: the marks of its cache key
@@ -2154,37 +2299,74 @@ struct Asked<'a> {
     keep_cpu: bool,
     /// The first-person form of the textures.
     first_person: bool,
+    overlay: bool,
     /// A record's alternate textures.
     swaps: &'a [AltTexture],
     /// Capture the scene graph for [`ModelCtx::model_for_attachment`].
     attachments: bool,
     /// An external idle's clip ([`ModelCtx::model_for_idle`]).
     external: Option<&'a Clip>,
+    /// The file's bytes, read by the caller instead of from the archives
+    /// ([`ModelCtx::model_from_bytes`]).
+    bytes: Option<&'a [u8]>,
+}
+
+impl Asked<'_> {
+    fn cache_key(self, path: &str) -> String {
+        let mut key = model_key(path, self.keep_cpu, self.first_person, self.swaps);
+        // A world cache hit would bypass the texture requests that pin shared
+        // images and queue already-low ones for restoration in stream_census.
+        if self.overlay { key.push_str("|overlay"); }
+        key
+    }
+
+    fn texture_scope(self) -> crate::texture::StreamScope {
+        crate::texture::stream_scope(!self.first_person && !self.overlay)
+    }
 }
 
 fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, share: &mut SharedGeometry) -> Result<PreparedModel, String> {
-    let Asked { keep_cpu, first_person, swaps, attachments, external } = asked;
+    let Asked { keep_cpu, first_person, swaps, attachments, external, bytes: given, .. } = asked;
+    let _streams = asked.texture_scope();
+
     let game = sink.data().clone();
     // Where this file's time goes, for the exit's summary (#3149).
     let mut timed = crate::load_times::Timed::start(&crate::load_times::DRAWN);
-    let bytes = game.read(path).ok_or("not in any archive")?;
+    let read;
+    let bytes: &[u8] = match given {
+        Some(b) => b,
+        None => {
+            read = game.read(path).ok_or_else(|| {
+                crate::data::note_absent(&game, path);
+                "not in any archive"
+            })?;
+            &read
+        }
+    };
     timed.read();
     let schema = game.schema.clone();
-    let file = NifFile::parse(&bytes, Some(&schema)).map_err(|e| e.to_string())?;
+    let file = NifFile::parse(bytes, Some(&schema)).map_err(|e| e.to_string())?;
     timed.parsed();
     if file.size_table_ignored {
         // Its size table is wrong; the blocks were split by decoding them (#3198).
         bevy::log::info!("model: {path}: its block-size table does not fit its blocks; read block by block");
     }
-    let dec = Decoded::new(&file, &bytes, &schema);
+    let dec = Decoded::new(&file, bytes, &schema);
     timed.decoded();
     // Which textures this mesh names, by its archive (#6069: the reports' missing textures).
     crate::texture_namers::note_mesh(&game, path, &file, &dec);
     let objects = scene_objects(&file, &dec);
     let by_block: HashMap<usize, &SceneObject> = objects.iter().map(|o| (o.block, o)).collect();
+    // A mesh a particle emitter starts its particles on is not drawn (#8787).
+    let emitter_meshes = crate::particles::emitter_mesh_blocks(&dec);
+    let shown_emitters = emitter_meshes.iter().filter(|&&b| dec.blocks.get(b).and_then(|s| s.as_ref().ok()).and_then(|s| s.int("flags")).unwrap_or(0) & 1 == 0).count();
+    if shown_emitters > 0 {
+        bevy::log::info!("model: {path}: {shown_emitters} particle emitter mesh(es) without the hidden flag not drawn");
+    }
     let hidden_self = |b: usize| {
         dec.blocks[b].as_ref().ok().and_then(|s| s.int("flags")).unwrap_or(0) & 1 != 0
             || is_editor_marker(by_block.get(&b).and_then(|o| o.name.as_deref()))
+            || emitter_meshes.contains(&b)
     };
 
     let mut out = PreparedModel {
@@ -2211,6 +2393,9 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     out.part_rest = part_rest_visibility(&file, &dec);
     out.particles = file.blocks.iter().any(|b| matches!(b.type_name.as_str(), "NiParticleSystem" | "BSStripParticleSystem"));
     let root = objects.iter().find(|o| o.parent.is_none()).map(|r| r.block);
+    // Only a model with Havok bodies can be posed from a reference's `XRGD`
+    // (nvf-play `clutter_pose`): the others keep no CPU copy of their skins (#8961).
+    let has_bodies = file.blocks.iter().any(|b| b.type_name.starts_with("bhkRigidBody"));
     if let Some(r) = root.and_then(|r| by_block.get(&r)) {
         out.root = affine(&r.transform);
     }
@@ -2238,6 +2423,24 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     // controllers no sequence drives.
     let special = || seqs.iter().filter(|s| s.name.as_deref().is_some_and(|n| n.to_ascii_lowercase().starts_with("specialidle"))).map(Clip::from_sequence).find(&moves);
     let effect = effect_clip(&file, &dec, idle.clone().or_else(special)).filter(moves);
+    // [design, #7223] Sequences that drive only the file's particle systems, kept when a
+    // script plays one of them (Point Lookout's collapse dust, `Forward`): the reference
+    // is rigged so `PlayGroup` finds them, and its emitters follow the one playing
+    // (particles.md §6.7). Its Idle or SpecialIdle of that kind plays from load.
+    let systems: HashSet<String> = file
+        .blocks
+        .iter()
+        .zip(&dec.blocks)
+        .filter(|(b, _)| matches!(b.type_name.as_str(), "NiParticleSystem" | "BSStripParticleSystem"))
+        .filter_map(|(_, d)| d.as_ref().ok().and_then(|s| s.text("name")).map(str::to_string))
+        .collect();
+    let particle_groups = particle_only_groups(&seqs, &systems, moves);
+    if !particle_groups.is_empty() {
+        info!("{path}: sequence(s) [{}] drive only its particle systems: rigged so scripts play them", particle_groups.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", "));
+        if idle.is_none() {
+            idle = particle_idle(&particle_groups);
+        }
+    }
     // Controllers that run by themselves (scrolling smoke and dust textures) play
     // with the idle clip, each on its own cycle; a model without one gets a clip of
     // its own for them.
@@ -2279,6 +2482,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     let mut door = named("open").zip(named("close")).and_then(|(open, close)| Some(DoorClips { open: playable(path, open)?, close: playable(path, close)? }));
     // Every named sequence that animates this file (scripts' PlayGroup).
     let mut groups: Vec<Clip> = seqs.iter().filter(|s| s.name.is_some()).map(Clip::from_sequence).filter(&moves).filter_map(|c| playable(path, c)).collect();
+    groups.extend(particle_groups.into_iter().filter_map(|c| playable(path, c)));
     // [design, #2685] Prepare external idle targets before choosing material features
     // and rig nodes, including models whose own controllers only blend KF values.
     if let Some(clip) = external {
@@ -2341,6 +2545,26 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         .chain(effect.iter())
         .flat_map(|c| c.visibility.iter().map(|(n, ..)| n.clone()).chain(c.free_visibility.iter().map(|(n, ..)| n.clone())))
         .collect();
+    // Nodes a clip of the rig scales (#8385), by name in lower case: a scale channel that
+    // moves (keys, a spline, a path), and the pose scales of the others (`Static`)
+    // ([`clip_scales_node`]). A soft shape at or below such a node keeps its model-size
+    // fade distance (`Props::scale_animated`). Only the model's own clips and free-running
+    // controllers are seen: an animation from a separate file played on the model, or a
+    // script's node scale, acts like a reference's scale.
+    let mut scale_keyed: HashSet<String> = HashSet::new();
+    let mut scale_posed: Vec<(String, f32)> = Vec::new();
+    for c in idle.iter().chain(door.iter().flat_map(|d| [&d.open, &d.close])).chain(groups.iter()).chain(effect.iter()) {
+        for (n, track) in c.tracks.iter().map(|(n, t)| (n, t)).chain(c.free.iter().map(|(n, t, _)| (n, t))) {
+            match &track.scale {
+                Channel::Static(None) => {}
+                Channel::Static(Some([v])) => scale_posed.push((n.to_ascii_lowercase(), *v)),
+                _ => {
+                    scale_keyed.insert(n.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    let scale_animated = |x: &SceneObject| clip_scales_node(&scale_keyed, &scale_posed, x.name.as_deref(), x.transform.scale, x.parent.is_none());
     // The light a clip of the rig drives.
     out.light = first_light.filter(|l| idle.iter().chain(groups.iter()).any(|c| c.lights.iter().any(|t| t.light == l.name)));
     // Rig nodes: the root first, then every object reachable from it.
@@ -2386,16 +2610,21 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     let mut swap_of: HashMap<usize, &[Option<String>; 6]> = HashMap::new();
     if !swaps.is_empty() {
         let order = fnv_nif::scene::geometry_order(&objects);
-        let shapes: Vec<(usize, Option<&str>, usize)> =
-            objects.iter().filter(|o| !o.is_node).filter_map(|o| Some((o.block, o.name.as_deref(), *order.get(&o.block)?))).collect();
-        let named: Vec<(Option<&str>, usize)> = shapes.iter().map(|s| (s.1, s.2)).collect();
-        for e in swaps {
-            let to = fnv_world::alt_textures::targets(e, &named);
+        let (blocks, shapes): (Vec<usize>, Vec<fnv_world::alt_textures::ModelShape>) = objects
+            .iter()
+            .filter(|o| !o.is_node)
+            .filter_map(|o| {
+                let props = shape_props(&file, &dec, o, &by_block);
+                let diffuse = props.textures.first().map(String::as_str);
+                Some((o.block, fnv_world::alt_textures::ModelShape::new(o.name.as_deref(), *order.get(&o.block)?, props.skin, diffuse)))
+            })
+            .unzip();
+        for (e, to) in swaps.iter().zip(fnv_world::alt_textures::list_targets(swaps, &shapes)) {
             if to.is_empty() {
                 info!("{path}: texture swap: no shape {:?} (index {}) for texture set {:08X}", e.shape, e.index, e.texture_set);
             }
             for i in to {
-                swap_of.insert(shapes[i].0, &e.textures);
+                swap_of.insert(blocks[i], &e.textures);
             }
         }
     }
@@ -2418,6 +2647,9 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     // The triangles of the shapes taken so far, by plane (`plane_triangles`), and the
     // shapes drawn over an earlier one they lie on (#5798).
     let mut earlier_triangles = CoplanarTriangles::default();
+    // The shapes' points below the root, for the handle's place ([`handle_point`]); only
+    // for models small enough to be a door.
+    let mut handle_points: Vec<Vec3> = Vec::new();
     let mut drawn_over: Vec<String> = Vec::new();
     for o in objects.iter().filter(|o| !o.is_node) {
         // Walk to the root: accumulate the transform below the root's own and look
@@ -2429,6 +2661,12 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         let mut hidden = hidden_self(o.block);
         let mut for_good = hidden && !shown_by_track(o.block);
         let mut ancestors = Vec::new();
+        // Under a billboard node (`ModelNode::billboard`, below the root as `billboard_above`
+        // asks; the flag holds on paths that never turn the node, a ragdoll pose, LOD, an
+        // attachment), and whether a clip scales the shape or a node above it, the root
+        // included (#8385, `nif_spawn::billboard_glow_card`).
+        let mut billboard = false;
+        let mut scaled = scale_animated(o);
         let mut cur = o.parent;
         let mut depth = 0;
         while let Some(p) = cur {
@@ -2436,7 +2674,9 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
             if po.parent.is_some() {
                 t = affine(&po.transform) * t;
                 ancestors.extend(po.name.clone());
+                billboard |= node_index.get(&p).is_some_and(|&i| out.nodes[i].billboard.is_some());
             }
+            scaled |= scale_animated(po);
             hidden |= hidden_self(p);
             for_good |= hidden_self(p) && !shown_by_track(p);
             cur = po.parent;
@@ -2458,6 +2698,8 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         props.animated_emissive = emissive_shapes.contains(&shape_name)
             || crate::nif_spawn::material_emissive_controlled(&file, &dec, o.block);
         props.animated_alpha = alpha_shapes.contains(&shape_name);
+        props.billboard = billboard;
+        props.scale_animated = scaled;
         if props.is_helper(shaded) {
             if props.is_bare() {
                 editor_shapes.push(shape_name);
@@ -2474,6 +2716,9 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
             first_worn += props.first_person_texture_count();
         }
         let Some(AdmittedShape { mut mesh, triangles: tris, skin, stored }) = rejected.admit(o.block, &dec, shape, data) else { continue };
+        // A skinned shape is moved by its joints, which the shader's instance transform does
+        // not show: it keeps its model-size fade distance (#8385).
+        props.skinned = skin.is_some();
         let managed_morph = managed_morphs.get(&o.block).filter(|m| m.num_vertices() == mesh.count_vertices()).cloned();
         if managed_morph.is_some() {
             // [design, #2685] Keep the source available for private rig mesh copies.
@@ -2493,7 +2738,14 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
             })
         });
         // The normal map's tangents: those the file stores (crate::tangents).
-        let (mut material, missing_diffuse) = shape_material_with(&props, &mut mesh, sink, crate::tangents::Tangents::Stored(&stored));
+        let (mut material, missing_diffuse) = shape_material_with(&props, &mut mesh, sink, crate::tangents::Tangents::Stored(&stored, crate::tangents::Shapes::Models));
+        // A billboard glow card's scale in its model (from below the root, which a placed
+        // reference replaces): its fade then follows the reference's scale (#8385,
+        // `nif_material::placed_soft_distance`). Only where a side is stored, so every other
+        // shape's material is what it was before #8385.
+        if material.extension.soft.y > 0.0 {
+            material.extension.soft.z = crate::nif_material::largest_axis_scale(&t);
+        }
         if !rejected.accept_mesh(o.block, &mesh) {
             continue;
         }
@@ -2509,8 +2761,9 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         }
         if material.extension.env.x > 0.0 && material.extension.env_how.z > 0.5 {
             let over = if matches!(material.base.alpha_mode, AlphaMode::Premultiplied) { "over the blend" } else { "added" };
-            // Glass (blended) is unscaled by default, #2462's line; a window shape drawn
-            // opaque is scaled by the scene light (env_map.rs `EnvAids::light_for`, #6255).
+            // Every window shape is scaled by the scene light by default, glass (#8583) and
+            // opaque ones (#6255); `NVF_PLAY_DEBUG_ENV_LIGHT_WINDOW=off` leaves glass
+            // unscaled, #2462's line (env_map.rs `EnvAids::light_for`).
             let light = match material.extension.env_how.y {
                 y if y > 1.5 => ", by scene light",
                 y if y > 0.5 => ", by received light",
@@ -2528,6 +2781,9 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
                     None => (q, q),
                     Some((lo, hi)) => (lo.min(q), hi.max(q)),
                 });
+                if handle_points.len() < HANDLE_POINTS_MAX {
+                    handle_points.push(t.transform_point3(Vec3::from_array(*v)));
+                }
             }
         }
         if skin.is_some() {
@@ -2535,6 +2791,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         }
         let material = sink.material(material);
         let cpu = keep_cpu.then(|| Arc::new(mesh.clone()));
+        let posable_skin = skin.as_ref().filter(|_| has_bodies).and_then(|k| ShapeSkin::of(&mesh, &k.bones, &k.inverse_binds, k.weights(), root, &node_index)).map(Arc::new);
         // Ranges into the mesh's triangles: only when `build_mesh` kept every one.
         let drawn = mesh.indices().map_or(0, |i| i.len() / 3);
         let segments = segment_triangles(shape, tris).filter(|_| drawn == tris).unwrap_or_default();
@@ -2598,6 +2855,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
             },
             missing_diffuse,
             block: o.block as u32,
+            skin: posable_skin,
         });
         out.triangles += tris;
     }
@@ -2622,13 +2880,194 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     if attachments { out.objects = attachment::objects(&objects, &dec, &shape_objects, rig.as_ref().map(|(_, index)| index)); }
     rejected.report(path);
     out.rig = rig.map(|(r, _)| r);
+    if handle_points.len() < HANDLE_POINTS_MAX {
+        out.handle = handle_point(&handle_points);
+    }
     Ok(out)
+}
+
+/// Models with more points than this are not doors: their handle is not looked for.
+const HANDLE_POINTS_MAX: usize = 20_000;
+
+/// A door's handle in model space: slice the points across the wider horizontal axis
+/// into [`HANDLE_SLICES`] and measure each slice's thickness along the thinner one;
+/// the leaf is about as thick everywhere, and a knob or lever makes its slice thicker.
+/// The thickest slice is the handle's when it is at least [`HANDLE_THICKER`] units and
+/// half again as thick as the median slice, and lies off the middle (a handle sits
+/// near an edge). `None` otherwise [design, #8227; the owner, 2026-12-15: a door opened
+/// from its handle side; e.g. `nvgoodspringshomeextdoor.nif`'s knob stands 7.1 units
+/// out of a leaf 2.8 thick on the other face, its origin at the leaf's middle].
+pub fn handle_point(points: &[Vec3]) -> Option<Vec3> {
+    let first = *points.first()?;
+    let (lo, hi) = points.iter().fold((first, first), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    let ext = hi - lo;
+    let (wide, thin) = if ext.x >= ext.y { (0, 1) } else { (1, 0) };
+    let span = ext[wide];
+    if span.is_nan() || span <= 1.0 {
+        return None;
+    }
+    let mut slices = [(f32::INFINITY, f32::NEG_INFINITY); HANDLE_SLICES];
+    for p in points {
+        let i = (((p[wide] - lo[wide]) / span) * HANDLE_SLICES as f32) as usize;
+        let s = &mut slices[i.min(HANDLE_SLICES - 1)];
+        *s = (s.0.min(p[thin]), s.1.max(p[thin]));
+    }
+    let thick: Vec<f32> = slices.iter().map(|(a, b)| if b >= a { b - a } else { 0.0 }).collect();
+    let mut sorted: Vec<f32> = thick.iter().copied().filter(|t| *t > 0.0).collect();
+    sorted.sort_by(f32::total_cmp);
+    let median = *sorted.get(sorted.len() / 2)?;
+    let (best, &most) = thick.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
+    let off_middle = ((best as f32 + 0.5) / HANDLE_SLICES as f32 - 0.5).abs() > 0.15;
+    if most - median < HANDLE_THICKER || most < median * 1.5 || !off_middle {
+        return None;
+    }
+    let mut at = (lo + hi) * 0.5;
+    at[wide] = lo[wide] + (best as f32 + 0.5) / HANDLE_SLICES as f32 * span;
+    Some(at)
+}
+
+/// Slices across a door's width for [`handle_point`].
+const HANDLE_SLICES: usize = 16;
+/// How much thicker than the median slice the handle's must be, units.
+const HANDLE_THICKER: f32 = 2.0;
+
+#[cfg(test)]
+mod handle_tests {
+    use super::*;
+
+    /// A leaf 90 wide and 3 thick, its origin in the middle, with a knob 6 out of one
+    /// face near the +y edge: the handle is found there; a plain leaf has none.
+    #[test]
+    fn a_knob_off_the_middle_marks_the_handle_and_a_plain_leaf_has_none() {
+        let mut leaf = Vec::new();
+        for y in -45..=45 {
+            for z in [0.0, 140.0] {
+                leaf.push(Vec3::new(-1.5, y as f32, z));
+                leaf.push(Vec3::new(1.5, y as f32, z));
+            }
+        }
+        assert_eq!(handle_point(&leaf), None, "no knob");
+        let mut door = leaf.clone();
+        for y in 34..=38 {
+            door.push(Vec3::new(-7.5, y as f32, 70.0));
+        }
+        let h = handle_point(&door).expect("a knob");
+        assert!(h.y > 25.0, "the knob's side: {h:?}");
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use fnv_nif::scene::Transform as NifTransform;
+
+    #[test]
+    fn a_clip_scales_a_node_by_keys_a_changed_pose_or_any_root_channel() {
+        let keyed: HashSet<String> = HashSet::from(["glow".to_string()]);
+        let posed = vec![("card".to_string(), 0.5f32), ("top".to_string(), 0.5f32)];
+        // Scale keys, whatever the stored scale.
+        assert!(clip_scales_node(&keyed, &posed, Some("Glow"), 1.0, false));
+        // A pose that differs from the stored scale, and one that equals it.
+        assert!(clip_scales_node(&keyed, &posed, Some("Card"), 1.0, false));
+        assert!(!clip_scales_node(&keyed, &posed, Some("Card"), 0.5, false));
+        // On the root any scale channel counts, a pose equal to the stored scale included:
+        // the reference's transform replaces the root's and the pose replaces that.
+        assert!(clip_scales_node(&keyed, &posed, Some("Top"), 0.5, true));
+        // No channel: not scaled, root or not; unnamed nodes are never named by a clip.
+        assert!(!clip_scales_node(&keyed, &posed, Some("Other"), 0.5, true));
+        assert!(!clip_scales_node(&keyed, &posed, None, 0.5, true));
+    }
+
+    fn psys_track(system: &str, controller: &str) -> fnv_nif::anim::Track {
+        fnv_nif::anim::Track {
+            node_name: Some(system.into()),
+            controller_type: Some(controller.into()),
+            priority: None,
+            data: fnv_nif::anim::TrackData::Other("NiFloatInterpolator".into()),
+            bools: None,
+            controller_id: None,
+            values: None,
+            interpolator_id: None,
+        }
+    }
+
+    fn sequence(name: &str, cycle_type: i64, stop: f32, tracks: Vec<fnv_nif::anim::Track>) -> fnv_nif::anim::Sequence {
+        fnv_nif::anim::Sequence { block: 0, name: Some(name.into()), start_time: 0.0, stop_time: stop, frequency: 1.0, cycle_type, accum_root_name: None, text_keys: Vec::new(), tracks }
+    }
+
+    fn systems(names: &[&str]) -> HashSet<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// #7223: a model whose only sequence, `Forward`, has particle tracks alone (Point
+    /// Lookout's ceiling-crash dust: the emitter's birth rate, speed and gravity) gets it
+    /// as a group a script can play, played once over the sequence's own time; nothing
+    /// plays it from load (no Idle among them).
+    #[test]
+    fn a_particle_only_forward_is_a_group_scripts_play() {
+        let seqs = [sequence("Forward", 2, 4.92, vec![
+            psys_track("PCloudRocks", "NiPSysEmitterCtlr"),
+            psys_track("PCloudRocks", "NiPSysEmitterSpeedCtlr"),
+            psys_track("PCloudSmokeCeiling", "NiPSysGravityStrengthCtlr"),
+        ])];
+        let groups = particle_only_groups(&seqs, &systems(&["PCloudRocks", "PCloudSmokeCeiling"]), |_: &Clip| false);
+        assert_eq!(groups.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Forward"]);
+        let forward = &groups[0];
+        assert_eq!((forward.start, forward.stop, forward.cycle_type), (0.0, 4.92, 2), "the sequence's own timing, played once");
+        assert!(forward.check().is_ok(), "a clip with no transform track still plays");
+        assert_eq!(forward.emitters.iter().map(|e| e.system.as_str()).collect::<Vec<_>>(), ["PCloudRocks"]);
+        assert!(particle_idle(&groups).is_none(), "silent until a script asks");
+        let rig = Rig { nodes: Vec::new(), shapes: Vec::new(), idle: None, door: None, groups, effect: None };
+        assert!(rig.has_script_groups(), "the reference is rigged for PlayGroup");
+    }
+
+    /// #7223: a model whose particle-only sequence is just its Idle (or SpecialIdle) is
+    /// left as it was: no group, so it stays unrigged and its emitters run from load on
+    /// their own.
+    #[test]
+    fn a_particle_only_idle_alone_is_left_unrigged() {
+        let set = systems(&["PFire01"]);
+        for name in ["Idle", "SpecialIdle", "idle"] {
+            let seqs = [sequence(name, 0, 2.0, vec![psys_track("PFire01", "NiPSysEmitterCtlr")])];
+            assert!(particle_only_groups(&seqs, &set, |_: &Clip| false).is_empty(), "{name}");
+        }
+    }
+
+    /// #7223: with a scripted particle-only group beside it, a particle-only Idle comes
+    /// along and is what the rig plays from load, so its emitters keep running.
+    #[test]
+    fn a_particle_only_idle_beside_a_scripted_group_plays_from_load() {
+        let set = systems(&["PSmoke", "PDust"]);
+        let seqs = [
+            sequence("Idle", 0, 3.0, vec![psys_track("PSmoke", "NiPSysEmitterCtlr")]),
+            sequence("Forward", 2, 9.9, vec![psys_track("PDust", "NiPSysEmitterCtlr")]),
+        ];
+        let groups = particle_only_groups(&seqs, &set, |_: &Clip| false);
+        assert_eq!(groups.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Idle", "Forward"]);
+        assert_eq!(particle_idle(&groups).map(|c| c.name), Some("Idle".to_string()));
+        // A SpecialIdle stands in for a missing Idle.
+        let seqs = [
+            sequence("SpecialIdle", 0, 3.0, vec![psys_track("PSmoke", "NiPSysEmitterCtlr")]),
+            sequence("Left", 2, 1.0, vec![psys_track("PDust", "NiPSysEmitterCtlr")]),
+        ];
+        assert_eq!(particle_idle(&particle_only_groups(&seqs, &set, |_: &Clip| false)).map(|c| c.name), Some("SpecialIdle".to_string()));
+    }
+
+    /// #7223: only tracks on a particle system of the file count, and only `NiPSys…`
+    /// controllers; a sequence the usual test already counts (it moves something) is
+    /// not taken twice.
+    #[test]
+    fn only_the_files_particle_tracks_make_a_particle_group() {
+        let set = systems(&["PCloudDoorDust"]);
+        let other_system = [sequence("Forward", 2, 1.0, vec![psys_track("NotInFile", "NiPSysEmitterCtlr")])];
+        assert!(particle_only_groups(&other_system, &set, |_: &Clip| false).is_empty(), "a system the file does not have");
+        let not_particles = [sequence("Forward", 2, 1.0, vec![psys_track("PCloudDoorDust", "NiFloatExtraDataController")])];
+        assert!(particle_only_groups(&not_particles, &set, |_: &Clip| false).is_empty(), "not a particle controller");
+        let unnamed = [sequence("", 2, 1.0, vec![psys_track("PCloudDoorDust", "NiPSysEmitterCtlr")])];
+        assert!(particle_only_groups(&unnamed, &set, |_: &Clip| false).is_empty(), "no name, nothing a script can ask for");
+        let moving = [sequence("Forward", 2, 1.0, vec![psys_track("PCloudDoorDust", "NiPSysEmitterCtlr")])];
+        assert!(particle_only_groups(&moving, &set, |c: &Clip| c.name == "Forward").is_empty(), "already a group");
+    }
 
     /// A key made ahead is the key `models_ready` makes for the same path and list, the
     /// path written in any case or separator.
@@ -2679,6 +3118,50 @@ mod tests {
         large_first.extend(plane_triangles(&quad(21.6, false), big));
         assert!(!large_first.large.is_empty());
         assert_eq!(plane_triangles(&quad(21.6, false), Affine3A::IDENTITY).iter().filter(|tri| large_first.overlaps(tri)).count(), 2, "a small panel on a large one");
+    }
+
+    /// Triangles at random on a few planes, few and many to a plane: found where the index
+    /// of every cell of every plane found them, gaps at a cell's edge with them.
+    #[test]
+    fn the_index_by_plane_finds_what_the_index_by_cell_found() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut below = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 33) % n
+        };
+        let (mut hits, mut misses, mut grids) = (0, 0, 0);
+        for round in 0..40 {
+            let planes = [1, 3, 40][round % 3];
+            let mut index = CoplanarTriangles::default();
+            let mut cells: HashMap<(PlaneKey, [i32; 3]), Vec<Extent>> = HashMap::new();
+            let mut large: Vec<(PlaneKey, Extent)> = Vec::new();
+            for _ in 0..200 {
+                let size = if below(8) == 0 { 40.0 } else { 1.5 } * COPLANAR_CELL;
+                // Corners near the cells' edges too, some a hair to either side of one.
+                let at = Vec3::new(below(12) as f32, below(12) as f32, 0.0) * 0.5 * COPLANAR_CELL + Vec3::new(below(3) as f32 - 1.0, 0.0, below(3) as f32 - 1.0) * 0.004;
+                let min = at;
+                let max = at + Vec3::new(below(100) as f32 / 100.0 * size, below(100) as f32 / 100.0 * size, 0.0);
+                let tri = PlaneTriangle { plane: [below(planes) as i32, 0, 0, 0], min, max };
+                let e = (min, max);
+                let over = |x: &Extent| extents_overlap(e, *x);
+                let before = large.iter().any(|(p, x)| *p == tri.plane && over(x))
+                    || match coplanar_cells(min, max) {
+                        Some(mut c) => c.any(|c| cells.get(&(tri.plane, c)).is_some_and(|l| l.iter().any(over))),
+                        None => cells.iter().any(|((p, _), l)| *p == tri.plane && l.iter().any(over)),
+                    };
+                assert_eq!(index.overlaps(&tri), before, "{tri:?}");
+                if before { hits += 1 } else { misses += 1 }
+                match coplanar_cells(min, max) {
+                    Some(c) => c.for_each(|c| cells.entry((tri.plane, c)).or_default().push(e)),
+                    None => large.push((tri.plane, e)),
+                }
+                index.extend(vec![tri]);
+            }
+            grids += index.cells.values().filter(|c| matches!(c, PlaneCells::Grid(_))).count();
+        }
+        assert!(hits > 200 && misses > 200 && grids > 5, "{hits} found, {misses} not, {grids} planes by cell");
     }
 
     /// Only opaque and alpha-tested shapes take the bias (a blended one would move in the
@@ -2812,6 +3295,7 @@ mod tests {
             look: crate::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
             missing_diffuse: None,
             block: 0,
+            skin: None,
         };
         let mut cache = ModelCache::default();
         cache.map.insert("a.nif".into(), Some(Arc::new(PreparedModel { shapes: vec![shape.clone()], ..default() })));
@@ -2849,6 +3333,7 @@ mod tests {
             look: crate::material_anim::Look::stored([0.0; 3], 1.0, 1.0),
             missing_diffuse: None,
             block,
+            skin: None,
         }
     }
 
@@ -2957,6 +3442,46 @@ mod bc5_model_tests {
     use crate::tangents::Tangents;
     use crate::texture::bc5_tests::{OwnedData, triangle};
     use bevy::render::render_resource::TextureFormat;
+
+    #[test]
+    fn overlay_pins_new_and_previously_streamed_textures() {
+        use crate::texture::{self, TextureUsage, bc5_tests::dds};
+        let _streaming = texture::streaming_for_test(true);
+        let owned = OwnedData::new();
+        let bytes = dds(b"DXT5", 64, 64, 7, &[255; 5488]);
+        std::fs::write(owned.root().join("textures/old.dds"), bytes).unwrap();
+        let path = r"textures\old.dds";
+        for keep_cpu in [false, true] {
+            let world = Asked { keep_cpu, ..default() };
+            let overlay = Asked { overlay: true, ..world };
+            assert_ne!(world.cache_key("a.nif"), overlay.cache_key("a.nif"));
+            for shared in [false, true] {
+                let mut cache = TextureCache::default();
+                let mut images = Assets::default();
+                let load = |cache: &mut TextureCache, images: &mut Assets<Image>, asked: Asked<'_>| {
+                    let _scope = asked.texture_scope();
+                    cache.get(path, true, &owned.data, images, None).unwrap()
+                };
+                if shared {
+                    load(&mut cache, &mut images, world);
+                    let r = cache.residency(path, TextureUsage::Color).unwrap();
+                    assert!(r.streamed);
+                    assert_eq!(r.top_level, r.floor + 2);
+                }
+                let handle = load(&mut cache, &mut images, overlay);
+                let census = cache.stream_census(&images);
+                let r = cache.residency(path, TextureUsage::Color).unwrap();
+                assert!(!r.streamed);
+                assert_eq!(census.restore.len(), usize::from(shared));
+                if shared {
+                    assert_eq!(census.restore[0].id, handle.id());
+                    assert_eq!(census.restore[0].floor, r.floor);
+                } else {
+                    assert_eq!(r.top_level, r.floor);
+                }
+            }
+        }
+    }
 
     #[test]
     fn deferred_and_store_model_sinks_select_the_same_normal_role() {

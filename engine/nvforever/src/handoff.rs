@@ -244,6 +244,15 @@ enum Leaving {
 #[derive(Resource, Default)]
 pub struct Handoff(Leaving, Option<String>, Option<String>);
 
+impl Handoff {
+    /// The screen is up over a load or a return to the main menu: exclusive full screen
+    /// (`crate::window_mode`) goes now, before the new run starts, so Windows does not put
+    /// the display's mode back under the new run's picture.
+    pub fn leaving(&self) -> bool {
+        matches!(self.0, Leaving::Covered(..) | Leaving::Waiting(_) | Leaving::HandedOver)
+    }
+}
+
 /// Where a game joining a server from the main menu starts (`nvf_play::lobby::JoinRun`):
 /// the server then puts the player where its character is [design: the test package's
 /// join.cmd starts there too].
@@ -342,6 +351,7 @@ fn ready_file() -> PathBuf {
 pub fn leave(
     (mut asked, mut to_menu, mut refused, mut joins): (MessageReader<LoadRequest>, MessageReader<nvf_play::pause::MainMenuRequest>, MessageReader<nvf_play::save::LoadRefused>, MessageReader<nvf_play::lobby::JoinRun>),
     (writes, script): (Res<SaveWrites>, Option<Res<nvf_play::script::ScriptState>>),
+    governor: Option<Res<crate::quality_governor::Governor>>,
     mut handoff: ResMut<Handoff>,
     (mut cover, mut uncover, mut exit): (MessageWriter<CoverRequest>, MessageWriter<Uncover>, MessageWriter<AppExit>),
     location: Res<nvf_play::Location>,
@@ -390,6 +400,8 @@ pub fn leave(
             let keep = crate::restart_args(&crate::command_line());
             let mut args = new_run_args(&keep, r.as_ref(), window.single().ok().map(|(e, w)| placement(w, e)), &file);
             args.extend(handoff.1.iter().map(|why| format!("--load-refused={why}")));
+            // Adaptive quality's step goes on in the new run (quality_governor.rs, #8572).
+            args.extend(crate::quality_governor::carry_args(governor.as_deref()));
             let mut env = Vec::new();
             if let (None, Some(at)) = (r.as_ref(), handoff.2.as_ref()) {
                 if let Some(i) = args.iter().position(|a| a == "--menu") {
@@ -550,6 +562,12 @@ impl Hidden {
     pub fn new(file: PathBuf, maximize: bool) -> Self {
         let exit_after = std::env::var(EXIT_AID).is_ok_and(|v| v == "1");
         Hidden { file, maximize, started: Instant::now(), ready: None, shown: None, exit_after, told: false, told_at: None, released: false }
+    }
+
+    /// Whether the old run has ended (or the wait for it ran out), so this run owns the
+    /// display alone (`crate::window_mode`).
+    pub fn is_released(&self) -> bool {
+        self.released
     }
 }
 

@@ -38,7 +38,7 @@ use crate::model::ModelCtx;
 use crate::nif_material::NifMaterial;
 use crate::model::ModelSink;
 use crate::nif_spawn::{affine, build_mesh_desktop as build_mesh, is_editor_marker, shaded_model, shape_material_reusing_tangents, shape_material_with, shape_props, shape_skin_desktop as shape_skin, to_bevy, Props};
-use crate::tangents::Tangents;
+use crate::tangents::{Shapes, Tangents};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::DynamicSkinnedMeshBounds;
 use bevy::math::Affine3A;
@@ -1122,7 +1122,7 @@ pub(crate) fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif,
         }
         // The actor's clips may fade this shape's material alpha (Mr. House's screens).
         props.alpha_gated = crate::nif_spawn::material_alpha_controlled(&file, &dec, o.block);
-        let Some((mut mesh, _tris, _)) = build_mesh(data) else { continue };
+        let Some((mut mesh, _tris, stored)) = build_mesh(data) else { continue };
         // Hair-shader shapes (hair, beards, eyebrows) carry a mask in their vertex
         // colours, not a colour [observed: red 0.04–0.39 with green and blue at 1 in
         // `hairbase.nif` and `beardmustachecurly.nif`; multiplied in, the hair turns
@@ -1148,7 +1148,11 @@ pub(crate) fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif,
         if caps > 0 {
             props.double_sided = true;
         }
-        let (material, missing) = shape_material_with(&props, &mut mesh, sink, Tangents::Generate);
+        // The normal map's tangents: those the file stores (crate::tangents), on the mesh
+        // as the shape-data block gives it, one vertex each; the skin below only adds joint
+        // attributes, and the partitions, the cut body (`sever_mesh`) and FaceGen carry
+        // them with their vertices [design].
+        let (material, missing) = shape_material_with(&props, &mut mesh, sink, Tangents::Stored(&stored, Shapes::ActorParts));
         if let Some(t) = missing {
             failures.push(format!("{path}: texture {t} not loaded"));
         }

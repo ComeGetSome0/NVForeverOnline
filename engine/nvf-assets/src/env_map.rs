@@ -24,13 +24,17 @@
 //! term on some objects (the other Sarsaparilla bottle): the day strength is open and
 //! deliberately left at 1. L follows the sun
 //! light's fade near the horizon, so around sunrise and sunset the reflection dips
-//! towards the ambient part alone. Blended window shapes (glass panes) keep #2462's
-//! unscaled term by default; a window-flagged shape drawn opaque or alpha-tested (the
-//! diner counter of Vikki and Vance, #6255) takes the rule of the shapes without the flag
-//! ([`EnvAids::light_for`]) [hypothesis: #2462's reason, a bright reflection on a nearly
-//! clear pane, does not hold for an opaque surface, which at full strength in a dim
-//! interior reads as a glow; the original indoors is not captured, observer check
-//! `docs/handoff/observer-checks/6255-window-envmap-opaque-light.md`].
+//! towards the ambient part alone. Window-flagged shapes take the same scene light: one
+//! drawn opaque or alpha-tested (the diner counter of Vikki and Vance, #6255) and, since
+//! #8583, a blended one too (the beer bottle, glass) [hypothesis: #2462 drew window
+//! reflections unscaled so a nearly clear pane shows; unscaled, the bronze reflection of a
+//! blended beer bottle and the escalator glass of Camp McCarran read as a glow in dim
+//! interiors (player reports). The scene light does not depend on the side a pane is seen
+//! from, so a pane still shows from its dark side, as bright as the room's light allows.
+//! The original indoors is not captured: observer checks
+//! `docs/handoff/observer-checks/6255-window-envmap-opaque-light.md` and
+//! `docs/handoff/observer-checks/8583-blended-window-envmap-light.md`]. The two sets keep
+//! their own switches ([`EnvAids::light_for`]).
 //!
 //! Debug switches (development aids for comparing frames with the original's, not part
 //! of a release; read once at start; the run stays attended, as with every
@@ -57,8 +61,9 @@
 //!   #4392), `base` for windows.
 //! - `NVF_PLAY_DEBUG_ENV_NORMAL=vertex|mapped` (shapes without the window flag) and
 //!   `NVF_PLAY_DEBUG_ENV_NORMAL_WINDOW=…` (window shapes): the reflection is taken at the
-//!   shape's interpolated normal or at the normal-mapped one. Defaults `vertex` (#4392) and
-//!   `mapped` (#2669's lookup).
+//!   shape's interpolated normal or at the normal-mapped one. Default `vertex` for both
+//!   (#4392; window shapes since #8729: the grimy Vault 22 pane, `VGlassR01_n.dds`, drew as
+//!   pale, hard-edged blotches at the normal-mapped one).
 //! - `NVF_PLAY_DEBUG_ENV_BLEND=weighted|premultiplied` (shapes without the window flag)
 //!   and `NVF_PLAY_DEBUG_ENV_BLEND_WINDOW=weighted|premultiplied` (window shapes): a
 //!   blended reflecting shape keeps its blend, so the reflection is weighted by its alpha
@@ -72,8 +77,9 @@
 //!   BSShaderFlags2 bit 15 is set ("Env Map Fade" [documented: GECK wiki "NIF Shader
 //!   Properties"]; the captures showed no difference with the flag). `all` and
 //!   `fade-flag` are rough stand-ins, **not** models of the original. Defaults `scene`
-//!   and `off`. `LIGHT_WINDOW` names blended window shapes only; a window shape drawn
-//!   opaque or alpha-tested follows `LIGHT` (#6255).
+//!   for both (`LIGHT_WINDOW=off` draws glass as #2462 did, unscaled; #8583).
+//!   `LIGHT_WINDOW` names blended window shapes only; a window shape drawn opaque or
+//!   alpha-tested follows `LIGHT` (#6255).
 //! - `NVF_PLAY_DEBUG_ENV_DISTANCE_FADE=1`: reflections fade with distance
 //!   ([`ENV_MAP_LOD1`], [`ENV_MAP_LOD2`]; by the distance from the camera to the shape
 //!   node's origin). Default off [design, #2841]: the fade would change window shapes too
@@ -185,9 +191,11 @@ pub enum Axes {
 /// The normal the view is reflected at (`NVF_PLAY_DEBUG_ENV_NORMAL`, `_NORMAL_WINDOW`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvNormal {
-    /// The interpolated vertex normal [hypothesis for shapes without the window flag, #4392].
+    /// The interpolated vertex normal: the default for every shape [hypothesis, #4392 for
+    /// shapes without the window flag; window shapes since #8729, observer check
+    /// 8729-grimy-glass-reflection].
     Vertex,
-    /// The normal-mapped one (#2669).
+    /// The normal-mapped one (#2669's lookup, window shapes' default until #8729).
     Mapped,
 }
 
@@ -203,9 +211,10 @@ pub enum EnvBlend {
 /// What scales the reflection (`NVF_PLAY_DEBUG_ENV_LIGHT`, `_LIGHT_WINDOW`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvLight {
-    /// The scene light ([`scene_light`]); the default for shapes without the window flag.
+    /// The scene light ([`scene_light`]); the default for both sets (blended window
+    /// shapes since #8583).
     Scene,
-    /// Nothing; the default for blended window shapes (#2462).
+    /// Nothing (#2462's rule for blended window shapes until #8583).
     Off,
     /// The fragment's received light (a stand-in).
     All,
@@ -241,11 +250,11 @@ impl Default for EnvAids {
             axes: Axes::SwapYZ,
             axes_window: Axes::Base,
             normal: EnvNormal::Vertex,
-            normal_window: EnvNormal::Mapped,
+            normal_window: EnvNormal::Vertex,
             blend: EnvBlend::Weighted,
             blend_window: EnvBlend::Premultiplied,
             light: EnvLight::Scene,
-            light_window: EnvLight::Off,
+            light_window: EnvLight::Scene,
             distance_fade: false,
         }
     }
@@ -389,9 +398,10 @@ impl EnvAids {
     }
 
     /// What scales the reflection of a window shape or another; `blended`: whether the
-    /// shape is drawn blended (Blend or Premultiplied). Only a blended window shape, glass,
-    /// takes the window rule (#2462); a window-flagged shape drawn opaque or alpha-tested
-    /// takes the other shapes' rule, the scene light by default (#6255, module docs).
+    /// shape is drawn blended (Blend or Premultiplied). Only a blended window shape (glass,
+    /// the beer bottle) takes the window rule; a window-flagged shape drawn opaque or
+    /// alpha-tested takes the other shapes' rule (#6255). Both are the scene light by
+    /// default (#8583, module docs).
     pub fn light_for(&self, window: bool, blended: bool) -> EnvLight {
         if window && blended { self.light_window } else { self.light }
     }
@@ -576,11 +586,11 @@ mod tests {
             ("NVF_PLAY_DEBUG_ENV_AXES", "flip-y"),
             ("NVF_PLAY_DEBUG_ENV_AXES_WINDOW", "flip-z"),
             ("NVF_PLAY_DEBUG_ENV_NORMAL", "mapped"),
-            ("NVF_PLAY_DEBUG_ENV_NORMAL_WINDOW", "vertex"),
+            ("NVF_PLAY_DEBUG_ENV_NORMAL_WINDOW", "mapped"),
             ("NVF_PLAY_DEBUG_ENV_BLEND", "premultiplied"),
             ("NVF_PLAY_DEBUG_ENV_BLEND_WINDOW", "weighted"),
             ("NVF_PLAY_DEBUG_ENV_LIGHT", "fade-flag"),
-            ("NVF_PLAY_DEBUG_ENV_LIGHT_WINDOW", "scene"),
+            ("NVF_PLAY_DEBUG_ENV_LIGHT_WINDOW", "off"),
             ("NVF_PLAY_DEBUG_ENV_DISTANCE_FADE", "on"),
         ]));
         assert!(bad.is_empty());
@@ -594,11 +604,11 @@ mod tests {
                 axes: Axes::FlipY,
                 axes_window: Axes::FlipZ,
                 normal: EnvNormal::Mapped,
-                normal_window: EnvNormal::Vertex,
+                normal_window: EnvNormal::Mapped,
                 blend: EnvBlend::Premultiplied,
                 blend_window: EnvBlend::Weighted,
                 light: EnvLight::FadeFlag,
-                light_window: EnvLight::Scene,
+                light_window: EnvLight::Off,
                 distance_fade: true
             }
         );
@@ -610,7 +620,7 @@ mod tests {
         let (c, bad) = EnvAids::parse(set(&[("NVF_PLAY_DEBUG_ENV_NON_WINDOW", ""), ("NVF_PLAY_DEBUG_ENV_LIGHT", " "), ("NVF_PLAY_DEBUG_ENV_DISTANCE_FADE", "")]));
         assert!(bad.is_empty());
         assert_eq!(c, EnvAids::default());
-        assert_eq!((EnvAids::default().light, EnvAids::default().light_window), (EnvLight::Scene, EnvLight::Off));
+        assert_eq!((EnvAids::default().light, EnvAids::default().light_window), (EnvLight::Scene, EnvLight::Scene));
         // #4783: an unmasked shape reflects by its normal map's alpha; a window at full strength.
         assert_eq!((EnvAids::default().no_mask_for(false), EnvAids::default().no_mask_for(true)), (NoMask::NormalAlpha, NoMask::Full));
         assert!(!EnvAids::default().distance_fade, "the distance fade is off by default: it would change window shapes too");
@@ -714,14 +724,14 @@ mod tests {
         assert_eq!(scene_light(Vec3::splat(0.1), 1.0, &[Vec3::ONE], exposure), Vec3::ONE);
     }
 
-    /// The default uniforms of a window shape are #2669's (scale, mask flag, lookup, no
-    /// fade); the switches change only what they name.
+    /// The default uniforms of a window shape are #2669's (scale, mask flag, orientation, no
+    /// fade), read at the vertex normal since #8729; the switches change only what they name.
     #[test]
     fn uniforms_carry_the_set_and_the_switches() {
         let d = EnvAids::default();
         let (e, how) = env_uniforms(&env(true, false), MaskMode::Slot5, true, &d);
         assert_eq!(e, Vec4::new(1.2, 1.0, 0.0, 0.0), "no distance fade by default");
-        assert_eq!(how, Vec4::new(0.0, 0.0, 1.0, 1.0));
+        assert_eq!(how, Vec4::new(0.0, 2.0, 1.0, 2.0), "glass is scaled by the scene light (#8583), at the vertex normal (#8729)");
         let (e, how) = env_uniforms(&env(false, true), MaskMode::Full, false, &d);
         assert_eq!(e, Vec4::new(1.2, 0.0, 0.0, 0.0));
         assert_eq!(how, Vec4::new(4.0, 2.0, 0.0, 2.0), "game axes, the vertex normal, scaled by the scene light by default");
@@ -730,28 +740,28 @@ mod tests {
         assert_eq!(e, Vec4::new(2.4, 2.0, ENV_MAP_LOD1, ENV_MAP_LOD2), "the switch turns the fade on");
         assert_eq!(how, Vec4::new(1.0, 1.0, 0.0, 1.0));
         let (_, how) = env_uniforms(&env(true, true), MaskMode::Full, true, &a);
-        assert_eq!(how, Vec4::new(0.0, 0.0, 1.0, 1.0), "the window orientation and no light: LIGHT names the other set");
+        assert_eq!(how, Vec4::new(0.0, 2.0, 1.0, 2.0), "the window orientation, the scene light and the vertex normal: LIGHT and NORMAL name the other set");
         let (e, how) = env_uniforms(&env(true, false), MaskMode::Full, true, &EnvAids { strength: 0.0, ..d });
-        assert_eq!((e.x, how.w), (0.0, 1.0), "strength 0 still marks the shape, so a premultiplied pane is premultiplied");
+        assert_eq!((e.x, how.w), (0.0, 2.0), "strength 0 still marks the shape, so a premultiplied pane is premultiplied");
         let (_, how) = env_uniforms(&env(false, false), MaskMode::Full, false, &a);
         assert_eq!(how.y, 0.0, "fade-flag: no light on a shape without bit 15");
         let lit_windows = EnvAids { light_window: EnvLight::Scene, light: EnvLight::Off, ..d };
         assert_eq!(env_uniforms(&env(true, false), MaskMode::Full, true, &lit_windows).1.y, 2.0);
         assert_eq!(env_uniforms(&env(false, false), MaskMode::Full, false, &lit_windows).1.y, 0.0);
+        let unlit_windows = EnvAids { light_window: EnvLight::Off, ..d };
+        assert_eq!(env_uniforms(&env(true, false), MaskMode::Full, true, &unlit_windows).1.y, 0.0, "LIGHT_WINDOW=off: #2462's unscaled glass");
     }
 
     /// #6255: a window-flagged shape drawn opaque or alpha-tested (the Vikki and Vance
     /// diner counter, `dinercounter01.nif`, flags 0x82200181, no blend) is scaled by the
-    /// scene light like a shape without the flag, keeping the window lookup; a blended
-    /// window shape (glass, #2462's Camp McCarran pane) stays unscaled. `LIGHT` decides
-    /// the opaque one, `LIGHT_WINDOW` only the glass.
+    /// scene light like a shape without the flag, keeping the window lookup. `LIGHT`
+    /// decides the opaque one, `LIGHT_WINDOW` only the glass (both the scene light by
+    /// default since #8583: next test).
     #[test]
     fn an_opaque_window_shape_is_scaled_by_the_scene_light() {
         let d = EnvAids::default();
         let (_, opaque) = env_uniforms(&env(true, false), MaskMode::Slot5, false, &d);
-        assert_eq!(opaque, Vec4::new(0.0, 2.0, 1.0, 1.0), "window lookup and mark, scaled by the scene light");
-        let (_, glass) = env_uniforms(&env(true, false), MaskMode::Slot5, true, &d);
-        assert_eq!(glass.y, 0.0, "glass keeps #2462's unscaled term");
+        assert_eq!(opaque, Vec4::new(0.0, 2.0, 1.0, 2.0), "window lookup and mark, scaled by the scene light");
         assert_eq!(d.light_for(true, false), d.light_for(false, false));
         assert_eq!(d.light_for(false, true), EnvLight::Scene, "a blended shape without the flag keeps the other rule");
         let off = EnvAids { light: EnvLight::Off, light_window: EnvLight::Scene, ..d };
@@ -759,9 +769,39 @@ mod tests {
         assert_eq!(env_uniforms(&env(true, false), MaskMode::Full, true, &off).1.y, 2.0, "LIGHT_WINDOW names the glass");
     }
 
+    /// #8583: a blended window-flagged shape (the beer bottle, `clutter\food\beerbottle01.nif`,
+    /// flags 0x82200181, NiAlphaProperty 4333, `Bronze_e.dds` at 0.8; the Camp McCarran
+    /// escalator glass, `nv_mccarran_terminalint02_esc1.nif`, flags 0x82200089,
+    /// `ShinyBright_e.dds` at 1.0) is scaled by the scene light like every other reflecting
+    /// shape, so in a dark room its reflection is dark; it stays premultiplied and keeps the
+    /// window lookup. `LIGHT_WINDOW=off` gives #2462's unscaled glass back.
+    #[test]
+    fn a_blended_window_shape_is_scaled_by_the_scene_light() {
+        let d = EnvAids::default();
+        for scale in [0.8, 1.0] {
+            let shape = ShapeEnv { scale, ..env(true, false) };
+            let (e, how) = env_uniforms(&shape, MaskMode::Full, true, &d);
+            assert_eq!(e.x, scale);
+            assert_eq!(how, Vec4::new(Axes::Base as u8 as f32, 2.0, 1.0, 2.0), "window lookup and mark, scaled by the scene light");
+            assert_eq!(env_alpha_mode(AlphaMode::Blend, Some(true), &d), AlphaMode::Premultiplied, "still added over the blend");
+        }
+        assert_eq!(d.light_for(true, true), d.light_for(true, false), "glass and the opaque window shape take the same light");
+        assert_eq!(d.light_for(true, true), d.light_for(false, true));
+        // A dim interior: ambient (0.06, 0.05, 0.05), a faint directional (0.04, 0.04, 0.03),
+        // as display values. The reflection is scaled by the room's light, about a tenth.
+        let (exposure, pi) = (0.25, std::f32::consts::PI);
+        let dim = scene_light(Vec3::new(0.06, 0.05, 0.05) / exposure, -1.0, &[Vec3::new(0.04, 0.04, 0.03) * pi / exposure], exposure);
+        assert!((dim - Vec3::new(0.10, 0.09, 0.08)).abs().max_element() < 1e-5, "{dim}");
+        let shader = include_str!("nif_material.wesl").replace("\r\n", "\n");
+        assert_eq!(shader.matches("if surface.env_how.y > 1.5 {\n                reflection *= env_scene_light();").count(), 1, "the shader scales by env_how.y 2 whatever env_how.z");
+        let off = EnvAids { light_window: EnvLight::Off, ..d };
+        assert_eq!(env_uniforms(&env(true, false), MaskMode::Full, true, &off).1.y, 0.0);
+    }
+
     /// The default lookups (#4392): another shape reads the cube at the interpolated normal in
-    /// the game's axes, a window at the shading normal in #2669's. Each half alone gives a third
-    /// direction, so undoing either fails. The shader's function is the mirror's, line by line.
+    /// the game's axes, a window at the interpolated normal too (#8729) in #2669's axes. Each
+    /// half alone gives a third direction, so undoing either fails. The shader's function is the
+    /// mirror's, line by line.
     #[test]
     fn the_lookup_takes_the_vertex_normal_and_the_game_axes() {
         let d = EnvAids::default();
@@ -773,7 +813,11 @@ mod tests {
         };
         let near = |a: Vec3, b: Vec3| assert!((a - b).length() < 1e-5, "{a} is not {b}");
         near(at(false, &d), Vec3::Z);
-        near(at(true, &d), Vec3::NEG_Z);
+        // #8729: a window's bumps do not move its reflection. Vault 22's grimy pane
+        // (`VGlassR01_n.dds`, half its texels tilted more than 7.7 degrees) drew as pale,
+        // hard-edged blotches when the cube was read at the normal-mapped normal.
+        near(at(true, &d), Vec3::Y);
+        near(at(true, &EnvAids { normal_window: EnvNormal::Mapped, ..d }), Vec3::NEG_Z);
         near(at(false, &EnvAids { axes: Axes::Base, ..d }), Vec3::Y);
         near(at(false, &EnvAids { normal: EnvNormal::Mapped, ..d }), Vec3::NEG_Y);
         // The game-space direction as it is: Bevy's (x, y, z) is the game's (x, -z, y).

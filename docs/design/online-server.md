@@ -15080,3 +15080,29 @@ diagrams, with their longer lines, made it tell.
 **Checked** (2026-12-27, build 93b28f70b, a server and a client, Sunny Smiles): engine clippy, the nvf-net tests, the server-conversation tests of fnv-game; Space and the
 left button cut a line, its Goodbye line too, which ends the talk; three presses 0.2 s apart and a click on the first answer 0.2 and 0.3 s after the cut pick nothing; one press
 later picks. **Not checked**: a slow connection, a gamepad.
+
+### 26.270 The parent's drawing, speed-ups and crash fixes, from its v0.11.0 (2026-12-27, claude/project-thread-17o8if-render)
+
+The owner, 2026-12-27: take what the parent repository has gained in drawing, speed and crash fixes since our port of 2026-12-13 (§26.127, its 1f9b22404). Taken as of its 6931cc424, file by file
+(a three-way merge from 1f9b22404); what plays the game, co-op, code mods and seamless doors stayed ours. Client only: no protocol or schema change, and the dedicated server still draws nothing
+(the new plugins that draw are `presentation::drawn`).
+
+- **Crashes and lost graphics cards**: DLSS frame generation is loaded only when the saved choice asks for it (#9822); a guard for broken rays in RT shadows and bounce light (#8407); the bounce light's life
+  cycle (#8765), and a room where it lost the card is left alone at the next start (#7974); bounce light off on AMD integrated graphics under AMD's Windows driver (#8156); "Blend meshes into ground" is greyed out on cards
+  where it is known to crash (#9632); a change of Display sync in exclusive full screen (#7979, Radeon 610M); a run whose card is lost ends in seconds (#8160, `lost_exit.rs`).
+- **Speed**: grass by a small record a plant (#7488); **texture streaming** (#7502, #8412, #9057, #9078), which loads the sharp sizes only where they are seen, and the loading screen waits for the ones near the player;
+  terrain shadows (#8228, #8235, #8238, #8255, #8202, #8770); clouds (#8203); light in the air (#8801, #8810); the shader and pipeline caches (#7857, #8511, #8542, #8550); #8494, #8398, #8143.
+- **Look**: smoke, gas and dust as thick as in the original (#9941, #10083), lamp globes (#9806), a window of Vault 22 (#9026), grey blood (#7928), water (#8667), eye adaptation (#8140), dawn and dusk (#8428),
+  glow cards that fade evenly and whole rooms hidden behind occlusion planes (#9915), water and sky (#10043), cloud variety (#7861), a mod's distant terrain (#9398), no gap as a body is cut apart (#8215, put into our `world.rs` by hand), light beams indoors (`room-beams.md`).
+- **Settings rows**: Texture streaming, **on by default** as the parent has it (a start with no saved row); and, off or as before until chosen, GPU (shown with two or more cards), No sun shadows indoors,
+  Cloud height, Interior light beams, Screen-space reflections and their reach. Laptops with two graphics cards are asked for the fast one (#9135, an export of the .exe).
+- Adaptive quality's step goes on in the run a load starts (#8572). Bevy's warning per idle system after an hour of play is one line now (#9473).
+
+**Left out**: the monitor that goes away (#9883: it changes the parent's copy of winit, which we do not have whole); a water a script enables drawn as water (part of #9915); the clouds' part in the loading screen's wait; the UI layer of frame generation under a tool panel;
+the watch that says in the log what a frozen game was doing (`stall_watch.rs`; it needs the parent's exit watcher); Android, Metal and iOS parts.
+
+**Checked**: clippy (`-D warnings`, all targets) of `nvf-assets`, `nvf-shader-types`, `nvf-play`, `nvforever` and
+of `fnv-bsa`, `fnv-dds`, `fnv-vfs`, `fnv-world`, `fnv-nif`, `nvf-settings-layout`; the tests of `fnv-bsa`, `fnv-dds`, `fnv-vfs` and `nvf-settings-layout`; the
+shader tests (every shader composes and translates on the CPU). `cargo check` of `nvforever` for Windows (x86_64-pc-windows-gnu), which Linux clippy does not see (it found one break in the DLSS loader)
+**Not checked**: a build, and nothing was looked at in a running game. The batch should look at: the start and a second start (caches), a load from the pause menu, going online and through a door, grass, shadows of hills,
+clouds, water, smoke, a long walk with texture streaming on (memory, blurred textures that stay), DLSS and FSR with frame generation, a card without RT, and the server without a window.

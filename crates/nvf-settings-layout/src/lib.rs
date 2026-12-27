@@ -12,6 +12,8 @@
 //! Presentation only: a row keeps its key, note, default and registry group in the game
 //! (`crate::settings` there); this table only says where the page draws it.
 
+pub mod gpu;
+pub mod known_crash;
 pub mod menu;
 pub mod online;
 
@@ -191,7 +193,7 @@ pub const SECTIONS: &[Section] = &[
     section("Gameplay", Some("Combat"), &["localized-dt-dr"]),
     section("Gameplay", Some("Menus"), &["quantity-select-short-keys"]),
     section("Gameplay", Some("Bug Reports"), &["send-reports", "reports-delete"]),
-    section("Display", Some("Screen"), &["monitor", "resolution", "hdr-output", "borderless"]),
+    section("Display", Some("Screen"), &["monitor", "gpu", "resolution", "hdr-output", "borderless"]),
     section("Display", Some("Frame Rate"), &["display-sync", "frame-cap", "physics-rate", "adaptive-quality"]),
     section("Display", Some("Upscaling and Anti-Aliasing"), &["upscaler", "upscaler-quality", "dlss-model", "fsr-library", "anti-aliasing", "sharpen", "pipboy-native-res"]),
     section("Display", Some("Frame Generation and Latency"), &["frame-generation", "frame-generation-frames", "latency-reduction", "deferred-present"]),
@@ -364,10 +366,10 @@ pub const SECTIONS: &[Section] = &[
     section("Graphics", Some("Quality"), &["quality"]),
     // Shadow resolution sizes the flashlight's maps too, so it needs no Sun shadows (no NEEDS
     // line) (#2843).
-    section("Graphics", Some("Shadows"), &["sun-shadows", "shadow-filter", "shadow-resolution", "shadow-distance", "fine-shadows", "cloud-shadows", "terrain-shadows", "light-shadows"]),
-    section("Graphics", Some("Lighting and Effects"), &["ambient-occlusion", "volumetric-clouds", "light-shafts", "heat-haze", "desert-haze", "volumetric-light", "volumetric-light-strength", "aerial-perspective", "night-sky-detail", "physical-pbr", "subsurface-scattering", "ssgi", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "tonemap-preset", "bloom", "grade", "glow", "eye-adaptation", "neon-glow"]),
+    section("Graphics", Some("Shadows"), &["sun-shadows", "shadow-filter", "shadow-resolution", "shadow-distance", "fine-shadows", "no-interior-sun-shadows", "cloud-shadows", "terrain-shadows", "light-shadows"]),
+    section("Graphics", Some("Lighting and Effects"), &["ambient-occlusion", "volumetric-clouds", "cloud-height", "light-shafts", "heat-haze", "desert-haze", "volumetric-light", "volumetric-light-strength", "interior-beams", "aerial-perspective", "night-sky-detail", "physical-pbr", "subsurface-scattering", "ssgi", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "tonemap-preset", "bloom", "grade", "glow", "eye-adaptation", "neon-glow"]),
     section("Graphics", Some("Water"), &["water-reflections", "water-mirror", "water-effects"]),
-    section("Graphics", Some("Detail and Distance"), &["distant-lod", "full-detail", "distant-objects", "grass", "texture-size", "anisotropic", "authored-materials", "authored-reflections", "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "terrain-parallax-depth", "terrain-parallax-contrast", "mesh-terrain-blend", "occlusion-culling", "smooth-terrain", "decal-limit", "object-distance", "actor-distance", "item-distance", "grass-distance", "tree-distance", "distant-lights"]),
+    section("Graphics", Some("Detail and Distance"), &["distant-lod", "full-detail", "distant-objects", "grass", "texture-size", "texture-streaming", "anisotropic", "authored-materials", "authored-reflections", "screen-space-reflections", "screen-space-reflections-reach", "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "terrain-parallax-depth", "terrain-parallax-contrast", "mesh-terrain-blend", "occlusion-culling", "smooth-terrain", "decal-limit", "object-distance", "actor-distance", "item-distance", "grass-distance", "tree-distance", "distant-lights"]),
     // NPC diagonal movement beside the other actors' animation rows (#6536).
     section("Graphics", Some("World and Animation"), &["head-tracking", "foot-ik", "npc-diagonal-movement", "sky-clock"]),
     // The owner's own layout of the movement work (tech/movement-inertia, 2026-11-15).
@@ -1177,6 +1179,12 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("shadow-filter", "sun-shadows", "Needs Sun Shadows."),
     ("shadow-distance", "sun-shadows", "Needs Sun Shadows."),
     ("fine-shadows", "sun-shadows", "Needs Sun Shadows."),
+    ("no-interior-sun-shadows", "sun-shadows", "Needs Sun Shadows."),
+    // The cloud base's height moves only the archetype clouds, drawn with Volumetric clouds
+    // on under Physical lighting (the game's page also by its own rule, nvforever settings.rs
+    // `cloud_height_status`, which follows this run's Physical lighting).
+    ("cloud-height", "volumetric-clouds", "Needs Volumetric Clouds."),
+    ("cloud-height", "physical-pbr", "Needs Physical Lighting."),
     ("eye-adaptation", "glow", "Needs Light Glow (HDR)."),
     ("neon-glow", "glow", "Needs Light Glow (HDR)."),
     ("volumetric-light-strength", "volumetric-light", "Needs Volumetric Light."),
@@ -1197,6 +1205,14 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("tree-distance", "distant-lod", "Needs Distant terrain and objects."),
     // #2981: the reflections act only on authored materials, so the row greys while they are off.
     ("authored-reflections", "authored-materials", "Needs Authored materials."),
+    // The screen-space reflections replace the cube's reflection on authored materials, so
+    // they need both rows (the run's cube, surface_buffer/reflect.rs `running`).
+    ("screen-space-reflections", "authored-materials", "Needs Authored materials."),
+    ("screen-space-reflections", "authored-reflections", "Needs Reflections on authored materials."),
+    // Its reach applies only where it draws, so it greys as the row does, then while the row is off.
+    ("screen-space-reflections-reach", "authored-materials", "Needs Authored materials."),
+    ("screen-space-reflections-reach", "authored-reflections", "Needs Reflections on authored materials."),
+    ("screen-space-reflections-reach", "screen-space-reflections", "Needs Screen-space reflections."),
     // #3009: the ray-traced rows act only with the bounce light (the lamp shadows trace the room
     // its live updates keep).
     ("rt-bounce-light-outdoors", "rt-bounce-light", "Needs Ray-traced bounce light."),

@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const WATER: u32 = 0x800;
 const WATER_REMAPPED: u32 = 0x801;
+/// Placeable waters: of [`WATER`], and of a water type no plugin has.
+const POOL: u32 = 0x810;
+const POOL_NO_TYPE: u32 = 0x811;
 
 struct EmptyData(PathBuf);
 impl Drop for EmptyData {
@@ -65,6 +68,12 @@ fn setup_flags(cell_flags: u8, world_flags: u8) -> (App, Entity, EmptyData) {
                 ),
             ]
             .concat(),
+        ),
+        top(
+            b"PWAT",
+            &[(POOL, WATER), (POOL_NO_TYPE, 0x8FF)]
+                .map(|(id, water)| record(b"PWAT", 0, id, &[sub(b"DNAM", [1u32.to_le_bytes(), water.to_le_bytes()].concat())]))
+                .concat(),
         ),
     ]
     .concat();

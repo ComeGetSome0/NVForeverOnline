@@ -14,6 +14,8 @@
 //! (`RenderErrorPolicy::Recover` warns of strobing); starting again from the autosave is
 //! the reliable way back.
 //!
+//! The close itself has a deadline (lost_exit.rs): a lost device's teardown can wait forever.
+//!
 //! Log: `render: the GPU device was lost …; autosaving, then the game closes`,
 //! `render: GPU lost: autosaved to <path>; the game closes` (or `… not saved: <why>`).
 //!
@@ -125,9 +127,23 @@ pub fn after_loss(world: &mut World) {
         Ok(p) => error!("render: GPU lost: autosaved to {}; the game closes", p.display()),
         Err(e) => error!("render: GPU lost: not saved: {e}; the game closes"),
     }
-    crate::crash::tell_player(&player_text(&why, &saved));
-    CLOSING.store(true, Ordering::SeqCst);
-    world.write_message(AppExit::error());
+    // The normal shutdown of a lost device can wait forever on the driver: the watchdog ends
+    // the process a few seconds after the message box (lost_exit.rs).
+    #[cfg(not(test))]
+    let arm = crate::lost_exit::arm;
+    #[cfg(test)]
+    let arm = |_: &'static crate::lost_exit::Watch| true;
+    crate::lost_exit::end_run(
+        || {},
+        arm,
+        crate::crash::shows_player(),
+        || crate::crash::tell_player(&player_text(&why, &saved)),
+        || {
+            CLOSING.store(true, Ordering::SeqCst);
+            world.write_message(AppExit::error());
+        },
+        || crate::lost_exit::end_process(crate::lost_exit::NO_WATCHDOG),
+    );
 }
 
 /// Log the adapter the renderer uses, again whenever it changes.

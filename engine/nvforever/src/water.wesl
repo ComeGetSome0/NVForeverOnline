@@ -6,7 +6,7 @@
 import bevy_pbr::{
     render::forward_io::VertexOutput,
     render::mesh_functions::get_tag,
-    render::mesh_view_bindings::{view, globals, lights, view_transmission_texture, view_transmission_sampler, fog as distance_fog},
+    render::mesh_view_bindings::{view, globals, lights, view_transmission_texture, view_transmission_sampler},
     render::pbr_types,
     render::pbr_functions,
     render::view_transformations::{ndc_to_uv, position_ndc_to_world},
@@ -17,8 +17,17 @@ import bevy_pbr::{
 // sun's highlight, only while the view has the plumbing.
 @if(NVF_SUN_VISIBILITY) import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT;
 @if(NVF_SUN_VISIBILITY) import nvforever::sun_visibility::nvf_sun_visibility;
+@if(DISTANCE_FOG) import bevy_pbr::render::mesh_view_bindings::fog as view_fog;
+@if(DISTANCE_FOG) import bevy_pbr::render::mesh_view_types::FOG_MODE_LINEAR;
 import nvforever::caustics::nvf_caustics_filtered;
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
+// The lamps above the surface on the bed seen through it (#4829, `lamps_through_water`).
+@if(!NVF_WATER_PHYSICAL) import bevy_pbr::render::{
+    mesh_view_bindings::clustered_lights,
+    mesh_view_types::POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE,
+    clustered_forward as clustering,
+    pbr_lighting::getDistanceAttenuation,
+};
 
 // During temporal upscaling, the main pass occupies only the render-sized region
 // of full-sized attachments. Geometry UVs and texture UVs are distinct.
@@ -60,7 +69,9 @@ struct WaterParams {
     // per layer: uv velocity (per second), 1 / uv scale (per world unit), amplitude
     layers: array<vec4<f32>, 3>,
     // x = Bevy y of the plane the reflection texture shows, y = 1 when it is in use,
-    // z = 1 when screen-space reflections stand in where it is not (enhanced graphics)
+    // z = 1 when screen-space reflections stand in where it is not (enhanced graphics),
+    // w = 1 when the texture is looked up by reflection_clip_from_world (another camera
+    // than the one the mirror follows draws water: a scope's lens, a picture-in-picture)
     reflection_plane: vec4<f32>,
     // ripple grid: game x, y of its corner, units per cell, height scale (0: none)
     ripple: vec4<f32>,
@@ -70,6 +81,9 @@ struct WaterParams {
     seen_plane: vec4<f32>,
     // xyz = direction toward the sun (Bevy world), w = enabled daylight strength.
     water_sun: vec4<f32>,
+    // The mirror camera's lookup (the main view's unjittered clip-from-world), used in
+    // place of the drawing view's while reflection_plane.w is 1 (reflection.rs, #5071).
+    reflection_clip_from_world: mat4x4<f32>,
     shot_rings: array<ShotRing, 8>,
 };
 
@@ -80,17 +94,20 @@ struct WaterParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var reflection_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var ripple_texture: texture_2d<f32>;
 // Reset/tagged before the draw and copied after it (reflection.rs WaterSample).
+@if(NVF_WATER_SEEN_BUFFER)
 struct WaterVisibility {
     count: atomic<u32>,
     generation: u32,
     frame: u32,
     time_bits: u32,
 };
+@if(NVF_WATER_SEEN_BUFFER)
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var<storage, read_write> water_seen: WaterVisibility;
 
 // Whether opaque surfaces (depth prepass) lie in front of this fragment in every sample
 // of its pixel: the depth test would throw the whole pixel away. Reverse z: nearer is
 // larger. False without a prepass.
+@if(NVF_WATER_SEEN_BUFFER)
 fn hidden_by_scene(fc: vec4<f32>) -> bool {
     @if(DEPTH_PREPASS && MULTISAMPLED) if true {
         let n = textureNumSamples(depth_prepass_texture);
@@ -269,6 +286,117 @@ const REFRACTION_DEPTH: f32 = 200.0;
 const SHALLOW_TINT_LENGTH: f32 = 90.0;
 const SHALLOW_TINT_FLOOR: f32 = 0.62;
 
+// Lamps above the surface on what is seen through it (#4829). The bed behind the water is
+// the opaque pass's picture, lit there by every lamp as if no water lay between them: a
+// muzzle flash over the shallows brightened the lakebed through the surface more than the
+// water's own body, which shows the same light only at the surface, so the bed stood out
+// for the flash's time. The light that reaches a submerged receiver from a lamp above has
+// crossed the water on its way down; here it takes the same loss in the water as the view
+// ray does on its way up (`water_transmission`, the opacity ramp and the shallow tint
+// below), over the length of its own path under the surface [design: the original's
+// lighting of submerged surfaces by its lamps is not known; its water is drawn over the
+// bed as a fogged body, hypothesis]. Only that light is taken: the opacity of the body,
+// the fog's transmission of the view ray, the sun and the ambient light are as they were.
+//
+// The share is estimated in the display-value lighting sum (nvforever lights.rs
+// DISPLAY_HELPERS: shown colour = texture x (ambient + sun + lamps), each lamp colour x
+// attenuation x N.L), at the receiver, facing up [design: the bed's normal is not in the
+// depth prepass; a flat bed's], without shadows or ambient occlusion (they only lower the
+// rest of the sum, so the lamps' share is not overstated where the bed is in shade but is
+// understated there: the bed is darkened less than exactly). The texture cancels:
+// the receiver's colour is scaled by (sum - lost) / sum in display values, which is
+// that ratio to the 2.2 in the copy's light [approximation of the sRGB curve]. The
+// Physical lighting row's sum (image-based ambient) is not that one: there the bed keeps
+// its lamps (`NVF_WATER_PHYSICAL`, water.rs).
+//
+// The light's path from a lamp at height above the surface to a receiver `depth` under
+// it: the part of the straight line below the plane (no bending at the surface
+// [design]).
+fn lamp_path_in_water(receiver: vec3<f32>, surface_y: f32, lamp: vec3<f32>) -> f32 {
+    let depth = surface_y - receiver.y;
+    let to_lamp = lamp - receiver;
+    if depth <= 0.0 || to_lamp.y <= depth {
+        return 0.0;
+    }
+    return depth * length(to_lamp) / to_lamp.y;
+}
+
+// What the water lets through over `length` of path, `depth` being how far below the
+// surface the receiver lies: the body's opacity as the view ray takes it (cell water: the
+// ramp from the fog's near to far plane, gathered twice as fast at its thin end and more
+// as the bed descends; placed water: the ramp times the above fog's amount) and, for cell
+// water, the shallow hue over SHALLOW_TINT_LENGTH (the fragment's own lines, below).
+// Mirrored on the CPU by water.rs `lamp_transmission`.
+fn water_transmission(length: f32, depth: f32, fog: vec4<f32>) -> vec3<f32> {
+    let ray01 = clamp((length - fog.x) / max(fog.y - fog.x, 1.0), 0.0, 1.0);
+    var opacity = ray01;
+    var tint = vec3(1.0);
+    if water.under_fog.w > 0.5 && fog.y > max(fog.x, 0.0) {
+        let column = smoothstep(max(fog.x, 0.0), fog.y, depth);
+        opacity += (1.0 - ray01) * ray01 * column;
+        opacity = 1.0 - (1.0 - opacity) * (1.0 - ray01);
+        let hue = water.shallow.rgb / max(max(water.shallow.r, max(water.shallow.g, water.shallow.b)), 1e-3);
+        tint = mix(hue * SHALLOW_TINT_FLOOR, vec3(1.0), exp(-max(length, 0.0) / SHALLOW_TINT_LENGTH));
+    }
+    if water.above_fog.w > 0.5 {
+        opacity *= clamp(water.above_fog.z, 0.0, 1.0);
+    }
+    return (1.0 - opacity) * tint;
+}
+
+// The factor the light of the receiver seen through the water (its picture in the copy)
+// is scaled by: 1 where no lamp above the surface lights it. `fc`: the receiver's pixel
+// (main pass frame coordinates).
+@if(!NVF_WATER_PHYSICAL)
+fn lamps_through_water(receiver: vec3<f32>, surface_y: f32, fc: vec2<f32>, fog: vec4<f32>) -> vec3<f32> {
+    if lights.ambient_color.a >= 0.0 || receiver.y >= surface_y {
+        return vec3(1.0);
+    }
+    let N = vec3(0.0, 1.0, 0.0);
+    let k = view.exposure / 3.14159265;
+    let view_z = dot(vec4(view.view_from_world[0].z, view.view_from_world[1].z, view.view_from_world[2].z, view.view_from_world[3].z), vec4(receiver, 1.0));
+    let ranges = clustering::unpack_clusterable_object_index_ranges(clustering::view_fragment_cluster_index(fc, view_z, view.clip_from_view[3].w == 1.0));
+    var lamps = vec3(0.0);
+    var lost = vec3(0.0);
+    for (var i = ranges.first_point_light_index_offset; i < ranges.first_rect_light_index_offset; i += 1u) {
+        let id = clustering::get_clusterable_object_id(i);
+        let light = &clustered_lights.data[id];
+        let to_light = (*light).position_radius.xyz - receiver;
+        let d2 = dot(to_light, to_light);
+        if d2 * (*light).color_inverse_square_range.w >= 1.0 {
+            continue;
+        }
+        var cone = 1.0;
+        if i >= ranges.first_spot_light_index_offset {
+            // Bevy's spot cone (nvforever lights.rs `nvf_spot_display`).
+            var spot_dir = vec3((*light).light_custom_data.x, 0.0, (*light).light_custom_data.y);
+            spot_dir.y = sqrt(max(0.0, 1.0 - spot_dir.x * spot_dir.x - spot_dir.z * spot_dir.z));
+            if ((*light).flags & POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE) != 0u {
+                spot_dir.y = -spot_dir.y;
+            }
+            let c = saturate(dot(-spot_dir, normalize(to_light)) * (*light).light_custom_data.z + (*light).light_custom_data.w);
+            cone = c * c;
+        }
+        let n_dot_l = saturate(dot(N, to_light * inverseSqrt(max(d2, 0.0001))));
+        let s = (*light).color_inverse_square_range.rgb * (getDistanceAttenuation(d2, (*light).color_inverse_square_range.w) * n_dot_l * cone * k);
+        lamps += s;
+        let path = lamp_path_in_water(receiver, surface_y, (*light).position_radius.xyz);
+        if path > 0.0 {
+            lost += s * (vec3(1.0) - water_transmission(path, surface_y - receiver.y, fog));
+        }
+    }
+    if all(lost <= vec3(0.0)) {
+        return vec3(1.0);
+    }
+    var sum = max(lights.ambient_color.rgb * view.exposure, vec3(0.0)) + lamps;
+    for (var i = 0u; i < lights.n_directional_lights; i += 1u) {
+        let sun = lights.directional_lights[i];
+        sum += sun.color.rgb * (saturate(dot(N, sun.direction_to_light)) * k);
+    }
+    let kept = clamp((sum - lost) / max(sum, vec3(1e-4)), vec3(0.0), vec3(1.0));
+    return pow(kept, vec3(2.2));
+}
+
 // Whether depth prepass value `d` is a world surface: not the sky (0), and not the
 // first-person arms and weapon, whose depth is squeezed into the nearest share of the range
 // (first_person_depth.wesl) and gives no world position (underwater_caustics.wesl skips
@@ -289,20 +417,41 @@ fn scene_point(fc: vec2<f32>) -> vec4<f32> {
     return vec4(0.0);
 }
 
+// Result of water screen-space reflection (`ssr`):
+// - `color`: opaque transmission copy colour (already fogged at `hit_dist`, and tonemapped under
+//   `TONEMAP_IN_SHADER`).
+// - `trust`: blend weight in [0, 1] combining screen-edge fade, march-end fade, and camera-facing
+//   ray fade (0: no hit).
+// - `hit_dist`: radial distance from the camera to the reflected hit point (game units), used to
+//   avoid double-fogging hits at or beyond the water surface's distance [design, #8590].
+struct SsrHit {
+    color: vec3<f32>,
+    trust: f32,
+    hit_dist: f32,
+}
+
 // Screen-space reflections (enhanced graphics, graphics-enhanced.md §3.8): where the
-// mirrored camera does not show this plane (water at another height, interiors), the
-// reflected ray is marched through the depth prepass and the opaque picture (the
-// transmission copy) is taken where it passes behind something. Steps grow by SSR_GROWTH
-// from SSR_FIRST units, SSR_STEPS of them (about 9,000 units in all), then four halvings
-// [engineering choices, by eye]. Returns the colour (the opaque pass's output, as the copy
-// holds it: fogged at the hit's own distance, and tonemapped when the shader tonemaps) and
-// in w how much to trust it (0: no hit). The first-person arms and weapon are never hit.
+// mirrored camera does not show this plane (water at another height, interiors, or with
+// `water_mirror` off), the reflected ray is marched through the depth prepass and the opaque
+// picture (the transmission copy) is taken where it passes behind something. Steps grow by
+// SSR_GROWTH from SSR_FIRST units, SSR_STEPS of them (about 9,000 units in all), then four
+// halvings [engineering choices, by eye]. The first-person arms and weapon are never hit.
 const SSR_STEPS: i32 = 28;
 const SSR_FIRST: f32 = 24.0;
 const SSR_GROWTH: f32 = 1.16;
-fn ssr(pos: vec3<f32>, R: vec3<f32>) -> vec4<f32> {
+const SSR_EDGE_FADE: f32 = 0.1;
+const SSR_BACK_FADE_START: f32 = 0.35;
+const SSR_BACK_FADE_END: f32 = 0.85;
+const SSR_FOG_DEFICIT_EPS: f32 = 1.0;
+fn ssr(pos: vec3<f32>, R: vec3<f32>) -> SsrHit {
     @if(DEPTH_PREPASS) let o = (view.view_from_world * vec4(pos, 1.0)).xyz;
     @if(DEPTH_PREPASS) let d = normalize((view.view_from_world * vec4(R, 0.0)).xyz);
+    // Rays reflecting back toward the camera (positive view-space Z) fade smoothly into the
+    // sky fallback instead of popping when they cross the near plane [design, #8590].
+    @if(DEPTH_PREPASS) let back_fade = 1.0 - smoothstep(SSR_BACK_FADE_START, SSR_BACK_FADE_END, d.z);
+    @if(DEPTH_PREPASS) if back_fade <= 0.0 {
+        return SsrHit(vec3(0.0), 0.0, 0.0);
+    }
     @if(DEPTH_PREPASS) let size = view.main_pass_viewport.zw;
     @if(DEPTH_PREPASS) var t0 = 0.0;
     @if(DEPTH_PREPASS) var t = SSR_FIRST;
@@ -310,12 +459,12 @@ fn ssr(pos: vec3<f32>, R: vec3<f32>) -> vec4<f32> {
     @if(DEPTH_PREPASS) for (var i = 0; i < SSR_STEPS; i++) {
         let p = o + d * t;
         if p.z >= -1.0 {
-            return vec4(0.0);
+            return SsrHit(vec3(0.0), 0.0, 0.0);
         }
         let clip = view.clip_from_view * vec4(p, 1.0);
         let uv = ndc_to_uv(clip.xy / clip.w);
         if any(uv < vec2(0.0)) || any(uv > vec2(1.0)) {
-            return vec4(0.0);
+            return SsrHit(vec3(0.0), 0.0, 0.0);
         }
         let scene = prepass_utils::prepass_depth(vec4(view.main_pass_viewport.xy + uv * size, 0.0, 1.0), 0u);
         // Distance along the view axis of the ray's point and of the scene there
@@ -344,18 +493,22 @@ fn ssr(pos: vec3<f32>, R: vec3<f32>) -> vec4<f32> {
             }
             let ph = o + d * hi;
             let ch = view.clip_from_view * vec4(ph, 1.0);
+            if ch.w <= 0.0 {
+                return SsrHit(vec3(0.0), 0.0, 0.0);
+            }
             let uh = ndc_to_uv(ch.xy / ch.w);
             let c = textureSampleLevel(view_transmission_texture, view_transmission_sampler, transmission_uv(uh), 0.0).rgb;
-            // Less trust near the picture's edges and towards the end of the march.
+            // Smoothly feather near the picture's edges, toward the end of the march, and for
+            // rays turning back toward the camera.
             let edge = min(min(uh.x, 1.0 - uh.x), min(uh.y, 1.0 - uh.y));
-            let trust = smoothstep(0.0, 0.08, edge) * (1.0 - smoothstep(0.6, 1.0, f32(i) / f32(SSR_STEPS)));
-            return vec4(c, trust);
+            let trust = smoothstep(0.0, SSR_EDGE_FADE, edge) * (1.0 - smoothstep(0.6, 1.0, f32(i) / f32(SSR_STEPS))) * back_fade;
+            return SsrHit(c, trust, length(ph));
         }
         t0 = t;
         stride *= SSR_GROWTH;
         t += stride;
     }
-    return vec4(0.0);
+    return SsrHit(vec3(0.0), 0.0, 0.0);
 }
 
 // Slope (dh/dx, dh/dy in game space) of one noise layer: height = texture channel `mask`
@@ -386,53 +539,147 @@ fn sky_colour(y: f32) -> vec3<f32> {
 
 // [design] Use the reconstructed receiver normal so a vertical wall makes
 // less wash. Reject widely separated samples at depth discontinuities.
-fn shoreline_bed_fade(bed: vec3<f32>) -> f32 {
+fn shoreline_bed_fade(bed: vec3<f32>) -> vec2<f32> {
     let dx = dpdx(bed);
     let dy = dpdy(bed);
     let normal = cross(dx, dy);
     let upward = abs(normal.y) / max(length(normal), 1e-4);
     let support = 1.0 - smoothstep(9.0, 28.0, max(length(dx), length(dy)));
-    return smoothstep(0.30, 0.82, upward) * support;
+    // [design] Keep wind shelter on level beds, but require a 3-16% grade
+    // for wash. The horizontal normal measures rise/run without view scaling.
+    let grade = length(normal.xz) / max(abs(normal.y), 1e-4);
+    return vec2(smoothstep(0.30, 0.82, upward) * support, smoothstep(0.03, 0.16, grade));
 }
 
-// [design] A broken wash advances and retreats over the undistorted bed depth.
-// World-space phase and breakup keep sparse patches attached to the shallows.
+// [design] Smooth world-space value noise, independent of the water record's texture.
+fn shore_hash(cell: vec2<f32>) -> f32 {
+    let p = fract(cell.xyx * vec3(0.1031, 0.1030, 0.0973));
+    let q = p + dot(p, p.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+fn shore_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let u = smoothstep(vec2(0.0), vec2(1.0), fract(p));
+    return mix(mix(shore_hash(i), shore_hash(i + vec2(1.0, 0.0)), u.x),
+               mix(shore_hash(i + vec2(0.0, 1.0)), shore_hash(i + vec2(1.0)), u.x), u.y);
+}
+
+// [design] Vary crest timing over broad stretches and warp the smaller flecks.
 fn shoreline_foam(g: vec2<f32>, depth: f32, t: f32) -> f32 {
-    let phase = dot(g, vec2(0.023, -0.018));
-    let wash = 0.5 + 0.5 * sin(2.1 * t + 1.4 * sin(phase));
+    let warp = shore_noise(g / 96.0) - 0.5;
+    let wash = 0.5 + 0.5 * sin(2.1 * t + 5.0 * warp);
     let crest_depth = mix(2.5, 12.0, wash);
     let crest = 1.0 - smoothstep(0.7, 5.6, abs(depth - crest_depth));
-    let flow = g + t * vec2(2.2, -1.1);
-    let breakup = sin(dot(flow, vec2(0.072, 0.049)))
-        + 0.55 * sin(dot(flow, vec2(-0.051, 0.083)) + 0.7 * sin(phase));
-    let patches = smoothstep(0.16, 1.22, breakup);
+    let flow = g + t * vec2(2.2, -1.1) + warp * vec2(32.0, -47.0);
+    let breakup = mix(shore_noise(flow / 31.0), shore_noise(flow / 11.0), 0.35);
+    let patches = smoothstep(0.43, 0.76, breakup);
     return 0.24 * crest * smoothstep(0.8, 3.2, depth) * patches * mix(0.35, 1.0, wash);
+}
+
+// [design] Estimate per-axis angular variance over a pixel (box variance
+// 1/12, doubled angle on reflection, shared between two tangent axes).
+fn reflection_variance(n: vec3<f32>) -> f32 {
+    let dx = dpdx(n);
+    let dy = dpdy(n);
+    return (dot(dx, dx) + dot(dy, dy)) / 6.0;
+}
+
+// [design] Estimate planar reflection UV footprint in texels. Must run in uniform
+// control flow (outside `if above`) for strict WGSL derivative uniformity.
+fn reflection_uv_footprint(uv: vec2<f32>) -> f32 {
+    let tex_size = vec2<f32>(textureDimensions(reflection_texture));
+    let uv_clamped = clamp(uv, vec2(0.0), vec2(1.0));
+    let duv_dx = dpdx(uv_clamped) * tex_size;
+    let duv_dy = dpdy(uv_clamped) * tex_size;
+    return max(length(duv_dx), length(duv_dy));
+}
+
+fn reflection_karis_weight(c: vec3<f32>, karis: f32) -> f32 {
+    let peak = max(0.0, max(c.r, max(c.g, c.b)));
+    return 1.0 / (1.0 + karis * peak);
+}
+
+// [design] Anti-aliased planar reflection lookup: clamp wild ripple UV jumps toward
+// the pixel's coherent mirror sample and suppress single-texel HDR fireflies across
+// unresolved wave footprints, while leaving calm/resolved reflections untouched.
+fn sample_world_reflection(uv: vec2<f32>, uv_anchor: vec2<f32>, variance: f32, uv_spread: f32) -> vec3<f32> {
+    let tex_size = vec2<f32>(textureDimensions(reflection_texture));
+    let uv_clamped = clamp(uv, vec2(0.0), vec2(1.0));
+    let anchor_clamped = clamp(uv_anchor, vec2(0.0), vec2(1.0));
+    let var_term = sqrt(max(variance, 0.0)) * 22.0;
+    let activity = max(uv_spread, var_term);
+    // Keep calm/resolved reflections untouched; damp only high-frequency scatter.
+    let damp = smoothstep(1.5, 6.5, activity);
+    let center = mix(uv_clamped, anchor_clamped, damp * 0.90);
+    let radius = clamp((activity - 0.8) * 0.85, 0.0, 5.0) / tex_size;
+    let karis = smoothstep(0.8, 3.0, activity);
+    let c0 = textureSampleLevel(reflection_texture, reflection_sampler, center, 0.0).rgb;
+    if all(radius <= vec2(0.0)) {
+        return c0;
+    }
+    let o1 = vec2(0.866, 0.5) * radius;
+    let o2 = vec2(-0.5, 0.866) * radius;
+    let c1 = textureSampleLevel(reflection_texture, reflection_sampler, clamp(center + o1, vec2(0.0), vec2(1.0)), 0.0).rgb;
+    let c2 = textureSampleLevel(reflection_texture, reflection_sampler, clamp(center - o1, vec2(0.0), vec2(1.0)), 0.0).rgb;
+    let c3 = textureSampleLevel(reflection_texture, reflection_sampler, clamp(center + o2, vec2(0.0), vec2(1.0)), 0.0).rgb;
+    let c4 = textureSampleLevel(reflection_texture, reflection_sampler, clamp(center - o2, vec2(0.0), vec2(1.0)), 0.0).rgb;
+    // Use peak channel so saturated blue/yellow/red HDR bulbs are damped equally with white.
+    let w0 = reflection_karis_weight(c0, karis);
+    let w1 = reflection_karis_weight(c1, karis);
+    let w2 = reflection_karis_weight(c2, karis);
+    let w3 = reflection_karis_weight(c3, karis);
+    let w4 = reflection_karis_weight(c4, karis);
+    return (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 + c4 * w4) / (w0 + w1 + w2 + w3 + w4);
+}
+
+// The surface seen from under water (#2916) [hypothesis, nothing fitted: world.md §6 "Under-water
+// colour"]: with f the share of the camera's under-water fog over the `dist` units up to the
+// surface, the surface is the water's deep colour over what lies behind it by f, and that
+// picture takes the same fog again, so (1 - f)^2 of the sky's clouds comes through. Mixed as
+// display values, as the game's fog is (fog.rs), with what is behind held to white. The
+// colours are not lit, as the under-water fog's is not (underwater.rs). rgb the picture, a 1;
+// a 0 when the view has no under-water fog (the only linear one).
+fn seen_from_below(behind: vec3<f32>, dist: f32) -> vec4<f32> {
+    @if(DISTANCE_FOG && !TONEMAP_IN_SHADER) if view_fog.mode == FOG_MODE_LINEAR {
+        let f = clamp((dist - view_fog.be.x) / max(view_fog.be.y - view_fog.be.x, 1.0), 0.0, 1.0) * view_fog.base_color.a;
+        let shown = min(pow(max(behind, vec3(0.0)), vec3(1.0 / 2.2)), vec3(1.0));
+        let surface = mix(shown, pow(water.deep.rgb, vec3(1.0 / 2.2)), f);
+        let veiled = mix(surface, pow(max(view_fog.base_color.rgb, vec3(0.0)), vec3(1.0 / 2.2)), f);
+        return vec4(pow(veiled, vec3(2.2)), 1.0);
+    }
+    return vec4(0.0);
 }
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let pos = in.world_position.xyz;
-    // The counter's writes turn off the GPU's early depth test, so water behind the
-    // scene is thrown away here, before the costly part, as the depth test would. What
-    // is left counts, at the reflected height, one pixel in 16 (#1060).
-    //
-    // Keep the texture sampling below in helper functions (layer_slope and the rest):
-    // naga checks uniform control flow per function, and a textureSample written
-    // directly in fragment() after this discard would fail validation, so water would
-    // stop drawing.
-    let hidden = hidden_by_scene(in.position);
-    if hidden {
-        discard;
-    }
-    // Keep the cost at one candidate pixel in 16 per frame. Rotate the grid so a
-    // thin strip of water cannot stay between the same four columns or rows forever.
-    let grid = vec2<u32>(in.position.xy) & vec2(3u);
-    let phase = vec2(globals.frame_count & 3u, (globals.frame_count >> 2u) & 3u);
-    if water.seen_plane.y > 0.5 && abs(pos.y - water.seen_plane.x) < 2.0 && all(grid == phase) {
-        let generation = u32(water.seen_plane.z) | (u32(water.seen_plane.w) << 16u);
-        // A material awaiting GPU preparation can still have the previous probe's uniform.
-        if generation == water_seen.generation {
-            atomicAdd(&water_seen.count, 1u);
+    var hidden = false;
+    @if(NVF_WATER_SEEN_BUFFER) if true {
+        // The counter's writes turn off the GPU's early depth test, so water behind the
+        // scene is thrown away here, before the costly part, as the depth test would. What
+        // is left counts, at the reflected height, one pixel in 16 (#1060).
+        //
+        // Keep the texture sampling below in helper functions (layer_slope and the rest):
+        // naga checks uniform control flow per function, and a textureSample written
+        // directly in fragment() after this discard would fail validation, so water would
+        // stop drawing.
+        // On Android, NVF_WATER_SEEN_BUFFER is omitted so hardware TBDR Early-Z discards
+        // occluded fragments with zero OpKill (#7983).
+        hidden = hidden_by_scene(in.position);
+        if hidden {
+            discard;
+        }
+        // Keep the cost at one candidate pixel in 16 per frame. Rotate the grid so a
+        // thin strip of water cannot stay between the same four columns or rows forever.
+        let grid = vec2<u32>(in.position.xy) & vec2(3u);
+        let phase = vec2(globals.frame_count & 3u, (globals.frame_count >> 2u) & 3u);
+        if water.seen_plane.y > 0.5 && abs(pos.y - water.seen_plane.x) < 2.0 && all(grid == phase) {
+            let generation = u32(water.seen_plane.z) | (u32(water.seen_plane.w) << 16u);
+            // A material awaiting GPU preparation can still have the previous probe's uniform.
+            if generation == water_seen.generation {
+                atomicAdd(&water_seen.count, 1u);
+            }
         }
     }
     let to_cam = view.world_position.xyz - pos;
@@ -454,8 +701,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         if above && behind0.w > 0.5 && shore_depth > 0.0 && shore_depth < 40.0 && dist < 2200.0 {
             let near = 1.0 - smoothstep(1200.0, 2200.0, dist);
             let wind_scale = mix(0.48, 1.0, smoothstep(0.0, 40.0, shore_depth));
-            s *= mix(1.0, wind_scale, near * bed_fade);
-            shore_foam = shoreline_foam(g, shore_depth, t) * (near * bed_fade);
+            s *= mix(1.0, wind_scale, near * bed_fade.x);
+            shore_foam = shoreline_foam(g, shore_depth, t) * (near * bed_fade.x * bed_fade.y);
         }
     }
     s += ripple_slope(g);
@@ -463,6 +710,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     s += shot.xy;
     // Game-space normal (-sx, -sy, 1) in Bevy space.
     var N = normalize(vec3(-s.x, 1.0, s.y));
+    // [design] Soften unresolved wave slopes before they steer Fresnel,
+    // mirror, SSR and refraction. Keep coherent waves intact at any depth.
+    let variance = select(0.0, reflection_variance(N), above);
+    N = normalize(vec3(N.x, N.y * sqrt(1.0 + 128.0 * variance), N.z));
     var up = vec3(0.0, 1.0, 0.0);
     if !above {
         N = -N;
@@ -548,6 +799,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         refracted *= 1.0 + fade * nvf_caustics_filtered(receiver.xyz, pos.y, water.water_sun.xyz, water.water_sun.w, t, footprint);
     }
     let fog = select(water.under_fog, water.above_fog, above);
+    // The lamps above the surface lose their light in the water on the way down to the
+    // receiver, as the view ray does on the way up (#4829, `lamps_through_water`).
+    @if(!NVF_WATER_PHYSICAL)
+    if above && receiver.w > 0.5 && receiver.y < pos.y {
+        refracted *= lamps_through_water(receiver.xyz, pos.y, view.main_pass_viewport.xy + uv * size, fog);
+    }
     // The colour: shallow to deep by the fog depth (#1787). The opacity: by the length of
     // the view ray in the water over the same near to far ramp, at most the above fog's
     // amount for placed water ("controls the transparency of the Deep Color water plane",
@@ -605,45 +862,59 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // The reflected world or sky alone, without the sun's highlight (reflective types).
     var sky = vec3(0.0);
     // Screen-space reflection where the mirror camera does not cover (the copy's values).
-    var traced = vec4(0.0);
+    var traced = SsrHit(vec3(0.0), 0.0, 0.0);
+    // Project the planar reflection lookup and its UV-footprint derivatives outside `if above`
+    // (strict WGSL derivative uniformity).
+    let R = reflect(-V, N);
+    // The mirror image of the wavy reflected ray's point, seen from the camera; for a
+    // flat surface that is this very pixel. Projected without the view's temporal
+    // jitter (FSR, TAA): the reflection camera draws without it, so the jittered
+    // projection put each lookup up to half a render pixel off, differently in every
+    // frame, and the reflections wobbled. Without jitter the two are the same.
+    //
+    // A steep wave seen at a grazing angle reflects the ray down into the water
+    // (R.y < 0), where it would meet the surface again: its mirror image lies above the
+    // plane and the lookup lands on the wrong side of the reflection's horizon (and the
+    // trace marches into the bed). Both lookups take the ray turned level instead, what
+    // a ray skimming the surface sees; continuous as R.y crosses 0 [design]. The floor
+    // above 0 keeps a straight-down R a direction for normalize().
+    let R_level = normalize(vec3(R.x, max(R.y, 1.0e-3), R.z));
+    let mirrored = pos + vec3(R_level.x, -R_level.y, R_level.z) * REFLECTION_SAMPLE_DISTANCE;
+    // The texture holds the view of the camera the mirror follows (the main view). A
+    // camera with another projection or place (the 3D scope's lens, a picture in
+    // picture) looks it up by that view's matrix, passed in the material while one is
+    // on (#5071); a point outside that view is not in the texture, and the sky or
+    // the screen-space trace stands in.
+    let other_view = water.reflection_plane.w > 0.5;
+    // (WGSL's select takes no matrices.)
+    var lookup = view.unjittered_clip_from_world;
+    if other_view {
+        lookup = water.reflection_clip_from_world;
+    }
+    let clip = lookup * vec4(mirrored, 1.0);
+    // Behind the camera (no projection): this pixel's own point, also without jitter.
+    let here = lookup * vec4(pos, 1.0);
+    var uv_here = vec2(0.5);
+    if here.w > 1e-4 {
+        uv_here = ndc_to_uv(here.xy / here.w);
+    }
+    let uv_here_valid = here.w > 1e-4 && all(uv_here >= vec2(0.0)) && all(uv_here <= vec2(1.0));
+    var refl_uv = uv_here;
+    if clip.w > 1e-4 {
+        refl_uv = ndc_to_uv(clip.xy / clip.w);
+    }
+    let uv_anchor = select(refl_uv, uv_here, uv_here_valid);
+    let refl_footprint = reflection_uv_footprint(refl_uv);
     if above {
-        let R = reflect(-V, N);
         let schlick = 0.02 + 0.98 * pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.0);
         fr = clamp(water.surface.x * mix(1.0, schlick, water.surface.y), 0.0, 1.0);
-        // Sampled unconditionally (uniform control flow), used when it shows this plane.
-        // The mirror image of the wavy reflected ray's point, seen from the camera; for a
-        // flat surface that is this very pixel. Projected without the view's temporal
-        // jitter (FSR, TAA): the reflection camera draws without it, so the jittered
-        // projection put each lookup up to half a render pixel off, differently in every
-        // frame, and the reflections wobbled. Without jitter the two are the same.
-        //
-        // A steep wave seen at a grazing angle reflects the ray down into the water
-        // (R.y < 0), where it would meet the surface again: its mirror image lies above the
-        // plane and the lookup lands on the wrong side of the reflection's horizon (and the
-        // trace marches into the bed). Both lookups take the ray turned level instead, what
-        // a ray skimming the surface sees; continuous as R.y crosses 0 [design]. The floor
-        // above 0 keeps a straight-down R a direction for normalize().
-        let R_level = normalize(vec3(R.x, max(R.y, 1.0e-3), R.z));
-        let mirrored = pos + vec3(R_level.x, -R_level.y, R_level.z) * REFLECTION_SAMPLE_DISTANCE;
-        let clip = view.unjittered_clip_from_world * vec4(mirrored, 1.0);
-        // Behind the camera (no projection): this pixel's own point, also without jitter.
-        let here = view.unjittered_clip_from_world * vec4(pos, 1.0);
-        var uv = ndc_to_uv(here.xy / here.w);
-        if clip.w > 0.0 {
-            uv = ndc_to_uv(clip.xy / clip.w);
-        }
-        let world_reflection = textureSampleLevel(reflection_texture, reflection_sampler, clamp(uv, vec2(0.0), vec2(1.0)), 0.0).rgb;
-        let mirror_here = water.reflection_plane.y > 0.5 && abs(pos.y - water.reflection_plane.x) < 2.0;
+        let world_reflection = sample_world_reflection(refl_uv, uv_anchor, variance, refl_footprint);
+        let in_texture = here.w > 1e-4 && all(refl_uv >= vec2(0.0)) && all(refl_uv <= vec2(1.0));
+        let mirror_here = water.reflection_plane.y > 0.5 && abs(pos.y - water.reflection_plane.x) < 2.0 && (!other_view || in_texture);
         sky = select(sky_colour(R.y), world_reflection, mirror_here);
         // Discarded lanes can keep running as helpers. They need no reflection ray.
         if !hidden && !mirror_here && water.reflection_plane.z > 0.5 && water.reflection.a > 0.5 {
             traced = ssr(pos, R_level);
-            // The hit takes the reflected sky's place by its trust, before the sun's
-            // highlight is added and before the shore fade and the fog, as the mirror
-            // camera's picture does (drawn with the main view's fog, reflection.rs): the
-            // highlight stays and the rest applies to the hit as to the sky. With in-shader
-            // tonemapping the copy is tonemapped already; that case swaps after it (below).
-            @if(!TONEMAP_IN_SHADER) sky = mix(sky, traced.rgb, traced.w);
         }
         reflected = select(water.reflection.rgb, sky, water.reflection.a > 0.5);
         if lights.n_directional_lights > 0u {
@@ -659,7 +930,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 }
             }
             let sun = lights.directional_lights[sun_index];
-            let spec = pow(max(dot(R, sun.direction_to_light), 0.0), max(water.surface.z, 1.0));
+            // [design] Near its peak cos(theta)^n has Gaussian variance 1/n.
+            // Add the pixel variance and reduce the peak as the lobe spreads.
+            let power = max(water.surface.z, 1.0);
+            let peak = 1.0 / (1.0 + power * variance);
+            let spec = peak * pow(clamp(dot(R, sun.direction_to_light), 0.0, 1.0), power * peak);
             // In a world view the sun's colour holds display values (nvforever lights.rs
             // DISPLAY_HELPERS): its light is that value raised to the display gamma.
             let sun_light = select(sun.color.rgb * view.exposure, 3.14159265 * pow(max(sun.color.rgb * view.exposure / 3.14159265, vec3(0.0)), vec3(2.2)), lights.ambient_color.a < 0.0);
@@ -694,15 +969,20 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     pbr.material.flags = pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
     colour = pbr_functions::main_pass_post_lighting_processing(pbr, colour);
     var result = colour.rgb * colour.a + refracted * (1.0 - colour.a);
-    // In-shader tonemapping (a view without HDR): the copy's values cannot be tonemapped
-    // again, so the hit replaces the sky's share as shown. That share is fr * edge of the
-    // pixel (`premultiplied`); the hit takes this pixel's fog as the sky did [approximation:
-    // exact were the tonemapping linear, as it is without it, where the swap is made above].
-    @if(TONEMAP_IN_SHADER) if traced.w > 0.0 {
+    // Screen-space reflection hits come from the opaque transmission copy, which is already
+    // fogged at the hit's own distance (and tonemapped under TONEMAP_IN_SHADER). Swap the
+    // reflected sky's share after post-lighting processing so hits at or beyond the water's
+    // distance are never double-fogged, and under HDR only a foreground hit closer than the
+    // water takes the missing distance of fog along the camera-to-water ray [design, #8590].
+    if traced.trust > 0.0 {
         let sky_shown = pbr_functions::main_pass_post_lighting_processing(pbr, vec4(sky, 1.0)).rgb;
-        var hit_shown = traced.rgb;
-        @if(DISTANCE_FOG) hit_shown = pbr_functions::apply_fog(distance_fog, vec4(hit_shown, 1.0), pos, view.world_position.xyz, in.position.xy).rgb;
-        result = max(result + fr * edge * traced.w * (hit_shown - sky_shown), vec3(0.0));
+        var hit_shown = traced.color;
+        @if(!TONEMAP_IN_SHADER && DISTANCE_FOG) if dist - traced.hit_dist > SSR_FOG_DEFICIT_EPS {
+            var pbr_deficit = pbr;
+            pbr_deficit.world_position = vec4(view.world_position.xyz - V * (dist - traced.hit_dist), 1.0);
+            hit_shown = pbr_functions::main_pass_post_lighting_processing(pbr_deficit, vec4(hit_shown, 1.0)).rgb;
+        }
+        result = max(result + fr * edge * traced.trust * (hit_shown - sky_shown), vec3(0.0));
     }
     if above && shot.z != 0.0 {
         result *= 1.0 + clamp(shot.z, -0.21, 0.35) * edge;
@@ -711,6 +991,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let shore_tint = mix(body_colour, vec3(0.52, 0.56, 0.49), 0.58);
         let foam = pbr_functions::main_pass_post_lighting_processing(pbr, vec4(diffuse * shore_tint, 1.0));
         result = mix(result, foam.rgb, shore_foam);
+    }
+    if !above {
+        let below = seen_from_below(refracted, dist);
+        result = mix(result, below.rgb, below.a);
     }
     return vec4(result, 1.0);
 }

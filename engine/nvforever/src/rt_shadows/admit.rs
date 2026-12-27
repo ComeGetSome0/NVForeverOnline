@@ -61,6 +61,10 @@ pub(crate) enum Refusal {
     Limit(String),
     /// The room was refused (the bounce light's live updates took none for the visit).
     Room(String),
+    /// The bounce light's known-crash rule (#8069, rtgi_volume/admit.rs `driver_rule`): the effects
+    /// trace the room the bounce light keeps, which it never keeps on such an adapter, so nothing
+    /// of theirs is made there either.
+    KnownCrash,
 }
 
 impl Refusal {
@@ -69,6 +73,7 @@ impl Refusal {
             Refusal::NoRayQueries => "the device has no ray queries".into(),
             Refusal::Limit(why) => format!("a limit is short: {why}"),
             Refusal::Room(why) => format!("the room was refused: {why}"),
+            Refusal::KnownCrash => crate::rtgi_volume::KNOWN_CRASH_WHY.into(),
         }
     }
 }
@@ -88,6 +93,10 @@ pub(crate) fn admit(features: WgpuFeatures, limits: &WgpuLimits, pipelines: &[(&
     Ok(fullest(pipelines.iter().map(|p| p.1)))
 }
 
+/// The view group's highest binding with the RT bindings (58-61, rt_shadows.wesl
+/// `nvf_rt_depth_texture`; 56 before they moved there, #6214, #8342).
+pub(crate) const HIGHEST_VIEW_BINDING: u32 = 61;
+
 /// Whether one pipeline's fragment stage fits the limits.
 fn fits(limits: &WgpuLimits, fragment: RtCounts) -> Result<(), String> {
     let needs = [
@@ -96,8 +105,7 @@ fn fits(limits: &WgpuLimits, fragment: RtCounts) -> Result<(), String> {
         ("uniform buffers in the fragment stage", fragment.uniforms, limits.max_uniform_buffers_per_shader_stage),
         ("buffers and acceleration structures in the fragment stage", fragment.combined(), limits.max_buffers_and_acceleration_structures_per_shader_stage),
         ("sampled textures in the fragment stage", fragment.textures, limits.max_sampled_textures_per_shader_stage),
-        // Binding 56 is the view group's highest.
-        ("bindings of a group (as a binding's number)", 56, limits.max_bindings_per_bind_group.saturating_sub(1)),
+        ("bindings of a group (as a binding's number)", HIGHEST_VIEW_BINDING, limits.max_bindings_per_bind_group.saturating_sub(1)),
     ];
     match needs.iter().find(|(_, has, most)| has > most) {
         Some((what, has, most)) => Err(format!("{has} {what}, the device allows {most}")),

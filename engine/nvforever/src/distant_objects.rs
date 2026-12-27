@@ -2057,7 +2057,7 @@ impl Plugin for DistantObjectsPlugin {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const J: Judge = Judge { flagged: false, has_lod: false, radius: 400.0 };
@@ -2595,7 +2595,7 @@ mod tests {
     }
 
     /// A [`Streamer`] with nothing loaded, for the systems' tests.
-    fn test_streamer() -> Streamer {
+    pub(crate) fn test_streamer() -> Streamer {
         Streamer {
             radius: 2,
             loaded: default(),

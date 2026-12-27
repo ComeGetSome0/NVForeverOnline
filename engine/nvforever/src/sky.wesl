@@ -15,6 +15,8 @@ import bevy_pbr::{
     render::mesh_view_bindings::{view, globals},
     render::mesh_functions::get_world_from_local,
 };
+@if(DISTANCE_FOG) import bevy_pbr::render::mesh_view_bindings::fog;
+@if(DISTANCE_FOG) import bevy_pbr::render::mesh_view_types::FOG_MODE_LINEAR;
 import nvf_assets::tone_input::to_tonemap_input;
 import nvf_assets::tone_input::is_tone_clipped;
 
@@ -42,7 +44,8 @@ struct SkyLight {
     // Physical lighting only (zero otherwise): rgb the colour of the twilight glow's horizon
     // band and (`twilight_upper`) of its arch, the weather's own (sky.rs
     // `SkyState::twilight_colours`); twilight.w the physical night's lunar scatter strength
-    // (0 by day and without a moon), twilight_upper.w unused.
+    // (0 by day and without a moon), twilight_upper.w the twilight gate's lower edge for
+    // the half of the day (sky.rs `SkyState::twilight_gate_low`).
     twilight: vec4<f32>,
     twilight_upper: vec4<f32>,
     // Visual preset sky overrides (tone_presets.rs): x sky brightness scale (1 unchanged),
@@ -232,13 +235,14 @@ const TWILIGHT_ARCH_GAIN: f32 = 0.5;
 // The twilight glow (atmo_luts.rs `twilight_glow`, number for number): the weather's own
 // colours (`sky.twilight`, `sky.twilight_upper`), `horizon` in a horizon band (view
 // elevation sine below 0.24, brighter on the sun's side) and `upper` in an arch (about 0.02
-// to 0.78), times a gate on the sun's elevation sine: zero below -0.11 (about -6.3 degrees)
-// and above 0.11 (about +6.3 degrees), full from -0.01 to 0.015, times clearness. The shape
-// and gate are look choices, not computed by the scattering integral; the colour follows
-// the weather [design].
-fn twilight_glow(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32, horizon: vec3<f32>, upper: vec3<f32>) -> vec3<f32> {
+// to 0.78), times a gate on the sun's elevation sine: zero below `gate_low` (sky.rs
+// `SkyState::twilight_gate_low`: -0.15, about -8.6 degrees, in the evening, -0.11 in the
+// morning and before #8403) and above 0.11 (about +6.3 degrees), full from -0.01 to 0.015,
+// times clearness. The shape and gate are look choices, not computed by the scattering
+// integral; the colour follows the weather [design].
+fn twilight_glow(dir: vec3<f32>, sun_dir: vec3<f32>, clearness: f32, horizon: vec3<f32>, upper: vec3<f32>, gate_low: f32) -> vec3<f32> {
     let s = normalize(sun_dir);
-    let twilight = smoothstep(-0.11, -0.01, s.y) * (1.0 - smoothstep(0.015, 0.11, s.y)) * clamp(clearness, 0.0, 1.0);
+    let twilight = smoothstep(gate_low, -0.01, s.y) * (1.0 - smoothstep(0.015, 0.11, s.y)) * clamp(clearness, 0.0, 1.0);
     if twilight <= 0.0 {
         return vec3<f32>(0.0);
     }
@@ -382,6 +386,22 @@ fn night_star_factor(instance_index: u32, world_position: vec3<f32>, added: vec3
     return 1.0;
 }
 
+// The sky seen from under water (#2916) [hypothesis, world.md §6 "Under-water colour"]: the
+// camera's under-water fog takes the dome as it takes any surface at that distance. Only that
+// fog is linear (underwater.rs; a weather's and a cell's are packed as atmospheric, fog.rs
+// `falloff`), so above water this returns `colour` itself. The clouds, the stars and the moon
+// (params.w under 1.5) take none of it: with the eye at Lake Mead's surface the original draws
+// the clouds at their full brightness over a sky that is the water's colour alone [observed];
+// the surface over them veils them (water.wesl `seen_from_below`).
+fn under_water(colour: vec4<f32>, world_position: vec3<f32>) -> vec4<f32> {
+    @if(DISTANCE_FOG) if fog.mode == FOG_MODE_LINEAR && sky.params.w > 1.5 {
+        let away = distance(world_position, view.world_position.xyz);
+        let share = clamp((away - fog.be.x) / max(fog.be.y - fog.be.x, 1.0), 0.0, 1.0) * fog.base_color.a;
+        return vec4<f32>(mix(colour.rgb, fog.base_color.rgb, share), colour.a);
+    }
+    return colour;
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -419,7 +439,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let moon_alpha = select(0.0, pow(a, 2.6), a > 1e-5);
             out.color = vec4(c.rgb * 4.5, moon_alpha);
         } else if sky.params.w > 1.5 {
-            var phys_sky = eval_physical_sky(dir, sd, clearness) + twilight_glow(dir, sd, clearness, sky.twilight.rgb, sky.twilight_upper.rgb);
+            var phys_sky = eval_physical_sky(dir, sd, clearness) + twilight_glow(dir, sd, clearness, sky.twilight.rgb, sky.twilight_upper.rgb, sky.twilight_upper.w);
             // Physical lunar Rayleigh + Mie scattering in the night atmosphere (zero by day and
             // on moonless climates; driven by BETA_R and phase/visibility in `sky.twilight.w`).
             if sky.twilight.w > 0.0 {
@@ -477,6 +497,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         } else {
             out.color = c;
         }
+        out.color = under_water(out.color, in.world_position.xyz);
         @if(PREMULTIPLY_ALPHA) out.color = premultiply_alpha(pbr_input.material.flags, out.color);
         return out;
     }
@@ -515,6 +536,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     } else {
         out.color = vec4(to_tonemap_input(c.rgb, sky.glow.w), c.a);
     }
+    out.color = under_water(out.color, in.world_position.xyz);
     @if(PREMULTIPLY_ALPHA) out.color = premultiply_alpha(pbr_input.material.flags, out.color);
     return out;
 }

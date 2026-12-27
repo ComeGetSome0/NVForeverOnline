@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 bevy.workspace = true
 nvf-assets.workspace = true
+nvf-shader-types.workspace = true
 fnv-nif.workspace = true
 fnv-bsa.workspace = true
 fnv-esm.workspace = true
@@ -123,6 +124,7 @@ libc = "0.2"
 winresource = "0.1"
 
 [dev-dependencies]
+tempfile = "3"
 # [design, #2403] Exercise the real reports system with synthetic UI navigation states.
 # [design, #2652] Authored-plugin runtimes for the Use Weapon shooter tests.
 nvf-play = { workspace = true, features = ["test-support", "report-test-support"] }

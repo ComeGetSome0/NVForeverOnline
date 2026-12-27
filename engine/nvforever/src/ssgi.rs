@@ -36,7 +36,7 @@ use bevy::render::render_resource::{
     DepthStencilState, Extent3d, FilterMode, FragmentState, PipelineCache,
     RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
     RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    ShaderType, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
     TextureUsages, TextureView, TextureViewDescriptor, TextureViewId, UniformBuffer,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
@@ -187,13 +187,7 @@ fn follow_ssgi(
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
-struct SsgiUniform {
-    params: Vec4,
-    proj: Vec4,
-    render_scale: Vec4,
-    flags: Vec4,
-}
+use nvf_shader_types::SsgiUniform;
 
 #[derive(Resource, Default)]
 struct SsgiUniformBuffers(HashMap<Entity, (UniformBuffer<SsgiUniform>, SsgiUniform)>);
@@ -1518,7 +1512,7 @@ mod tests {
         let fields = ["params: vec4<f32>,", "proj: vec4<f32>,", "render_scale: vec4<f32>,", "flags: vec4<f32>,"];
         let at: Vec<usize> = fields.iter().map(|f| source.find(f).unwrap_or_else(|| panic!("{f}"))).collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "uniform fields in Rust order");
-        assert_eq!(<SsgiUniform as ShaderType>::min_size().get(), 4 * 16);
+        assert_eq!(<SsgiUniform as bevy::render::render_resource::ShaderType>::min_size().get(), 4 * 16);
     }
 
     #[test]
@@ -1617,6 +1611,26 @@ mod tests {
             let defs = vec![ShaderDefVal::Bool("MULTISAMPLED".into(), multi)];
             let source = compose(&modules, "embedded://nvforever/ssgi.wesl", &defs);
             assert!(source.contains("trace") && source.contains("composite"), "multi {multi}");
+        }
+    }
+
+    #[test]
+    fn emitter_light_rejects_non_finite_and_out_of_range_radiance() {
+        use wgpu::naga;
+        let source = include_str!("ssgi.wesl").replace("\r\n", "\n");
+        let emitter = &source[source.find("fn emitter_light(").unwrap()..source.find("struct Prefiltered").unwrap()];
+        assert!(!emitter.contains("s.rgb == s.rgb"), "NaN-only check lets +Inf divide +Inf/+Inf into NaN");
+        let expr = emitter
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("let safe_l = ")?.strip_suffix(';'))
+            .expect("safe_l expression");
+        assert!(expr.contains("65504.0") && !expr.contains("65505.0"), "{expr}");
+        for (input, want) in [
+            ("vec4<f32>(-1.0, 0.0, 4.0, 1.0)", "vec3<f32>(0.0, 0.0, 4.0)"),
+            ("vec4<f32>(65504.0, 65504.5, 70000.0, 1.0)", "vec3<f32>(65504.0, 65504.0, 65504.0)"),
+        ] {
+            let wgsl = format!("const s = {input}; const safe_l = {expr}; const_assert all(safe_l == {want});");
+            naga::front::wgsl::parse_str(&wgsl).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&wgsl)));
         }
     }
 }

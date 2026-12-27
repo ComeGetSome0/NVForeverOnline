@@ -367,6 +367,7 @@ pub(super) fn add(app: &mut App) {
 struct World<'w> {
     streamer: Option<Res<'w, crate::world::Streamer>>,
     loading: Option<Res<'w, nvf_play::loading::Loading>>,
+    intro: Option<Res<'w, nvf_play::intro::Intro>>,
     request: Option<Res<'w, RtgiRequest>>,
     sky: Option<Res<'w, crate::sky::SkyState>>,
     time: Res<'w, Time<Real>>,
@@ -385,7 +386,8 @@ fn watch_light(mut live: ResMut<LiveLight>, entry: Res<Entry>, world: World, lig
         *live = LiveLight { clock: live.clock, aid: live.aid, away: std::mem::take(&mut live.away), lane: live.lane, ..LiveLight::default() };
     }
     let epoch = live.clock.step(world.sky.as_deref().map(|s| s.hour));
-    let screen = world.loading.as_deref().is_some_and(|l| l.starting() || l.travelling());
+    let screen = world.loading.as_deref().is_some_and(|l| l.starting() || l.travelling())
+        || world.intro.as_deref().is_some_and(|i| i.is_playing() && !i.playing_script_film());
     let place = visit.map(|v| v.0);
     let ours = world.request.as_deref().is_some_and(|r| Some(r.place) == place && r.live());
     let ours = ours && live.watch.is_some();
