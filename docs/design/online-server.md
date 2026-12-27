@@ -15520,3 +15520,27 @@ The number of this note may change in the batch. No protocol or schema change; t
 **Checked**: clippy (`-D warnings`, all targets) of `nvf-play` and `nvforever`. Two new unit tests (`a_death_leaves_nothing_to_tell_of_the_things_lost`, `a_death_ends_what_its_things_owed`) are compiled and not run.
 **Live check for the batch**: in godmode fire some hundred rounds at NPCs, then godmode off and fire on: no "the server's items taken ... changed here" in the client's log, and the count of rounds the same after a relog; stand in godmode under NPC fire
 for some minutes with a worn weapon in hand: it stays in hand; without godmode an NPC's fire does the same; die while firing (`respawn-seconds` = 1), three times, fire the kit's rounds at once: no parting in the next 20 s, and the body holds the things; a player not in godmode still spends a round a shot and is refused with none.
+
+### 26.282 A dropped thing that came to lie elsewhere, and a crate through the floor (2026-12-27, claude/project-thread-dim5rm-physics)
+
+**Seen**: after 26.248 two of 22 dropped items in batch 36 still lay up to 250 units from the server's place for one player, both on a slope [observed]; with
+`still-things = off` a crate stacked in another fell through the floor after a blast [observed].
+
+**Cause** [from the code]: since 26.248 a client no longer writes such a thing's place back (`PhysState::follow_only`), but its body there is still a dynamic one. Built at the server's place
+when the item comes to rest, it goes on by the client's own physics: down the slope, or pushed out of the crate it was set down inside, under the floor too. The server's place stands and
+is sent no more, so nothing brought the copy back; one that fell through was even taken out of the world (`settle_created`), and had no collision left.
+
+**Change** (client only; no protocol or schema change): `PhysState::recall_parted`, each frame after the steps. A thing another game owns whose body lies more than 8 units from
+that game's place for 1.5 s, the place unchanged meanwhile, is built again there and put to sleep (`PhysWorld::sleep_ref`), and is drawn there. Asleep, it doesn't roll off again; a shot, a blast or a
+player that wakes it does, and then it is put back once more, after twice as long each time (at most 48 s), so two things that push each other apart can't do it every second. The count starts over
+when the server moves the thing. One that fell through the floor goes the same way instead of being taken out. The distances and times are [design].
+
+**Not changed**: the server's own simulation. If the crate falls through the floor in the server's physics too, everyone sees it fall, as before; which of the two it was in the batch isn't
+known [hypothesis: the client's, as its copy is set down inside the other crate].
+
+**Checked**: clippy (all targets, release) of the four branches of this audit (26.282 to 26.285) merged together: no warning in the files changed (Rust 1.101.0 has new
+lints that older files raise); the 203 tests of `nvf-play` on physics, dropped things and combat, with a new one (`an_online_guests_copy_that_came_to_lie_elsewhere_is_put_back`: put back asleep, stays there, and
+after twice as long the second time). **Not checked**: a build and a running game.
+
+**For the batch's live check**: drop ten items on a slope with two players near: both see them at the same places a few seconds later (client log: "put back where the server has it"); with
+`still-things = off`, a blast at stacked crates: none is gone, and none twitches.

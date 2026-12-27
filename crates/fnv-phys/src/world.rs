@@ -1079,6 +1079,27 @@ impl PhysWorld {
         woken
     }
 
+    /// Put reference `form_id`'s dynamic bodies to sleep where they are, as if added asleep
+    /// ([`PreparedRef::asleep`]): they stay there until something wakes them. For an online
+    /// player's copy of an object put back where the server has it (nvf-play
+    /// `PhysState::recall_parted`). Returns how many bodies there are.
+    pub fn sleep_ref(&mut self, form_id: u32) -> usize {
+        let bodies = self.refs.get(&form_id).cloned().unwrap_or_default();
+        let mut slept = 0;
+        for b in bodies {
+            if let Some(body) = self.w.bodies.get_mut(b).filter(|x| x.is_dynamic()) {
+                body.sleep();
+                // Its first contacts must not wake it (`update_queries`).
+                self.pending_sleep.push(b);
+                slept += 1;
+            }
+        }
+        if slept > 0 {
+            self.mark_dirty(DirtyBy::Bodies);
+        }
+        slept
+    }
+
     /// Strike a reference's dynamic body at `at` with `impulse` (mass × game units per
     /// second), as a shot that hits loose clutter does (combat) [design]: the body nearest
     /// to `at` gains `impulse ÷ mass` of speed, at most `max_dv`, and is turned as a blow
