@@ -2,6 +2,7 @@
 
 use crate::canvas::View;
 use crate::remote::{self, Fail};
+use crate::rules::Rules;
 use crate::view::World;
 use crate::windows::{For, Picker, Window};
 use eframe::egui::{self, Color32, RichText};
@@ -112,6 +113,7 @@ pub struct App {
     /// The points taken in with them, the same way.
     pub taken_points: BTreeMap<String, Point>,
     pub world: World,
+    pub rules: Rules,
     /// How a kill's goal is told, while it is empty: by quest.
     pub goal_by: Option<(String, usize)>,
     /// The diagram on the screen.
@@ -162,6 +164,7 @@ impl App {
             taken: BTreeMap::new(),
             taken_points: BTreeMap::new(),
             world: World::default(),
+            rules: Rules::default(),
             goal_by: None,
             view: View::default(),
             closing: false,
@@ -346,6 +349,9 @@ impl App {
             }
         }
         let order = self.game.as_ref().map(|g| g.order.clone()).unwrap_or_default();
+        // What the server's owner types for it.
+        let rules = self.folder.kept.rows != self.book.rows;
+        let quests = Book { rows: self.book.rows.clone(), ..self.folder.kept.clone() } != self.book;
         self.said = Some(match self.folder.save(&self.book, self.lang(), &order) {
             Err(e) => (false, format!("{}: {e}", self.t("Not saved", "Не сохранено"))),
             Ok(Saved::Clashes(c)) => {
@@ -360,6 +366,8 @@ impl App {
                     _ if self.remote() => self.t("Saved on this computer. Publish sends it to the server", "Сохранено на этом компьютере. Publish отправит на сервер"),
                     (false, _) => self.t("Saved beside the editor", "Сохранено рядом с редактором"),
                     (true, true) => self.t("Saved. NPCs of your own changed: they appear after the server's restart, the rest after `lua reload quests`", "Сохранено. Изменились свои NPC: они появятся после restart сервера, остальное после `lua reload quests`"),
+                    (true, false) if files > 0 && rules && quests => self.t("Saved: type `rules reload` and `lua reload quests` in the server's window", "Сохранено: набери в окне сервера `rules reload` и `lua reload quests`"),
+                    (true, false) if files > 0 && rules => self.t("Saved: type `rules reload` in the server's window", "Сохранено: набери в окне сервера `rules reload`"),
                     (true, false) if files > 0 => self.t("Saved: `lua reload quests` on the server is enough", "Сохранено: на сервере достаточно `lua reload quests`"),
                     _ => self.t("Nothing to save", "Сохранять нечего"),
                 };
@@ -659,6 +667,12 @@ impl App {
                     }
                 }
                 ("world", place) => self.show_world(place),
+                ("rule", id) => {
+                    let (w, name) = id.split_once(' ').unwrap_or((id, ""));
+                    if let Some(s) = nvf_quests::rows::Sort::of_word(w) {
+                        self.show_rule(&(s, name.to_string()));
+                    }
+                }
                 ("play", _) => self.window = self.selected.clone().map(Window::play),
                 ("save", _) => self.save(),
                 ("take", _) => self.take(false),
@@ -751,24 +765,30 @@ impl App {
             // The chosen quest's first, errors before warnings.
             let mut list: Vec<&Problem> = self.problems.iter().collect();
             let npc = self.shown_npc();
-            let shown = |p: &Problem| if npc.is_some() { p.npc == npc } else { p.quest == self.selected };
+            let rule = self.rules.picked().filter(|_| self.rules.on);
+            let shown = |p: &Problem| if self.rules.on { p.row == rule && rule.is_some() } else if npc.is_some() { p.npc == npc } else { p.quest == self.selected };
             list.sort_by_key(|p| (!shown(p), !p.error));
             for p in list {
-                if !p.error && (p.quest.is_some() || p.npc.is_some()) && !shown(p) {
+                if !p.error && (p.quest.is_some() || p.npc.is_some() || p.row.is_some()) && !shown(p) {
                     continue;
                 }
                 let node = p.node.as_ref().map(|n| format!(", {n}")).unwrap_or_default();
-                let who = p.quest.as_ref().map(|q| format!("{q}{node}: ")).unwrap_or_default();
+                let who = p.quest.as_ref().map(|q| format!("{q}{node}: ")).or_else(|| p.row.as_ref().map(|r| format!("{}. ", self.rule_called(r)))).unwrap_or_default();
                 let text = RichText::new(format!("{who}{}", p.text.of(words))).color(if p.error { RED } else { AMBER });
                 if ui.add(egui::Label::new(text).sense(egui::Sense::click())).clicked() {
-                    go = Some((p.quest.clone(), p.node.clone(), p.npc.clone()));
+                    go = Some((p.quest.clone(), p.node.clone(), p.npc.clone(), p.row.clone()));
                 }
             }
             if self.problems.is_empty() && self.said.is_none() && !self.stale {
                 ui.label(RichText::new(self.t("Nothing is wrong", "Ошибок нет")).weak());
             }
         });
-        if let Some((quest, node, npc)) = go {
+        if let Some((quest, node, npc, row)) = go {
+            if let Some(row) = row {
+                self.show_rule(&row);
+            } else {
+                self.rules.on = false;
+            }
             if npc.is_some() {
                 self.npc = npc;
             }
@@ -898,6 +918,8 @@ impl eframe::App for App {
         egui::Panel::bottom("bottom").show(ui, |ui| self.bottom(ui));
         if self.world.on {
             self.world_page(ui, frame);
+        } else if self.rules.on {
+            self.rules_page(ui);
         } else {
             egui::Panel::left("list").default_size(270.0).show(ui, |ui| self.list(ui));
             egui::CentralPanel::default().show(ui, |ui| self.form(ui));

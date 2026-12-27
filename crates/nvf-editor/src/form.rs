@@ -440,7 +440,7 @@ impl App {
 
     /// Put what was picked where it was asked for.
     pub fn picked(&mut self, to: For, e: &nvf_quests::data::Entry) {
-        if self.picked_npc(to, e) {
+        if self.picked_rule(to, e) || self.picked_npc(to, e) {
             return;
         }
         let Some(id) = self.selected.clone() else { return };
@@ -497,7 +497,7 @@ impl App {
             For::Take(k) => answer(k, whole, |a| &mut a.take),
             For::Give(k) => answer(k, whole, |a| &mut a.give),
             // Taken above.
-            For::NewNpc | For::Like | For::Wear | For::Arm | For::Carry => {}
+            _ => {}
         }
         match node {
             Some(i) => {
@@ -547,6 +547,10 @@ impl For {
             For::Giver | For::Receiver | For::Talk | For::NewNpc | For::Like => &[What::Npc],
             For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) | For::Wear | For::Arm | For::Carry => &[What::Item],
             For::KillName | For::KillId | For::Spawn => &[What::Creature, What::Npc],
+            For::LootItem => &[What::Item],
+            For::LootList => &[What::List],
+            For::LootBox | For::EventBox => &[What::Container],
+            For::Merchant => &[What::Npc, What::Creature],
         }
     }
 

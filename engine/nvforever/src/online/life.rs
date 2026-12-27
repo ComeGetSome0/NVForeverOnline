@@ -61,8 +61,7 @@ pub const RESPAWN_AFTER: u16 = 120;
 /// The server's settings (module notes), as the command line gave them.
 #[derive(Clone, Debug, Default)]
 pub struct Settings {
-    /// Spawn points and the first-join list as written (Editor IDs or hex FormIDs).
-    pub spawn_points: Vec<String>,
+    /// The first-join list as written (Editor IDs or hex FormIDs).
     pub first_join: Vec<String>,
     /// The starting kit as written: (form, count).
     pub kit: Vec<(String, i32)>,
@@ -72,12 +71,23 @@ pub struct Settings {
 }
 
 pub(crate) static SETTINGS: OnceLock<Settings> = OnceLock::new();
+/// The respawn points as written: the one list of these that is read again (`server::rules`).
+pub(crate) static SPAWN_POINTS: crate::online::server::rules::Live<String> = crate::online::server::rules::Live::new();
+
+/// Read `--spawn-points` (main, at start, and `server::rules`); how many.
+pub fn set_spawn_points(path: Option<&std::path::Path>) -> Result<usize, String> {
+    let l = path.map_or(Ok(Vec::new()), |p| crate::server_lists::read(p, crate::server_lists::List::Points))?;
+    let n = l.len();
+    SPAWN_POINTS.put(l);
+    Ok(n)
+}
 
 /// Read the server's settings (main, at start). Errors name the file and the line.
 pub fn set_settings(spawn_points: Option<&std::path::Path>, first_join: Option<&std::path::Path>, start_kit: Option<&std::path::Path>, corpse_minutes: f32, respawn_seconds: u16) -> Result<(), String> {
     use crate::server_lists::{read, List};
     let list = |p: Option<&std::path::Path>| -> Result<Vec<String>, String> { p.map_or(Ok(Vec::new()), |p| read(p, List::Points)) };
-    let (spawn_points, first_join) = (list(spawn_points)?, list(first_join)?);
+    set_spawn_points(spawn_points)?;
+    let first_join = list(first_join)?;
     let mut kit = Vec::new();
     if let Some(p) = start_kit {
         for l in read(p, List::Kit)? {
@@ -90,7 +100,7 @@ pub fn set_settings(spawn_points: Option<&std::path::Path>, first_join: Option<&
             }
         }
     }
-    let _ = SETTINGS.set(Settings { spawn_points, first_join, kit, corpse_minutes, respawn_seconds });
+    let _ = SETTINGS.set(Settings { first_join, kit, corpse_minutes, respawn_seconds });
     Ok(())
 }
 
@@ -101,6 +111,11 @@ pub(crate) struct Resolved {
     pub(crate) spawns: Vec<FormId>,
     pub(crate) names: std::collections::BTreeMap<FormId, String>,
     pub(crate) first: Vec<FormId>,
+    /// Where those are that stand on a point of the quest editor's and on no reference
+    /// (§26.278), by a number of no record: the cell, the feet, the heading.
+    pub(crate) spots: std::collections::BTreeMap<FormId, (FormId, [f32; 3], f32)>,
+    /// Which reading of the respawn points this is of.
+    pub(crate) turn: u32,
     pub(crate) kit: Vec<(FormId, i32)>,
     /// The load order's doors, for the nearest point of a player that fell where none is.
     pub(crate) doors: std::sync::Arc<DoorGraph>,

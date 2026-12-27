@@ -13,6 +13,7 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Modifiers, Po
 use glam::{Affine3A, Vec3};
 use nvf_quests::data;
 use nvf_quests::model::{now, By, Npc};
+use nvf_quests::folder::Thing;
 use nvf_quests::points::{Point, MOST};
 use std::collections::BTreeMap;
 
@@ -147,11 +148,13 @@ impl App {
     /// Quests, or the world.
     pub fn tabs(&mut self, ui: &mut egui::Ui) {
         let was = self.world.on;
-        let mut on = was;
-        ui.selectable_value(&mut on, false, self.t("Quests", "Квесты"));
-        ui.selectable_value(&mut on, true, self.t("World", "Мир")).on_hover_text(self.t("The game's places as they are: put points and your NPCs there with the mouse", "Места игры как они есть: точки и свои NPC ставятся туда мышью"));
-        self.world.on = on;
-        if was != on {
+        let mut on = if was { 1 } else if self.rules.on { 2 } else { 0 };
+        ui.selectable_value(&mut on, 0, self.t("Quests", "Квесты"));
+        ui.selectable_value(&mut on, 1, self.t("World", "Мир")).on_hover_text(self.t("The game's places as they are: put points and your NPCs there with the mouse", "Места игры как они есть: точки и свои NPC ставятся туда мышью"));
+        ui.selectable_value(&mut on, 2, self.t("Server", "Сервер")).on_hover_text(self.t("The server's rules: loot, merchants, events, safe zones, respawn points", "Правила сервера: лут, торговцы, события, safe zones, точки respawn"));
+        self.rules.on = on == 2;
+        self.world.on = on == 1;
+        if was != self.world.on {
             self.world.settle();
             self.world.tool = Tool::Pick;
             if was {
@@ -487,20 +490,26 @@ impl App {
             });
             ui.add_space(6.0);
             head(ui, self.t("Who goes by it", "Кто ею пользуется"));
-            let users: Vec<(bool, String, String)> = self
+            let users: Vec<(Thing, String)> = self
                 .book
                 .by_point(&picked.point)
                 .map(|by| match by {
-                    By::Quest(q) => (true, q.id.clone(), self.quest_name(&q.id, None)),
-                    By::Npc(n) => (false, n.key.clone(), format!("NPC {}", self.called(&n.key))),
+                    By::Quest(q) => (Thing::Quest(q.id.clone()), self.quest_name(&q.id, None)),
+                    By::Npc(n) => (Thing::Npc(n.key.clone()), format!("NPC {}", self.called(&n.key))),
+                    By::Row(id) => (Thing::Row(id.clone()), self.rule_called(id)),
                 })
                 .collect();
             if users.is_empty() {
                 ui.label(RichText::new(self.t("nobody yet: choose it in a step of a quest or in an NPC's card", "пока никто: выбери её в шаге квеста или в карточке NPC")).weak().small());
             }
-            for (quest, id, name) in users {
+            for (what, name) in users {
                 if ui.link(name).clicked() {
-                    (self.selected, self.npc) = if quest { (Some(id), None) } else { (self.selected.clone(), Some(id)) };
+                    match what {
+                        Thing::Quest(id) => (self.selected, self.npc) = (Some(id), None),
+                        Thing::Npc(key) => self.npc = Some(key),
+                        Thing::Row(id) => self.show_rule(&id),
+                        _ => {}
+                    }
                     self.world.on = false;
                     self.world.settle();
                 }

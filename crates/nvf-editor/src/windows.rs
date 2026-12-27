@@ -31,6 +31,12 @@ pub enum For {
     Wear,
     Arm,
     Carry,
+    /// A rule's of the server (`rules`).
+    LootItem,
+    LootList,
+    LootBox,
+    Merchant,
+    EventBox,
 }
 
 pub struct Picker {
@@ -60,6 +66,7 @@ pub enum Window {
     TakeIn(Bundle, Vec<(String, Incoming, bool)>),
     Delete(String),
     DeleteNpc(String),
+    DeleteRule(nvf_quests::rows::Id),
     /// Read the files again and lose what was changed.
     Forget,
     /// What goes to the server; whether it restarts for NPCs of the authors' own.
@@ -155,6 +162,7 @@ impl App {
                 Window::TakeIn(b, rows) => self.take_window(ui, b, rows),
                 Window::Delete(id) => self.delete_window(ui, id),
                 Window::DeleteNpc(key) => self.delete_npc_window(ui, key),
+                Window::DeleteRule(id) => self.delete_rule_window(ui, id),
                 Window::Forget => self.forget_window(ui),
                 Window::Publish(restart) => self.publish_window(ui, restart),
                 Window::Play(quest, p) => self.play_window(ui, quest, p),
@@ -271,7 +279,10 @@ impl App {
     fn pick_window(&mut self, ui: &mut egui::Ui, p: &mut Picker) -> bool {
         ui.heading(match p.to {
             For::Giver | For::Receiver | For::Talk => self.t("An NPC", "NPC"),
-            For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) | For::Carry => self.t("An item", "Предмет"),
+            For::LootList => self.t("A list the game rolls items from", "Список, из которого игра выбирает предметы"),
+            For::LootBox | For::EventBox => self.t("A kind of container", "Вид контейнера"),
+            For::Merchant => self.t("A merchant", "Торговец"),
+            For::LootItem | For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) | For::Carry => self.t("An item", "Предмет"),
             For::KillName | For::KillId => self.t("Whom to kill", "Кого убить"),
             For::Spawn => self.t("Who appears", "Кто появится"),
             For::NewNpc | For::Like => self.t("Whom it looks like", "На кого похож"),
@@ -497,6 +508,7 @@ impl App {
                     }
                     Thing::Npc(k) => (format!("NPC {k}"), self.book.npcs.contains_key(k), there.npcs.contains_key(k), false),
                     Thing::Point(id) => (self.point_called(id, &there), self.book.points.contains_key(id), there.points.contains_key(id), false),
+                    Thing::Row(id) => (self.rule_called(id), self.book.rows.contains_key(id), there.rows.contains_key(id), false),
                     Thing::Retired => continue,
                 };
                 let (note, colour) = match (here, was) {
@@ -522,7 +534,7 @@ impl App {
         } else if self.there.waits {
             ui.label(RichText::new(self.t("NPCs of your own wait on the server already: they appear after its next restart. Quests and lines change at once", "На сервере уже ждут свои NPC: они появятся после его следующего restart. Квесты и реплики поменяются сразу")).weak());
         } else {
-            ui.label(RichText::new(self.t("Quests and their lines change at once. New or changed NPCs of your own wait for the server's next restart", "Квесты и реплики поменяются сразу. Новые и изменённые свои NPC ждут следующего restart сервера")).weak());
+            ui.label(RichText::new(self.t("Quests, their lines and the server's rules change at once. New or changed NPCs of your own wait for the server's next restart", "Квесты, реплики и правила сервера поменяются сразу. Новые и изменённые свои NPC ждут следующего restart сервера")).weak());
         }
         ui.horizontal(|ui| {
             if ui.add_enabled(!things.is_empty() || *restart, egui::Button::new(RichText::new("Publish").strong())).clicked() {
@@ -582,6 +594,7 @@ impl App {
                         Thing::Quest(id) => self.quest_name(id, None),
                         Thing::Npc(key) => format!("NPC {key}"),
                         Thing::Point(id) => self.point_called(id, &self.folder.kept),
+                        Thing::Row(id) => self.rule_called(id),
                         Thing::Retired => "retired.toml".into(),
                     };
                     let who = match &c.theirs {

@@ -283,6 +283,7 @@ const HELP: &str = "commands:
   faction info|disband <name>       a faction's figures and members; end it
   vendors                           the merchants' rules: goods, caps, prices, the next restock
   restock <rule>|all                restock those merchants now
+  rules reload                      read the files of loot, vendors, events, safe-zones and spawn-points again, after one was changed by hand
   net                               each player's queues (state, operations, bulk): items, KB, oldest wait; the limits
   cells                             which cells run, each player's and the start place's
   plugins                           the load order, and the plugins moved or left out
@@ -1080,6 +1081,7 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
             None => reply("no new build waits"),
         },
         "quests" => reply(super::quests::console(rest)?),
+        "rules" if rest.eq_ignore_ascii_case("reload") => reply(super::rules::reload(&nvf_quests::rows::SORTS.into())?),
         "points" => reply(super::quests::points()?),
         "point" if args.len() >= 2 && args[0].eq_ignore_ascii_case("remove") => reply(super::quests::point_remove(rest[args[0].len()..].trim())?),
         "point" if args.len() >= 2 => {
@@ -1775,7 +1777,7 @@ mod tests {
 
     #[test]
     fn the_help_names_every_command_the_parser_takes() {
-        for word in ["help", "status", "players", "say", "tell", "kick", "mute", "unmute", "voice", "give", "tp", "spawn", "run", "time", "cells", "plugins", "bots", "save", "bank", "lang", "orphans", "suspects", "npc", "net", "lua", "restart", "update", "quests", "points", "point", "stop"] {
+        for word in ["help", "status", "players", "say", "tell", "kick", "mute", "unmute", "voice", "give", "tp", "spawn", "run", "time", "cells", "plugins", "bots", "save", "bank", "lang", "orphans", "suspects", "npc", "net", "lua", "restart", "update", "quests", "rules", "points", "point", "stop"] {
             assert!(HELP.lines().any(|l| l.trim_start().starts_with(word)), "{word} is not in the help");
         }
     }

@@ -30,6 +30,7 @@ mod canvas;
 mod form;
 mod npc;
 mod remote;
+mod rules;
 mod view;
 mod windows;
 

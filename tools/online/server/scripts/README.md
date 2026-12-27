@@ -246,6 +246,15 @@ keeps the quests beside the editor and sends them with Export; whoever has the s
 them in with Import. Two who save in the same folder keep each other's work: a file another
 changed meanwhile is written only after the choice between the two.
 
+**The Server tab: loot, merchants, events, safe zones, respawn points.** A form for each row of
+the files server.toml names (`loot`, `vendors`, `events`, `safe-zones`, `spawn-points`); a kind
+it names no file for is grey, with the line to add. The comments and the order of a file stay,
+and only what was changed in the form is written. A safe zone or a respawn point may stand on a
+point of the World tab. Publish sends the rules with the quests, and they work at once. After a
+save beside the server, or a change by hand, type `rules reload` in the server's window: a file
+with a mistake is not taken, the rules before it go on. A list that server.toml leaves empty
+(`loot = ''`) is nobody's to change from the editor: that is how to keep one for yourself.
+
 **Publish: authors on their own computers.** Each author has a key of their own; nothing is
 carried by hand and nobody gets the server's `update-key`.
 
@@ -263,7 +272,7 @@ carried by hand and nobody gets the server's `update-key`.
 
 It goes over the server's HTTP port (the game's port + 1, the one the launcher uses), which must be open. The
 server checks everything again and writes the files and the plugin itself; an author can put
-nothing but quests and their NPCs there. Once the server has a `quests\quests` folder, a new
+nothing but quests, their NPCs and the rules below there. Once the server has a `quests\quests` folder, a new
 build put with `nvfo-publish.exe` adds no quests or NPCs to it.
 
 **Quests of steps and dialogues, drawn as nodes.** In the editor, "+ New" offers a quest of steps

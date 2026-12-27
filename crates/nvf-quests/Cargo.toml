@@ -12,6 +12,8 @@ fnv-util = { path = "../fnv-util" }
 serde.workspace = true
 # The quests' files, read and written.
 toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std", "preserve_order"] }
+# The server's own files (loot, merchants, events, zones) changed in place, their comments kept.
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 # An author's key and a request's one-use word, from the system.
 getrandom = "0.3"
 

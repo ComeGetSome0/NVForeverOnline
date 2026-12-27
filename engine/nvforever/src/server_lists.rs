@@ -10,12 +10,14 @@
 //!   Editor IDs or hex FormIDs.
 //! - **Points** (`spawn-points`, `first-join`): `points = [{ place = "0x00107583", name =
 //!   "Goodsprings mailbox" }]`; `place` a placed reference by Editor ID or hex FormID,
-//!   `name` the one shown (left out: the reference's).
+//!   `name` the one shown (left out: the reference's). `point = "camp"` in `place`'s place is
+//!   a point of the quest editor's, by its file's name (§26.278).
 //! - **Kit** (`start-kit`): `items = [{ form = "Caps001", count = 25 }]`; `count` 1 when
 //!   left out.
 //! - **Zones** (`safe-zones`): `zones = [{ cell = "GSProspectorSaloonInterior", name =
 //!   "Prospector Saloon" }, { place = "0x00107583", radius = 3000, name = "Goodsprings" }]`;
-//!   a whole cell, or a placed reference with or without a radius (`online::zones`).
+//!   a whole cell, or a placed reference (or an editor's `point`) with or without a radius
+//!   (`online::zones`).
 //!
 //! A key or a field not named here is an error naming it, so a typo is not silently
 //! ignored. A form may be given as a number too (written back as hex).
@@ -46,9 +48,9 @@ impl List {
     fn fields(self) -> &'static [&'static str] {
         match self {
             List::Quests => &[],
-            List::Points => &["place", "name"],
+            List::Points => &["place", "point", "name"],
             List::Kit => &["form", "count"],
-            List::Zones => &["cell", "place", "radius", "name"],
+            List::Zones => &["cell", "place", "point", "radius", "name"],
         }
     }
 }
@@ -75,6 +77,18 @@ fn form(v: &toml::Value, what: &str) -> Result<String, String> {
         toml::Value::String(s) if !s.trim().is_empty() && !s.trim().contains(char::is_whitespace) => Ok(s.trim().to_string()),
         toml::Value::Integer(i) if (0..=i64::from(u32::MAX)).contains(i) => Ok(format!("0x{i:08X}")),
         _ => Err(format!("{what} is an Editor ID or a FormID (one word, or a number)")),
+    }
+}
+
+/// Where an entry stands: a placed reference, or a point of the quest editor's
+/// (`point:<id>`).
+fn place(t: &toml::Table, what: &str) -> Result<String, String> {
+    match (t.get("place"), t.get("point")) {
+        (Some(p), None) => form(p, &format!("{what}.place")),
+        (None, Some(toml::Value::String(p))) if nvf_quests::model::good_id(p) => Ok(format!("point:{p}")),
+        (None, Some(_)) => Err(format!("{what}.point is the name of a point's file")),
+        (None, None) => Err(format!("{what} has no place")),
+        _ => Err(format!("{what} has a place or a point (one of them)")),
     }
 }
 
@@ -116,7 +130,7 @@ pub fn parse(text: &str, list: List) -> Result<Vec<String>, String> {
         let line = match list {
             List::Quests => unreachable!(),
             List::Points => {
-                let place = form(need("place")?, &format!("{what}.place"))?;
+                let place = place(t, &what)?;
                 name.map_or(place.clone(), |n| format!("{place} {n}"))
             }
             List::Kit => {
@@ -125,15 +139,15 @@ pub fn parse(text: &str, list: List) -> Result<Vec<String>, String> {
                 format!("{form} {n}")
             }
             List::Zones => {
-                let mut words = match (field("cell"), field("place")) {
+                let mut words = match (field("cell"), field("place").or(field("point"))) {
                     (Some(c), None) => {
                         if field("radius").is_some() {
                             return Err(format!("{what}: a cell takes no radius"));
                         }
                         vec![format!("cell:{}", form(c, &format!("{what}.cell"))?)]
                     }
-                    (None, Some(p)) => {
-                        let mut w = vec![form(p, &format!("{what}.place"))?];
+                    (None, Some(_)) => {
+                        let mut w = vec![place(t, &what)?];
                         if let Some(r) = field("radius") {
                             w.push(count(r, &format!("{what}.radius"))?.to_string());
                         } else if name.as_ref().and_then(|n| n.split_whitespace().next()).is_some_and(|w| w.parse::<f32>().is_ok()) {
@@ -141,7 +155,7 @@ pub fn parse(text: &str, list: List) -> Result<Vec<String>, String> {
                         }
                         w
                     }
-                    _ => return Err(format!("{what} has a cell or a place (one of them)")),
+                    _ => return Err(format!("{what} has a cell, a place or a point (one of them)")),
                 };
                 words.extend(name);
                 words.join(" ")
@@ -170,6 +184,10 @@ mod tests {
         assert_eq!(kit, ["Caps001 25", "Stimpak 1"]);
         let zones = parse("zones = [{ cell = \"GSProspectorSaloonInterior\", name = \"Prospector Saloon\" }, { place = \"0x00107583\", radius = 3000, name = \"Goodsprings\" }, { place = \"NVFZone\" }]", List::Zones).unwrap();
         assert_eq!(zones, ["cell:GSProspectorSaloonInterior Prospector Saloon", "0x00107583 3000 Goodsprings", "NVFZone"]);
+        // The quest editor's points.
+        assert_eq!(parse("points = [{ point = \"camp\", name = \"The camp\" }]", List::Points).unwrap(), ["point:camp The camp"]);
+        assert_eq!(parse("zones = [{ point = \"camp\", radius = 900 }]", List::Zones).unwrap(), ["point:camp 900"]);
+        assert!(parse("points = [{ point = \"camp\", place = \"A\" }]", List::Points).is_err());
     }
 
     #[test]

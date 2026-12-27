@@ -30,6 +30,7 @@ use nvf_quests::authors::{self, Authors};
 use nvf_quests::folder::{Folder, Place};
 use nvf_quests::host::Host;
 use nvf_quests::points::{self, Point};
+use nvf_quests::rows::{self, Sort};
 use nvf_quests::talk::{Line, Talk};
 use std::collections::HashMap;
 use std::io::BufReader;
@@ -81,14 +82,16 @@ pub fn set(scripts: Option<&Path>, mods: Option<&PathBuf>, order: &[String], nam
     read_talk();
     let mut place = place(scripts, mods?);
     place.plugins = named.then(|| order.to_vec());
+    place.files = super::rules::files();
     let runs = order.iter().any(|p| p.eq_ignore_ascii_case(nvf_quests::plugin::NAME));
     let loaded = runs.then(|| std::fs::read(place.plugin()).ok()).flatten().map(|b| fnv_util::sha256::digest(&b));
     let file = scripts.parent().unwrap_or(Path::new("")).join(authors::FILE);
     let names = Authors::read(&file).map(|a| a.author.len());
-    let host = match Host::new(place, file, order.to_vec(), loaded, warn_seconds) {
+    let mut host = match Host::new(place, file, order.to_vec(), loaded, warn_seconds) {
         Ok(h) => h,
         Err(e) => return Some(format!("quests: none may be put on this server: {e}")),
     };
+    host.try_rules = Some(Box::new(super::rules::wrong));
     let _ = HOST.set(host);
     Some(match names {
         Ok(0) => "quests: nobody may put quests on this server from the editor (quests add <name> gives an author a key)".into(),
@@ -175,6 +178,10 @@ pub fn answer(head: &str, r: &mut BufReader<TcpStream>, s: &mut TcpStream) -> st
             info!("quests: {line}");
         }
     }
+    if !then.rules.is_empty() {
+        // What was wrong is in the log.
+        let _ = super::rules::reload(&then.rules);
+    }
     if then.reload && super::scripting::on() {
         super::scripting::console(&format!("lua reload {PACKAGE}"));
     }
@@ -253,16 +260,40 @@ fn package() -> Result<&'static Path, String> {
 fn by_point(package: &Path, id: &str, drafts: bool) -> Option<String> {
     let book = Folder::read(Place { package: package.to_path_buf(), ..Default::default() }).kept;
     let quest = book.quests.values().find(|q| (drafts || !q.off) && q.nodes.iter().any(|n| n.point == id)).map(|q| format!("the quest {}", q.id));
-    quest.or_else(|| book.npcs.values().find(|n| n.body.as_ref().is_some_and(|b| b.point == id)).map(|n| format!("the NPC {}", n.key)))
+    let quest = quest.or_else(|| book.npcs.values().find(|n| n.body.as_ref().is_some_and(|b| b.point == id)).map(|n| format!("the NPC {}", n.key)));
+    quest.or_else(|| rules_by_point(id).first().map(|(_, what)| what.clone()))
+}
+
+/// The rules of the server's files that stand on the point `id`: each with its kind.
+fn rules_by_point(id: &str) -> Vec<(Sort, String)> {
+    let mut out = Vec::new();
+    for (sort, what) in [(Sort::Zone, "the safe zone"), (Sort::Respawn, "the respawn point")] {
+        let rows = super::rules::files().get(&sort).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| rows::read(sort, &t).ok()).unwrap_or_default();
+        out.extend(rows.into_iter().filter(|(_, r)| r.text("point") == id).map(|(n, _)| (sort, format!("{what} {n}"))));
+    }
+    out
+}
+
+/// The quest editor's point `id`.
+pub(super) fn point_of(id: &str) -> Option<Point> {
+    points::read(SAID_OF.get()?).remove(id)
 }
 
 /// The package is read again when something of it goes by the point `id`; the words that say so.
 fn moved(package: &Path, id: &str) -> &'static str {
-    if by_point(package, id, false).is_some() && super::scripting::on() {
-        super::scripting::console(&format!("lua reload {PACKAGE}"));
-        return "; the quests and NPCs that use it know";
+    let rules: std::collections::BTreeSet<Sort> = rules_by_point(id).into_iter().map(|(s, _)| s).collect();
+    if !rules.is_empty() {
+        let _ = super::rules::reload(&rules);
     }
-    ""
+    let used = by_point(package, id, false).is_some();
+    if used && super::scripting::on() {
+        super::scripting::console(&format!("lua reload {PACKAGE}"));
+    }
+    if used {
+        "; whatever goes by it knows"
+    } else {
+        ""
+    }
 }
 
 /// Mark a place under `name` for the quest editor (`point`), or move the mark there: `cell`

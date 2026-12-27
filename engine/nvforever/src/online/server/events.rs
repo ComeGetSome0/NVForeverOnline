@@ -62,6 +62,11 @@
 //! <name>` (as if it never ran). The scripts read `nvf.events.status(name)` and
 //! `count(name)`.
 //!
+//! **Read again** (`rules`, §26.278): each event goes on from where it is, as after a restart:
+//! an open one stays open until its time, one that is shut opens when it was to, at most its
+//! new `every` (or `first`) from now, and a new one starts as one new to the file. The door of an
+//! event taken out is left unlocked.
+//!
 //! Log: `event: ...`.
 
 use crate::online::OnlineState;
@@ -313,7 +318,7 @@ pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
     Ok(rules)
 }
 
-static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
+static RULES: super::rules::Live<Rule> = super::rules::Live::new();
 
 /// Read the events file (main, at start). No file: no events.
 pub fn set_file(path: Option<&std::path::Path>) -> Result<usize, String> {
@@ -326,7 +331,7 @@ pub fn set_file(path: Option<&std::path::Path>) -> Result<usize, String> {
         None => Vec::new(),
     };
     let n = rules.len();
-    let _ = RULES.set(rules);
+    RULES.put(rules);
     Ok(n)
 }
 
@@ -364,7 +369,7 @@ pub(in crate::online) fn states() -> Vec<EventState> {
 
 /// `event open|close|reset <name>` (admin, the scripts): `Err` when no event has that name.
 pub(in crate::online) fn ask(name: &str, what: Ask) -> Result<String, String> {
-    let rule = RULES.get().into_iter().flatten().find(|r| r.name.eq_ignore_ascii_case(name)).ok_or_else(|| format!("no event {name:?} (events lists them)"))?;
+    let rule = RULES.get().iter().find(|r| r.name.eq_ignore_ascii_case(name)).ok_or_else(|| format!("no event {name:?} (events lists them)"))?;
     ASKED.lock().map_err(|_| "busy")?.push((rule.name.clone(), what));
     Ok(format!(
         "event {}: {} at the next round",
@@ -381,7 +386,7 @@ pub(in crate::online) fn ask(name: &str, what: Ask) -> Result<String, String> {
 pub(in crate::online) fn shown() -> Vec<String> {
     let s = SHOWN.lock().map(|s| s.clone()).unwrap_or_default();
     if s.is_empty() {
-        let n = RULES.get().map_or(0, Vec::len);
+        let n = RULES.get().len();
         return vec![if n == 0 { "no events (server.toml's events names none)".into() } else { format!("{n} events, not started yet (the world loads)") }];
     }
     s
@@ -518,6 +523,10 @@ pub struct Events {
     last: f32,
     /// What the database has of it (`META_STATE`), to write only what changed.
     kept: String,
+    /// Which reading of the file `running` is of.
+    turn: u32,
+    /// The events' state as the file was read again, with the warnings said: they go on from it.
+    again: Option<(String, BTreeMap<String, Vec<f32>>)>,
 }
 
 /// `{name}` and `{minutes}` filled in.
@@ -646,7 +655,6 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
         return;
     }
     ev.last = now;
-    let Some(rules) = RULES.get().filter(|r| !r.is_empty()) else { return };
     if !online_state.link.as_ref().is_some_and(|l| l.is_host()) {
         return;
     }
@@ -657,12 +665,41 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
         return;
     }
     let wall = wall_now();
+    let turn = RULES.turn();
+    let rules = RULES.get();
+    if ev.turn != turn {
+        ev.turn = turn;
+        if let Some(was) = ev.running.take() {
+            // The doors of events that are no more, or have another now, are nobody's.
+            for r in was.iter().filter(|r| !rules.iter().any(|n| n.name.eq_ignore_ascii_case(&r.rule.name) && n.door == r.rule.door)) {
+                if let Some(f) = &r.found {
+                    let _ = sim.world.unlock(f.door);
+                    info!("event: {} is no more at {}: the door is left unlocked", r.rule.name, f.door);
+                }
+            }
+            let said = was.iter().map(|r| (r.rule.name.to_ascii_lowercase(), r.said.clone())).collect();
+            ev.again = Some((encode_state(&kept_of(&was, now, wall)), said));
+            if let (true, Ok(mut shown), Ok(mut states)) = (rules.is_empty(), SHOWN.lock(), STATES.lock()) {
+                shown.clear();
+                states.clear();
+            }
+        }
+    }
+    if rules.is_empty() {
+        return;
+    }
     // Started once the world is there: each door found, and each event where the database
     // kept it (module notes), else at its start.
     if ev.running.is_none() {
-        let kept_text = chars.characters.take_events_state().unwrap_or_default();
+        // From the database once; after that from where the events were.
+        let first = chars.characters.take_events_state().unwrap_or_default();
+        let again = ev.again.take();
+        let reread = again.is_some();
+        let (kept_text, said) = again.unwrap_or((first, BTreeMap::new()));
         let kept = decode_state(&kept_text);
-        ev.kept = kept_text;
+        if !reread {
+            ev.kept = kept_text;
+        }
         let at = |w: i64| now + (w - wall) as f32;
         let mut list = Vec::new();
         for rule in rules {
@@ -670,7 +707,12 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
             let (phase, count, met) = match was {
                 Some(k) => (
                     match k.phase {
+                        // One that waited for others and has a schedule now, or the other way.
+                        KeptPhase::Waiting if rule.needs.is_empty() => Running::first_phase(rule, now),
+                        KeptPhase::Shut(a) if reread => Phase::Shut { opens: at(a).min(now + 60.0 * if rule.needs.is_empty() { rule.every.max(rule.first) } else { rule.first }) },
                         KeptPhase::Shut(a) => Phase::Shut { opens: at(a) },
+                        // More runs are allowed now.
+                        KeptPhase::Done if reread && (rule.times == 0 || k.count < rule.times) => Running::first_phase(rule, now),
                         KeptPhase::Open(a, b) => Phase::Open { shuts: at(a), next: at(b) },
                         KeptPhase::Waiting => Phase::Waiting,
                         KeptPhase::Done => Phase::Done,
@@ -715,9 +757,10 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
                 info!("event: {}: needs {}; runs {}", rule.name, if rule.needs.is_empty() { "nothing".to_string() } else { needs_words(rule) }, if rule.times == 0 { "without limit".to_string() } else { format!("{} times", rule.times) });
             }
             if was.is_some() {
-                info!("event: {}: goes on as the database kept it: {}, run {count} times, {}", rule.name, status_of(phase, count).word(), phase_words(phase, now));
+                info!("event: {}: goes on as {}: {}, run {count} times, {}", rule.name, if reread { "it was" } else { "the database kept it" }, status_of(phase, count).word(), phase_words(phase, now));
             }
-            list.push(Running { rule: rule.clone(), found, broken, phase, said: Vec::new(), count, met, forced: false });
+            let said = said.get(&rule.name.to_ascii_lowercase()).cloned().unwrap_or_default();
+            list.push(Running { rule: rule.clone(), found, broken, phase, said, count, met, forced: false });
         }
         ev.running = Some(list);
     }
@@ -880,21 +923,8 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
         let needs = if rule.needs.is_empty() { String::new() } else { format!("; needs {} ({})", needs_words(rule), if met { "they hold" } else { "they do not hold" }) };
         shown.push(format!("{} ({title}): {}, run {} times{}; {}; {inside_now} players inside{needs}", rule.name, run.status().word(), run.count, if rule.times > 0 { format!(" of {}", rule.times) } else { String::new() }, phase_words(run.phase, now)));
     }
-    // Kept in the database when it changed: each phase's end as real time.
-    let to_wall = |t: f32| wall + (t - now).round() as i64;
-    let all: Vec<(String, Kept)> = running
-        .iter()
-        .filter(|r| !r.broken)
-        .map(|r| {
-            let phase = match r.phase {
-                Phase::Shut { opens } => KeptPhase::Shut(to_wall(opens)),
-                Phase::Open { shuts, next } => KeptPhase::Open(to_wall(shuts), to_wall(next)),
-                Phase::Waiting => KeptPhase::Waiting,
-                Phase::Done => KeptPhase::Done,
-            };
-            (r.rule.name.clone(), Kept { count: r.count, met: r.met, phase })
-        })
-        .collect();
+    // Kept in the database when it changed.
+    let all = kept_of(running, now, wall);
     // The same step read a second later differs by a second's rounding: only a real
     // change is written.
     let same = |a: &BTreeMap<String, Kept>, b: &BTreeMap<String, Kept>| {
@@ -925,6 +955,24 @@ pub(in crate::online) fn events_server(time: Res<Time>, mut online_state: ResMut
     if let Ok(mut s) = STATES.lock() {
         *s = states;
     }
+}
+
+/// The events' state to keep, each phase's end as real time; one not found is left out.
+fn kept_of(running: &[Running], now: f32, wall: i64) -> Vec<(String, Kept)> {
+    let to_wall = |t: f32| wall + (t - now).round() as i64;
+    running
+        .iter()
+        .filter(|r| !r.broken)
+        .map(|r| {
+            let phase = match r.phase {
+                Phase::Shut { opens } => KeptPhase::Shut(to_wall(opens)),
+                Phase::Open { shuts, next } => KeptPhase::Open(to_wall(shuts), to_wall(next)),
+                Phase::Waiting => KeptPhase::Waiting,
+                Phase::Done => KeptPhase::Done,
+            };
+            (r.rule.name.clone(), Kept { count: r.count, met: r.met, phase })
+        })
+        .collect()
 }
 
 /// An event's needs in words: `announce: passed, fight: ended`.

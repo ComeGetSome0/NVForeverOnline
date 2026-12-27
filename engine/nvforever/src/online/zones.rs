@@ -14,7 +14,8 @@
 //!   `<reference> [radius] [name]`: a placed reference (an XMarker, a trigger, anything
 //!   placed), by Editor ID or hex FormID; with a radius, a sphere of `radius` units round
 //!   it; without one, its primitive's volume (a trigger box) when it has one, else a
-//!   sphere of `DEFAULT_RADIUS` (`server::zones`).
+//!   sphere of `DEFAULT_RADIUS` (`server::zones`). `point:<id>` is a point of the quest
+//!   editor's (§26.278) in the reference's place.
 //!   The name is shown; without one, the cell's or the reference's.
 //! - **A player's hit on another** is dropped when either stands in a zone
 //!   ([`Zones::zone_of_hit`], logged once a second).
@@ -29,7 +30,6 @@ use bevy::prelude::*;
 use fnv_sim::FormId;
 use nvf_play::script_events::TriggerShape;
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 /// The Editor ID prefix of a plugin's safe zone references (module notes).
 pub const ESP_ZONE: &str = "NVFSafeZone";
@@ -38,15 +38,15 @@ pub const ESP_ZONE: &str = "NVFSafeZone";
 /// character is about 128 tall) [engineering choice].
 const BODY_MIDDLE: f32 = 64.0;
 
-pub(crate) static LINES: OnceLock<Vec<String>> = OnceLock::new();
+pub(crate) static LINES: crate::online::server::rules::Live<String> = crate::online::server::rules::Live::new();
 
-/// Read `--safe-zones` (main, at start).
+/// Read `--safe-zones` (main, at start, and `server::rules`).
 pub fn set_file(path: Option<&std::path::Path>) -> Result<(), String> {
     let lines = match path {
         Some(p) => crate::server_lists::read(p, crate::server_lists::List::Zones)?,
         None => Vec::new(),
     };
-    let _ = LINES.set(lines);
+    LINES.put(lines);
     Ok(())
 }
 
@@ -69,6 +69,8 @@ pub(crate) struct Zone {
 #[derive(Resource, Default)]
 pub struct Zones {
     pub(crate) zones: Option<Vec<Zone>>,
+    /// Which reading of the file `zones` is of.
+    pub(crate) turn: u32,
     /// Each player's zone as last told (by session: a new player in a slot is told its
     /// own, stage 5).
     pub(crate) told: BTreeMap<nvf_net::sessions::SessionId, Option<String>>,

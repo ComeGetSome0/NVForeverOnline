@@ -2,6 +2,9 @@
 # section 26.94): a placed reference (`place`, Editor ID or hex FormID) and the name the
 # death screen shows (`name`). The nearest to where it fell is offered first. A plugin's
 # references whose Editor ID starts with NVFRespawn are spawn points too, with no line here.
+# `point = "<name>"` in place of `place`: a point of the quest editor (scripts/quests/points).
+# The quest editor (nvf-editor.exe, its Server tab) has a form for these. A file changed by
+# hand works at the server's next start, or at once with the command `rules reload`.
 
 points = [
   { place = "0x00107583", name = "Goodsprings mailbox" },
