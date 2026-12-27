@@ -166,13 +166,19 @@ graph.run()
 -- A giver's topic on how its quests stand, for a giver that names one.
 for key, who in people do
 	if (who.status or "") ~= "" then
-		local ids = {}
+		local ids, gives = {}, false
 		for _, row in rows do
-			if row.giver == key and quest.exists(row.id) then
-				table.insert(ids, row.id)
+			if row.giver == key then
+				gives = true
+				if quest.exists(row.id) then
+					table.insert(ids, row.id)
+				end
 			end
 		end
-		quest.status_topic(who.status, ids)
+		-- The editor's plugin has no such topic for an NPC of its own that gives nothing.
+		if gives or own[key] == nil then
+			quest.status_topic(who.status, ids)
+		end
 	end
 end
 

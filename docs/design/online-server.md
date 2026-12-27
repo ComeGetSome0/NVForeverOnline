@@ -15206,3 +15206,25 @@ of `fnv-bsa`, `fnv-dds`, `fnv-vfs`, `fnv-world`, `fnv-nif`, `nvf-settings-layout
 shader tests (every shader composes and translates on the CPU). `cargo check` of `nvforever` for Windows (x86_64-pc-windows-gnu), which Linux clippy does not see (it found one break in the DLSS loader)
 **Not checked**: a build, and nothing was looked at in a running game. The batch should look at: the start and a second start (caches), a load from the pause menu, going online and through a door, grass, shadows of hills,
 clouds, water, smoke, a long walk with texture streaming on (memory, blurred textures that stay), DLSS and FSR with frame generation, a card without RT, and the server without a window.
+
+### 26.273 Batch 42: own NPCs and the world in the quest editor, the parent's v0.11.0, live (2026-12-27, online/batch-42)
+
+Pull requests 60 (26.269, 26.270), 61 (26.271) and 62 (26.272) in one branch. Protocol 213, schema 16 and the editor's version 3 are unchanged by the merge.
+
+**Changed in the batch**: an NPC made in the editor that gives no quest made the server warn at each start and reload that its topic `<key>_status` is not in the load order.
+The plugin has that topic only for a giver, so `main.luau` listens to it only then. Two files of the parent that nothing here builds
+(`settings/default_menu.rs`, `settings/motion_budget.rs`: its launcher's menu test and its code mods' limits) are taken out.
+
+**Checked**: clippy (`-D warnings`, all targets) of the crates touched, root and engine; their root tests, but for one of `fnv-nif`
+(`lighting30_shader_property_decodes_round_trips_and_inherits_pplt`: neither the crate nor its schema is changed here; not run on the branch before); 96 tests of `fnv-game` on factions, provocation
+and detection, with the 300 random fights. Live, a release-quick server and two clients on the owner's data:
+
+- **Editor**: Goodsprings, Primm, the Prospector Saloon and the Strip open in seconds and look as in the game; 540 to 740 MB. An NPC was put into Goodsprings with "+ NPC", saved and published.
+- **Own NPCs**: two stood at their points in their clothes after the restart, one of each after a second one; they fight what attacks them; a mortal one came back after its 60 s; a point moved in the
+  editor moved its NPC at the next start; one taken out was gone at the next start; `/point remove` refuses a point an NPC stands at; a diagram of two steps ran to its end with one of them.
+- **Fights** (NCR against Legion on Ivanpah Dry Lake, the same world each time, the server's work a frame, median): 25 a side 25.3 and 25.0 ms before, 25.6 after; 45 a side 36.3 before,
+  35.3 after. No difference beyond the noise; the fights go as before. Hits and a kill in an interior away from the other player land.
+- **Client**: hills, grass, sky, water with its reflections, Vault 22, a door in and out (2.0 and 2.5 s); a cold start 7.2 s (10.2 s with the build before), the next one 5.7 s; a flight over half
+  the map with texture streaming on: memory and video memory stay level, no texture left blurred. In the same places the new build held 5.4 GB and the old one 5.8 GB.
+
+**Not checked**: dragging and turning an NPC with the mouse on Windows, a coward, DLSS and FSR with frame generation, a card without RT, a save loaded from the pause menu.
