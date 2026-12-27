@@ -15221,7 +15221,7 @@ and detection, with the 300 random fights. Live, a release-quick server and two 
 
 - **Editor**: Goodsprings, Primm, the Prospector Saloon and the Strip open in seconds and look as in the game; 540 to 740 MB. An NPC was put into Goodsprings with "+ NPC", saved and published.
 - **Own NPCs**: two stood at their points in their clothes after the restart, one of each after a second one; they fight what attacks them; a mortal one came back after its 60 s; a point moved in the
-  editor moved its NPC at the next start; one taken out was gone at the next start; `/point remove` refuses a point an NPC stands at; a diagram of two steps ran to its end with one of them.
+  editor and published alone moved its NPC within seconds, with no restart (published beside new dialogue, at the restart); one taken out was gone at the next start; `/point remove` refuses a point an NPC stands at; a diagram of two steps ran to its end with one of them.
 - **Fights** (NCR against Legion on Ivanpah Dry Lake, the same world each time, the server's work a frame, median): 25 a side 25.3 and 25.0 ms before, 25.6 after; 45 a side 36.3 before,
   35.3 after. No difference beyond the noise; the fights go as before. Hits and a kill in an interior away from the other player land.
 - **Client**: hills, grass, sky, water with its reflections, Vault 22, a door in and out (2.0 and 2.5 s); a cold start 7.2 s (10.2 s with the build before), the next one 5.7 s; a flight over half
