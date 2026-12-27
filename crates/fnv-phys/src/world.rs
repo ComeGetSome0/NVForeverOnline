@@ -1332,6 +1332,15 @@ impl PhysWorld {
         self.update_queries_for(QueryConsumer::Cast);
     }
 
+    /// Bring the broad phase up to date for queries whose [`Filter`] ignores `Owner::Actor`
+    /// hit volumes ([`Filter::skips_actor_volumes`]). A mark whose only cause is hit volumes
+    /// stays for the next cast or step that needs them [design].
+    pub fn update_queries_no_hitvol(&mut self) {
+        if self.dirty_by != 1 << DirtyBy::HitVolume as u8 {
+            self.update_queries();
+        }
+    }
+
     /// [`PhysWorld::update_queries`], counted for `by` in [`RefreshStats`] (the same work
     /// whoever asks).
     pub fn update_queries_for(&mut self, by: QueryConsumer) {
@@ -1436,7 +1445,31 @@ impl PhysWorld {
     /// Scene queries on the current state (updates the broad phase first if needed).
     pub fn queries(&mut self) -> Queries<'_> {
         self.update_queries();
-        Queries { world: self }
+        Queries { world: self, skip_hit_volumes: false }
+    }
+
+    /// Scene queries for callers that ignore `Owner::Actor` hit volumes (e.g. sight rays,
+    /// foot IK, ground probes, world-only clearance casts). Skips `HitVolume`-only refreshes
+    /// so actor pose writes do not trigger redundant full-world broad-phase rebuilds [design].
+    pub fn queries_no_hitvol(&mut self) -> Queries<'_> {
+        self.update_queries_no_hitvol();
+        Queries { world: self, skip_hit_volumes: true }
+    }
+
+    /// Scene queries for a ray that needs actor capsules only when they could be hit [design].
+    /// Ragdolls and character controllers remain visible in either case.
+    pub fn queries_for_ray(&mut self, origin: [f32; 3], direction: [f32; 3], reach: f32, filter: &Filter) -> Queries<'_> {
+        if filter.skips_actor_volumes() {
+            return self.queries_no_hitvol();
+        }
+        if self.dirty_by & (1 << DirtyBy::HitVolume as u8) == 0 {
+            return self.queries();
+        }
+        let k = self.k;
+        let may_hit = vec3(direction).try_normalize().is_some_and(|dir| {
+            self.ray_may_hit_volume(&Ray::new(vec3(origin) * k, dir), reach * k, filter)
+        });
+        if may_hit { self.queries() } else { self.queries_no_hitvol() }
     }
 
     pub(crate) fn mark_dirty(&mut self, by: DirtyBy) {
@@ -1717,6 +1750,13 @@ impl Filter {
         Filter { exclude: vec![key], ..Default::default() }
     }
 
+    /// Whether a query with this filter leaves every actor hit volume out (`no_actors`, or
+    /// both the alive and the dead volume layers excluded): such a query skips a refresh
+    /// whose only cause is hit volumes (`PhysWorld::queries_no_hitvol`).
+    pub fn skips_actor_volumes(&self) -> bool {
+        self.no_actors || (self.exclude_layers.contains(crate::layers::BIPED) && self.exclude_layers.contains(crate::layers::DEAD_BIP))
+    }
+
     fn accepts(&self, c: &Collider, bodies: &RigidBodySet) -> bool {
         let Some(owner) = Owner::decode(c.user_data) else { return false };
         if self.no_terrain && matches!(owner, Owner::Terrain { .. }) {
@@ -1764,6 +1804,9 @@ pub struct SweepHit {
 /// Read-only scene queries on an up-to-date world (from [`PhysWorld::queries`]).
 pub struct Queries<'a> {
     world: &'a PhysWorld,
+    /// Actor hit volumes are passed: their marks may be pending
+    /// ([`PhysWorld::queries_no_hitvol`]).
+    skip_hit_volumes: bool,
 }
 
 impl Queries<'_> {
@@ -1775,7 +1818,12 @@ impl Queries<'_> {
     fn with_filter<R>(&self, filter: &Filter, f: impl FnOnce(QueryFilter) -> R) -> R {
         let w = &self.world.w;
         let spaces = &self.world.spaces;
-        let pred = |h: ColliderHandle, c: &Collider| spaces.get(&h).copied().unwrap_or(0) == filter.space && filter.accepts(c, &w.bodies);
+        let pred = |h: ColliderHandle, c: &Collider| {
+            if self.skip_hit_volumes && c.collision_groups() == crate::actors::NO_CONTACTS && matches!(Owner::decode(c.user_data), Some(Owner::Actor { .. })) {
+                return false;
+            }
+            spaces.get(&h).copied().unwrap_or(0) == filter.space && filter.accepts(c, &w.bodies)
+        };
         f(QueryFilter::default().exclude_sensors().predicate(&pred))
     }
 
