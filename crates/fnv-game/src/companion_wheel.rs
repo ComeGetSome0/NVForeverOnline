@@ -41,7 +41,7 @@ use crate::game::Game;
 use crate::package::{PackageType, TargetKind};
 
 /// The creature type Robot [documented: xEdit wbCreatureTypeEnum, 6].
-const ROBOT: i64 = 6;
+pub const ROBOT: i64 = 6;
 /// The master's Scrap Metal and Robotics Expert, by Editor ID [observed: FalloutNV.esm].
 const SCRAP_METAL: &str = "SpareParts";
 const ROBOTICS_EXPERT: &str = "RoboticsExpert";

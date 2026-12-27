@@ -34,12 +34,9 @@ fn a_goal_no_drop_or_door_leads_to_is_settled_without_a_search() {
     let lower = Place { space: W, pos: [4000.0, 500.0, -300.0] };
     assert!(matches!(g.find_path(from, island, &PathParams::default()), Err(PathError::Unreachable { .. })));
     assert_eq!(g.find_path(from, island, &safe()), Err(PathError::Unreachable { expanded: 0 }));
-    // What the retry's A* spends on it: every triangle the drop opens (the same search
-    // with ledges, which the check leaves alone).
-    match g.find_path(from, island, &PathParams { ledges: true, ..PathParams::default() }) {
-        Err(PathError::Unreachable { expanded }) => assert!(expanded >= 3_000, "{expanded}"),
-        other => panic!("{other:?}"),
-    }
+    // Every ledge allowed (Allow Falls): the areas the ledges join rule it out too, where
+    // one search over everything went through both floors (#9493).
+    assert_eq!(g.find_path(from, island, &PathParams { ledges: true, ..PathParams::default() }), Err(PathError::Unreachable { expanded: 0 }));
     // Where the drop does lead, the retry runs and finds it.
     let p = g.find_path(from, lower, &safe()).unwrap();
     assert_eq!(p.legs[0].hops.len(), 1);
@@ -77,12 +74,13 @@ fn a_way_through_a_door_and_down_a_drop_is_still_searched() {
     assert_eq!(p.legs[0].door.map(|d| d.door), Some(0xD1));
     assert_eq!(p.legs[1].hops.len(), 1);
     // A locked door still counts for the check (it cannot know the actor's keys): the
-    // search itself says no, after looking.
+    // search itself says no. Since #5547 that search is the door route with the drops
+    // joining areas, which refuses the locked door before any triangle is searched, so
+    // the check is asked directly.
     g.door_locks.insert(0xD1, DoorLock { level: 50, key: None });
-    match g.find_path(from, to, &safe()) {
-        Err(PathError::Unreachable { expanded }) => assert!(expanded > 0, "{expanded}"),
-        other => panic!("{other:?}"),
-    }
+    let (start, goal) = (g.nearest(from.space, from.pos, 256.0).unwrap().0, g.nearest(to.space, to.pos, 256.0).unwrap().0);
+    assert!(!g.no_drop_or_door_reaches(start, goal), "the check leaves a locked door's way to the search");
+    assert!(matches!(g.find_path(from, to, &safe()), Err(PathError::Unreachable { .. })));
     assert!(g.find_path(from, to, &PathParams { open_locked: true, ..safe() }).is_ok());
 }
 

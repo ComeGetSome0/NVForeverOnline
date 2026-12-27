@@ -205,6 +205,12 @@ pub struct PlacedRef {
     /// traps.md §2] (not written to JSON).
     #[serde(skip)]
     pub parent_activate_only: bool,
+    /// XIBS "Ignored By Sandbox": sandboxing actors do not use this reference
+    /// [documented: xEdit wbDefinitionsFNV.pas REFR; GECK wiki Reference, which adds that
+    /// it "appears not to work" in New Vegas; design: honoured here, #7351, observer
+    /// check 7351-ignored-by-sandbox] (not written to JSON).
+    #[serde(skip)]
+    pub ignored_by_sandbox: bool,
     /// XATO Activation Prompt: the text under the crosshair in place of the action
     /// (docs/spec-notes/cells-refs.md §3) (not written to JSON).
     #[serde(skip)]
@@ -805,6 +811,7 @@ fn load_ref(
             .filter_map(|v| Some(ActivateParent { reference: fid(v.get("reference"), "XAPR", issues)?, delay: num(v, "delay").unwrap_or(0.0) as f32 }))
             .collect(),
         parent_activate_only: first(&d, b"XAPD").is_some_and(truthy),
+        ignored_by_sandbox: first(&d, b"XIBS").is_some(),
         prompt: first(&d, b"XATO").and_then(text).filter(|t| !t.trim().is_empty()),
         radiation: first(&d, b"XRAD").and_then(serde_json::Value::as_f64).map(|x| x as f32),
         radius: first(&d, b"XRDS").and_then(serde_json::Value::as_f64).map(|x| x as f32),

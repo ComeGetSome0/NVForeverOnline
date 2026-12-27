@@ -783,10 +783,13 @@ impl<'a> Game<'a> {
             self.emit(EventKind::NoLine { speaker: actor, topic });
             return Err(format!("{} has no line of {} to say", data.name(actor), data.name(topic)));
         };
+        // Its talk with another actor, when the AI started it, ends here (#9090).
+        self.interrupt_ai_conversation(actor);
         // Through a talking activator a Goodbye greeting opens a conversation too, which
         // the line ends (`crate::talking_activators`).
         if !forced && through.is_none() && Some(topic) == data.greeting && dv.info(&info).is_some_and(|d| d.goodbye) {
             self.extra.entry(actor).or_default().talked_to_pc = true;
+            self.greeted_in = Some((actor, self.extra.get(&actor).and_then(|e| e.current_package)));
             self.say_line(actor, listener, topic, info, LineKind::Greeting);
             return Ok(info);
         }
@@ -1781,7 +1784,11 @@ impl<'a> Game<'a> {
     /// talk to each other and the player overhears them [documented: GECK wiki
     /// StartConversation: it "forces a conversation between two NPCs, optionally starting
     /// with a specified topic"; Conversation Tab: a conversation is "a series of infos
-    /// that are played between two actors"]. The speaker says the line of `topic` it can
+    /// that are played between two actors"]. When `speaker == target`, it is a speech:
+    /// the speaker says the topic's line aloud to nobody in particular (holding nobody,
+    /// as SayTo to self does, [`Game::in_actor_conversation`]) and goes on through its
+    /// follow-ups and linked topics as any actor conversation does [design, observer check
+    /// 8646-self-targeted-start-conversation]. The speaker says the line of `topic` it can
     /// say to the target ([`Game::select_line`], the target as the conditions' target),
     /// HELLO when `topic` is none [hypothesis, from the Conversation Tab: random
     /// conversations start with HELLO]. Returns the line.
@@ -1802,14 +1809,11 @@ impl<'a> Game<'a> {
     /// when the speaker has no line to say [hypothesis].
     pub fn start_actor_conversation(&mut self, speaker: FormId, target: FormId, topic: Option<FormId>) -> Result<FormId, String> {
         let data = self.data;
-        if speaker == target {
-            return Err(format!("{} cannot talk to itself", data.name(speaker)));
-        }
         for who in [speaker, target] {
             if !self.present(who) || self.extra.get(&who).is_some_and(|e| e.dead) {
                 return Err(format!("{} is not there to talk", data.name(who)));
             }
-            if self.dialogue_actor() == Some(who) || self.in_actor_conversation(who) {
+            if self.dialogue_actor() == Some(who) || self.speech.iter().any(|s| s.conversation.is_some() && (s.speaker == who || s.target == Some(who))) {
                 return Err(format!("{} is already in a conversation", data.name(who)));
             }
         }
@@ -1823,9 +1827,52 @@ impl<'a> Game<'a> {
             self.emit(EventKind::NoLine { speaker, topic });
             return Err(format!("{} has no line of {} to say to {}", data.name(speaker), data.name(topic), data.name(target)));
         };
+        // A script's conversation is not the AI's, whatever these two said before.
+        self.ai_talkers.remove(&speaker);
+        self.ai_talkers.remove(&target);
         self.emit(EventKind::ActorConversationStarted { speaker, target, topic });
         self.say_line(speaker, Some(target), topic, info, LineKind::Conversation(1));
         Ok(info)
+    }
+
+    /// [`Game::start_actor_conversation`] for a conversation the AI starts (a Dialogue
+    /// package, a chat between two actors), not a script: the player's talk with either
+    /// side ends it ([`Game::open_dialogue`], #9090).
+    pub fn start_ai_conversation(&mut self, speaker: FormId, target: FormId, topic: Option<FormId>) -> Result<FormId, String> {
+        let info = self.start_actor_conversation(speaker, target, topic)?;
+        self.ai_talkers.extend([speaker, target]);
+        Ok(info)
+    }
+
+    /// The player talks to `actor`: a conversation between actors that the AI started
+    /// and `actor` is in ends here, the line being said cut without its end script
+    /// (`ended::CUT`) [hypothesis, #9090: in TTW's water standoff (FFEU03) the settlers'
+    /// talk, a Dialogue package's, went on after the player talked them into sharing and
+    /// its last line's end script started the fight the persuasion had settled; the
+    /// persuasion's `EvaluatePackage` cannot stop it, as the package's conditions do not
+    /// read the outcome]. A script's conversation (StartConversation) goes on: a quest
+    /// may wait on its lines' end scripts.
+    fn interrupt_ai_conversation(&mut self, actor: FormId) {
+        if !self.ai_talkers.contains(&actor) || !self.in_actor_conversation(actor) {
+            return;
+        }
+        let other = self.speech.iter().find(|s| s.conversation.is_some() && (s.speaker == actor || s.target == Some(actor))).map(|s| if s.speaker == actor { s.target.unwrap_or(actor) } else { s.speaker });
+        tracing::info!("dialogue: the player talks to {}: its conversation with {} ends", self.data.name(actor), other.map_or_else(String::new, |o| self.data.name(o).to_string()));
+        self.cut_line_where(|s| s.conversation.is_some() && (s.speaker == actor || s.target == Some(actor)));
+        self.ai_talkers.remove(&actor);
+        if let Some(o) = other {
+            self.ai_talkers.remove(&o);
+        }
+    }
+
+    /// The conversation between `speaker` and `target` is over (`reason`, after `lines`
+    /// lines): said, and neither side is an AI conversation's talker any more
+    /// ([`Game::ai_talkers`]), so a later talk the player has with either one cuts nothing
+    /// and the set does not grow with every chat that ended on its own (#9090).
+    pub(crate) fn actor_conversation_ended(&mut self, speaker: FormId, target: FormId, reason: &'static str, lines: u32) {
+        self.ai_talkers.remove(&speaker);
+        self.ai_talkers.remove(&target);
+        self.emit(EventKind::ActorConversationEnded { speaker, target, reason, lines });
     }
 
     /// The HELLO line `speaker` would open a conversation with `target` with now (Link
@@ -1902,10 +1949,14 @@ impl<'a> Game<'a> {
         Some(info)
     }
 
-    /// Whether an actor is saying, or listening to, a line of a conversation between
-    /// actors.
+    /// Whether an actor is saying, or listening to, a line of a conversation between two
+    /// actors. A self-targeted speech (`speaker == target`) holds nobody, as a SayTo line
+    /// to self does ([`Game::in_say_to_between_actors`]) [design, observer check
+    /// 8646-self-targeted-start-conversation].
     pub fn in_actor_conversation(&self, actor: FormId) -> bool {
-        self.speech.iter().any(|s| s.conversation.is_some() && (s.speaker == actor || s.target == Some(actor)))
+        self.speech
+            .iter()
+            .any(|s| s.conversation.is_some() && s.target != Some(s.speaker) && (s.speaker == actor || s.target == Some(actor)))
     }
 
     /// Whether `actor` talks to another actor in a conversation a script started with
@@ -1942,7 +1993,7 @@ impl<'a> Game<'a> {
         let data = self.data;
         let dv = self.dialogue_view();
         let (speaker, Some(listener)) = (said.speaker, said.target) else { return };
-        let end = |g: &mut Self, reason: &'static str| g.emit(EventKind::ActorConversationEnded { speaker, target: listener, reason, lines });
+        let end = |g: &mut Self, reason: &'static str| g.actor_conversation_ended(speaker, listener, reason, lines);
         let Some(def) = dv.info(&said.info) else { return end(self, ended::NO_LINKS) };
         // A Goodbye line ends the conversation [documented: Conversation Tab], unless it
         // links on (Link To, follow-ups): then the conversation goes on [hypothesis from
@@ -1962,7 +2013,7 @@ impl<'a> Game<'a> {
         }
         let turns: &[(FormId, FormId)] = match def.next_speaker {
             1 => &[(speaker, listener)],
-            2 => &[(listener, speaker), (speaker, listener)],
+            2 if speaker != listener => &[(listener, speaker), (speaker, listener)],
             _ => &[(listener, speaker)],
         };
         let next = LineKind::Conversation(lines + 1);

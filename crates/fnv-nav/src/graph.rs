@@ -195,6 +195,13 @@ pub struct NavGraph {
     /// portals authored one way): (the triangle they leave, its edge). The backwards search
     /// walks these too, so a drop onto an island is still a way in (#2870).
     pub links_into: HashMap<u32, Vec<(u32, u8)>>,
+    /// Every downward ledge edge: (the triangle it leaves, its edge). A safe-drop retry
+    /// reads these as one-way links between walkable areas, so it keeps to the door
+    /// routing instead of one search over every space [design, #5547].
+    pub(crate) ledge_down_edges: Vec<(u32, u8)>,
+    /// Every ledge-up edge (triangle, edge): the climbs that join walkable areas for an
+    /// actor allowed over ledges ([`crate::reach::Drops`], #9493).
+    pub(crate) ledge_up_edges: Vec<(u32, u8)>,
     /// Lock data of door references (authored XLOC; the game updates it as doors are
     /// unlocked, [`NavGraph::set_door_lock`]).
     pub door_locks: HashMap<u32, DoorLock>,
@@ -239,11 +246,16 @@ pub struct NavGraph {
     /// A number no other obstacle state of this process had, taken anew at every change
     /// of `obstacles` ([`NavGraph::obstacles_stamp`]); 0 while none was learnt.
     pub(crate) obstacles_stamp: u64,
+    /// The references of `obstacles` as placed, for [`NavGraph::fit_obstacles`].
+    pub(crate) obstacles_placed: HashMap<u32, crate::obstacles::Obstacle>,
     /// How many enabled obstacles cut each triangle; empty when none does. A cut
     /// triangle takes no part in paths ([`NavGraph::usable`]).
     pub cut: Vec<u16>,
+    /// The triangles under a high solid part of an enabled obstacle, closed to large
+    /// creatures ([`crate::obstacles::ObstacleCut::overhead`]).
+    pub(crate) cut_overhead: std::collections::HashSet<u32>,
     /// Triangle indices in global order per space, built with the area labels [design].
-    area_triangles: HashMap<Space, Vec<u32>>,
+    pub(crate) area_triangles: HashMap<Space, Vec<u32>>,
     /// Retired area IDs available for reuse during space-scoped rebuilds [design].
     free_areas: Vec<u32>,
     /// Spaces with any non-boundary edge crossing into a different space [design].
@@ -495,6 +507,12 @@ impl NavGraph {
                 let (n, kind) = (g.tris[t as usize].next[e], g.tris[t as usize].kind[e]);
                 if n == NONE || matches!(kind, EdgeKind::Boundary) {
                     continue;
+                }
+                if kind == EdgeKind::LedgeDown {
+                    g.ledge_down_edges.push((t, e as u8));
+                }
+                if kind == EdgeKind::LedgeUp {
+                    g.ledge_up_edges.push((t, e as u8));
                 }
                 if !g.tris[n as usize].next.contains(&t) {
                     g.links_into.entry(n).or_default().push((t, e as u8));
@@ -913,6 +931,12 @@ impl NavGraph {
         !tri.has(tri_flags::DELETED) && self.meshes[tri.mesh as usize].enabled && self.cut.get(t as usize).is_none_or(|&c| c == 0)
     }
 
+    /// Whether triangle `t` is closed to large creatures: flagged "No Large Creatures", or
+    /// under a high part of an enabled obstacle [design, #9535].
+    pub fn closed_to_large(&self, t: u32) -> bool {
+        self.tris[t as usize].has(tri_flags::NO_LARGE_CREATURES) || self.cut_overhead.contains(&t)
+    }
+
     /// Enable or disable a navmesh (`EnableNavMesh` / `DisableNavmesh`). Returns false
     /// when it is not in the graph.
     pub fn set_enabled(&mut self, navmesh: u32, enabled: bool) -> bool {
@@ -1245,7 +1269,7 @@ mod area_tests {
                 200 => Some((100, [210.0, 10.0, 0.0], 0.0, outside)),
                 _ => None,
             });
-            g.obstacles.insert(300, ObstacleCut { tris: vec![1], enabled: false, placed_enabled: false, cover: 0.0, spread: 0.0 });
+            g.obstacles.insert(300, ObstacleCut { tris: vec![1], overhead: Vec::new(), enabled: false, placed_enabled: false, cover: 0.0, spread: 0.0 });
             g
         };
         let (mut partial, mut full) = (build(), build());

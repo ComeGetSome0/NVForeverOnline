@@ -57,6 +57,14 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
     ("fSandboxDurationMultWandering", Setting::Float(0.5)),
     ("iMinSandboxRescanSeconds", Setting::Int(3)),
     ("iMaxSandboxRescanSeconds", Setting::Int(6)),
+    // [documented: GECK Complete List of GameSettings, as cited in #5552] Sandbox energy
+    // defaults; what each means is [hypothesis] (docs/spec-notes/sandbox-game-settings.md).
+    ("fAIEnergyLevelBase", Setting::Float(0.0)),
+    ("fSandboxEnergyMult", Setting::Float(0.05)),
+    ("fSandboxEnergyMultEating", Setting::Float(-0.05)),
+    ("fSandboxEnergyMultFurniture", Setting::Float(-0.10)),
+    ("fSandboxEnergyMultIdleMarker", Setting::Float(0.05)),
+    ("fSandboxEnergyMultWandering", Setting::Float(0.20)),
 ];
 
 /// Look up a built-in engine-default GMST by Editor ID (ASCII case-insensitive).

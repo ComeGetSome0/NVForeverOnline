@@ -18,6 +18,7 @@ fn placement(id: FormId, flags: u32, parent: Option<(FormId, bool)>) -> PlacedRe
         ammo: None,
         health: None,
         owner: None,
+        ignored_by_sandbox: false,
         lock: None,
         teleport: None,
         enable_parent: parent.map(|(reference, opposite)| EnableParent {

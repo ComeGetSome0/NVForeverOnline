@@ -57,6 +57,7 @@ fn item(kind: ItemKind) -> BaseData {
 
 pub(crate) fn placed(id: u32, base: u32, cell: u32) -> PlacedRef {
     PlacedRef {
+        ignored_by_sandbox: false,
         id: FormId(id),
         sig: *b"REFR",
         edid: None,

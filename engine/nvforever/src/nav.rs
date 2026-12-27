@@ -124,11 +124,16 @@ fn resolve(world: &WorldData, refs: &RefTable, spec: &str, space: Space) -> Resu
 
 impl NavState {
     /// Build the nav graph and plan each `ACTOR=TARGET` trip.
-    pub fn build(world: &WorldData, trips: &[String], speed: f32, ledges: bool, show: bool, follow: bool) -> Result<NavState, String> {
+    /// `data` gives the models of the obstacles, cut by what is solid of them; without it
+    /// they cut by their object bounds.
+    pub fn build(world: &WorldData, data: Option<&crate::GameData>, trips: &[String], speed: f32, ledges: bool, show: bool, follow: bool) -> Result<NavState, String> {
         let mut startup: Vec<(bool, String)> = Vec::new();
         let t0 = std::time::Instant::now();
         let records = NavRecords::read(world.lo);
-        let graph = NavGraph::build(world.lo, world.schema, world.index, &records);
+        let mut graph = NavGraph::build(world.lo, world.schema, world.index, &records);
+        let fit = std::time::Instant::now();
+        let fitted = data.map_or(0, |d| graph.fit_obstacles_to_models(world.lo, world.schema, |path| nvf_assets::guard::guarded(|| fnv_collide::nif::still_parts(&d.vfs.read(path).ok_or("not found")?.map_err(|e| e.to_string())?, &d.schema).ok_or_else(String::new)).ok()));
+        let fit_ms = fit.elapsed().as_secs_f64() * 1e3;
         let s = &graph.stats;
         startup.push((true, format!(
             "nav: graph of {} navmeshes, {} triangles, {} portal and {} ledge links ({} unresolved), {} doors ({} unresolved), built in {:.2}s",
@@ -143,7 +148,7 @@ impl NavState {
         )));
         // Objects flagged Obstacle that can come and go (docs/spec-notes/navmesh.md §7).
         startup.push((true, format!(
-            "nav: {} obstacles that can be enabled or disabled stand on the navmesh, {} enabled as placed, {} triangles cut",
+            "nav: {} obstacles that can be enabled or disabled stand on the navmesh, {} enabled as placed, {} triangles cut; {fitted} cut less than their bounds, by their collision ({fit_ms:.0} ms)",
             graph.obstacles.len(),
             graph.obstacles.values().filter(|o| o.enabled).count(),
             graph.cut_triangles()

@@ -9,7 +9,7 @@
 //! skeleton that cannot be found leaves the answer unknown for anyone.
 
 use crate::anims::{actor_folder, file_name, parent, SkeletonIndex};
-use crate::furniture::{markers, Furniture, Marker, UseIdles};
+use crate::furniture::{entry_points, markers, nearest_entry, Furniture, Marker, UseIdles};
 use crate::idle::meshes_path;
 use fnv_nif::file::NifFile;
 use fnv_nif::scene::Decoded;
@@ -25,6 +25,12 @@ struct Base {
     marker_ids: Option<Vec<u8>>,
     /// The skeleton folders of the clips the tree can give for getting on it.
     clip_folders: BTreeSet<String>,
+    /// How many may use it at once ([`FurnitureFacts::users_at_once`]); 0 is one.
+    users_at_once: usize,
+    /// Every marker of its model, and whether its flags enable it
+    /// ([`FurnitureFacts::free_entries`]). Empty: its model was not read.
+    markers: Vec<Marker>,
+    enabled: Vec<bool>,
 }
 
 /// The facts of a run.
@@ -72,7 +78,14 @@ impl AssetFacts {
             if let Some(m) = b.model.as_ref().and_then(|m| models.get(m)) {
                 let ids: Vec<u8> = m.iter().enumerate().filter(|(i, _)| b.marker_enabled(*i)).map(|(_, m)| m.ref_1).collect();
                 base.clip_folders = ids.iter().flat_map(|id| clips_for(*id, b.id)).map(|c| skeletons.skeleton_for(c).folder).collect();
+                // Every marker a seat of its own, enabled or not, as the engine's seating
+                // reads them (`engine/nvforever/src/furniture.rs`, `plan`).
+                if m.len() > 1 && m.iter().all(|x| matches!(x.ref_1, 14 | 15)) {
+                    base.users_at_once = ids.len();
+                }
                 base.marker_ids = Some(ids);
+                base.enabled = (0..m.len()).map(|i| b.marker_enabled(i)).collect();
+                base.markers = m.clone();
             }
             known.insert(b.id, base);
         }
@@ -89,6 +102,24 @@ impl AssetFacts {
 impl FurnitureFacts for AssetFacts {
     fn marker_ids(&self, furniture_base: FormId) -> Option<&[u8]> {
         self.bases.get(&furniture_base)?.marker_ids.as_deref()
+    }
+
+    fn users_at_once(&self, furniture_base: FormId) -> usize {
+        self.bases.get(&furniture_base).map_or(1, |b| b.users_at_once.max(1))
+    }
+
+    fn free_entries(&self, furniture_base: FormId, pos: [f32; 3], heading: f32, scale: f32, others: &[[f32; 3]]) -> Vec<[f32; 3]> {
+        let Some(b) = self.bases.get(&furniture_base) else { return Vec::new() };
+        let points = entry_points(&b.markers, pos, heading, scale);
+        // A bed's sides lead to one place: with its one user on it, none is free.
+        let one = b.users_at_once <= 1;
+        let mut taken: Vec<usize> = Vec::new();
+        for other in others {
+            if let Some(p) = nearest_entry(&points, *other, |p| b.enabled[p.index] && !taken.contains(&p.index)) {
+                taken.push(p.index);
+            }
+        }
+        points.iter().filter(|p| b.enabled[p.index] && !taken.contains(&p.index) && (!one || taken.is_empty())).map(|p| p.pos).collect()
     }
 
     fn fit(&self, kind: ActorKind, skeleton: &str, furniture_base: FormId) -> Fit {
@@ -192,6 +223,46 @@ mod tests {
             out
         };
         AssetFacts::assemble(paths, [DOWN, PERCHING], clips_for, &bases, &models)
+    }
+
+    #[test]
+    fn a_bench_whose_markers_are_all_seats_takes_one_user_per_enabled_seat() {
+        let bench = FormId(0x16);
+        let mixed = FormId(0x17);
+        let bases = [base(bench, "meshes\\bench.nif", 0x4000_0007), base(mixed, "meshes\\mixed.nif", 0x4000_0003)];
+        let models = HashMap::from([
+            // Four seats, the fourth off: three at once.
+            ("meshes\\bench.nif".to_string(), vec![marker(14), marker(15), marker(14), marker(14)]),
+            // A seat and a chair's marker: one at once, as the engine seats it.
+            ("meshes\\mixed.nif".to_string(), vec![marker(14), marker(11)]),
+        ]);
+        let f = AssetFacts::assemble([], [], |_, _| Vec::new(), &bases, &models);
+        assert_eq!(f.users_at_once(bench), 3);
+        assert_eq!(f.users_at_once(mixed), 1);
+        // A chair, and a base not known.
+        assert_eq!(facts().users_at_once(SEAT), 1);
+        assert_eq!(f.users_at_once(FormId(0x99)), 1);
+    }
+
+    /// The entries of a placed bed: its enabled markers, turned and scaled with it, and
+    /// none while someone has it (#9162).
+    #[test]
+    fn the_free_entries_of_a_placed_bed_are_its_enabled_markers_nobody_has() {
+        let side = |x: f32, orientation: u16, id: u8| Marker { offset: [x, 0.0, 0.0], orientation, ref_1: id, ref_2: id };
+        let (bed, right_only) = (FormId(0x18), FormId(0x19));
+        let bases = [base(bed, "meshes\\bed.nif", 0x8000_0003), base(right_only, "meshes\\bed.nif", 0x8000_0002)];
+        let models = HashMap::from([("meshes\\bed.nif".to_string(), vec![side(-95.0, 1571, 1), side(95.0, 4712, 2)])]);
+        let f = AssetFacts::assemble([], [], |_, _| Vec::new(), &bases, &models);
+        let (at, left, right) = ([100.0, 0.0, 5.0], [5.0, 0.0, 5.0], [195.0, 0.0, 5.0]);
+        assert_eq!(f.free_entries(bed, at, 0.0, 1.0, &[]), [left, right]);
+        assert!(f.free_entries(bed, at, 0.0, 1.0, &[left]).is_empty());
+        // A marker the base does not enable is no entry.
+        assert_eq!(f.free_entries(right_only, at, 0.0, 1.0, &[]), [right]);
+        // A quarter turn clockwise, twice the size: model +X is world -Y.
+        let turned = f.free_entries(right_only, at, std::f32::consts::FRAC_PI_2, 2.0, &[])[0];
+        assert!((turned[0] - 100.0).abs() < 0.01 && (turned[1] + 190.0).abs() < 0.01, "{turned:?}");
+        // A base not known has none.
+        assert!(f.free_entries(FormId(0x99), at, 0.0, 1.0, &[]).is_empty());
     }
 
     #[test]

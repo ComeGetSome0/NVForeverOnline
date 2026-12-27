@@ -272,6 +272,7 @@ fn set_base_untold(g: &mut Game, actor: FormId, code: u16, v: f64) -> Result<(),
         }
     }
     g.extra.entry(actor).or_default().actor_values.insert(code, v);
+    g.invalidate_aggression(actor, code);
     sync_carry(g, actor, code);
     Ok(())
 }
@@ -820,13 +821,19 @@ flag!(set_unconscious_flag, get_unconscious, unconscious);
 /// `SetUnconscious flag`. On a dead actor it brings it back first, with no get-up
 /// animation [documented: GECK wiki SetUnconscious notes, "Using this on dead actors will
 /// cause them to be resurrected, but will not cause them to play a "get up" animation"];
-/// that it then lies unconscious under a flag of 1 is [hypothesis].
+/// that it then lies unconscious under a flag of 1 is [hypothesis]. Set by the actor's own
+/// OnLoad block it is noted as such (`RefExtra::unconscious_on_load`, #9541); a later 1
+/// from elsewhere keeps the note, a 0 from anywhere ends it.
 pub fn set_unconscious(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     if g.is_dead(r) {
         g.resurrect(r, false);
     }
-    set_unconscious_flag(g, ctx, a)
+    let done = set_unconscious_flag(g, ctx, a)?;
+    let own_onload = g.onload_of == Some(r);
+    let e = g.extra.entry(r).or_default();
+    e.unconscious_on_load = e.unconscious && (e.unconscious_on_load || own_onload);
+    Ok(done)
 }
 flag!(set_player_teammate, get_player_teammate, teammate);
 

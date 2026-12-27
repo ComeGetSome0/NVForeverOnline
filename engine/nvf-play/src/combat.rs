@@ -512,6 +512,9 @@ pub struct ImpactFx {
     /// below it ([`world_blood`], docs/spec-notes/impact-decals.md §4a). It shows no
     /// model, plays no sound and is heard by no one (its `shooter` is no one).
     pub splatter: bool,
+    /// A shot landed here, not a blow, an explosion's ground or a severed limb: nvforever
+    /// `detection` tells the enemies beside it (`Game::shot_landed_beside`).
+    pub shot: bool,
 }
 
 /// An explosion went off: its EXPL and where.
@@ -3204,7 +3207,7 @@ pub fn world_blood(hit: &ImpactFx, blood: FormId, roll: f32, chance: f32, mut su
     let along = vec::normalize(hit.dir);
     let lines = [along, [0.0, 0.0, -1.0]];
     let (point, normal, dir) = lines.into_iter().filter(|d| vec::len(*d) > 0.5).find_map(|d| surface(hit.point, d, WORLD_BLOOD_REACH).map(|(p, n)| (p, n, d)))?;
-    Some(ImpactFx { impact: blood, shooter: FormId(0), point, normal, dir, actor: None, no_spray: true, no_decal: false, splatter: true })
+    Some(ImpactFx { impact: blood, shooter: FormId(0), point, normal, dir, actor: None, no_spray: true, no_decal: false, splatter: true, shot: false })
 }
 
 /// Whether a projectile of `damage` (the weapon's per projectile, before armour) does not
@@ -5627,7 +5630,7 @@ fn melee(
                     Some(impact) => {
                         stats.melee_impacts += 1;
                         debug!("combat: melee impact {impact} ({material}) at ({:.0}, {:.0}, {:.0})", h.point[0], h.point[1], h.point[2]);
-                        show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: FormId::PLAYER_REF, point: h.point, normal: h.normal, dir, actor: actor.map(|a| a as u32), no_spray: false, no_decal: false, splatter: false }, &mut sounds, &mut impacts);
+                        show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: FormId::PLAYER_REF, point: h.point, normal: h.normal, dir, actor: actor.map(|a| a as u32), no_spray: false, no_decal: false, splatter: false, shot: false }, &mut sounds, &mut impacts);
                     }
                     None => debug!("combat: {} has no impact for {material}", w.edid.as_deref().unwrap_or("?")),
                 }
@@ -6156,7 +6159,7 @@ fn actor_attacks(
             };
             if let (Some(impact), _) = picked {
                 stats.melee_impacts += 1;
-                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: b.attacker, point: b.point, normal: vec::scale(b.dir, -1.0), dir: b.dir, actor: Some(b.target.0), no_spray: false, no_decal: false, splatter: false }, &mut sounds, &mut impacts);
+                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: b.attacker, point: b.point, normal: vec::scale(b.dir, -1.0), dir: b.dir, actor: Some(b.target.0), no_spray: false, no_decal: false, splatter: false, shot: false }, &mut sounds, &mut impacts);
             }
         }
         // A blow that lands wears the weapon once, as the player's (§17); the Fists and
@@ -6481,7 +6484,7 @@ fn fly(
             if c.remote_impacts <= 10 || c.remote_impacts.is_power_of_two() {
                 info!("combat: another game's blow by {by} struck {target} ({material}): its impact {impact} here ({} so far)", c.remote_impacts);
             }
-            show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: by, point, normal: vec::scale(dir, -1.0), dir, actor: Some(target.0), no_spray: false, no_decal: false, splatter: false }, &mut effects.0, &mut effects.1);
+            show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: by, point, normal: vec::scale(dir, -1.0), dir, actor: Some(target.0), no_spray: false, no_decal: false, splatter: false, shot: false }, &mut effects.0, &mut effects.1);
         }
     }
     // Another game's grenades and rockets: flown here for show, harmless, with no reference
@@ -6531,7 +6534,7 @@ fn fly(
                 if c.remote_impacts <= 10 || c.remote_impacts.is_power_of_two() {
                     info!("combat: another game's shot by {shooter} struck {} ({material}): its impact {impact} here ({} so far)", h.actor.map_or_else(|| "the world".to_string(), |a| format!("{:08X}", actor_ref(a))), c.remote_impacts);
                 }
-                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter, point: h.point, normal: h.normal, dir, actor: h.actor.map(actor_ref), no_spray: false, no_decal: false, splatter: false }, &mut effects.0, &mut effects.1);
+                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter, point: h.point, normal: h.normal, dir, actor: h.actor.map(actor_ref), no_spray: false, no_decal: false, splatter: false, shot: false }, &mut effects.0, &mut effects.1);
             }
         }
     }
@@ -6838,7 +6841,7 @@ fn fly(
             let impact = e.impact_dataset.zip(ground.as_ref().filter(|_| water.is_none())).and_then(|(set, g)| sfx.as_deref()?.forms.impact_id(set, fnv_combat::fx::impact_material(g.material)));
             if let (Some(impact), Some(g)) = (impact, ground.filter(|_| water.is_none())) {
                 // The dirt is the cause's (no one's without one): detection hears it as theirs.
-                effects.1.write(ImpactFx { impact, shooter: cause.map_or(FormId(0), |c| c.actor), point: g.point, normal: g.normal, dir: [0.0, 0.0, -1.0], actor: None, no_spray: false, no_decal: false, splatter: false });
+                effects.1.write(ImpactFx { impact, shooter: cause.map_or(FormId(0), |c| c.actor), point: g.point, normal: g.normal, dir: [0.0, 0.0, -1.0], actor: None, no_spray: false, no_decal: false, splatter: false, shot: false });
                 if let Some(i) = sfx.as_deref().and_then(|s| s.forms.impacts.get(&impact)) {
                     for sound in i.sound_1.into_iter().chain(i.sound_2) {
                         effects.0.write(PlaySound { sound, at: Some(g.point) });
@@ -7046,7 +7049,7 @@ fn fly(
             if let Some(impact) = impact {
                 stats.water_splashes += 1;
                 debug!("combat: splash {impact} at ({:.0}, {:.0}, {:.0})", w.point[0], w.point[1], w.point[2]);
-                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: w.shooter, point: w.point, normal: [0.0, 0.0, 1.0], dir: w.dir, actor: None, no_spray: false, no_decal: true, splatter: false }, &mut effects.0, &mut effects.1);
+                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: w.shooter, point: w.point, normal: [0.0, 0.0, 1.0], dir: w.dir, actor: None, no_spray: false, no_decal: true, splatter: false, shot: true }, &mut effects.0, &mut effects.1);
             }
         }
     }
@@ -7109,7 +7112,7 @@ fn fly(
                 impact_for(s, script.as_deref(), &sim, id, p.actor, p.material)
             };
             if let Some(impact) = impact {
-                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter, point: p.point, normal: p.normal, dir: p.dir, actor: struck, no_spray: on_weapon, no_decal: stopped || on_weapon, splatter: false }, &mut effects.0, &mut effects.1);
+                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter, point: p.point, normal: p.normal, dir: p.dir, actor: struck, no_spray: on_weapon, no_decal: stopped || on_weapon, splatter: false, shot: true }, &mut effects.0, &mut effects.1);
             }
             // Blood on the wall or floor behind or below an organic actor ([`world_blood`]),
             // whatever the weapon's own impact: the struck part's blood impact (a hit on
@@ -7129,7 +7132,7 @@ fn fly(
                 stats.blood_rolls += 1;
                 stats.blood_won += u32::from(roll < chance);
 
-                let hit = ImpactFx { impact: blood, shooter, point: p.point, normal: p.normal, dir: p.dir, actor: struck, no_spray: false, no_decal, splatter: false };
+                let hit = ImpactFx { impact: blood, shooter, point: p.point, normal: p.normal, dir: p.dir, actor: struck, no_spray: false, no_decal, splatter: false, shot: true };
                 let fx = world_blood(&hit, blood, roll, chance, |from, d, reach| world_surface(&mut phys, from, d, reach));
                 let by = stats.blood_by.entry(struck.unwrap_or(0)).or_default();
                 *by = (by.0 + 1, by.1 + u32::from(fx.is_some()));
@@ -7576,7 +7579,7 @@ mod tests {
     fn a_shot_actor_bleeds_onto_the_wall_behind_or_the_floor_below() {
         use super::{blood_chance, world_blood, ImpactFx, WORLD_BLOOD_CHANCE};
         use fnv_sim::FormId;
-        let hit = ImpactFx { impact: FormId(0x77), shooter: FormId(0x14), point: [0.0, 0.0, 50.0], normal: [-1.0, 0.0, 0.0], dir: [2.0, 0.0, 0.0], actor: Some(0x1234), no_spray: false, no_decal: false, splatter: false };
+        let hit = ImpactFx { impact: FormId(0x77), shooter: FormId(0x14), point: [0.0, 0.0, 50.0], normal: [-1.0, 0.0, 0.0], dir: [2.0, 0.0, 0.0], actor: Some(0x1234), no_spray: false, no_decal: false, splatter: false, shot: false };
         let floor = ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
         let wall = |x: f32| ([x, 0.0, 0.0], [-1.0, 0.0, 0.0]);
         // A wall within reach along the shot: the splatter goes there, facing back.
@@ -7949,6 +7952,37 @@ mod tests {
         assert_eq!((info.attacker, info.weapon, info.projectile, info.location, info.critical, info.explosion), (Some(FormId(0x000F5704)), Some(FormId(0x000906DA)), Some(expl), -1, false, true));
         let none = blast_hit_info(None, None);
         assert_eq!((none.attacker, none.weapon, none.projectile, none.explosion), (None, None, None, true));
+    }
+
+    /// The owner's rule of 2026-10-25, "all unseen hits from a sneaking player are
+    /// criticals", holds in a fight too: a foe that has just turned its back on the player
+    /// still knows of it (`awareness::TARGET_HOLD`, #9215), and a hit on it is a sneak
+    /// attack. While it detects the player it is none.
+    #[test]
+    fn a_hit_on_a_fighter_that_turned_away_is_a_sneak_attack() {
+        use fnv_game::awareness::{Awareness, Timers};
+        use fnv_game::detection::{Band, Detection};
+        let foe = FormId(0x00104F0A);
+        let t = Timers::default();
+        let seen = |value: f64, band: Band| Detection { value, band, ..Default::default() };
+        let mut script = ScriptState::over_plugins(&[]);
+        let mut a = Awareness::default();
+        a.observe(FormId::PLAYER_REF, &seen(50.0, Band::Detected), [0.0; 3], 100.0, &t);
+        a.settle(foe, 100.0, &t, true);
+        let g = &mut script.rt.as_mut().unwrap().game;
+        g.detection.record(foe, FormId::PLAYER_REF, seen(50.0, Band::Detected), 100.0);
+        g.awareness.actors.insert(foe, a.clone());
+        assert!(!sneak_attack(Some(&script), FormId::PLAYER_REF, true, foe), "it detects the player");
+        // Its back turned: noticed, no longer detected.
+        let away = seen(-7.7, Band::Noticed);
+        a.observe(FormId::PLAYER_REF, &away, [0.0; 3], 100.25, &t);
+        a.settle(foe, 100.25, &t, true);
+        let g = &mut script.rt.as_mut().unwrap().game;
+        g.detection.record(foe, FormId::PLAYER_REF, away, 100.25);
+        assert_eq!(a.combat_target().map(|(id, _)| id), Some(FormId::PLAYER_REF), "it still knows of the player");
+        g.awareness.actors.insert(foe, a);
+        assert!(sneak_attack(Some(&script), FormId::PLAYER_REF, true, foe), "unseen");
+        assert!(!sneak_attack(Some(&script), FormId::PLAYER_REF, false, foe), "not sneaking");
     }
 
     /// A grenade's cooldown, played from the shot (the clip's `Release`, 0.867 s) as the

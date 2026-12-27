@@ -97,7 +97,7 @@ fn hearing_a_hostile_outside_the_trigger_does_not_interrupt_an_ambush() {
     s.run(10.0);
     s.put(R_GUEST, outside);
     assert!(s.game.attacked_by(actor, guest), "make the guest hostile to the ambusher");
-    let noise = DetectionEvent { owner: guest, at: outside, level: 100.0, kind: EventType::Bullet };
+    let noise = DetectionEvent { owner: guest, at: outside, level: 100.0, kind: EventType::Bullet, scripted: false };
     let heard = Detection { band: Band::Noticed, value: -10.0, ..Detection::default() };
     assert!(!s.game.hear_event(actor, &noise, &heard));
     s.game.settle_awareness();
@@ -218,4 +218,37 @@ fn ambush_is_not_sprung_on_a_friend_or_ally() {
             assert!(!s.goal_met(R_AMBUSHER));
         }
     }
+}
+
+/// Stationary ambush target whose live position and recorded detection sighting both graze
+/// the outer 22-unit capsule shell of a zero-radius `XPRM` trigger box (18u outside the
+/// box face): `errand.rs`'s `spring_ambush` callback must check `holds_actor` so the
+/// ambush springs cleanly, while staying un-sprung 23u outside.
+#[test]
+fn ambush_springs_when_stationary_target_grazes_trigger_box_outer_shell() {
+    use fnv_game::nvse_jip14::ScriptPrimitive;
+
+    let mut f = fixture();
+    // P_AMBUSH with zero radius relies solely on MARK_TRAP's primitive volume. Zero MARK_TRAP's
+    // test rotation so bounds [200, 100, 100] cover axis-aligned world y in [1600, 1800]:
+    // R_GUEST's 22u capsule stays outside at y = 1577 (23u away) and grazes at y = 1582 (18u away).
+    f.data.package_defs.get_mut(&FormId(P_AMBUSH)).unwrap().location2.as_mut().unwrap().radius = 0;
+    let mut s = sim(&f, &[R_AMBUSHER]);
+    let (actor, guest) = (FormId(R_AMBUSHER), FormId(R_GUEST));
+    s.game.world.get(FormId(MARK_TRAP)).unwrap().rot = [0.0; 3];
+    s.game.other.jip14.primitives.insert(FormId(MARK_TRAP), ScriptPrimitive { shape: 1, bounds: [200.0, 100.0, 100.0] });
+    s.run(10.0);
+
+    s.put(R_GUEST, [1000.0, 1577.0, 0.0]);
+    measure_guest(&mut s, Band::Detected);
+    s.run(0.5);
+    assert_eq!(s.game.awareness.state(actor), State::Normal);
+    assert!(!s.events(R_AMBUSHER).iter().any(|e| matches!(e, AiEvent::AmbushSprung { .. })));
+
+    s.put(R_GUEST, [1000.0, 1582.0, 0.0]);
+    measure_guest(&mut s, Band::Detected);
+    s.run(0.5);
+    assert_eq!(s.game.combat_target_of(actor), Some(guest), "{:?}", s.events(R_AMBUSHER));
+    assert!(s.goal_met(R_AMBUSHER));
+    assert!(s.events(R_AMBUSHER).iter().any(|e| matches!(e, AiEvent::AmbushSprung { enemy, .. } if *enemy == guest)));
 }

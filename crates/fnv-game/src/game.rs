@@ -255,6 +255,13 @@ fn one_script_package<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<F
     })
 }
 
+/// `RefExtra::put_from`: two places, each a cell and a position.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PutFrom {
+    pub from: (FormId, [f32; 3]),
+    pub to: (FormId, [f32; 3]),
+}
+
 /// Per-reference state the Layer 4 world does not keep.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RefExtra {
@@ -281,6 +288,11 @@ pub struct RefExtra {
     pub woken_until: Option<f64>,
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub unconscious: bool,
+    /// Its own OnLoad block set `unconscious` (SetUnconscious 1), until it is cleared: an
+    /// actor whose package is a Sleep on furniture beside it then lies on that furniture
+    /// (`fnv_ai`, docs/spec-notes/unconscious.md §5.2 rule 6a, #9541).
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub unconscious_on_load: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub marked_for_delete: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
@@ -349,6 +361,28 @@ pub struct RefExtra {
     /// ([`Game::package_held`], issue #3041). Cleared when a new package is chosen.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub package_relocated: bool,
+    /// Where the actor stood when it was put at the place of a package no door leads to,
+    /// and where that was (cell, position): from there it goes back the same way, as no
+    /// door leads back either (`fnv_ai`, packages.md §11, issue #2405).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub put_from: Option<PutFrom>,
+    /// The actor reached the location of a current package whose type has no done state
+    /// (Guard, Sandbox, Sleep, ...): Must Reach Location no longer holds it, Must
+    /// Complete still does ([`Game::package_held`], issue #6045). Cleared when a package
+    /// is chosen.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub package_reached: bool,
+    /// The current package's begin script made the package's own conditions fail: the
+    /// periodic choice lets it go on to its goal ([`Game::update_package`], #9863). Cleared
+    /// when a package is chosen, or once the conditions pass again.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub package_begun_past: bool,
+    /// The last periodic choice (or schedule duration end) wanted another package but
+    /// Continue If PC Near held the current one with the player in the cell: what
+    /// IsContinuingPackagePCNear reads ([`Game::continuing_package_pc_near`], #7376).
+    /// Cleared when a choice is not held or a new package is chosen.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub continuing_pc_near: bool,
     /// Once Per Day packages: GameDaysPassed when the actor last chose each.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub package_chosen_at: BTreeMap<FormId, f32>,
@@ -1028,6 +1062,11 @@ pub struct PlayerState {
     /// Absent in saves from before #2467 (`Game::date_crimes`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub crime_enemy_since: BTreeMap<FormId, f64>,
+    /// Live physics collision capsule `[radius, height]` supplied by `nvf-play` when
+    /// physics is active (`None` in standalone/headless tests, which fall back to standing
+    /// `22.0 × 128.9` × `SetScale`). Not kept in saves.
+    #[serde(skip)]
+    pub live_capsule: Option<[f32; 2]>,
 }
 
 /// A jump of the clock a script made ([`Game::hour_jump`]): GameHour before the first
@@ -1736,6 +1775,9 @@ pub struct Game<'a> {
     /// (`crate::followers`), for the engine's log; they are in [`Game::teleported`] too.
     /// Not part of the saved state.
     pub brought_along: BTreeSet<FormId>,
+    /// Fighters following the player through a load door (`crate::door_pursuit`, #5580).
+    /// Not part of the saved state (fights are not saved).
+    pub door_pursuits: crate::door_pursuit::DoorPursuits,
     /// Doors locked or unlocked by packages' door flags (`crate::ai`), for the engine's
     /// log: actor, package, locked (else unlocked), how many. Not part of the saved state.
     pub package_door_notes: Vec<(FormId, FormId, bool, usize)>,
@@ -2191,6 +2233,18 @@ pub struct Game<'a> {
     /// Actors a script's StartConversation with allowMovement 1 lets go on moving while
     /// they talk to each other ([`Game::conversation_moves`]); not saved.
     pub moving_talkers: BTreeSet<FormId>,
+    /// Actors in a conversation between actors that the AI started (a Dialogue package, a
+    /// chat: [`Game::start_ai_conversation`], [`Game::say_package_line`]), not a script:
+    /// the player's talk with either side ends it ([`Game::open_dialogue`], #9090); not
+    /// saved.
+    pub ai_talkers: BTreeSet<FormId>,
+    /// The talks between actors that a Dialogue package carries, by the actor whose
+    /// package it is (`crate::package_talk`, #9508); not saved: after a load the package
+    /// finds its talk going on ([`Game::begin_package_talk`]).
+    pub(crate) package_talks: BTreeMap<FormId, crate::package_talk::PackageTalk>,
+    /// The actor that last answered the player's own talk with its Goodbye greeting, and
+    /// the package it was in then ([`Game::greeted_in`]). Not saved.
+    pub(crate) greeted_in: Option<(FormId, Option<FormId>)>,
     /// The hello and idle chatter lines said of late, with when (`Game::time`): no actor
     /// says one of them again for a while ([`Game::say_hello_fresh`],
     /// `crate::dialogue::IDLE_LINE_MEMORY`). Not part of the saved state.
@@ -2254,6 +2308,9 @@ pub struct Game<'a> {
     /// script runs it); not saved. A count for the engine's game digest test aid
     /// (nvforever game_digest.rs).
     pub onload_runs: u64,
+    /// The reference whose own OnLoad block is running now, if any (the innermost);
+    /// not saved. SetUnconscious reads it (`RefExtra::unconscious_on_load`).
+    pub onload_of: Option<FormId>,
     /// Encounter zones given their level so far (`crate::zones`, when a cell loads: the
     /// zone's first entry); not saved. For the game digest test aid.
     pub zone_levels_set: u64,
@@ -2274,6 +2331,9 @@ pub struct Game<'a> {
     pub door_heard: std::collections::HashMap<(FormId, FormId), f64>,
     /// The door block being run for an NPC walking through it (`Game::npc_door`).
     pub npc_door_run: Option<crate::npc_doors::DoorRun>,
+    /// By door (or any form): the placed references whose OnTriggerEnter blocks unlock it
+    /// or set it open, read once from the scripts (`crate::npc_doors`, doors.md §5.5).
+    pub(crate) door_openers: std::sync::OnceLock<std::collections::HashMap<FormId, Vec<FormId>>>,
     /// Reference events the engine reported outside a script run (a container menu
     /// opened or closed: OnOpen, OnClose), run at the start of the next frame with the
     /// world in place ([`Game::queue_ref_event`]).
@@ -2669,7 +2729,7 @@ pub(crate) const LAMBDA_SNAPSHOT_FORMAT: &str = "fnv.game.state/2-lambda-handles
 /// `fnv_save::remap_json_with`: in a save's JSON such a tuple looks like a list of form
 /// IDs, and the remap must not shorten it when a plugin is gone (#1981). Every such
 /// field is listed, saved or not (`tests/save_pairs.rs` reads the sources for them).
-pub const SAVE_PAIR_FIELDS: [&str; 10] = ["trespassing", "then", "tape_playing", "talking_through", "farewell_then", "farewell_said", "set_climate", "recipe_menu", "item_running", "poison_asked"];
+pub const SAVE_PAIR_FIELDS: [&str; 11] = ["trespassing", "then", "tape_playing", "talking_through", "farewell_then", "farewell_said", "set_climate", "recipe_menu", "item_running", "poison_asked", "greeted_in"];
 
 /// What the default action of the player's own activation did
 /// ([`Game::default_activation_by_hand`]).
@@ -3061,6 +3121,7 @@ impl<'a> Game<'a> {
             npc_stimpaks: Default::default(),
             rearms: Default::default(),
             brought_along: BTreeSet::new(),
+            door_pursuits: Default::default(),
             package_door_notes: Vec::new(),
             hour_jump: None,
             rest: Default::default(),
@@ -3199,6 +3260,9 @@ impl<'a> Game<'a> {
             speech: Vec::new(),
             say_to_unsaid: Vec::new(),
             moving_talkers: BTreeSet::new(),
+            ai_talkers: BTreeSet::new(),
+            package_talks: BTreeMap::new(),
+            greeted_in: None,
             idle_said: BTreeMap::new(),
             said: BTreeSet::new(),
             said_day: BTreeMap::new(),
@@ -3215,10 +3279,12 @@ impl<'a> Game<'a> {
             pending_onload: Vec::new(),
             restored_onload: Vec::new(),
             onload_runs: 0,
+            onload_of: None,
             zone_levels_set: 0,
             scripts_held: BTreeSet::new(),
             door_gates: Default::default(),
             door_heard: Default::default(),
+            door_openers: std::sync::OnceLock::new(),
             npc_door_run: None,
             queued_ref_events: Vec::new(),
             action_refs: Default::default(),
@@ -4962,8 +5028,10 @@ impl<'a> Game<'a> {
             self.cover_block(|| unit.key(), i);
             let menu_block = event == event::MENU_MODE;
             ran = true;
-            if event == event::ON_LOAD && matches!(key, InstKey::Ref { .. }) {
+            let outer_onload = self.onload_of;
+            if let (event::ON_LOAD, InstKey::Ref { reference }) = (event, key) {
                 self.onload_runs += 1;
+                self.onload_of = Some(reference);
             }
             let outer = self.jip.wait_depth.replace(self.depth + 1);
             let outer_menu = std::mem::replace(&mut self.in_menu_block, menu_block);
@@ -4973,6 +5041,7 @@ impl<'a> Game<'a> {
                 c.add_script(script.0, t.elapsed());
             }
             self.in_menu_block = outer_menu;
+            self.onload_of = outer_onload;
             self.jip.wait_depth = outer;
             // One waiting block per script: a new wait ends the old one [documented].
             if let Some((n, at)) = wait {
@@ -5203,6 +5272,8 @@ impl<'a> Game<'a> {
         self.track_velocity();
         self.run_due_snippets();
         self.itr_tick();
+        // Fighters due to follow the player through a load door (`crate::door_pursuit`).
+        self.door_pursuit_tick();
         let (dt, frame) = (self.cfg.frame_seconds, self.frame);
         self.gaps.sounds.tick(dt, frame);
         self.projectiles_tick(dt as f32);
@@ -6312,7 +6383,7 @@ impl<'a> Game<'a> {
                 let s = self.speech.remove(k);
                 self.emit(EventKind::LineEnded { speaker, info: s.info, cut: true });
                 if let (Some(lines), Some(target)) = (s.conversation, s.target) {
-                    self.emit(EventKind::ActorConversationEnded { speaker, target, reason: crate::dialogue::ended::CUT, lines });
+                    self.actor_conversation_ended(speaker, target, crate::dialogue::ended::CUT, lines);
                 }
             }
         }
@@ -6387,7 +6458,7 @@ impl<'a> Game<'a> {
     }
 
     /// [`Game::cut_line`] for the first line that `which` picks.
-    fn cut_line_where(&mut self, which: impl Fn(&Speech) -> bool) {
+    pub(crate) fn cut_line_where(&mut self, which: impl Fn(&Speech) -> bool) {
         if let Some(k) = self.speech.iter().position(which) {
             if self.speech[k].goodbye_at_player() {
                 self.end_line(k);
@@ -6397,7 +6468,7 @@ impl<'a> Game<'a> {
             let speaker = s.speaker;
             self.emit(EventKind::LineEnded { speaker, info: s.info, cut: true });
             if let (Some(lines), Some(target)) = (s.conversation, s.target) {
-                self.emit(EventKind::ActorConversationEnded { speaker, target, reason: crate::dialogue::ended::CUT, lines });
+                self.actor_conversation_ended(speaker, target, crate::dialogue::ended::CUT, lines);
             }
         }
     }
@@ -6420,6 +6491,12 @@ impl<'a> Game<'a> {
     /// (`Game::update_speech_of`) and it fights.
     pub fn greets_player(&self, actor: FormId) -> bool {
         !self.awareness.state(actor).in_combat() && self.speech.iter().any(|s| s.speaker == actor && s.greeting && s.target.is_some_and(|t| t == FormId::PLAYER_REF || self.is_online_actor(t)))
+    }
+
+    /// Whether `actor` is saying the Goodbye greeting the player's own talk drew from it
+    /// while it was in `package`: a line begun in an earlier package does not count.
+    pub fn greeted_in(&self, actor: FormId, package: FormId) -> bool {
+        self.greeted_in == Some((actor, Some(package))) && self.greets_player(actor)
     }
 
     /// One frame of dialogue (game time only, like script time [hypothesis: a line does
@@ -6565,6 +6642,7 @@ impl<'a> Game<'a> {
             if let Some(s) = self.speech.iter_mut().find(|s| s.speaker == speaker && s.info == info) {
                 s.leads_on = true;
             }
+            self.ai_talkers.extend([speaker, target]);
         }
         Some(info)
     }
@@ -7197,6 +7275,10 @@ impl<'a> Game<'a> {
                 if enter_cell {
                     self.player_entered(cell);
                 }
+                // The fighters pursuing the player near the door follow after a delay
+                // ([`Game::note_door_pursuers`], #5580). A dedicated server has no player of its
+                // own here, so nobody is noted there.
+                self.note_door_pursuers(target, from);
                 let brought = self.bring_teammates(from);
                 if !brought.is_empty() {
                     tracing::info!("script: {} teammate(s) or follower(s) come along through the door", brought.len());

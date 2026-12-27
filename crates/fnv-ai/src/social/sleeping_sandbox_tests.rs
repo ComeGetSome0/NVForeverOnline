@@ -179,6 +179,27 @@ fn only_awake_sandboxers_comment_on_player_actions_and_combat() {
 }
 
 #[test]
+fn an_actor_someone_is_fighting_makes_no_comment_on_the_fight() {
+    // #9602: a fighter back on its package said "none of my business" with a super mutant
+    // shooting at it.
+    use fnv_game::awareness::Timers;
+    use fnv_game::detection::{Band, Detection};
+    for (target, comments) in [(FIRST, false), (FormId::PLAYER_REF, true)] {
+        with_sandboxers(true, |ai, game| {
+            ai.agents.get_mut(&SECOND).unwrap().walker.feet[0] = 900.0;
+            let (now, t) = (game.time, Timers::default());
+            let a = game.awareness.actors.entry(SECOND).or_default();
+            a.observe(target, &Detection { value: 5.0, band: Band::Detected, ..Default::default() }, [0.0; 3], now, &t);
+            a.settle(SECOND, now, &t, true);
+            assert_eq!(game.combat_target_of(SECOND), Some(target));
+            let mut events = Vec::new();
+            ai.observe_combat(game, &NavGraph::default(), PLAYER, &mut events);
+            assert_eq!(events.iter().any(|(actor, e)| *actor == FIRST && matches!(e, AiEvent::ObserveCombat { .. })), comments, "the fighter fights {target}");
+        });
+    }
+}
+
+#[test]
 fn an_actor_in_the_players_iron_sights_comments_once() {
     with_sandboxers(false, |ai, game| {
         // FIRST under the crosshair.

@@ -174,10 +174,11 @@ impl<'a> Game<'a> {
     /// in this order:
     /// 1. the schedule (`Schedule::allows`) [documented: the schedule is an implicit
     ///    condition and the conditions count only while it holds; observed];
-    /// 2. a package located at, or aimed at, the actor's linked reference needs one
-    ///    [documented for Patrol and Ambush; observed: two coyotes without one ran
-    ///    their sandbox past DefaultPatrolCasual, 15,518 samples; hypothesis for the
-    ///    other types];
+    /// 2. a package located at, or aimed at, the actor's linked reference needs one,
+    ///    except a Follow ([`PackageDef::needs_linked_ref`]) [documented for Patrol and
+    ///    Ambush; observed: two coyotes without one ran their sandbox past
+    ///    DefaultPatrolCasual, 15,518 samples; observed: a Primm trooper without one ran
+    ///    DefaultFollowLinkedClose, issue #6030; hypothesis for the other types];
     /// 3. a package whose location the actor found unreachable is left out for a while
     ///    ([`Game::block_package`]) [hypothesis: what the game does with a package it
     ///    cannot carry out is not documented];
@@ -195,7 +196,7 @@ impl<'a> Game<'a> {
         if self.package_clock().is_some_and(|c| !def.schedule.allows(&c)) {
             return PackageCheck::OutOfSchedule;
         }
-        if def.uses_linked_ref() && self.linked_ref(actor).is_none() {
+        if def.needs_linked_ref() && self.linked_ref(actor).is_none() {
             return PackageCheck::NoLinkedRef;
         }
         let now = self.world.calendar().map(|c| c.days_passed).unwrap_or(0.0);
@@ -496,7 +497,10 @@ impl<'a> Game<'a> {
             if let Some(e) = self.extra.get_mut(&a) {
                 e.package_blocked.clear();
             }
-            self.evaluate_package(a);
+            // One in a package's talk chooses after it (`Game::in_package_talk`, #9508).
+            if !self.in_package_talk(a) {
+                self.evaluate_package(a);
+            }
         }
         actors
     }
@@ -560,7 +564,10 @@ impl<'a> Game<'a> {
     /// [documented: the flags "will not terminate" until then]. With no other valid
     /// package the actor keeps the ended one [hypothesis, as the keep rule of
     /// [`Game::select_package`]]. A package changed in the meantime drops the timer.
+    /// A package whose talk with another actor still goes on ends after it
+    /// ([`Game::in_package_talk`], #9508).
     pub fn end_timed_packages(&mut self) {
+        self.finish_package_talks();
         let now = self.world.calendar().map(|c| c.days_passed as f64).unwrap_or(0.0);
         let due: Vec<FormId> = self
             .extra
@@ -571,6 +578,9 @@ impl<'a> Game<'a> {
         for a in due {
             if self.extra.get(&a).is_some_and(|e| e.dead) || self.ai_off(a) {
                 self.extra.entry(a).or_default().package_ends = None;
+                continue;
+            }
+            if self.in_package_talk(a) {
                 continue;
             }
             if self.extra.get(&a).is_some_and(|e| e.package_ends_by_schedule) && self.package_held(a).is_some() {
@@ -615,6 +625,8 @@ impl<'a> Game<'a> {
         }
         if reference != FormId::PLAYER_REF {
             self.teleported.insert(reference);
+            // Moved away by a script: no talk keeps either side in its package.
+            self.package_talks.retain(|a, t| *a != reference && t.target != reference);
             // A script relocating an actor running a Must Complete / Must Reach Location
             // package lets the next choice drop it if it is no longer valid (issue #3041:
             // VERStalkersSouth01 moves the night stalkers to their holding interior and
@@ -669,8 +681,13 @@ impl<'a> Game<'a> {
     /// The periodic choice the game makes for an actor (about every 10 seconds
     /// [documented: "seem to be", GECK wiki; observed: actors switched 0.4 to 26 real
     /// seconds after a schedule boundary]): choose again unless the current package is
-    /// held ([`Game::package_held`]).
+    /// held ([`Game::package_held`]) or a Dialogue package's talk with another actor
+    /// holds it ([`Game::in_package_talk`]).
     pub fn update_package(&mut self, actor: FormId) -> Option<FormId> {
+        self.finish_package_talks();
+        if self.in_package_talk(actor) {
+            return self.extra.get(&actor).and_then(|e| e.current_package);
+        }
         if self.package_held(actor).is_some() {
             return self.extra.get(&actor).and_then(|e| e.current_package);
         }
