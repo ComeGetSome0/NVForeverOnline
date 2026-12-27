@@ -15,6 +15,7 @@ use nvf_quests::data;
 use nvf_quests::model::{now, By, Npc};
 use nvf_quests::folder::Thing;
 use nvf_quests::points::{Point, MOST};
+use nvf_quests::rows::{self, Id, Row, Sort};
 use std::collections::BTreeMap;
 
 /// What a click in the view does.
@@ -24,6 +25,8 @@ enum Tool {
     Pick,
     Point,
     NewNpc,
+    /// A new safe zone or respawn point.
+    Rule(Sort),
     /// Give an NPC of the book its place.
     Put(String),
 }
@@ -36,16 +39,35 @@ enum Hold {
     Turn,
     /// Lift it: the height it had, and the pointer's then.
     Lift(f32, f32),
+    /// The edge of a safe zone.
+    Edge,
 }
 
-/// What is picked: a point, and the NPC standing there when it was picked by its body.
-#[derive(Debug, Clone, PartialEq)]
+/// What is picked: a point, and the NPC standing there when it was picked by its body, or
+/// the safe zone or respawn point that is there. One of those on a reference of the game
+/// has no point.
+#[derive(Debug, Clone, PartialEq, Default)]
 struct Picked {
     point: String,
     npc: Option<String>,
+    row: Option<Id>,
 }
 
-type State = (BTreeMap<String, Point>, BTreeMap<String, Npc>);
+impl Picked {
+    fn point(id: impl Into<String>) -> Picked {
+        Picked { point: id.into(), ..Default::default() }
+    }
+
+    /// Whether this is what `o` shows.
+    fn is(&self, o: &Own) -> bool {
+        self.point == o.point && (self.npc.is_none() || self.npc == o.npc) && (self.row.is_none() || self.row == o.row)
+    }
+}
+
+/// The rules that have a spot in the world, with what they are called here.
+const SPOTS: [Sort; 2] = [Sort::Zone, Sort::Respawn];
+
+type State = (BTreeMap<String, Point>, BTreeMap<String, Npc>, BTreeMap<Id, Row>);
 
 pub struct World {
     pub on: bool,
@@ -64,6 +86,8 @@ pub struct World {
     about: Option<String>,
     /// The game's own speed of flight, times this.
     speed: f32,
+    /// Where the camera goes once its place is known.
+    later: Option<Picked>,
     /// The book as it was before what is being done now.
     calm: Option<State>,
     past: Vec<State>,
@@ -86,6 +110,7 @@ impl Default for World {
             spot: None,
             about: None,
             speed: 1.0,
+            later: None,
             calm: None,
             past: Vec::new(),
             again: Vec::new(),
@@ -129,7 +154,7 @@ fn put(p: &mut Point, at: Vec3) {
 
 /// Someone at `at` facing `yaw`.
 fn stood(at: Vec3, yaw: f32, over: [f32; 4]) -> Stood {
-    Stood { at: Affine3A::from_mat3_translation(glam::Mat3::from_rotation_z(-yaw.to_radians()), at), over }
+    Stood { at: Affine3A::from_mat3_translation(glam::Mat3::from_rotation_z(-yaw.to_radians()), at), over, near: None }
 }
 
 /// The ring's size close by; far off it grows, to stay big enough to take.
@@ -207,14 +232,33 @@ impl App {
     pub fn show_point(&mut self, id: &str) {
         self.world.on = true;
         self.world.begun = true;
-        self.go_to(Picked { point: id.to_string(), npc: None });
+        self.go_to(Picked::point(id));
     }
 
     fn go_to(&mut self, p: Picked) {
-        if let Some(at) = self.book.points.get(&p.point) {
-            self.world.view.look_at(&at.cell, spot(at));
+        match self.place_of(&p) {
+            Some(Some((cell, at))) => self.world.view.look_at(&cell, at),
+            // The reader is still looking for it.
+            None => self.world.later = Some(p.clone()),
+            Some(None) => {}
         }
         self.world.picked = Some(p);
+    }
+
+    /// Where the picked is, once that is known; `Some(None)`: nowhere.
+    fn place_of(&mut self, p: &Picked) -> Option<Option<(String, Vec3)>> {
+        if let Some(at) = self.book.points.get(&p.point) {
+            return Some(Some((at.cell.clone(), spot(at))));
+        }
+        let r = p.row.as_ref().and_then(|id| self.book.rows.get(id)).filter(|r| r.has("place"));
+        let Some(r) = r else { return Some(None) };
+        let at = self.world.view.stands(r.text("place").trim())?;
+        Some(at.map(|(cell, at)| (cell.clone(), Vec3::from(*at))))
+    }
+
+    /// The safe zones and respawn points of the book.
+    fn spots(&self) -> BTreeMap<Id, Row> {
+        self.book.rows.iter().filter(|((s, _), _)| SPOTS.contains(s)).map(|(i, r)| (i.clone(), r.clone())).collect()
     }
 
     /// Where the world is read from.
@@ -236,6 +280,8 @@ impl App {
         // The names in the plugins are read in the language the first reading found.
         if self.world.anew && self.game.is_some() {
             self.world.anew = false;
+            self.world.view.sights = super::Sights { grass: self.shows("grass"), far: self.shows("far"), shade: self.shows("shade") };
+            self.world.view.show_people(self.shows("people"));
             let source = self.source();
             self.world.view.read(source, ui.ctx());
         }
@@ -244,9 +290,7 @@ impl App {
         }
         self.begin();
         self.steps(ui);
-        if self.world.picked.as_ref().is_some_and(|p| !self.book.points.contains_key(&p.point)) {
-            self.world.picked = None;
-        }
+        self.still_there();
         if self.window.is_none() {
             self.world.spot = None;
         }
@@ -258,9 +302,40 @@ impl App {
         });
     }
 
+    /// Whether the author has it shown.
+    fn shows(&self, what: &str) -> bool {
+        !self.settings.hidden.split(' ').any(|w| w == what)
+    }
+
+    fn show(&mut self, what: &str, on: bool) {
+        let mut hidden: Vec<&str> = self.settings.hidden.split(' ').filter(|w| !w.is_empty() && *w != what).collect();
+        if !on {
+            hidden.push(what);
+        }
+        self.settings.hidden = hidden.join(" ");
+        self.keep_settings();
+    }
+
+    /// What is picked may be gone, or stand elsewhere; the camera may have to go there yet.
+    fn still_there(&mut self) {
+        if let Some(mut p) = self.world.picked.take() {
+            let row = p.row.as_ref().map(|id| self.book.rows.get(id));
+            if let Some(Some(r)) = row {
+                p.point = r.text("point").to_string();
+            }
+            let gone = matches!(row, Some(None)) || (p.row.is_none() && !self.book.points.contains_key(&p.point));
+            self.world.picked = (!gone).then_some(p);
+        }
+        if let Some(p) = self.world.later.take() {
+            if self.world.picked.as_ref() == Some(&p) {
+                self.go_to(p);
+            }
+        }
+    }
+
     /// Note what was done, once it is done, and go back or on by the keys.
     fn steps(&mut self, ui: &egui::Ui) {
-        let now = (self.book.points.clone(), self.book.npcs.clone());
+        let now = (self.book.points.clone(), self.book.npcs.clone(), self.spots());
         let writes = ui.ctx().text_edit_focused();
         let busy = writes || self.world.hold.is_some() || ui.input(|i| i.pointer.any_down());
         let w = &mut self.world;
@@ -289,7 +364,9 @@ impl App {
         let Some(to) = (if back { &mut w.past } else { &mut w.again }).pop() else { return };
         let from = w.calm.replace(to.clone());
         (if back { &mut w.again } else { &mut w.past }).extend(from);
-        (self.book.points, self.book.npcs) = to;
+        (self.book.points, self.book.npcs) = (to.0, to.1);
+        self.book.rows.retain(|(s, _), _| !SPOTS.contains(s));
+        self.book.rows.extend(to.2);
     }
 
     fn tools(&mut self, ui: &mut egui::Ui) {
@@ -306,6 +383,17 @@ impl App {
                         self.world.tool = is;
                     }
                 }
+                for (sort, name, about) in [
+                    (Sort::Zone, self.t("+ Safe zone", "+ Safe zone"), self.t("Click its middle, then drag its edge", "Кликни, где середина, потом потяни за край")),
+                    (Sort::Respawn, self.t("+ Respawn", "+ Respawn"), self.t("Click where a killed player comes back", "Кликни, где появится убитый игрок")),
+                ] {
+                    let kept = self.kept_there(sort);
+                    let r = ui.add_enabled(kept, egui::Button::selectable(tool == Tool::Rule(sort), name));
+                    let r = r.on_disabled_hover_text(self.t("The server keeps no such rules yet: the page Server tells how to turn them on", "Сервер пока не ведёт такие правила: на странице «Сервер» написано, как включить"));
+                    if r.on_hover_text(about).clicked() {
+                        self.world.tool = Tool::Rule(sort);
+                    }
+                }
             });
             ui.separator();
             for (back, name, key, on) in [(true, self.t("Undo", "Отменить"), "Ctrl+Z", !self.world.past.is_empty()), (false, self.t("Redo", "Вернуть"), "Ctrl+Y", !self.world.again.is_empty())] {
@@ -314,14 +402,8 @@ impl App {
                 }
             }
             ui.separator();
-            let mut reach = self.world.view.reach;
-            ui.label(self.t("seen", "видно"));
-            ui.add(egui::DragValue::new(&mut reach).range(1..=5).speed(0.05).suffix(self.t(" cells", " cells"))).on_hover_text(self.t("How many cells each way are brought with everything in them. More is slower", "Сколько cells во все стороны грузить целиком. Больше значит медленнее"));
-            self.world.view.reach = reach;
-            let mut people = self.world.view.people;
-            if ui.checkbox(&mut people, self.t("the game's NPCs", "NPC игры")).changed() {
-                self.world.view.show_people(people);
-            }
+            let stays = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            egui::containers::menu::MenuButton::new(self.t("Shown", "Вид")).config(stays).ui(ui, |ui| self.sights(ui));
             ui.menu_button("?", |ui| {
                 for (key, what) in [
                     (self.t("right button + mouse", "правая кнопка + мышь"), self.t("look around", "смотреть вокруг")),
@@ -342,6 +424,40 @@ impl App {
             });
         });
         ui.add_space(2.0);
+    }
+
+    /// What of the world is shown, and how far.
+    fn sights(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let mut reach = self.world.view.reach;
+            ui.add(egui::DragValue::new(&mut reach).range(1..=5).speed(0.05).suffix(" cells"));
+            self.world.view.reach = reach;
+            ui.label(self.t("each way with everything in them", "во все стороны целиком"));
+        })
+        .response
+        .on_hover_text(self.t("More is slower", "Больше значит медленнее"));
+        let v = &mut self.world.view;
+        let (mut s, mut people) = (v.sights, v.people);
+        let mut changed = None;
+        for (what, on, name) in [
+            ("grass", &mut s.grass, self.t("grass", "трава")),
+            ("far", &mut s.far, self.t("the land far off", "дальняя земля")),
+            ("shade", &mut s.shade, self.t("shadows", "тени")),
+            ("people", &mut people, self.t("the game's NPCs", "NPC игры")),
+        ] {
+            if ui.checkbox(on, name).changed() {
+                changed = Some((what, *on));
+            }
+        }
+        if let Some((what, on)) = changed {
+            self.world.view.sights = s;
+            self.world.view.show_people(people);
+            self.show(what, on);
+        }
+    }
+
+    fn sort_colour(sort: Sort) -> Color32 {
+        if sort == Sort::Zone { Color32::from_rgb(90, 215, 235) } else { Color32::from_rgb(225, 140, 255) }
     }
 
     /// The author's points and NPCs, and all the places of the game.
@@ -370,7 +486,7 @@ impl App {
                 ui.horizontal(|ui| {
                     if let Some(p) = here {
                         if ui.selectable_label(on, self.called(&n.key)).on_hover_text(self.world.view.name_of(&p.cell)).clicked() {
-                            go = Some(Picked { point, npc: Some(n.key.clone()) });
+                            go = Some(Picked { point, npc: Some(n.key.clone()), row: None });
                         }
                     } else {
                         ui.label(RichText::new(self.called(&n.key)).weak());
@@ -383,19 +499,48 @@ impl App {
             if !any {
                 ui.label(RichText::new(self.t("none", "нет")).weak().small());
             }
+            let kept: Vec<Sort> = SPOTS.into_iter().filter(|s| self.kept_there(*s)).collect();
+            for sort in kept {
+                ui.add_space(4.0);
+                ui.label(RichText::new(self.sort_name(sort)).small().strong());
+                let mut any = false;
+                for (name, r) in rows::of(&self.book.rows, sort).filter(|(n, _)| fits(n)) {
+                    any = true;
+                    let id = (sort, name.clone());
+                    let on = picked.as_ref().is_some_and(|p| p.row.as_ref() == Some(&id));
+                    let place = r.text("place").trim();
+                    let lost = if r.has("point") { !self.book.points.contains_key(r.text("point")) } else { r.has("place") && self.world.view.stands(place) == Some(None) };
+                    let about = if lost {
+                        self.t("The game has no such place", "В игре нет такого места").to_string()
+                    } else if r.has("cell") {
+                        format!("{} {}", self.t("the whole cell", "вся ячейка"), r.text("cell"))
+                    } else {
+                        place.to_string()
+                    };
+                    let text = RichText::new(name);
+                    let b = ui.selectable_label(on, if lost { text.color(RED) } else { text });
+                    if (if about.is_empty() { b } else { b.on_hover_text(about) }).clicked() {
+                        go = Some(Picked { point: r.text("point").to_string(), npc: None, row: Some(id) });
+                    }
+                }
+                if !any {
+                    ui.label(RichText::new(self.t("none", "нет")).weak().small());
+                }
+            }
             ui.add_space(4.0);
             ui.label(RichText::new(self.t("Points", "Точки")).small().strong());
             let mut any = false;
-            // Where one of the NPCs above stands is told by them.
-            let theirs: Vec<&String> = self.book.npcs.values().filter_map(|n| Some(&n.body.as_ref()?.point)).collect();
-            for p in self.book.points.values().filter(|p| !theirs.contains(&&p.id) && fits(&format!("{} {} {}", p.name, p.place, p.cell))) {
+            // Where one of those above stands is told by them.
+            let theirs = self.book.npcs.values().filter_map(|n| Some(n.body.as_ref()?.point.as_str()));
+            let theirs: Vec<&str> = theirs.chain(self.book.rows.iter().filter(|((s, _), _)| SPOTS.contains(s)).map(|(_, r)| r.text("point"))).collect();
+            for p in self.book.points.values().filter(|p| !theirs.contains(&p.id.as_str()) && fits(&format!("{} {} {}", p.name, p.place, p.cell))) {
                 any = true;
-                let on = picked.as_ref().is_some_and(|s| s.point == p.id && s.npc.is_none());
+                let on = picked.as_ref().is_some_and(|s| s.point == p.id && s.npc.is_none() && s.row.is_none());
                 let lost = self.world.view.ready() && !self.world.view.knows(&p.cell);
                 let text = RichText::new(&p.name);
                 let about = format!("{} ({})\n{} {}", self.world.view.name_of(&p.cell), p.cell, p.author, p.made);
                 if ui.selectable_label(on, if lost { text.color(RED) } else { text }).on_hover_text(if lost { self.t("The game has no such place", "В игре нет такого места").to_string() } else { about }).clicked() {
-                    go = Some(Picked { point: p.id.clone(), npc: None });
+                    go = Some(Picked::point(&p.id));
                 }
             }
             if !any {
@@ -429,7 +574,12 @@ impl App {
             self.world.view.open(&p);
         }
         if let Some(p) = go {
+            let cell = p.row.as_ref().and_then(|id| self.book.rows.get(id)).filter(|r| r.has("cell")).map(|r| r.text("cell").trim().to_lowercase());
+            let place = cell.and_then(|c| self.world.view.places.iter().find(|p| p.edid.to_lowercase() == c || p.cell.to_lowercase() == c)).cloned();
             self.go_to(p);
+            if let Some(p) = place {
+                self.world.view.open(&p);
+            }
         }
         if let Some(key) = place_it {
             self.world.tool = Tool::Put(key);
@@ -442,7 +592,7 @@ impl App {
         let Some(picked) = self.world.picked.clone() else {
             ui.label(RichText::new(self.t("Nothing is picked", "Ничего не выбрано")).weak());
             ui.add_space(6.0);
-            ui.label(RichText::new(self.t("Choose a place on the left. Hold the right button to look around, fly with W A S D. «+ Point» and «+ NPC» above put one where you click; then drag it, turn it by its ring, lift it by its arrow.", "Выбери место слева. С зажатой правой кнопкой смотри вокруг, летай на W A S D. «+ Точка» и «+ NPC» сверху ставят их туда, куда кликнешь; потом переноси мышью, крути за кольцо, поднимай за стрелку.")).weak());
+            ui.label(RichText::new(self.t("Choose a place on the left. Hold the right button to look around, fly with W A S D. The buttons with a plus above put one where you click; then drag it, turn it by its ring, lift it by its arrow. A safe zone is made wider by its edge.", "Выбери место слева. С зажатой правой кнопкой смотри вокруг, летай на W A S D. Кнопки с плюсом сверху ставят туда, куда кликнешь; потом переноси мышью, крути за кольцо, поднимай за стрелку. Safe zone растягивается за край.")).weak());
             if let Some(a) = &self.world.about {
                 ui.add_space(8.0);
                 ui.label(self.t("There is", "Там"));
@@ -450,7 +600,11 @@ impl App {
             }
             return;
         };
-        let Some(mut p) = self.book.points.get(&picked.point).cloned() else { return };
+        let there = self.book.points.get(&picked.point).cloned();
+        if picked.row.is_some() {
+            self.row_form(ui, &picked);
+        }
+        let Some(mut p) = there else { return };
         egui::ScrollArea::vertical().id_salt("picked form").auto_shrink([false, false]).show(ui, |ui| {
             if let Some(key) = &picked.npc {
                 ui.heading(self.called(key));
@@ -468,12 +622,17 @@ impl App {
                 ui.add_space(4.0);
             }
             head(ui, self.t("Point", "Точка"));
-            row(ui, self.t("Name", "Имя"), |ui| ui.add(egui::TextEdit::singleline(&mut p.name).id_salt(&p.id).desired_width(170.0)));
+            // Where only the rule goes by the point, its name is the rule's.
+            if picked.row.is_none() || self.book.by_point(&p.id).nth(1).is_some() {
+                row(ui, self.t("Name", "Имя"), |ui| ui.add(egui::TextEdit::singleline(&mut p.name).id_salt(&p.id).desired_width(170.0)));
+            }
             row(ui, self.t("Place", "Место"), |ui| ui.label(self.world.view.name_of(&p.cell)).on_hover_text(&p.cell));
             for (name, v) in [("X", &mut p.x), ("Y", &mut p.y), ("Z", &mut p.z)] {
                 row(ui, name, |ui| ui.add(egui::DragValue::new(v).speed(1.0).max_decimals(1)));
             }
-            row(ui, self.t("Faces", "Смотрит"), |ui| ui.add(egui::DragValue::new(&mut p.yaw).speed(1.0).suffix("°").max_decimals(1)));
+            if !picked.row.as_ref().is_some_and(|r| r.0 == Sort::Zone) {
+                row(ui, self.t("Faces", "Смотрит"), |ui| ui.add(egui::DragValue::new(&mut p.yaw).speed(1.0).suffix("°").max_decimals(1)));
+            }
             p.yaw = turn(p.yaw);
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -489,17 +648,20 @@ impl App {
                 }
             });
             ui.add_space(6.0);
-            head(ui, self.t("Who goes by it", "Кто ею пользуется"));
             let users: Vec<(Thing, String)> = self
                 .book
                 .by_point(&picked.point)
+                .filter(|by| !matches!(by, By::Row(id) if picked.row.as_ref() == Some(*id)))
                 .map(|by| match by {
                     By::Quest(q) => (Thing::Quest(q.id.clone()), self.quest_name(&q.id, None)),
                     By::Npc(n) => (Thing::Npc(n.key.clone()), format!("NPC {}", self.called(&n.key))),
                     By::Row(id) => (Thing::Row(id.clone()), self.rule_called(id)),
                 })
                 .collect();
-            if users.is_empty() {
+            if picked.row.is_none() || !users.is_empty() {
+                head(ui, self.t("Who goes by it", "Кто ею пользуется"));
+            }
+            if users.is_empty() && picked.row.is_none() {
                 ui.label(RichText::new(self.t("nobody yet: choose it in a step of a quest or in an NPC's card", "пока никто: выбери её в шаге квеста или в карточке NPC")).weak().small());
             }
             for (what, name) in users {
@@ -522,6 +684,66 @@ impl App {
         }
     }
 
+    /// The safe zone or respawn point that is picked.
+    fn row_form(&mut self, ui: &mut egui::Ui, picked: &Picked) {
+        let Some(id) = picked.row.clone() else { return };
+        let Some(mut r) = self.book.rows.get(&id).cloned() else { return };
+        ui.label(RichText::new(self.sort_name(id.0)).color(Self::sort_colour(id.0)).strong());
+        ui.add_space(2.0);
+        let to = ui.push_id(&id.1, |ui| self.rule_name(ui, &id)).inner;
+        if let Some(mut wide) = radius(&id, &r) {
+            row(ui, self.t("Radius", "Радиус"), |ui| {
+                if ui.add(egui::DragValue::new(&mut wide).range(1.0..=100_000.0).speed(10.0).max_decimals(0)).on_hover_text(self.t("In the game's units: 100 is about a metre and a half. Its edge in the view can be dragged", "В единицах игры: 100 это примерно полтора метра. Край в окне можно тянуть мышью")).changed() {
+                    r.set("radius", &format!("{wide:.0}"));
+                }
+            });
+        }
+        let on = |key: &str| r.has(key).then(|| r.text(key).to_string());
+        if let Some(cell) = on("cell") {
+            ui.label(format!("{} {cell}", self.t("It is the whole cell", "Это вся ячейка")));
+        } else if let Some(place) = on("place") {
+            ui.label(format!("{} {place}", self.t("It is where the game's reference is:", "Она там, где ссылка игры:")));
+            match self.world.view.stands(place.trim()) {
+                Some(None) => _ = ui.label(RichText::new(self.t("The game has no such place", "В игре нет такого места")).color(RED)),
+                None => _ = ui.label(RichText::new(self.t("looking for it…", "ищу её…")).weak()),
+                _ if id.0 == Sort::Zone && !r.has("radius") => _ = ui.label(RichText::new(self.t("Its size is the reference's own, not shown here", "Размер у неё свой, от ссылки, здесь его не видно")).weak().small()),
+                _ => {}
+            }
+        } else if !self.book.points.contains_key(&picked.point) {
+            ui.label(RichText::new(self.t("It has no place yet: choose one in its card", "У неё ещё нет места: выбери его в карточке")).color(AMBER));
+        }
+        let mut card = false;
+        ui.horizontal_wrapped(|ui| {
+            card = ui.button(self.t("Open its card", "Открыть карточку")).clicked();
+            // With a point the buttons below do.
+            if picked.point.is_empty() {
+                if ui.button(self.t("Look at it", "Показать")).on_hover_text("F").clicked() {
+                    self.go_to(picked.clone());
+                }
+                if ui.button(RichText::new(self.t("Delete", "Удалить")).color(RED)).on_hover_text("Delete").clicked() {
+                    self.take_away();
+                }
+            }
+        });
+        ui.add_space(4.0);
+        if let Some(there) = self.book.rows.get_mut(&id).filter(|t| **t != r) {
+            *there = r;
+        }
+        if let Some(to) = to {
+            let name = self.book.rename_row(&id, &to);
+            if self.book.by_point(&picked.point).count() == 1 {
+                if let Some(p) = self.book.points.get_mut(&picked.point) {
+                    p.name.clone_from(&name);
+                }
+            }
+            self.world.picked = Some(Picked { row: Some((id.0, name)), ..picked.clone() });
+        }
+        if card {
+            self.show_rule(&id);
+            self.world.settle();
+        }
+    }
+
     fn drop_down(&self, p: &mut Point) {
         if let Some(z) = self.world.view.floor(spot(p), 40.0) {
             p.z = round(z);
@@ -529,16 +751,19 @@ impl App {
     }
 
     /// Take away what is picked: a point nobody goes by, or an NPC from its place (and the
-    /// place with it when no one else needs it).
+    /// place with it when no one else needs it); a rule goes with its point likewise.
     fn take_away(&mut self) {
         let Some(p) = self.world.picked.clone() else { return };
         if let Some(b) = p.npc.as_ref().and_then(|k| self.book.npcs.get_mut(k)).and_then(|n| n.body.as_mut()) {
             b.point.clear();
         }
+        if let Some(id) = &p.row {
+            self.book.rows.remove(id);
+        }
         let used = self.book.by_point(&p.point).next().is_some();
         if !used {
             self.book.points.remove(&p.point);
-        } else if p.npc.is_none() {
+        } else if p.npc.is_none() && p.row.is_none() {
             self.said = Some((false, self.t("The point is in use: see on the right by whom", "Точкой пользуются: справа видно, кто").to_string()));
             return;
         }
@@ -572,7 +797,21 @@ impl App {
         if let Some(b) = self.book.npcs.get_mut(key).and_then(|n| n.body.as_mut()) {
             b.point.clone_from(&id);
         }
-        self.world.picked = Some(Picked { point: id, npc: Some(key.to_string()) });
+        self.world.picked = Some(Picked { point: id, npc: Some(key.to_string()), row: None });
+    }
+
+    /// A new safe zone or respawn point there.
+    fn add_spot(&mut self, sort: Sort, at: Vec3, yaw: f32) {
+        let name = self.new_rule_name(sort);
+        let Some(point) = self.add_point(&name, at, yaw) else { return };
+        let mut r = Row::with(&[("point", &[&point]), ("name", &[&name])]);
+        if sort == Sort::Zone {
+            // A room is small, a camp is not.
+            r.set("radius", if self.world.view.inside { "500" } else { "1000" });
+        }
+        let id = (sort, name);
+        self.book.rows.insert(id.clone(), r);
+        self.world.picked = Some(Picked { point, npc: None, row: Some(id) });
     }
 
     /// Whom an NPC of the book looks like, and what it has on.
@@ -581,21 +820,38 @@ impl App {
         b.map(|b| (b.like.edid.clone(), b.items.iter().map(|i| i.edid.clone()).collect())).unwrap_or_default()
     }
 
-    /// What of the author's is where the camera is: each point with the NPCs standing at it.
+    /// What of the author's is where the camera is: each point with the NPCs standing at it,
+    /// the safe zones and the respawn points.
     fn own_here(&mut self) -> Vec<Own> {
         let mut out: Vec<Own> = Vec::new();
         let npcs: Vec<(String, String)> = self.book.npcs.values().filter_map(|n| Some((n.key.clone(), n.body.as_ref()?.point.clone()))).collect();
         for p in self.book.points.values().filter(|p| p.cell.eq_ignore_ascii_case(&self.world.view.cell)).cloned().collect::<Vec<_>>() {
             let who: Vec<&String> = npcs.iter().filter(|(_, at)| *at == p.id).map(|(k, _)| k).collect();
-            if who.is_empty() {
-                out.push(Own { point: p.id.clone(), npc: None, name: p.name.clone(), at: spot(&p), yaw: p.yaw, model: FLAG.into(), tall: 132.0 });
+            let rules: Vec<(&Id, &Row)> = self.book.rows.iter().filter(|((s, _), r)| SPOTS.contains(s) && r.text("point") == p.id).collect();
+            let flag = Own { point: p.id.clone(), npc: None, row: None, wide: None, name: p.name.clone(), at: spot(&p), yaw: p.yaw, model: FLAG.into(), tall: 132.0, under: 0 };
+            for (id, r) in &rules {
+                out.push(Own { row: Some(Id::clone(id)), wide: radius(id, r), name: id.1.clone(), ..flag.clone() });
+            }
+            if who.is_empty() && rules.is_empty() {
+                out.push(flag);
             }
             for key in who {
                 let (edid, wear) = self.seen_as(key);
                 let body = self.world.view.body(&edid, &wear);
                 let (model, tall) = self.world.view.model(&body).map_or((FLAG.to_string(), 132.0), |m| (body, m.high.z.max(20.0) + 6.0));
-                out.push(Own { point: p.id.clone(), npc: Some(key.clone()), name: self.called(key), at: spot(&p), yaw: p.yaw, model, tall });
+                out.push(Own { point: p.id.clone(), npc: Some(key.clone()), row: None, wide: None, name: self.called(key), at: spot(&p), yaw: p.yaw, model, tall, under: 0 });
             }
+        }
+        // Those at a reference of the game: seen, but not moved here.
+        for (id, r) in self.spots().into_iter().filter(|(_, r)| r.has("place")) {
+            let here = self.world.view.cell.clone();
+            let Some(Some((_, at))) = self.world.view.stands(r.text("place").trim()).map(|s| s.filter(|(cell, _)| cell.eq_ignore_ascii_case(&here))) else { continue };
+            let at = Vec3::from(*at);
+            out.push(Own { point: String::new(), npc: None, wide: radius(&id, &r), name: id.1.clone(), row: Some(id), at, yaw: 0.0, model: FLAG.into(), tall: 132.0, under: 0 });
+        }
+        // Names of several at one spot are one over another.
+        for i in 1..out.len() {
+            out[i].under = out[..i].iter().filter(|o| o.at.distance_squared(out[i].at) < 100.0).count();
         }
         out
     }
@@ -609,13 +865,13 @@ impl App {
         // As the mouse has just left it.
         let own = self.own_here();
         let picked = self.world.picked.clone();
-        let is_picked = |o: &Own| picked.as_ref().is_some_and(|p| p.point == o.point && (p.npc.is_none() || p.npc == o.npc));
+        let is_picked = |o: &Own| picked.as_ref().is_some_and(|p| p.is(o));
         let mut stand: Vec<(String, Stood)> = own
             .iter()
             .map(|o| {
                 let over = match (o.model == FLAG, is_picked(o)) {
                     (true, true) => [0.45, 1.0, 0.45, 1.0],
-                    (true, false) => [1.0, 0.72, 0.2, 1.0],
+                    (true, false) => o.row.as_ref().map_or([1.0, 0.72, 0.2, 1.0], |r| Self::sort_colour(r.0).to_normalized_gamma_f32()),
                     (false, true) => [0.45, 1.0, 0.45, 0.25],
                     _ => [0.0; 4],
                 };
@@ -642,6 +898,9 @@ impl App {
             }
         }
         if !self.world.view.cell.is_empty() {
+            for o in &own {
+                self.edge_shown(&paint, rect, o, is_picked(o), r.hover_pos());
+            }
             self.handles(&paint, rect, &own, r.hover_pos());
             for o in &own {
                 self.name_over(&paint, rect, o, is_picked(o));
@@ -656,8 +915,8 @@ impl App {
         if !picked && away > 9000.0 {
             return;
         }
-        let Some(at) = c.seen(rect, o.at + Vec3::Z * (o.tall + 14.0)).filter(|p| rect.contains(*p)) else { return };
-        let colour = if picked { GREEN } else if o.npc.is_some() { Color32::from_rgb(150, 205, 255) } else { AMBER };
+        let Some(at) = c.seen(rect, o.at + Vec3::Z * (o.tall + 14.0)).map(|p| p - vec2(0.0, o.under as f32 * 19.0)).filter(|p| rect.contains(*p)) else { return };
+        let colour = if picked { GREEN } else if o.npc.is_some() { Color32::from_rgb(150, 205, 255) } else { o.row.as_ref().map_or(AMBER, |r| Self::sort_colour(r.0)) };
         let text = paint.layout_no_wrap(o.name.clone(), FontId::proportional(13.0), colour);
         let place = Align2::CENTER_BOTTOM.anchor_size(at, text.size());
         paint.rect_filled(place.expand2(vec2(4.0, 1.0)), 3.0, Color32::from_black_alpha(150));
@@ -700,6 +959,8 @@ impl App {
             Tool::Pick => None,
             Tool::Point => Some(self.t("Click where the point goes. Esc: never mind", "Кликни, где нужна точка. Esc: отмена").to_string()),
             Tool::NewNpc => Some(self.t("Click where the NPC stands. Esc: never mind", "Кликни, где стоит NPC. Esc: отмена").to_string()),
+            Tool::Rule(Sort::Zone) => Some(self.t("Click the middle of the safe zone. Esc: never mind", "Кликни, где середина safe zone. Esc: отмена").to_string()),
+            Tool::Rule(_) => Some(self.t("Click where a killed player comes back. Esc: never mind", "Кликни, где появится убитый игрок. Esc: отмена").to_string()),
             Tool::Put(k) => Some(format!("{}: {}", self.called(k), self.t("click where they stand. Esc: never mind", "кликни, где он стоит. Esc: отмена"))),
         };
         if let Some(t) = below {
@@ -712,7 +973,8 @@ impl App {
 
     /// The ring that turns what is picked and the arrow that lifts it.
     fn handles(&self, paint: &egui::Painter, rect: Rect, own: &[Own], pointer: Option<Pos2>) {
-        let Some(o) = self.chosen(own) else { return };
+        // What is at a reference of the game stays there.
+        let Some(o) = self.chosen(own).filter(|o| !o.point.is_empty()) else { return };
         let on = self.world.hold.or_else(|| self.handle_at(rect, o, pointer?));
         let colour = |mine: bool| if mine { Color32::WHITE } else { GREEN };
         let turns = matches!(on, Some(Hold::Turn));
@@ -724,7 +986,8 @@ impl App {
         let c = self.world.view.camera;
         let (s, k) = o.yaw.to_radians().sin_cos();
         let r = self.wide(o);
-        if let (Some(a), Some(b)) = (c.seen(rect, o.at + Vec3::new(s, k, 0.0) * r), c.seen(rect, o.at + Vec3::new(s, k, 0.0) * (r * 1.5))) {
+        let ends = (c.seen(rect, o.at + Vec3::new(s, k, 0.0) * r), c.seen(rect, o.at + Vec3::new(s, k, 0.0) * (r * 1.5)));
+        if let (Some(a), Some(b), true) = (ends.0, ends.1, o.turns()) {
             paint.arrow(a, b - a, Stroke::new(2.5, colour(turns)));
         }
         if let Some([a, b]) = self.arrow(rect, o) {
@@ -735,7 +998,7 @@ impl App {
 
     fn chosen<'a>(&self, own: &'a [Own]) -> Option<&'a Own> {
         let p = self.world.picked.as_ref()?;
-        own.iter().find(|o| o.point == p.point && (p.npc.is_none() || o.npc == p.npc))
+        own.iter().find(|o| p.is(o))
     }
 
     fn wide(&self, o: &Own) -> f32 {
@@ -743,24 +1006,55 @@ impl App {
     }
 
     fn ring(&self, rect: Rect, o: &Own) -> Vec<Option<Pos2>> {
+        if !o.turns() {
+            return Vec::new();
+        }
         let r = self.wide(o);
-        (0..=48).map(|i| (i as f32 / 48.0 * std::f32::consts::TAU).sin_cos()).map(|(s, c)| self.world.view.camera.seen(rect, o.at + Vec3::new(s * r, c * r, 2.0))).collect()
+        self.round(rect, o.at + Vec3::Z * 2.0, Vec3::X * r, Vec3::Y * r)
+    }
+
+    /// The circle round `at` by two of its radii, as it is seen.
+    fn round(&self, rect: Rect, at: Vec3, x: Vec3, y: Vec3) -> Vec<Option<Pos2>> {
+        (0..=64).map(|i| (i as f32 / 64.0 * std::f32::consts::TAU).sin_cos()).map(|(s, c)| self.world.view.camera.seen(rect, at + x * s + y * c)).collect()
+    }
+
+    /// The edge of a safe zone: a ball, as the server has it.
+    fn edge_shown(&self, paint: &egui::Painter, rect: Rect, o: &Own, picked: bool, pointer: Option<Pos2>) {
+        let Some(r) = o.wide else { return };
+        let taken = picked && (self.world.hold == Some(Hold::Edge) || self.world.hold.is_none() && pointer.and_then(|p| self.handle_at(rect, o, p)) == Some(Hold::Edge));
+        let colour = if taken { Color32::WHITE } else if picked { GREEN } else { Self::sort_colour(Sort::Zone) };
+        let line = |to: Vec<Option<Pos2>>, s: Stroke| {
+            for pair in to.windows(2) {
+                if let [Some(a), Some(b)] = pair {
+                    paint.line_segment([*a, *b], s);
+                }
+            }
+        };
+        let thin = Stroke::new(1.0, colour.gamma_multiply(0.35));
+        line(self.round(rect, o.at, Vec3::X * r, Vec3::Z * r), thin);
+        line(self.round(rect, o.at, Vec3::Y * r, Vec3::Z * r), thin);
+        line(self.round(rect, o.at, Vec3::X * r, Vec3::Y * r), Stroke::new(if taken { 4.0 } else if picked { 2.5 } else { 1.5 }, colour));
     }
 
     fn arrow(&self, rect: Rect, o: &Own) -> Option<[Pos2; 2]> {
         let c = self.world.view.camera;
         // Above the name.
-        let a = c.seen(rect, o.at + Vec3::Z * (o.tall + 14.0))? - vec2(0.0, 20.0);
-        let b = c.seen(rect, o.at + Vec3::Z * (o.tall + 14.0 + self.wide(o)))? - vec2(0.0, 20.0);
+        let over = vec2(0.0, 20.0 + o.under as f32 * 19.0);
+        let a = c.seen(rect, o.at + Vec3::Z * (o.tall + 14.0))? - over;
+        let b = c.seen(rect, o.at + Vec3::Z * (o.tall + 14.0 + self.wide(o)))? - over;
         Some([a, if a.distance(b) < 26.0 { a - vec2(0.0, 26.0) } else { b }])
     }
 
     fn handle_at(&self, rect: Rect, o: &Own, p: Pos2) -> Option<Hold> {
-        if self.arrow(rect, o).is_some_and(|[a, b]| apart(p, a, b) < TOUCH) {
+        if !o.point.is_empty() && self.arrow(rect, o).is_some_and(|[a, b]| apart(p, a, b) < TOUCH) {
             return Some(Hold::Lift(o.at.z, p.y));
         }
-        let ring = self.ring(rect, o);
-        ring.windows(2).any(|w| matches!(w, [Some(a), Some(b)] if apart(p, *a, *b) < TOUCH)).then_some(Hold::Turn)
+        let on = |line: Vec<Option<Pos2>>| line.windows(2).any(|w| matches!(w, [Some(a), Some(b)] if apart(p, *a, *b) < TOUCH));
+        if o.turns() && on(self.ring(rect, o)) {
+            return Some(Hold::Turn);
+        }
+        let r = o.wide?;
+        on(self.round(rect, o.at, Vec3::X * r, Vec3::Y * r)).then_some(Hold::Edge)
     }
 
     /// What of the game is under the spot of the picture.
@@ -784,7 +1078,7 @@ impl App {
             };
             (d < wall + 60.0).then_some((d, o))
         });
-        met.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, o)| Picked { point: o.point.clone(), npc: o.npc.clone() })
+        met.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, o)| Picked { point: o.point.clone(), npc: o.npc.clone(), row: o.row.clone() })
     }
 
     fn mouse(&mut self, ui: &egui::Ui, rect: Rect, r: &egui::Response, own: &[Own]) {
@@ -811,8 +1105,9 @@ impl App {
                 let handle = self.chosen(own).and_then(|o| self.handle_at(rect, o, p));
                 handle.or_else(|| {
                     let mine = self.mine_at(rect, own, p)?;
-                    let at = spot(self.book.points.get(&mine.point)?);
+                    let at = self.book.points.get(&mine.point).map(spot);
                     self.world.picked = Some(mine);
+                    let at = at?;
                     Some(Hold::Move(self.world.view.camera.seen(rect, at)? - p))
                 })
             });
@@ -835,14 +1130,13 @@ impl App {
         if key(Key::Escape) {
             (self.world.tool, self.world.hold) = (Tool::Pick, None);
         }
-        let Some(p) = self.world.picked.as_ref().and_then(|p| self.book.points.get(&p.point)).cloned() else { return };
+        let Some(picked) = self.world.picked.clone() else { return };
         if key(Key::F) {
-            self.world.view.look_at(&p.cell, spot(&p));
+            self.go_to(picked.clone());
         }
-        if key(Key::End) {
-            let mut q = p.clone();
-            self.drop_down(&mut q);
-            self.book.points.insert(q.id.clone(), q);
+        if let Some(mut p) = self.book.points.get(&picked.point).filter(|_| key(Key::End)).cloned() {
+            self.drop_down(&mut p);
+            self.book.points.insert(p.id.clone(), p);
         }
         if key(Key::Delete) {
             self.take_away();
@@ -851,22 +1145,31 @@ impl App {
 
     /// Move, turn or lift what is picked by the held button.
     fn held(&mut self, rect: Rect, hold: Hold, p: Pos2) {
-        let Some(id) = self.world.picked.as_ref().map(|p| p.point.clone()) else { return };
-        let Some(mut point) = self.book.points.get(&id).cloned() else { return };
+        let Some(picked) = self.world.picked.clone() else { return };
         let c = self.world.view.camera;
+        // Where the pointer is on the level of `at`, from there.
+        let level = |at: Vec3| {
+            let ahead = c.through(rect, p);
+            let k = (at.z - c.eye.z) / ahead.z;
+            (k.is_finite() && k > 0.0).then(|| c.eye + ahead * k - at)
+        };
+        if hold == Hold::Edge {
+            let Some(Some((_, at))) = self.place_of(&picked) else { return };
+            let wide = level(at).map(|to| to.length().round()).filter(|w| (1.0..=100_000.0).contains(w));
+            if let (Some(wide), Some(r)) = (wide, picked.row.as_ref().and_then(|id| self.book.rows.get_mut(id))) {
+                r.set("radius", &format!("{wide:.0}"));
+            }
+            return;
+        }
+        let id = picked.point;
+        let Some(mut point) = self.book.points.get(&id).cloned() else { return };
         match hold {
             Hold::Move(from) => {
                 let Some(hit) = self.under(rect, p + from) else { return };
                 put(&mut point, self.world.view.stand(&hit));
             }
             Hold::Turn => {
-                // Where the pointer is on the ring's own level.
-                let ahead = c.through(rect, p);
-                let k = (point.z - c.eye.z) / ahead.z;
-                if !k.is_finite() || k <= 0.0 {
-                    return;
-                }
-                let to = c.eye + ahead * k - spot(&point);
+                let Some(to) = level(spot(&point)) else { return };
                 point.yaw = turn(to.x.atan2(to.y).to_degrees());
             }
             Hold::Lift(z, y) => {
@@ -874,6 +1177,7 @@ impl App {
                 let dot = 2.0 * (super::SEES.to_radians() * 0.5).tan() * away / rect.height();
                 point.z = round(z + (y - p.y) * dot);
             }
+            Hold::Edge => {}
         }
         if point.fits() {
             self.book.points.insert(id, point);
@@ -899,16 +1203,17 @@ impl App {
                 self.window = Some(Window::Pick(Picker::new(For::NewNpc)));
             }
             Tool::Put(key) => self.stand_at(key, at, yaw),
+            Tool::Rule(sort) => self.add_spot(*sort, at, yaw),
             _ => {
                 let word = self.t("Point", "Точка");
                 let name = (1..).map(|n| format!("{word} {n}")).find(|n| !self.book.points.values().any(|p| p.name.eq_ignore_ascii_case(n))).expect("a number is free");
                 if let Some(id) = self.add_point(&name, at, yaw) {
-                    self.world.picked = Some(Picked { point: id, npc: None });
+                    self.world.picked = Some(Picked::point(id));
                 }
             }
         }
         // With Shift one puts several.
-        if !(more && tool == Tool::Point) {
+        if !(more && matches!(tool, Tool::Point | Tool::Rule(_))) {
             self.world.tool = Tool::Pick;
         }
     }
@@ -954,13 +1259,35 @@ impl App {
     }
 }
 
+/// How wide a safe zone round a spot is; one that is a whole cell, or as big as the
+/// reference's own box, has no radius.
+fn radius((sort, _): &Id, r: &Row) -> Option<f32> {
+    // The server's own when a point's has none (its zones.rs).
+    let own = r.has("point").then_some(500.0);
+    (*sort == Sort::Zone && !r.has("cell")).then(|| r.text("radius").trim().parse().ok().filter(|r: &f32| r.is_finite() && *r > 0.0).or(own)).flatten()
+}
+
 /// One of the author's in the view.
+#[derive(Clone)]
 struct Own {
+    /// Empty: it is at a reference of the game.
     point: String,
     npc: Option<String>,
+    row: Option<Id>,
+    /// A safe zone's radius.
+    wide: Option<f32>,
     name: String,
     at: Vec3,
     yaw: f32,
     model: String,
     tall: f32,
+    /// How many names of others at the same spot are under its own.
+    under: usize,
+}
+
+impl Own {
+    /// Whether the way it faces means something: a safe zone has none.
+    fn turns(&self) -> bool {
+        !self.point.is_empty() && self.row.as_ref().is_none_or(|r| r.0 != Sort::Zone)
+    }
 }

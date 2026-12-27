@@ -4,6 +4,8 @@
 //! holds: it says what to take in and what to drop.
 
 use super::body::{Body, Morgue};
+use super::far::{self, Piece};
+use super::gl::Stood;
 use super::model::{retexture, shapes, still, Image, Look, Mesh, Model, Vertex};
 use fnv_actor::ActorForms;
 use fnv_esm::loadorder::{after_masters, drop_unloadable, LoadOrder};
@@ -12,12 +14,13 @@ use fnv_esm::schema::Schema;
 use fnv_pbr::shape::NifAlpha;
 use fnv_sim::FormStore;
 use fnv_vfs::Vfs;
+use fnv_world::grass;
 use fnv_world::index::{Cell, WorldIndex, Worldspace};
 use fnv_world::land::{land_texture, load_land, LandParts, DEFAULT_DIFFUSE, QUAD_SIDE, SIDE, SPACING};
 use fnv_world::land_surface::{grid_height_at, grid_triangles};
-use fnv_world::placed::{base_object, placement, tree_billboard, Placement};
+use fnv_world::placed::{archive_path, base_object, placement, tree_billboard, tree_record, Placement};
 use fnv_world::{cell_of, CELL_SIZE};
-use glam::{Affine3A, Mat3, Vec2, Vec3};
+use glam::{Affine3A, Mat3, Quat, Vec2, Vec3};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -65,11 +68,14 @@ pub struct Place {
 pub enum Ask {
     /// The middle of the place: answered by [`Tell::Start`].
     Open(Place),
-    /// The camera is here: bring what is around it, `reach` squares each way.
-    Go { cell: String, at: [f32; 2], reach: i32 },
+    /// The camera is here: bring what is around it, `reach` squares each way, the grass near
+    /// it and the land far off where they are wanted.
+    Go { cell: String, at: [f32; 2], reach: i32, grass: bool, far: bool },
     /// The body of an NPC of the author's: like the one with this Editor ID, in the clothes
     /// of these; none: in its own.
     Body { edid: String, wear: Vec<String> },
+    /// Where the reference stands: answered by [`Tell::Where`].
+    Where(String),
 }
 
 /// A thing standing in the world.
@@ -104,6 +110,13 @@ pub enum Tell {
     /// The body of an NPC of the author's by its name ([`own_body`]), which is the model's
     /// too, and why there is none.
     Body(String, Option<String>),
+    Grass(Square, Vec<(String, Vec<Stood>)>),
+    DropGrass(Square),
+    /// A piece of the land far off, by its name; `None`: there is none of it.
+    Far(Piece, Option<Arc<Model>>),
+    DropFar(Piece),
+    /// Where a reference named by its Editor ID or its number stands.
+    Where(String, Option<(String, [f32; 3])>),
     /// How many models are still to come.
     Left(usize),
 }
@@ -115,6 +128,9 @@ pub fn own_body(edid: &str, wear: &[String]) -> String {
 
 /// Ground is brought this many squares further than what stands on it.
 const FURTHER: i32 = 2;
+/// Grass is brought so many squares around the camera's own; it is seen no further than
+/// [`super::GRASS_SEEN`].
+const GRASS: i32 = 1;
 /// Models made at a time: between them the reader listens.
 const HANDFUL: usize = 24;
 
@@ -123,6 +139,7 @@ const HANDFUL: usize = 24;
 enum Make {
     Nif { path: String, base: u32 },
     Tree(u32),
+    Grass(String),
     Alive { base: u32, reference: u32, creature: bool },
 }
 
@@ -131,6 +148,7 @@ enum Make {
 struct Held {
     ground: Option<Vec<String>>,
     things: Option<Vec<String>>,
+    grass: Option<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -140,21 +158,24 @@ struct Shelf {
     textures: HashMap<String, usize>,
 }
 
-struct Reader<'a> {
-    lo: &'a LoadOrder<'a>,
+pub(super) struct Reader<'a> {
+    pub(super) lo: &'a LoadOrder<'a>,
     schema: &'a Schema,
-    index: &'a WorldIndex,
-    vfs: &'a Vfs,
-    nif: &'a fnv_nif::Schema,
+    pub(super) index: &'a WorldIndex,
+    pub(super) vfs: &'a Vfs,
+    pub(super) nif: &'a fnv_nif::Schema,
     morgue: Morgue<'a>,
     /// The persistent references of a worldspace by the square they stand in.
     persistent: HashMap<u32, HashMap<Square, Vec<u32>>>,
-    tell: &'a dyn Fn(Tell),
+    pub(super) tell: &'a dyn Fn(Tell),
     shelf: Shelf,
-    here: Option<Here>,
+    pub(super) here: Option<Here>,
     squares: HashMap<Square, Held>,
     to_make: VecDeque<(String, Make)>,
     alive: VecDeque<(String, Make)>,
+    pub(super) far: far::Far,
+    /// The references that have an Editor ID, once one was asked for.
+    named: Option<HashMap<String, u32>>,
 }
 
 /// What a model is made from, for many hands at once.
@@ -174,22 +195,45 @@ impl Game<'_> {
                 retexture(&mut s, &alt);
                 still(s)
             }
-            Make::Tree(base) => {
+            Make::Tree(base) => super::tree::grown(self.vfs, &tree_record(self.lo, self.schema, *base)?).or_else(|| {
                 let ([w, h], texture) = tree_billboard(self.lo, self.schema, *base)?;
                 crossed(w, h, texture)
+            }),
+            Make::Grass(path) => {
+                let mut s = shapes(&self.vfs.read(path)?.ok()?, self.nif).ok()?;
+                for m in &mut s.shapes {
+                    // Lit as the ground it stands on.
+                    m.mesh.vertices.iter_mut().for_each(|v| v.normal = [0.0, 0.0, 1.0]);
+                    (m.mesh.look.two_sided, m.mesh.look.even) = (true, true);
+                    if !matches!(m.mesh.look.alpha, NifAlpha::Mask(_)) {
+                        m.mesh.look.alpha = NifAlpha::Mask(0.5);
+                    }
+                }
+                let root = s.root;
+                Model::new(s.shapes.into_iter().map(|s| s.mesh.moved_flat(&(root * s.at))).collect())
             }
             Make::Alive { .. } => None,
         }
     }
 }
 
+/// What of a square is brought at a time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Part {
+    Ground,
+    Things,
+    Grass,
+}
+
 #[derive(Clone, Copy, PartialEq)]
-struct Here {
+pub(super) struct Here {
     /// The interior, or the worldspace.
-    form: u32,
-    inside: bool,
-    at: Vec2,
-    reach: i32,
+    pub(super) form: u32,
+    pub(super) inside: bool,
+    pub(super) at: Vec2,
+    pub(super) reach: i32,
+    pub(super) grass: bool,
+    pub(super) far: bool,
 }
 
 fn esm_schema() -> Result<Schema, String> {
@@ -260,6 +304,8 @@ fn read(source: &Source, asks: &Receiver<Ask>, tell: &dyn Fn(Tell)) -> Result<()
         squares: HashMap::new(),
         to_make: VecDeque::new(),
         alive: VecDeque::new(),
+        far: far::Far::default(),
+        named: None,
     };
     tell(Tell::Ready(r.places()));
     loop {
@@ -343,13 +389,18 @@ impl Reader<'_> {
                     (self.tell)(Tell::Start { cell: p.cell, at, yaw });
                 }
             }
-            Ask::Go { cell, at, reach } => {
+            Ask::Go { cell, at, reach, grass, far } => {
                 let Some((form, inside)) = self.find(&cell) else { return };
                 if self.here.is_none_or(|h| h.form != form) {
                     self.clear();
                 }
-                self.here = Some(Here { form, inside, at: at.into(), reach });
+                self.here = Some(Here { form, inside, at: at.into(), reach, grass, far });
                 self.drop_far();
+                self.look_far();
+            }
+            Ask::Where(name) => {
+                let at = self.stands(&name);
+                (self.tell)(Tell::Where(name, at));
             }
             Ask::Body { edid, wear } => {
                 let name = own_body(&edid, &wear);
@@ -402,6 +453,7 @@ impl Reader<'_> {
         for s in squares {
             self.drop_square(s, true);
         }
+        self.forget_far();
         (self.tell)(Tell::Clear);
     }
 
@@ -412,13 +464,24 @@ impl Reader<'_> {
         let (cx, cy) = cell_of(h.at.x, h.at.y);
         let far: Vec<(Square, i32)> = self.squares.keys().map(|s| (*s, (s.0 - cx).abs().max((s.1 - cy).abs()))).collect();
         for (s, d) in far {
+            if d > GRASS + 1 || !h.grass {
+                self.drop_grass(s);
+            }
             if d > h.reach + 1 {
                 self.drop_square(s, d > h.reach + FURTHER + 1);
             }
         }
     }
 
+    fn drop_grass(&mut self, s: Square) {
+        if let Some(models) = self.squares.get_mut(&s).and_then(|h| h.grass.take()) {
+            (self.tell)(Tell::DropGrass(s));
+            models.iter().for_each(|m| self.drop_model(m));
+        }
+    }
+
     fn drop_square(&mut self, s: Square, ground: bool) {
+        self.drop_grass(s);
         let Some(held) = self.squares.get_mut(&s) else { return };
         let things = held.things.take();
         let land = if ground { held.ground.take() } else { None };
@@ -452,7 +515,7 @@ impl Reader<'_> {
         }
     }
 
-    fn drop_texture(&mut self, name: &str) {
+    pub(super) fn drop_texture(&mut self, name: &str) {
         let Some(n) = self.shelf.textures.get_mut(name) else { return };
         *n -= 1;
         if *n == 0 {
@@ -462,7 +525,7 @@ impl Reader<'_> {
     }
 
     /// Hold `names`; those not held yet are read and told.
-    fn hold_textures(&mut self, names: &[String], own: Vec<(String, Image)>) {
+    pub(super) fn hold_textures(&mut self, names: &[String], own: Vec<(String, Image)>) {
         let mut new: Vec<&String> = Vec::new();
         for n in names {
             let held = self.shelf.textures.entry(n.clone()).or_insert(0);
@@ -498,20 +561,20 @@ impl Reader<'_> {
     }
 
     fn busy(&self) -> bool {
-        !self.to_make.is_empty() || !self.alive.is_empty() || self.next_square().is_some()
+        !self.to_make.is_empty() || !self.alive.is_empty() || self.next_square().is_some() || self.far.waits()
     }
 
-    /// The nearest square something of which is still to bring, and what: its ground, or
-    /// what stands on it.
-    fn next_square(&self) -> Option<(Square, bool)> {
+    /// The nearest square something of which is still to bring, and what: its ground, what
+    /// stands on it, or its grass.
+    fn next_square(&self) -> Option<(Square, Part)> {
         let h = self.here?;
         if h.inside {
-            return self.squares.get(&(0, 0)).is_none_or(|h| h.things.is_none()).then_some(((0, 0), true));
+            return self.squares.get(&(0, 0)).is_none_or(|h| h.things.is_none()).then_some(((0, 0), Part::Things));
         }
         let w = self.index.worldspaces.get(&h.form)?;
         let (cx, cy) = cell_of(h.at.x, h.at.y);
         let far = h.reach + FURTHER;
-        let mut best: Option<(f32, Square, bool)> = None;
+        let mut best: Option<(f32, Square, Part)> = None;
         for x in cx - far..=cx + far {
             for y in cy - far..=cy + far {
                 let s = (x, y);
@@ -519,15 +582,20 @@ impl Reader<'_> {
                     continue;
                 }
                 let held = self.squares.get(&s);
-                let near = (x - cx).abs().max((y - cy).abs()) <= h.reach;
-                let ground = held.is_none_or(|h| h.ground.is_none());
-                if !ground && (!near || held.is_some_and(|h| h.things.is_some())) {
+                let away = (x - cx).abs().max((y - cy).abs());
+                let part = if held.is_none_or(|h| h.ground.is_none()) {
+                    Part::Ground
+                } else if away <= h.reach && held.is_none_or(|h| h.things.is_none()) {
+                    Part::Things
+                } else if h.grass && away <= GRASS && held.is_none_or(|h| h.grass.is_none()) {
+                    Part::Grass
+                } else {
                     continue;
-                }
+                };
                 // The land first: it shows where one is.
-                let d = Vec2::new(x as f32 + 0.5, y as f32 + 0.5).distance(h.at / CELL_SIZE) + if ground { 0.0 } else { 1.5 };
+                let d = Vec2::new(x as f32 + 0.5, y as f32 + 0.5).distance(h.at / CELL_SIZE) + match part { Part::Ground => 0.0, Part::Things => 1.5, Part::Grass => 4.0 };
                 if best.is_none_or(|b| d < b.0) {
-                    best = Some((d, s, !ground));
+                    best = Some((d, s, part));
                 }
             }
         }
@@ -536,8 +604,12 @@ impl Reader<'_> {
 
     /// One piece of work: a square, or a handful of models.
     fn step(&mut self) {
-        if let Some((s, things)) = self.next_square() {
-            if things { self.things(s) } else { self.land(s) }
+        if let Some((s, part)) = self.next_square() {
+            match part {
+                Part::Ground => self.land(s),
+                Part::Things => self.things(s),
+                Part::Grass => self.grass(s),
+            }
         } else if !self.to_make.is_empty() {
             let n = self.to_make.len().min(HANDFUL);
             let few: Vec<(String, Make)> = self.to_make.drain(..n).collect();
@@ -547,6 +619,8 @@ impl Reader<'_> {
             for (k, m) in made {
                 self.made(k, m.map(|m| (m, Vec::new())));
             }
+        } else if self.far.waits() {
+            self.bring_far();
         } else if let Some((k, Make::Alive { base, reference, creature })) = self.alive.pop_front() {
             if self.waited(&k) {
                 let b = self.alive(base, reference, creature);
@@ -628,7 +702,7 @@ impl Reader<'_> {
             };
             let all = grid_triangles(QUAD_SIDE);
             let base = land.layers.iter().find(|l| l.quadrant == q && l.base).and_then(|l| l.texture);
-            out.push(Mesh { look: Look { texture: Some(path(base)), ..Default::default() }, vertices: (0..QUAD_SIDE * QUAD_SIDE).map(|i| vertex(i, 1.0)).collect(), triangles: all.clone() });
+            out.push(Mesh { look: Look { texture: Some(path(base)), ..Default::default() }, vertices: (0..QUAD_SIDE * QUAD_SIDE).map(|i| vertex(i, 1.0)).collect(), triangles: all.clone(), ..Default::default() });
             let mut layers: Vec<_> = land.layers.iter().filter(|l| l.quadrant == q && !l.base).collect();
             layers.sort_by_key(|l| l.layer);
             for l in layers {
@@ -640,7 +714,7 @@ impl Reader<'_> {
                 }
                 let triangles: Vec<[u32; 3]> = all.iter().filter(|t| t.iter().any(|i| opacity[*i as usize] > 0.0)).copied().collect();
                 let look = Look { texture: Some(path(l.texture)), alpha: NifAlpha::Blend, paint: true, ..Default::default() };
-                out.push(Mesh { look, vertices: opacity.iter().enumerate().map(|(i, o)| vertex(i, *o)).collect(), triangles });
+                out.push(Mesh { look, vertices: opacity.iter().enumerate().map(|(i, o)| vertex(i, *o)).collect(), triangles, ..Default::default() });
             }
         }
         out
@@ -678,11 +752,7 @@ impl Reader<'_> {
             let size = if p.scale.is_finite() && p.scale > 0.0 { p.scale } else { 1.0 };
             let turn = Mat3::from_cols_array(&fnv_world::transform::ref_rotation(p.rotation)).transpose();
             things.push(Thing { model: name.clone(), at: Affine3A::from_mat3_translation(turn * size, at), reference: r, what: o.edid.unwrap_or_default(), alive });
-            let m = self.shelf.models.entry(name.clone()).or_insert((0, None));
-            m.0 += 1;
-            if m.0 == 1 {
-                if alive { &mut self.alive } else { &mut self.to_make }.push_back((name.clone(), make));
-            }
+            self.hold_model(&name, make);
             held.push(name);
         }
         if h.inside && low.x <= high.x {
@@ -694,6 +764,78 @@ impl Reader<'_> {
         }
         self.squares.entry(s).or_default().things = Some(held);
         (self.tell)(Tell::Things(s, things));
+    }
+
+    /// Hold the model `name`; one not held yet is to be made.
+    fn hold_model(&mut self, name: &str, make: Make) {
+        let m = self.shelf.models.entry(name.to_string()).or_insert((0, None));
+        m.0 += 1;
+        if m.0 == 1 {
+            if matches!(make, Make::Alive { .. }) { &mut self.alive } else { &mut self.to_make }.push_back((name.to_string(), make));
+        }
+    }
+
+    /// The grass of a square, where the game would have it grow [`fnv_world::grass`].
+    fn grass(&mut self, s: Square) {
+        let mut all: HashMap<String, Vec<Stood>> = HashMap::new();
+        if let Some((cell, world)) = self.cell(s) {
+            let water = cell.water_surface(world.and_then(|w| w.default_water_height));
+            if let Some(land) = cell.land.and_then(|l| load_land(self.lo, self.schema, l, LandParts::ALL)) {
+                let set = grass::GrassSettings::default();
+                let mut kinds: Vec<grass::Grass> = Vec::new();
+                let mut by: HashMap<u32, Vec<usize>> = HashMap::new();
+                for t in land.layers.iter().filter_map(|l| l.texture) {
+                    by.entry(t).or_insert_with(|| {
+                        let of = grass::texture_grasses(self.lo, self.schema, t).into_iter().take(set.max_types_per_texture);
+                        of.filter_map(|g| match kinds.iter().position(|k| k.form_id == g) {
+                            Some(i) => Some(i),
+                            None => grass::load_grass(self.lo, self.schema, g).map(|g| {
+                                kinds.push(g);
+                                kinds.len() - 1
+                            }),
+                        })
+                        .collect()
+                    });
+                }
+                let corner = Vec3::new(s.0 as f32 * CELL_SIZE, s.1 as f32 * CELL_SIZE, 0.0);
+                for p in grass::place(&land, s, water, &kinds, &by, &set) {
+                    let k = &kinds[p.kind];
+                    let Some(path) = k.model.as_deref().and_then(archive_path) else { continue };
+                    let lean = if k.fit_to_slope { Quat::from_rotation_arc(Vec3::Z, Vec3::from(p.normal).normalize_or(Vec3::Z)) } else { Quat::IDENTITY };
+                    let at = Affine3A::from_scale_rotation_translation(Vec3::new(p.scale[0], p.scale[0], p.scale[1]), lean * Quat::from_rotation_z(p.yaw), corner + Vec3::from(p.position));
+                    all.entry(path).or_default().push(Stood { at, over: [0.0, 0.0, 0.0, 1.0 - p.shade], near: Some(super::GRASS_SEEN) });
+                }
+            }
+        }
+        let all: Vec<(String, Vec<Stood>)> = all.into_iter().map(|(p, s)| (format!("grass:{p}"), s)).collect();
+        for (name, _) in &all {
+            self.hold_model(name, Make::Grass(name["grass:".len()..].to_string()));
+        }
+        self.squares.entry(s).or_default().grass = Some(all.iter().map(|a| a.0.clone()).collect());
+        (self.tell)(Tell::Grass(s, all));
+    }
+
+    /// Where the reference stands, and in which interior or worldspace.
+    fn stands(&mut self, name: &str) -> Option<(String, [f32; 3])> {
+        let number = Some(name.trim_start_matches("0x")).filter(|n| n.len() == 8).and_then(|n| u32::from_str_radix(n, 16).ok());
+        let named = self.named.get_or_insert_with(|| {
+            let mut out = HashMap::new();
+            for r in self.index.cells.values().flat_map(|c| &c.refs) {
+                let Some((_, record)) = fnv_world::fields::winner(self.lo, *r) else { continue };
+                // The Editor ID comes first: the rest is not looked through.
+                let Ok(p) = record.payload() else { continue };
+                if p.get(..4) == Some(b"EDID") {
+                    let n = p.get(4..6).map_or(0, |n| u16::from_le_bytes([n[0], n[1]]) as usize);
+                    let text: Vec<u8> = p.get(6..6 + n).unwrap_or_default().iter().copied().take_while(|b| *b != 0).collect();
+                    out.insert(String::from_utf8_lossy(&text).to_lowercase(), *r);
+                }
+            }
+            out
+        });
+        let r = number.or_else(|| named.get(&name.to_lowercase()).copied())?;
+        let c = self.index.cells.values().find(|c| c.refs.contains(&r))?;
+        let cell = c.world.map_or_else(|| c.edid.clone(), |w| self.index.worldspaces.get(&w)?.edid.clone())?;
+        Some((cell, self.placement(r)?.position))
     }
 
     fn persistent(&mut self, world: u32) -> &HashMap<Square, Vec<u32>> {
@@ -719,6 +861,7 @@ fn water(corner: [f32; 2], size: [f32; 2], z: f32) -> Mesh {
         look: Look { alpha: NifAlpha::Blend, two_sided: true, opacity: 0.6, ..Default::default() },
         vertices: vec![vertex(0.0, 0.0), vertex(1.0, 0.0), vertex(1.0, 1.0), vertex(0.0, 1.0)],
         triangles: vec![[0, 1, 2], [0, 2, 3]],
+        ..Default::default()
     }
 }
 

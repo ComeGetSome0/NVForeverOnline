@@ -72,6 +72,8 @@ const DOOR: u32 = 0x805;
 const HIDDEN: u32 = 0x806;
 const SAND: u32 = 0x810;
 const GRASS: u32 = 0x811;
+const BUSH: u32 = 0x816;
+const WEED: u32 = 0x817;
 const RACE: u32 = 0x820;
 const COAT: u32 = 0x821;
 const WORLD: u32 = 0x900;
@@ -131,7 +133,18 @@ fn plugin() -> Vec<u8> {
     let top = |sig: &[u8; 4], body: &[Vec<u8>]| group(*sig, 0, &body.concat());
     let textured = |id: u32, name: &str, path: &str| record(b"TXST", id, &[sub(b"EDID", z(name)), sub(b"TX00", z(path))]);
     out.extend(top(b"TXST", &[textured(SAND + 2, "FakeSandT", "landscape\\sand.dds"), textured(GRASS + 2, "FakeGrassT", "landscape\\grass.dds")]));
-    let ltex = |id: u32, name: &str| record(b"LTEX", id, &[sub(b"EDID", z(name)), sub(b"TNAM", form(id + 2))]);
+    let ltex = |id: u32, name: &str| {
+        let mut subs = vec![sub(b"EDID", z(name)), sub(b"TNAM", form(id + 2))];
+        if id == GRASS {
+            subs.push(sub(b"GNAM", form(WEED)));
+        }
+        record(b"LTEX", id, &subs)
+    };
+    // Density, slopes, water, how far apart and how high.
+    let weed = cat(&[&[70, 0, 60, 0], &0u16.to_le_bytes(), &[0; 2], &form(0), &floats(&[40.0, 0.4, 0.3, 10.0]), &[6, 0, 0, 0]]);
+    out.extend(top(b"GRAS", &[record(b"GRAS", WEED, &[sub(b"EDID", z("FakeWeed")), sub(b"MODL", z("fake\\weed.nif")), sub(b"DATA", weed)])]));
+    let bush = [sub(b"EDID", z("FakeBush")), sub(b"MODL", z("fakebush.spt")), sub(b"ICON", z("fakeleaf.dds")), sub(b"CNAM", floats(&[0.0, 0.0, 0.0, 0.6, 0.5, 0.0, 1.0, 1.0])), sub(b"BNAM", floats(&[420.0, 420.0]))];
+    out.extend(top(b"TREE", &[record(b"TREE", BUSH, &bush)]));
     out.extend(top(b"LTEX", &[ltex(SAND, "FakeSand"), ltex(GRASS, "FakeGrass")]));
     let stat = |id: u32, name: &str, model: &str| record(b"STAT", id, &[sub(b"EDID", z(name)), sub(b"MODL", z(model))]);
     out.extend(top(b"STAT", &[stat(HOUSE, "FakeHouse", "fake\\house.nif"), stat(BARREL, "FakeBarrel", "fake\\barrel.nif"), stat(FENCE, "FakeFence", "fake\\fence.nif"), stat(PANE, "FakePane", "fake\\pane.nif"), stat(ROOM, "FakeRoom", "fake\\room.nif"), stat(HIDDEN, "FakeMarker", "markers\\marker_x.nif")]));
@@ -192,6 +205,8 @@ fn plugin() -> Vec<u8> {
                 put(FENCE, 1100.0 + i as f32 * 128.0, 1100.0, 0.0);
             }
             put(HIDDEN, 2048.0, 1500.0, 0.0);
+            put(BUSH, 1500.0, 2500.0, 0.0);
+            put(BUSH, 2700.0, 1300.0, 70.0);
         }
         for i in 0..5 {
             let a = (cx * 7 + cy * 13 + i * 5) as f32;
@@ -394,6 +409,92 @@ fn a_head() -> Vec<u8> {
     thing(&[("Head:0", "fake\\face.dds", None, quads)])
 }
 
+/// The file of a small tree: a trunk, branches on it, leaves on them (the layout:
+/// docs/spec-notes/speedtree.md §2-§4).
+fn bush() -> Vec<u8> {
+    let mut f = Vec::new();
+    let mut put = |tag: u32, data: &[u8]| {
+        f.extend(tag.to_le_bytes());
+        f.extend(data);
+    };
+    let text = |s: &str| cat(&[&form(s.len() as u32), s.as_bytes()]);
+    put(1000, &text("__IdvSpt_02_"));
+    put(1002, &[]);
+    put(2000, &text("C:\\fake\\FakeBark.tga"));
+    put(2005, &form(7));
+    put(1014, &form(3));
+    for (length, radius, angle, often) in [([0.5, 0.5], 0.03, [-90.0, -90.0], 24.0), ([0.2, 0.35], 0.01, [20.0, 50.0], 40.0), ([0.0, 0.0], 0.001, [90.0, 90.0], 0.0)] {
+        put(1016, &[]);
+        for t in 6000..=6007u32 {
+            let [low, high] = match t {
+                6004 => length,
+                6005 => [radius; 2],
+                6007 => angle,
+                _ => [0.0, 1.0],
+            };
+            let way = if t == 6006 { "0 1 0.707 -0.707 0.1\n\t1 0 0.707 -0.707 0.1" } else { "0 0 0.707 0.707 0.1\n\t1 1 0.707 0.707 0.1" };
+            put(t, &text(&format!("BezierSpline {low}\t{high}\t0\n{{\n\n\t2\n\t{way}\n\n}}\n")));
+        }
+        put(6008, &form(3));
+        put(6009, &form(6));
+        for (t, v) in [(6010, 0.2f32), (6011, 1.0), (6012, often), (6013, 2.0), (6014, 5.0)] {
+            put(t, &v.to_le_bytes());
+        }
+        put(6015, &[1]);
+        put(6016, &[0]);
+        put(6017, &text("BezierSpline 0\t1\t0\n{\n\n\t2\n\t0 0 1 0 0.1\n\t1 1 1 0 0.1\n\n}\n"));
+        put(1017, &[]);
+    }
+    put(1006, &form(1));
+    put(1007, &[]);
+    put(4003, &text("C:\\fake\\Leaf.dds"));
+    put(4004, &floats(&[0.5, 0.25, 0.0]));
+    put(4005, &floats(&[0.16, 0.16, 0.0]));
+    put(1008, &[]);
+    put(10002, &cat(&[&form(1), &floats(&[1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0])]));
+    f
+}
+
+/// A piece of the land far off, `side` cells from (`x`, `y`) on: its ground, and the water's
+/// shape without a picture.
+fn far_land(side: i32, x: i32, y: i32) -> Vec<u8> {
+    let (x0, y0, step) = (x as f32 * 4096.0, y as f32 * 4096.0, side as f32 * 4096.0 / 8.0);
+    let at = |i: i32, j: i32| {
+        let (u, v) = (i as f32 * step, j as f32 * step);
+        [u, v, hill(x0 + u, y0 + v)]
+    };
+    let quads = (0..8).flat_map(|i| (0..8).map(move |j| (i, j))).map(|(i, j)| [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]).collect::<Vec<Quad>>();
+    let s = side as f32 * 4096.0;
+    let mut n = Nif::default();
+    n.add("NiNode", Vec::new());
+    let look = n.look("landscape\\far.dds", 1, None);
+    let ground = n.shape("land", [0.0; 3], &look, &quads, NONE);
+    let water = n.shape("water", [0.0; 3], &[], &[[[0.0, 0.0, -220.0], [s, 0.0, -220.0], [s, s, -220.0], [0.0, s, -220.0]]], NONE);
+    n.blocks[0].1 = n.node("chunk", [x0, y0, 0.0], Mat3::IDENTITY, &[ground, water]);
+    n.bytes()
+}
+
+/// The big things of four cells a side: a tower in the middle of each.
+fn far_things(x: i32, y: i32) -> Vec<u8> {
+    let mut n = Nif::default();
+    n.add("NiNode", Vec::new());
+    let look = n.look("fake\\bricks.dds", 1, None);
+    let mut quads = Vec::new();
+    let mut cells = form(16);
+    for i in 0..16 {
+        let (u, v) = ((i / 4) as f32 * 4096.0 + 2048.0, (i % 4) as f32 * 4096.0 + 2048.0);
+        let z = hill(x as f32 * 4096.0 + u, y as f32 * 4096.0 + v);
+        let tower = crate_of([u - 200.0, v - 200.0, z - 100.0], [u + 200.0, v + 200.0, z + 900.0], false);
+        cells.extend(cat(&[&[0], &form(quads.len() as u32 * 6), &form(tower.len() as u32 * 2)]));
+        quads.extend(tower);
+    }
+    let shape = n.shape("things", [0.0; 3], &look, &quads, NONE) as usize;
+    n.blocks[shape].0 = "BSSegmentedTriShape";
+    n.blocks[shape].1.extend(cells);
+    n.blocks[0].1 = n.node("block", [x as f32 * 4096.0, y as f32 * 4096.0, 0.0], Mat3::IDENTITY, &[shape as u32]);
+    n.bytes()
+}
+
 /// A picture of 64 dots a side, four bytes each, as `of` paints it.
 fn dds(of: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
     let mut out = vec![0; 128];
@@ -444,10 +545,25 @@ pub fn write(dir: &Path) {
     put("meshes/fake/body.nif", body("fake\\skin.dds", 16.0));
     put("meshes/fake/coat.nif", body("fake\\coat.dds", 19.0));
     put("meshes/fake/head.nif", a_head());
+    let blades = vec![[[-22.0, 0.0, 0.0], [22.0, 0.0, 0.0], [22.0, 0.0, 34.0], [-22.0, 0.0, 34.0]], [[0.0, -22.0, 0.0], [0.0, 22.0, 0.0], [0.0, 22.0, 34.0], [0.0, -22.0, 34.0]]];
+    put("meshes/fake/weed.nif", thing(&[("Weed:0", "fake\\weed.dds", Some((0x12EC, 100)), blades)]));
+    put("trees/fakebush.spt", bush());
+    for side in [4, 8, 16] {
+        for (x, y) in (-16..16).step_by(side as usize).flat_map(|x| (-16..16).step_by(side as usize).map(move |y| (x, y))) {
+            put(&format!("meshes/landscape/lod/fakewasteland/fakewasteland.level{side}.x{x}.y{y}.nif"), far_land(side, x, y));
+            if side == 4 {
+                put(&format!("meshes/landscape/lod/fakewasteland/blocks/fakewasteland.level4.x{x}.y{y}.nif"), far_things(x, y));
+            }
+        }
+    }
     let spot = |x: u32, y: u32| ((x * 7919 + y * 104_729) ^ (x * y * 31)) % 23;
     let plain = |r: u32, g: u32, b: u32| dds(move |x, y| [r + spot(x, y), g + spot(x, y), b + spot(x, y), 255].map(|c| c.min(255) as u8));
     put("textures/landscape/sand.dds", plain(176, 150, 108));
     put("textures/landscape/grass.dds", plain(96, 110, 60));
+    put("textures/landscape/far.dds", plain(150, 136, 92));
+    put("textures/trees/branches/fakebark.dds", plain(86, 66, 46));
+    put("textures/trees/leaves/fakeleaf.dds", dds(|x, y| if (x as f32 - 32.0).hypot(y as f32 - 32.0) < 20.0 + (x * y % 9) as f32 { [70, 120, 40, 255] } else { [70, 120, 40, 0] }));
+    put("textures/fake/weed.dds", dds(|x, y| if (x * 13 % 64) * 2 > (63 - y) * 3 / 2 + 20 { [150, 150, 70, 255] } else { [0; 4] }));
     put("textures/fake/roof.dds", plain(98, 60, 50));
     put("textures/fake/door.dds", plain(96, 66, 40));
     put("textures/fake/face.dds", plain(200, 160, 130));

@@ -144,7 +144,7 @@ impl App {
     }
 
     /// Whether the server's settings name a file for rules of this kind.
-    fn kept_there(&self, s: Sort) -> bool {
+    pub fn kept_there(&self, s: Sort) -> bool {
         self.folder.package.sorts.contains(&s)
     }
 
@@ -208,7 +208,8 @@ impl App {
         }
     }
 
-    fn new_rule(&mut self, sort: Sort) {
+    /// A free name for a new rule.
+    pub fn new_rule_name(&self, sort: Sort) -> String {
         let (en, ru) = match sort {
             Sort::Loot => ("preset", "preset"),
             Sort::Vendor => ("merchant", "merchant"),
@@ -217,7 +218,11 @@ impl App {
             Sort::Respawn => ("Respawn point", "Точка respawn"),
         };
         // What players read is in their language.
-        let name = self.book.free_row(sort, if self.lang() == Lang::Ru { ru } else { en });
+        self.book.free_row(sort, if self.lang() == Lang::Ru { ru } else { en })
+    }
+
+    fn new_rule(&mut self, sort: Sort) {
+        let name = self.new_rule_name(sort);
         let mut r = Row::default();
         match sort {
             Sort::Vendor => r.set("restock", "60"),
@@ -329,9 +334,9 @@ impl App {
     }
 
     /// The name, given when the field is left; the new one then.
-    fn rule_name(&mut self, ui: &mut egui::Ui, id: &Id) -> Option<String> {
+    pub fn rule_name(&mut self, ui: &mut egui::Ui, id: &Id) -> Option<String> {
         let mut text = self.rules.name.take().filter(|(i, _)| i == id).map_or_else(|| id.1.clone(), |(_, t)| t);
-        let r = row(ui, self.t("Name", "Название"), |ui| ui.add(egui::TextEdit::singleline(&mut text).char_limit(70).desired_width(300.0)));
+        let r = row(ui, self.t("Name", "Название"), |ui| ui.add(egui::TextEdit::singleline(&mut text).char_limit(70).desired_width(ui.available_width().clamp(100.0, 300.0))));
         let about = match id.0 {
             Sort::Loot => self.t("One word. Merchants and events go by it", "Одно слово. По нему пресет выбирают торговцы и события"),
             Sort::Vendor => self.t("One word, for the command `restock <name>`. The rule named default is for every merchant no other rule names", "Одно слово, для команды `restock <имя>`. Правило с именем default действует на всех торговцев, которых нет в других правилах"),
@@ -339,7 +344,13 @@ impl App {
             Sort::Zone => self.t("Players see it as they enter", "Игроки видят его, когда входят"),
             Sort::Respawn => self.t("Players see it while they wait to come back", "Игроки видят его, пока ждут возвращения"),
         };
-        row(ui, "", |ui| ui.label(RichText::new(about).weak().small()));
+        let about = RichText::new(about).weak().small();
+        if ui.available_width() < 400.0 {
+            // Beside the view there is no room for it in the second column.
+            ui.label(about);
+        } else {
+            row(ui, "", |ui| ui.label(about));
+        }
         if r.lost_focus() && text.trim() != id.1 && !text.trim().is_empty() {
             return Some(text);
         }

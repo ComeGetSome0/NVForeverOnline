@@ -4,21 +4,24 @@
 //! what the pointer is on. The page around it is [`tab`].
 
 mod body;
+mod far;
 #[cfg(test)]
 mod fake;
 mod gl;
 mod model;
 mod tab;
+mod tree;
 mod world;
 
 use eframe::egui;
 use eframe::glow;
-use gl::{Renderer, Shot, Stood};
+use gl::{Beyond, Mask, Renderer, Shot, Stood, MASK};
 use glam::camera::rh::proj::opengl;
 use glam::camera::rh::view::look_to_mat4;
 use glam::{Affine3A, Mat4, Vec2, Vec3};
 use model::{Look, Mesh, Model, Vertex};
-use std::collections::{HashMap, VecDeque};
+use far::Piece;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 pub use tab::World;
@@ -34,6 +37,8 @@ const DAY: [f32; 3] = [0.62, 0.68, 0.72];
 const DARK: [f32; 3] = [0.09, 0.095, 0.10];
 /// A wall is what leans less than this from upright (the up of its normal).
 const WALL: f32 = 0.45;
+/// How far grass is seen.
+const GRASS_SEEN: f32 = 5_000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera {
@@ -57,13 +62,13 @@ impl Camera {
     }
 
     /// Of the world with the eye in its middle.
-    fn clip(&self, size: egui::Vec2, far: f32) -> Mat4 {
-        opengl::perspective(SEES.to_radians(), (size.x / size.y).max(0.01), NEAR, far) * look_to_mat4(Vec3::ZERO, self.ahead(), Vec3::Z)
+    fn clip(&self, size: egui::Vec2, near: f32, far: f32) -> Mat4 {
+        opengl::perspective(SEES.to_radians(), (size.x / size.y).max(0.01), near, far) * look_to_mat4(Vec3::ZERO, self.ahead(), Vec3::Z)
     }
 
     /// Where on `rect` the spot is seen; `None`: it is behind.
     pub fn seen(&self, rect: egui::Rect, at: Vec3) -> Option<egui::Pos2> {
-        let p = self.clip(rect.size(), FAR) * (at - self.eye).extend(1.0);
+        let p = self.clip(rect.size(), NEAR, FAR) * (at - self.eye).extend(1.0);
         (p.w > NEAR).then(|| egui::pos2(rect.left() + (p.x / p.w * 0.5 + 0.5) * rect.width(), rect.top() + (0.5 - p.y / p.w * 0.5) * rect.height()))
     }
 
@@ -87,10 +92,16 @@ pub struct Hit {
     pub what: Option<String>,
 }
 
+/// A cell as the points have it, and a spot there.
+pub type Spot = (String, [f32; 3]);
+
 #[derive(Default)]
 struct Seen {
     ground: Option<(Vec3, Arc<Model>)>,
     things: Vec<Thing>,
+    /// Its things were brought, were there any or none.
+    full: bool,
+    grass: Vec<(String, Vec<Stood>)>,
 }
 
 /// The reader's thread, for as long as `ask` lives.
@@ -118,7 +129,15 @@ pub struct Viewport {
     pub reach: i32,
     /// The game's own people are shown.
     pub people: bool,
-    went: Option<(String, Square, i32)>,
+    /// Grass, the land far off and the sun's shade are shown.
+    pub sights: Sights,
+    went: Option<(String, Square, i32, Sights)>,
+    far: BTreeMap<Piece, String>,
+    /// Where the references asked about stand.
+    stands: HashMap<String, Option<Option<Spot>>>,
+    /// Another number each time what stands in the world is not as it was.
+    turn: u64,
+    own: Vec<(String, Stood)>,
     squares: HashMap<Square, Seen>,
     models: HashMap<String, Arc<Model>>,
     /// Models not on the card yet.
@@ -148,7 +167,12 @@ impl Default for Viewport {
             inside: false,
             reach: 2,
             people: true,
+            sights: Sights::default(),
             went: None,
+            far: BTreeMap::new(),
+            stands: HashMap::new(),
+            turn: 0,
+            own: Vec::new(),
             squares: HashMap::new(),
             models: HashMap::new(),
             fresh: VecDeque::new(),
@@ -164,6 +188,20 @@ impl Default for Viewport {
     }
 }
 
+/// What is shown besides what stands there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sights {
+    pub grass: bool,
+    pub far: bool,
+    pub shade: bool,
+}
+
+impl Default for Sights {
+    fn default() -> Self {
+        Sights { grass: true, far: true, shade: true }
+    }
+}
+
 /// The name of the flag a point is shown by.
 const FLAG: &str = "mark:point";
 
@@ -175,7 +213,7 @@ impl Viewport {
         }
         let was = self.renderer.take();
         let picture = self.picture.take();
-        *self = Viewport { camera: self.camera, cell: std::mem::take(&mut self.cell), inside: self.inside, reach: self.reach, people: self.people, renderer: was, picture, cleared: true, ..Default::default() };
+        *self = Viewport { camera: self.camera, cell: std::mem::take(&mut self.cell), inside: self.inside, reach: self.reach, people: self.people, sights: self.sights, renderer: was, picture, cleared: true, ..Default::default() };
         self.source.clone_from(&source);
         let Some(source) = source else { return };
         self.stage = Some(("starting", "запускаю"));
@@ -297,8 +335,35 @@ impl Viewport {
                 self.stale = true;
             }
             Tell::Things(s, t) => {
-                self.squares.entry(s).or_default().things = t;
+                let s = self.squares.entry(s).or_default();
+                (s.things, s.full) = (t, true);
                 self.stale = true;
+            }
+            Tell::Grass(s, g) => {
+                self.squares.entry(s).or_default().grass = g;
+                self.stale = true;
+            }
+            Tell::DropGrass(s) => {
+                if let Some(s) = self.squares.get_mut(&s) {
+                    s.grass.clear();
+                }
+                self.stale = true;
+            }
+            // Only the card has it: nothing is put so far off.
+            Tell::Far(p, m) => {
+                if let Some(m) = m {
+                    self.far.insert(p, p.name());
+                    self.fresh.push_back((p.name(), m));
+                }
+            }
+            Tell::DropFar(p) => {
+                if let Some(name) = self.far.remove(&p) {
+                    self.fresh.retain(|f| f.0 != name);
+                    self.gone.push((true, name));
+                }
+            }
+            Tell::Where(name, at) => {
+                self.stands.insert(name, Some(at));
             }
             Tell::DropGround(s) => {
                 if let Some(s) = self.squares.get_mut(&s) {
@@ -309,6 +374,7 @@ impl Viewport {
             Tell::DropThings(s) => {
                 if let Some(s) = self.squares.get_mut(&s) {
                     s.things.clear();
+                    s.full = false;
                 }
                 self.stale = true;
             }
@@ -344,24 +410,52 @@ impl Viewport {
             return;
         }
         let s = if self.inside { (0, 0) } else { fnv_world::cell_of(self.camera.eye.x, self.camera.eye.y) };
-        let now = (self.cell.clone(), s, self.reach);
+        let now = (self.cell.clone(), s, self.reach, self.sights);
         if self.went.as_ref() != Some(&now) {
-            self.ask(Ask::Go { cell: now.0.clone(), at: self.camera.eye.truncate().into(), reach: self.reach });
+            self.ask(Ask::Go { cell: now.0.clone(), at: self.camera.eye.truncate().into(), reach: self.reach, grass: self.sights.grass && !self.inside, far: self.sights.far });
             self.went = Some(now);
         }
     }
 
     fn regroup(&mut self) {
         self.stale = false;
+        self.turn += 1;
         self.groups.clear();
         for (s, seen) in &self.squares {
             if let Some((at, _)) = &seen.ground {
-                self.groups.insert(ground_name(*s), vec![Stood { at: Affine3A::from_translation(*at), over: [0.0; 4] }]);
+                self.groups.insert(ground_name(*s), vec![Stood { at: Affine3A::from_translation(*at), over: [0.0; 4], near: None }]);
             }
             for t in seen.things.iter().filter(|t| self.people || !t.alive) {
-                self.groups.entry(t.model.clone()).or_default().push(Stood { at: t.at, over: [0.0; 4] });
+                self.groups.entry(t.model.clone()).or_default().push(Stood { at: t.at, over: [0.0; 4], near: None });
+            }
+            for (model, stood) in &seen.grass {
+                self.groups.entry(model.clone()).or_default().extend(stood);
             }
         }
+    }
+
+    /// Where the reference stands, once the reader has looked for it; `Some(None)`: the
+    /// game has no such one.
+    pub fn stands(&mut self, name: &str) -> Option<Option<&Spot>> {
+        if !self.stands.contains_key(name) && self.ready() {
+            self.stands.insert(name.to_string(), None);
+            self.ask(Ask::Where(name.to_string()));
+        }
+        self.stands.get(name)?.as_ref().map(Option::as_ref)
+    }
+
+    /// Which of the cells around the camera are there themselves.
+    fn mask(&self) -> Mask {
+        let (x, y) = fnv_world::cell_of(self.camera.eye.x, self.camera.eye.y);
+        let from = (x - MASK / 2, y - MASK / 2);
+        let mut cells = vec![0; (MASK * MASK) as usize];
+        for ((x, y), s) in &self.squares {
+            let (x, y) = (x - from.0, y - from.1);
+            if (0..MASK).contains(&x) && (0..MASK).contains(&y) {
+                cells[(y * MASK + x) as usize] = u8::from(s.ground.is_some()) | u8::from(s.full) << 1;
+            }
+        }
+        Mask { from, cells }
     }
 
     pub fn show_people(&mut self, on: bool) {
@@ -383,6 +477,7 @@ impl Viewport {
             self.renderer = Some(r);
             self.cleared = false;
         }
+        let mask = (self.sights.far && !self.inside && !self.far.is_empty()).then(|| self.mask());
         let r = self.renderer.as_mut().expect("made above");
         if std::mem::take(&mut self.cleared) {
             r.clear();
@@ -398,16 +493,36 @@ impl Viewport {
         while let Some((n, m)) = self.fresh.pop_front() {
             sent += m.meshes.iter().map(|m| m.vertices.len()).sum::<usize>();
             r.put_model(n, &m)?;
+            self.turn += 1;
             if sent > 200_000 {
                 break;
             }
         }
-        let fog = (!self.inside).then_some((self.reach as f32 + 2.5) * fnv_world::CELL_SIZE);
-        let shot = Shot { eye: self.camera.eye, clip: self.camera.clip(size, fog.map_or(FAR, |f| f * 1.1)), sky: if self.inside { DARK } else { DAY }, fog };
+        if self.own != own {
+            self.own = own.to_vec();
+            self.turn += 1;
+        }
+        let far = mask.is_some();
+        let end = if far { far::LAND } else { (self.reach as f32 + 2.5) * fnv_world::CELL_SIZE };
+        let fog = (!self.inside).then_some((end * if far { 0.2 } else { 0.55 }, end));
+        let c = self.camera;
+        let shot = Shot {
+            eye: c.eye,
+            // What is far off lies better in its order when nothing is seen quite so near.
+            clip: c.clip(size, if far { NEAR * 2.0 } else { NEAR }, fog.map_or(FAR, |f| f.1 * 1.1)),
+            right: c.right(),
+            ahead: c.ahead(),
+            sky: if self.inside { DARK } else { DAY },
+            fog,
+            // Indoors the roof would keep the sun from everything.
+            shade: (self.sights.shade && !self.inside).then_some(self.turn),
+            mask,
+        };
         let own: Vec<(&str, [Stood; 1])> = own.iter().map(|(n, s)| (n.as_str(), [*s])).collect();
-        let all = self.groups.iter().map(|(n, s)| (n.as_str(), s.as_slice())).chain(own.iter().map(|(n, s)| (*n, s.as_slice())));
+        let all: Vec<(&str, &[Stood])> = self.groups.iter().map(|(n, s)| (n.as_str(), s.as_slice())).chain(own.iter().map(|(n, s)| (*n, s.as_slice()))).collect();
+        let beyond: Vec<Beyond> = self.far.iter().filter(|_| far).map(|(p, n)| Beyond { model: n, blocks: if let Piece::Things(x, y) = p { Some((*x, *y)) } else { None } }).collect();
         let dots = size * ctx.pixels_per_point();
-        let (picture, more) = r.draw([dots.x.round() as i32, dots.y.round() as i32], &shot, all)?;
+        let (picture, more) = r.draw([dots.x.round() as i32, dots.y.round() as i32], &shot, &all, &beyond)?;
         if more || !self.fresh.is_empty() {
             ctx.request_repaint();
         }
@@ -617,7 +732,7 @@ mod tests {
 
     #[test]
     fn a_place_is_brought_with_its_ground_things_and_people() {
-        let v = views(hear(vec![Ask::Go { cell: "FakeWasteland".into(), at: [2048.0, 1500.0], reach: 1 }]));
+        let v = views(hear(vec![Ask::Go { cell: "FakeWasteland".into(), at: [2048.0, 1500.0], reach: 1, grass: false, far: false }]));
         let named = |k: Kind| v.places.iter().filter(|p| p.kind == k).map(|p| (p.name.as_str(), p.edid.as_str(), p.cell.as_str())).collect::<Vec<_>>();
         assert_eq!(named(Kind::Marker), [("Fake Town", "", "FakeWasteland")]);
         assert_eq!(named(Kind::Outdoors), [("", "FakeTown01", "FakeWasteland")]);
@@ -645,8 +760,29 @@ mod tests {
     }
 
     #[test]
+    fn trees_grass_and_the_land_far_off_come_too() {
+        let go = |far| Ask::Go { cell: "FakeWasteland".into(), at: [2048.0, 1500.0], reach: 1, grass: true, far };
+        let v = views(hear(vec![go(true)]));
+        let bush = v.model("tree:00000816").unwrap();
+        // Wood, and leaves that turn to the eye; as big as its record says.
+        assert!(bush.meshes.len() == 2 && bush.meshes[1].look.card && bush.meshes[1].vertices.len() > 40, "{bush:?}");
+        assert!((bush.high.z - 420.0).abs() < 90.0, "{:?}", bush.high);
+        let grass = &v.squares[&(0, 0)].grass;
+        assert_eq!(grass.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["grass:meshes\\fake\\weed.nif"]);
+        assert!(grass[0].1.len() > 100 && v.model(&grass[0].0).is_some() && v.groups[&grass[0].0].len() > grass[0].1.len());
+        assert_eq!(v.squares.values().filter(|s| !s.grass.is_empty()).count(), 9);
+        // All of so small a world is near.
+        let far: Vec<&Piece> = v.far.keys().collect();
+        assert!(far.contains(&&Piece::Land(4, 0, 0)) && far.contains(&&Piece::Things(0, 0)), "{far:?}");
+        let m = v.fresh.iter().find(|f| f.0 == Piece::Things(4, 0).name()).unwrap();
+        assert_eq!(m.1.meshes[0].cells, vec![12; 16]);
+        // Switched off it goes.
+        assert!(views(hear(vec![go(true), go(false)])).far.is_empty());
+    }
+
+    #[test]
     fn what_is_left_behind_is_dropped() {
-        let go = |cell: &str, x: f32| Ask::Go { cell: cell.into(), at: [x, 0.0], reach: 1 };
+        let go = |cell: &str, x: f32| Ask::Go { cell: cell.into(), at: [x, 0.0], reach: 1, grass: true, far: true };
         let v = views(hear(vec![go("FakeWasteland", 100.0), go("FakeHouseInterior", 0.0)]));
         assert_eq!(v.squares.keys().collect::<Vec<_>>(), [&(0, 0)]);
         let mut all: Vec<&str> = v.models.keys().map(String::as_str).collect();

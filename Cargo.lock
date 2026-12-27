@@ -2633,6 +2633,7 @@ dependencies = [
  "fnv-nif",
  "fnv-pbr",
  "fnv-sim",
+ "fnv-spt",
  "fnv-util",
  "fnv-vfs",
  "fnv-world",
