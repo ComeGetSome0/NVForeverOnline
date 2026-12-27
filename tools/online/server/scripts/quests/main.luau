@@ -9,6 +9,7 @@ local quest = require("lib/quest")
 local farm = require("lib/farm")
 local board = require("lib/board")
 local graph = require("lib/graph")
+local crowd = require("lib/people")
 local cfg = nvf.config
 local lang = cfg.lang or "en"
 
@@ -51,13 +52,17 @@ local function words(row, key)
 end
 
 -- Who gives and takes quests, by key: package.toml's givers, then the files.
-local people = {}
+local people, own = {}, {}
 for key, g in cfg.givers or {} do
 	people[key] = { name = words(g, "name"), status = g.topic }
 end
 for _, f in files("npcs") do
 	local key = f.row.key or string.match(f.path, "[^/]+$")
 	people[key] = { name = words(f.row, "name"), status = f.row.status }
+	-- One made in the editor: the server puts it in the world.
+	if f.row.body ~= nil then
+		own[key] = f.row
+	end
 end
 
 -- The places admins marked in the game (`/point`), for the diagrams' goals.
@@ -66,6 +71,10 @@ for _, f in files("points") do
 	points[string.match(f.path, "[^/]+$")] = f.row
 end
 graph.set(points, people)
+for key, row in own do
+	try("the NPC " .. key, crowd.define, key, row, points, people[key].name)
+end
+crowd.run()
 
 -- The quests' rows: the files, then those of package.toml that no file has.
 local rows, from = {}, {}

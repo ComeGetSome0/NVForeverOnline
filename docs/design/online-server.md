@@ -15080,3 +15080,84 @@ diagrams, with their longer lines, made it tell.
 **Checked** (2026-12-27, build 93b28f70b, a server and a client, Sunny Smiles): engine clippy, the nvf-net tests, the server-conversation tests of fnv-game; Space and the
 left button cut a line, its Goodbye line too, which ends the talk; three presses 0.2 s apart and a click on the first answer 0.2 and 0.3 s after the cut pick nothing; one press
 later picks. **Not checked**: a slow connection, a gamepad.
+
+### 26.269 NPCs of the editor's own (2026-12-27, claude/project-thread-uazmhy)
+
+The owner, 2026-12-27, picked "NPCs of your own from the editor" after batch 41: put a person of one's own at a point with no GECK, with a name, clothes and a dialogue.
+
+**What it is.** "+ New", "An NPC of your own": the author picks whom it looks like among the game's NPCs, then fills a form: name in both languages; clothes, weapon and
+things (none: dressed and armed as that NPC); the point it stands at (`/point`, 26.266); whether it stands or walks about, and how far; whether it fights back or runs when attacked;
+whether it can be killed, and after how many minutes it is back; its greeting. It is chosen in quests and diagrams as any other NPC, and with no quest it only greets.
+
+**The file** is one of `quests/npcs`, `own_<name>.toml`, with a `[body]` (`crates/nvf-quests/src/model.rs`, `Body`). The key follows the name until the first save, then stays.
+An own NPC is known by its key and not by its number: the server gives the numbers, and two authors' files may differ in them (`Npc::same_record`, `same_as`).
+
+**The plugin.** `OnlineQuests.esp` gets an NPC_ record `MPE_<key>` and one PACK, in the NPC's own row of eight numbers (+3, +4). The record says only the name, the flags,
+its things and its AI data; the rest comes from the NPC it looks like by the template flags Traits, Stats, Model/Animation, and Inventory when it has nothing of its own
+[documented: actors.md §1.1], so **none of that NPC's data is copied**. Its factions and scripts are not taken: one who looks like a raider is nobody's enemy. It attacks nobody first
+(Unaggressive), is Foolhardy or Cowardly, and Essential unless it can be killed. The package is a Travel to, or a Sandbox about, the "near editor location", which for a reference
+made at run time is where it was made (packages.md §1, #2278).
+
+**On the server** (`scripts/quests/lib/people.luau`): one spawn a person, tagged `npc:<key>`. A start of the server makes each anew, since its plugin may say something else;
+`lua reload quests` leaves alone who stands where it should, and moves one whose point moved; `/point` with a point in use by an NPC does that at once, and `/point remove`
+refuses it. One dead or taken away is back after its time; one whose file is gone goes. **A new NPC is there after the server's next restart**, as new dialogue is: until then the
+server has no such record, says so once in the log and does not try again.
+
+Publish refuses an NPC that looks or is dressed as a plugin the server lacks has it, one at a point that is not there, and any of them when the server's scripts are older than this.
+
+**The editor's and the bundle's version is 3** (it was 2): an older editor would drop `[body]`. The game's protocol (213) and schema (16) are unchanged.
+
+**Known**: one who can be killed leaves its things to who kills it, each time. After a fight one that stands comes back to its place but may face another way
+(`marker_heading` knows the heading of placed references only). Level and health are the look's own. An NPC is exported only with a quest it is in.
+
+**Checked**: clippy of `nvf-quests`, `nvf-editor` (Windows' target too), `nvf-lua` and `nvforever` where the cloud's newer clippy names only old lines in files not
+touched here (`fnv-script`, `nvf-play`, `nif_mirror.rs`). No dependency from outside the repository is new, so cargo deny was not run. Tests of `nvf-quests` (31), `nvf-editor` (8), `nvf-lua` (30). New: the records' bytes; the plugin loaded by the game's own code over a master made in memory, the NPC
+put at a spot as the server does it: its name, sex, level, health, things, Essential, back at its place after it was moved, walking no further than told
+(`crates/nvf-quests/tests/own_npc.rs`); the server's taking and refusing; the shipped scripts through a start, a death, a reload, a moved point and a refused spawn. The window by mouse under Xvfb on made-up data.
+
+**Not checked**: any of it in the game: how it looks and is dressed on a client, its talk, a fight, Essential online; Windows; the game's own data.
+
+**For the batch**: `nvf-editor.exe` and `nvforever.exe`, and `scripts\quests\main.luau` with `lib\people.luau` on the server; the server and every author's editor together. Live, as an admin:
+1. `/point well` in Goodsprings. In the editor "+ New", "An NPC of your own", one like a Goodsprings settler; a name in Russian, an outfit, a hat, a rifle, the point, "stands". Publish, restart.
+2. Two players see it there, dressed so, with its name; it greets and the talk ends.
+3. "+ Dialogue" from its form, two answers; Publish, restart: the talk goes as drawn. A quest of steps where it gives and another pays.
+4. It cannot be killed: shot down, it gets up, and fights back. Set "can be killed, back in 1 min": killed, it is back in a minute at its place. "Runs": it runs.
+5. "Walks about", 300: it stays near. `/point well` elsewhere: it is there within seconds with no restart. `/point remove well` is refused.
+6. A restart of the server leaves one of it, not two. Deleted in the editor and published: gone at once.
+7. A second NPC with no clothes of its own is dressed as the one it looks like, a woman too. Sunny's and Pete's quests work as before.
+
+### 26.270 The world in the quest editor: points and NPCs put by mouse (2026-12-27, claude/project-thread-uazmhy)
+
+The owner, 2026-12-27: a full viewport as the G.E.C.K. has, in our own editor and not in the game, to put points and NPCs right in the world.
+
+**What it is.** The editor's second tab, "World". On the left the author's NPCs, the points and the game's places (map markers, interiors, worldspaces) with a search; in the middle the
+world, drawn from the author's own Data folder and the server's plugins; on the right what is chosen. "+ Point" and a click: a point there. "+ NPC" and a click: whom it looks like,
+and it stands there in its clothes, with a point of its own. Either is dragged over the ground and the floors, turned by the ring, lifted by the arrow; "On the floor" (End) puts it down.
+Undo and redo, Delete, "Show" (F); "Show in the world" at a point in a diagram. Camera: the right button looks round, W A S D Q E fly (Shift faster), the wheel goes nearer,
+the middle button slides. The place looked at is kept for the next start. **Cells and their things are looked at only**: they stay the work of GECKO.
+
+**Points belong to the book** (`crates/nvf-quests`): `Book.points`, with an author, sent, merged, exported and taken away as quests and NPCs are. Until now only `/point` in the game made
+them, and the editor could but choose. Both ways stay, and both write the same `points/<id>.toml`. The id follows the name until the first save. A point someone goes by is not taken away.
+Publish refuses one with no cell or out of the world. The bundle's version stays 3: no build had it yet (26.269). The game's protocol and schema are unchanged.
+
+**How the world is drawn** (`crates/nvf-editor/src/view`): a thread of its own reads cells around the camera (1 to 5 each way) with the engine's own crates (`fnv-esm`, `fnv-vfs`, `fnv-nif`,
+`fnv-world`, `fnv-actor`), and the window's OpenGL draws them into a picture inside the tab: ground with its layers, placed things, water, glass and cut-out textures, fog. People stand in
+their idle pose, with skin, face, hair and clothes. There is no Bevy in the editor, so it starts at once and stays one small program.
+Mods' plugins are read whole and let go, so Publish can write over `OnlineQuests.esp` while the tab is open on Windows.
+
+[design] values: plain light with no shadows; textures are taken at 512 texels a side at most; the ground goes two cells further than the things; at most 12 MB of textures go to the card each frame.
+
+**Known**: no distant land, grass, SpeedTree trees, effects, sky or shadows; animated things stand still;
+A point put on a thing that a script moves stays where it was put. A new NPC still needs a restart of the server (26.269); a point moved is taken at once.
+
+**Checked**: clippy of `nvf-quests`, `nvf-editor` (Windows' target too), `nvforever`. Tests: `nvf-quests` 33, `nvf-editor` 15, `nvf-lua` 30. New ones write a small game of their own (plugin, models, textures;
+`view/fake.rs`) and read it back: town, interior, people, clicks on walls and floors, a point sent, merged and refused. In the window by mouse under Xvfb over that game: put, dragged, turned, lifted, put down,
+undone, redone, deleted, an NPC placed, an interior, saved, opened again where it was. Dependencies: `glam` and `rayon`, both in the lock before; cargo deny was not run.
+
+**Not checked**: the game's own data, so how Goodsprings looks, how fast it loads and how much memory it takes; Windows and real graphics drivers; any of it on a live server.
+
+**For the batch**: with 26.269, the same files. On the owner's PC:
+1. `nvf-editor.exe`, "World", Goodsprings: the ground, houses and people look right, the town is there within seconds; fly to Primm and back; memory stays level. Prospector Saloon inside.
+2. "+ Point" by the saloon's door, on its porch, on a slope; "+ NPC" beside it, turned to the door. Save, Publish, restart: in the game both are where they were put, the NPC faces the door.
+3. Drag the NPC's point elsewhere, Publish with no restart: it is there within seconds. `/point` in the game, then "Take" in the editor: the point is in the world.
+4. Publish while the tab is open: no "file is in use".

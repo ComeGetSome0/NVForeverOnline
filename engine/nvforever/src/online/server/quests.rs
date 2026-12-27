@@ -166,12 +166,19 @@ fn package() -> Result<&'static Path, String> {
     HOST.get().map(|h| h.place.package.as_path()).ok_or_else(|| "this server has no quests package, or runs no scripts (server.toml's scripts)".into())
 }
 
-/// The package is read again when a quest of it goes by the point `id`; the words that say so.
+/// Who goes by the point `id`: a quest (with its drafts, or without) or an NPC of the
+/// editor's own.
+fn by_point(package: &Path, id: &str, drafts: bool) -> Option<String> {
+    let book = Folder::read(Place { package: package.to_path_buf(), ..Default::default() }).kept;
+    let quest = book.quests.values().find(|q| (drafts || !q.off) && q.nodes.iter().any(|n| n.point == id)).map(|q| format!("the quest {}", q.id));
+    quest.or_else(|| book.npcs.values().find(|n| n.body.as_ref().is_some_and(|b| b.point == id)).map(|n| format!("the NPC {}", n.key)))
+}
+
+/// The package is read again when something of it goes by the point `id`; the words that say so.
 fn moved(package: &Path, id: &str) -> &'static str {
-    let used = Folder::read(Place { package: package.to_path_buf(), ..Default::default() }).kept.quests.values().any(|q| !q.off && q.nodes.iter().any(|n| n.point == id));
-    if used && super::scripting::on() {
+    if by_point(package, id, false).is_some() && super::scripting::on() {
         super::scripting::console(&format!("lua reload {PACKAGE}"));
-        return "; the quests that use it know";
+        return "; the quests and NPCs that use it know";
     }
     ""
 }
@@ -190,8 +197,8 @@ pub fn point(name: &str, cell: String, place: String, at: [f32; 3], yaw: f32, by
 pub fn point_remove(name: &str) -> Result<String, String> {
     let dir = package()?;
     let id = nvf_quests::model::id_of(name);
-    if let Some(q) = Folder::read(Place { package: dir.to_path_buf(), ..Default::default() }).kept.quests.values().find(|q| q.nodes.iter().any(|n| n.point == id)) {
-        return Err(format!("the quest {} goes by the point {name}: take it out there first", q.id));
+    if let Some(who) = by_point(dir, &id, true) {
+        return Err(format!("{who} goes by the point {name}: take it out there first"));
     }
     points::remove(dir, name)?;
     Ok(format!("point {name} is taken away"))

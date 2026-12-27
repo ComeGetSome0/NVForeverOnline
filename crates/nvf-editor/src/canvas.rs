@@ -12,7 +12,7 @@ use eframe::egui::epaint::CubicBezierShape;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use nvf_quests::graph::{Answer, Node, Step, ANSWERS_MAX, NODES_MAX, SKILLS};
-use nvf_quests::model::{Quest, Words};
+use nvf_quests::model::{Book, Quest, Words};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -161,15 +161,21 @@ impl App {
     }
 
     fn point_name(&self, id: &str) -> String {
-        match self.folder.package.points.get(id) {
+        match self.book.points.get(id) {
             None if id.is_empty() => self.t("no point", "точка не выбрана").into(),
             None => format!("{id}?"),
             Some(p) => p.name.clone(),
         }
     }
 
+    /// A point of this book or, gone from it, of `other`.
+    pub fn point_called(&self, id: &str, other: &Book) -> String {
+        let name = self.book.points.get(id).or_else(|| other.points.get(id)).map_or(id, |p| &p.name);
+        format!("{} {name}", self.t("point", "точка"))
+    }
+
     /// An NPC by its name alone.
-    fn called(&self, key: &str) -> String {
+    pub fn called(&self, key: &str) -> String {
         match self.book.npcs.get(key).map(|n| n.name.shown(self.text_lang)) {
             Some(name) if !name.is_empty() => name.into(),
             _ => self.person(key),
@@ -935,19 +941,25 @@ impl App {
     }
 
     /// The choice of a point marked in the game.
-    fn point(&mut self, ui: &mut egui::Ui, point: &mut String) {
+    pub fn point(&mut self, ui: &mut egui::Ui, point: &mut String) {
         row(ui, self.t("Point", "Точка"), |ui| {
             egui::ComboBox::from_id_salt("point").width(230.0).selected_text(self.point_name(point)).show_ui(ui, |ui| {
-                for p in self.folder.package.points.values() {
+                for p in self.book.points.values() {
                     let place = if p.place.is_empty() { &p.cell } else { &p.place };
                     ui.selectable_value(point, p.id.clone(), format!("{} ({place})", p.name)).on_hover_text(format!("{} {} UTC\n{} {:.0}, {:.0}, {:.0}", p.author, p.made, p.cell, p.x, p.y, p.z));
                 }
             });
         });
-        let how = if self.folder.package.points.is_empty() {
-            self.t("There are no points yet. An admin stands at the place in the game and types /point <name> in the chat; then take the quests from the server again.", "Точек пока нет. Админ встаёт в нужное место в игре и пишет в чат /point <имя>; потом нажми «Взять с сервера».")
+        row(ui, "", |ui| {
+            let there = self.book.points.contains_key(point.as_str());
+            if there && ui.button(self.t("Show in the world", "Показать в мире")).clicked() {
+                self.show_point(point);
+            }
+        });
+        let how = if self.book.points.is_empty() {
+            self.t("There are no points yet. Put them on the World tab with the mouse, or stand there in the game as an admin and type /point <name> in the chat.", "Точек пока нет. Поставь их мышью на вкладке «Мир» или встань на место в игре админом и напиши в чат /point <имя>.")
         } else {
-            self.t("New ones: /point <name> in the game's chat, as an admin", "Новые: /point <имя> в чате игры, от админа")
+            self.t("New ones: on the World tab, or /point <name> in the game's chat as an admin", "Новые: на вкладке «Мир» или /point <имя> в чате игры от админа")
         };
         ui.label(RichText::new(how).weak().small());
     }

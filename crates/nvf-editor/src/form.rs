@@ -3,7 +3,7 @@
 use crate::app::{App, AMBER};
 use nvf_quests::data::What;
 use nvf_quests::graph::{Answer, Node, Step};
-use nvf_quests::model::{good_folder, Kind, Lang, Part, Quest, Words, ID_MAX};
+use nvf_quests::model::{good_folder, Kind, Lang, Npc, Part, Quest, Words, ID_MAX};
 use crate::windows::{For, Picker, Window};
 use eframe::egui::{self, RichText};
 
@@ -96,6 +96,9 @@ impl App {
     }
 
     pub fn form(&mut self, ui: &mut egui::Ui) {
+        if let Some(key) = self.shown_npc() {
+            return self.npc_form(ui, &key);
+        }
         let Some(id) = self.selected.clone().filter(|i| self.book.quests.contains_key(i)) else {
             ui.centered_and_justified(|ui| ui.label(self.t("Choose a quest on the left, or make a new one", "Выбери квест слева или создай новый")));
             return;
@@ -145,9 +148,9 @@ impl App {
         } else if good_folder(&folder) {
             self.book.folders.insert(id.into(), folder);
         }
-        // Who gives and takes no quest any more needs no file.
+        // Who gives and takes no quest any more needs no file, but for one made here.
         let used: std::collections::BTreeSet<&str> = self.book.quests.values().flat_map(Quest::people).collect();
-        self.book.npcs.retain(|k, _| used.contains(k.as_str()) || self.folder.kept.npcs.contains_key(k));
+        self.book.npcs.retain(|k, n| n.own() || used.contains(k.as_str()) || self.folder.kept.npcs.contains_key(k));
         if let Some(to) = rename {
             self.rename(id, &to);
         }
@@ -409,26 +412,37 @@ impl App {
         let title = if ui.max_rect().width() < 520.0 { self.t("This NPC's name and greeting", "Имя и приветствие этого NPC").to_string() } else { format!("{}: {}", self.person(key), self.t("name, greeting, talk of the jobs (for all of its quests)", "имя, приветствие, разговор о поручениях (для всех его квестов)")) };
         egui::CollapsingHeader::new(title).id_salt(("npc", key)).show(ui, |ui| {
             row(ui, self.t("Name", "Имя"), |ui| line(ui, &mut n.name, lang, 320.0));
-            row(ui, self.t("Greeting", "Приветствие"), |ui| lines(ui, &mut n.greeting, lang, 2));
-            row(ui, "", |ui| ui.label(RichText::new(self.t("It is heard instead of the NPC's own greeting while there is a quest", "Звучит вместо обычного приветствия NPC")).color(AMBER)));
-            row(ui, "", |ui| {
-                let mut has = !n.status.is_empty();
-                if ui.checkbox(&mut has, self.t("It can be asked how the jobs stand", "Можно спросить, как идут поручения")).changed() {
-                    n.status = if has { format!("MPE_{key}_Status") } else { String::new() };
-                }
-            });
-            if !n.status.is_empty() {
-                row(ui, self.t("The player asks", "Спрашивает игрок"), |ui| line(ui, &mut n.status_say, lang, f32::INFINITY));
-                row(ui, self.t("The answer", "Ответ"), |ui| lines(ui, &mut n.status_answer, lang, 2));
-            }
+            self.says(ui, &mut n, key);
         });
         if n != was {
             self.book.npcs.insert(key.into(), n);
         }
     }
 
+    /// Its greeting and the talk of its jobs.
+    pub fn says(&self, ui: &mut egui::Ui, n: &mut Npc, key: &str) {
+        let lang = self.text_lang;
+        row(ui, self.t("Greeting", "Приветствие"), |ui| lines(ui, &mut n.greeting, lang, 2));
+        if !n.own() {
+            row(ui, "", |ui| ui.label(RichText::new(self.t("It is heard instead of the NPC's own greeting while there is a quest", "Звучит вместо обычного приветствия NPC")).color(AMBER)));
+        }
+        row(ui, "", |ui| {
+            let mut has = !n.status.is_empty();
+            if ui.checkbox(&mut has, self.t("It can be asked how the jobs stand", "Можно спросить, как идут поручения")).changed() {
+                n.status = if has { format!("MPE_{key}_Status") } else { String::new() };
+            }
+        });
+        if !n.status.is_empty() {
+            row(ui, self.t("The player asks", "Спрашивает игрок"), |ui| line(ui, &mut n.status_say, lang, f32::INFINITY));
+            row(ui, self.t("The answer", "Ответ"), |ui| lines(ui, &mut n.status_answer, lang, 2));
+        }
+    }
+
     /// Put what was picked where it was asked for.
     pub fn picked(&mut self, to: For, e: &nvf_quests::data::Entry) {
+        if self.picked_npc(to, e) {
+            return;
+        }
         let Some(id) = self.selected.clone() else { return };
         let words = game_words(&e.name);
         let npc = matches!(to, For::Giver | For::Receiver | For::Talk).then(|| self.book.npc_for(&e.edid, &e.plugin, e.form, words.clone()));
@@ -482,6 +496,8 @@ impl App {
             For::Has(k) => answer(k, whole, |a| &mut a.has),
             For::Take(k) => answer(k, whole, |a| &mut a.take),
             For::Give(k) => answer(k, whole, |a| &mut a.give),
+            // Taken above.
+            For::NewNpc | For::Like | For::Wear | For::Arm | For::Carry => {}
         }
         match node {
             Some(i) => {
@@ -528,9 +544,18 @@ pub fn unstep(q: Quest, n: &mut Node) {
 impl For {
     pub fn whats(self) -> &'static [What] {
         match self {
-            For::Giver | For::Receiver | For::Talk => &[What::Npc],
-            For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) => &[What::Item],
+            For::Giver | For::Receiver | For::Talk | For::NewNpc | For::Like => &[What::Npc],
+            For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) | For::Wear | For::Arm | For::Carry => &[What::Item],
             For::KillName | For::KillId | For::Spawn => &[What::Creature, What::Npc],
+        }
+    }
+
+    /// The one kind of record it takes, of those `whats`.
+    pub fn sig(self) -> Option<&'static [u8; 4]> {
+        match self {
+            For::Wear => Some(b"ARMO"),
+            For::Arm => Some(b"WEAP"),
+            _ => None,
         }
     }
 }
@@ -539,7 +564,6 @@ impl For {
 mod tests {
     use super::*;
     use nvf_quests::data::Entry;
-    use nvf_quests::model::Npc;
 
     #[test]
     fn what_is_picked_goes_in_its_place() {
@@ -547,7 +571,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut a = App::new(dir.clone());
         a.add_quest(None);
-        let e = |what, edid: &str, name: &str| Entry { what, edid: edid.into(), name: name.into(), plugin: "FalloutNV.esm".into(), form: 7, placed: true };
+        let e = |what, edid: &str, name: &str| Entry { what, sig: *b"MISC", edid: edid.into(), name: name.into(), plugin: "FalloutNV.esm".into(), form: 7, placed: true };
         a.picked(For::Giver, &e(What::Npc, "GSSunnySmiles", "Санни"));
         a.picked(For::Item, &e(What::Item, "GeckoHide", "Gecko Hide"));
         a.picked(For::Reward, &e(What::Item, "Stimpak", "Stimpak"));

@@ -11,7 +11,7 @@
 //! [`Clash`], and nothing is written until the author has said whose stays. The plugin is
 //! then written from everything in the folder, the other's new quests too.
 
-use crate::model::{Book, Lang, Npc, Quest};
+use crate::model::{good_id, Book, Lang, Npc, Quest};
 use crate::plugin;
 use crate::points::{self, Point};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -135,19 +135,15 @@ pub struct Package {
     pub reads_files: bool,
     /// The topics of the quests that are rows of package.toml, by quest.
     pub rows: BTreeMap<String, usize>,
-    /// The places marked in the game (`points`).
-    pub points: BTreeMap<String, Point>,
 }
 
 impl Package {
     fn read(dir: &Path) -> Package {
-        let points = points::read(dir);
-        let Ok(text) = std::fs::read_to_string(dir.join("package.toml")) else { return Package { points, ..Default::default() } };
+        let Ok(text) = std::fs::read_to_string(dir.join("package.toml")) else { return Package::default() };
         let t: toml::Table = text.trim_start_matches('\u{feff}').parse().unwrap_or_default();
         let config = t.get("config").and_then(toml::Value::as_table).cloned().unwrap_or_default();
         let topics = |q: &toml::Table| ["offer", "done", "to"].iter().filter(|k| q.get(**k).and_then(toml::Value::as_str).is_some_and(|s| !s.is_empty())).count();
         Package {
-            points,
             there: true,
             on: t.get("enabled").and_then(toml::Value::as_bool).unwrap_or(true),
             lang: config.get("lang").and_then(toml::Value::as_str).and_then(Lang::from_code),
@@ -184,7 +180,15 @@ impl Package {
 pub enum Thing {
     Npc(String),
     Quest(String),
+    Point(String),
     Retired,
+}
+
+/// The one thing asked of another author's file: whose it is.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct Whose {
+    author: String,
 }
 
 /// A file as it was read.
@@ -311,6 +315,17 @@ impl Folder {
             f.seen.insert(Thing::Npc(n.key.clone()), Seen { path, text });
             f.kept.npcs.insert(n.key.clone(), n);
         }
+        for (_, path) in toml_files(&f.place.package.join(points::FOLDER)) {
+            let Some((text, p)) = one::<Point>(&path, &mut f.problems) else { continue };
+            let p = Point { id: stem(&path), ..p };
+            // As the server's Lua finds it: by its file's name.
+            if !good_id(&p.id) || !p.fits() {
+                f.problems.push(format!("{}: this is no point", path.display()));
+                continue;
+            }
+            f.seen.insert(Thing::Point(p.id.clone()), Seen { path, text });
+            f.kept.points.insert(p.id.clone(), p);
+        }
         for (folder, path) in toml_files(&f.place.package.join("quests")) {
             let Some((text, mut q)) = one::<Quest>(&path, &mut f.problems) else { continue };
             if q.id.is_empty() {
@@ -356,6 +371,12 @@ impl Folder {
                 out.push((thing, Some((path, text(toml::to_string(n))?))));
             }
         }
+        for (id, p) in &book.points {
+            if self.kept.points.get(id) != Some(p) {
+                let path = self.place.package.join(points::FOLDER).join(format!("{id}.toml"));
+                out.push((Thing::Point(id.clone()), Some((path, text(toml::to_string(p))?))));
+            }
+        }
         for (id, q) in &book.quests {
             if self.kept.quests.get(id) != Some(q) || self.kept.folders.get(id) != book.folders.get(id) {
                 out.push((Thing::Quest(id.clone()), Some((self.quest_path(book, id), text(toml::to_string(q))?))));
@@ -363,6 +384,7 @@ impl Folder {
         }
         out.extend(self.kept.npcs.keys().filter(|k| !book.npcs.contains_key(*k)).map(|k| (Thing::Npc(k.clone()), None)));
         out.extend(self.kept.quests.keys().filter(|k| !book.quests.contains_key(*k)).map(|k| (Thing::Quest(k.clone()), None)));
+        out.extend(self.kept.points.keys().filter(|k| !book.points.contains_key(*k)).map(|k| (Thing::Point(k.clone()), None)));
         Ok(out)
     }
 
@@ -381,7 +403,7 @@ impl Folder {
             None if path.is_some_and(Path::exists) => path,
             _ => None,
         }?;
-        let theirs = now(other).map(|t| toml::from_str::<Quest>(&t).map(|q| q.author).unwrap_or_default());
+        let theirs = now(other).map(|t| toml::from_str::<Whose>(&t).map(|w| w.author).unwrap_or_default());
         Some(Clash { thing: thing.clone(), theirs })
     }
 
@@ -478,6 +500,12 @@ impl Folder {
                 set(&mut self.kept.npcs, k, there.kept.npcs.get(k));
                 if !mine {
                     set(&mut book.npcs, k, there.kept.npcs.get(k));
+                }
+            }
+            Thing::Point(k) => {
+                set(&mut self.kept.points, k, there.kept.points.get(k));
+                if !mine {
+                    set(&mut book.points, k, there.kept.points.get(k));
                 }
             }
             Thing::Quest(k) => {

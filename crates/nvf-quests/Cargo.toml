@@ -14,3 +14,12 @@ serde.workspace = true
 toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std", "preserve_order"] }
 # An author's key and a request's one-use word, from the system.
 getrandom = "0.3"
+
+[dev-dependencies]
+# What the plugin written here is to the game: read, and its NPC put in a world.
+fnv-ai = { path = "../fnv-ai" }
+fnv-game = { path = "../fnv-game" }
+fnv-nav = { path = "../fnv-nav" }
+fnv-script = { path = "../fnv-script" }
+fnv-sim = { path = "../fnv-sim" }
+serde_json.workspace = true

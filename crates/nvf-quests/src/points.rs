@@ -1,7 +1,8 @@
-//! Points: places of the world that an admin marks by standing there (`/point <name>` in
-//! the game's chat; docs/design/online-server.md §26.266), for a diagram's goals: where to
-//! go, where enemies appear. A TOML file each in the package's `points/`, written by the
-//! server alone; the editor picks from them.
+//! Points: places of the world, for a diagram's goals (where to go, where enemies appear)
+//! and for the editor's own NPCs. A TOML file each in the package's `points/`. An author
+//! puts them in the editor's view of the world (docs/design/online-server.md §26.270), and
+//! they go to the server with the quests; an admin marks one by standing there (`/point
+//! <name>` in the game's chat, §26.266), which the server writes itself.
 
 use crate::folder::put;
 use crate::model::{good_id, id_of};
@@ -31,8 +32,23 @@ pub struct Point {
     pub made: String,
 }
 
-// Its numbers are finite (`read` and `keep` see to it).
+// Its numbers are finite (`fits` sees to it).
 impl Eq for Point {}
+
+/// No cell of the game is as far from the middle of its world [design].
+const FAR: f32 = 10_000_000.0;
+
+impl Point {
+    /// Whether it can be a place at all.
+    pub fn fits(&self) -> bool {
+        [self.x, self.y, self.z, self.yaw].iter().all(|n| n.is_finite() && n.abs() <= FAR)
+    }
+
+    /// The same place under the same name, whoever put it there and when.
+    pub fn same_as(&self, o: &Point) -> bool {
+        Point { author: o.author.clone(), made: o.made.clone(), ..self.clone() } == *o
+    }
+}
 
 /// The points of the package in `dir`.
 pub fn read(dir: &Path) -> BTreeMap<String, Point> {
@@ -44,7 +60,7 @@ pub fn read(dir: &Path) -> BTreeMap<String, Point> {
             continue;
         }
         let Some(p) = std::fs::read_to_string(&path).ok().and_then(|t| toml::from_str::<Point>(&t).ok()) else { continue };
-        if [p.x, p.y, p.z, p.yaw].iter().all(|n| n.is_finite()) {
+        if p.fits() {
             out.insert(id.clone(), Point { id, ..p });
         }
     }
@@ -57,7 +73,7 @@ pub fn keep(dir: &Path, mut p: Point) -> Result<(String, bool), String> {
     if !good_id(&p.id) {
         return Err(format!("{:?} has no letters or digits for a name", p.name));
     }
-    if ![p.x, p.y, p.z, p.yaw].iter().all(|n| n.is_finite()) {
+    if !p.fits() {
         return Err("there is no such place".into());
     }
     let there = read(dir);

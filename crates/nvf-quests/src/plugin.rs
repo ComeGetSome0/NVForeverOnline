@@ -9,8 +9,12 @@
 //! node's answers alone. The records' layouts are docs/spec-notes/dialogue.md's
 //! (§1.1, §2.1) and esm.md's; only names and numbers of the game's own records are written,
 //! none of its content.
+//!
+//! An NPC of the editor's own (§26.269) is an NPC_ record here and the one AI package it
+//! has. What it does not say itself it takes from the NPC it looks like by the record's
+//! template flags, so none of that NPC's data is copied (actors.md §1.1).
 
-use crate::model::{Book, Lang, Npc, Part, Words};
+use crate::model::{Body, Book, Lang, Npc, Part, Words, CARRIED_MAX};
 
 /// The subtitle of an answer in a diagram that the NPC says nothing to.
 const SILENCE: &str = "...";
@@ -24,6 +28,9 @@ const GAME: &str = "FalloutNV.esm";
 const TALK: u32 = 0x800;
 /// Records' form version, as most of FalloutNV.esm's have [observed: esm.md].
 const FORM_VERSION: u16 = 15;
+
+/// Where in its row of numbers an own NPC's record is; its package is the next one.
+pub const BODY: u32 = 3;
 
 /// The code page a plugin's text in `l` is written in.
 pub fn page(l: Lang) -> CodePage {
@@ -154,7 +161,69 @@ impl Writer {
     }
 }
 
-/// The plugin of `book`'s quests in `lang`; `None`: it has none that is on. `order` is the
+/// An own NPC's record and its package. `at`: a record's FormID by its plugin and number.
+fn person(w: &mut Writer, n: &Npc, b: &Body, at: &dyn Fn(&str, u32) -> u32) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let form = w.own << 24 | n.npc_form;
+    let name = match n.name.shown(w.lang) {
+        "" => return Err(format!("the NPC {} has no name", n.key)),
+        t => t.to_string(),
+    };
+    if b.like.plugin.is_empty() {
+        return Err(format!("the NPC {} looks like nobody", n.key));
+    }
+    let mut d = Vec::new();
+    sub(&mut d, b"EDID", &w.text(&n.npc)?);
+    sub(&mut d, b"FULL", &w.text(&name)?);
+    // Use Template; Essential unless it can be killed.
+    let flags: u32 = 1 << 8 | if b.mortal { 0 } else { 1 << 1 };
+    // From the template: Traits, Stats, Model/Animation, and Inventory when it has none.
+    let from: u16 = 1 | 1 << 1 | 1 << 6 | if b.items.is_empty() { 1 << 8 } else { 0 };
+    let mut acbs = flags.to_le_bytes().to_vec();
+    // Fatigue, barter gold, level, its least and most, speed 100 %, karma, disposition.
+    for v in [50u16, 0, 1, 0, 0, 100] {
+        acbs.extend_from_slice(&v.to_le_bytes());
+    }
+    acbs.extend_from_slice(&0f32.to_le_bytes());
+    acbs.extend_from_slice(&50i16.to_le_bytes());
+    acbs.extend_from_slice(&from.to_le_bytes());
+    sub(&mut d, b"ACBS", &acbs);
+    sub(&mut d, b"TPLT", &at(&b.like.plugin, b.like.form).to_le_bytes());
+    for i in b.items.iter().take(CARRIED_MAX) {
+        let mut c = at(&i.plugin, i.form).to_le_bytes().to_vec();
+        c.extend_from_slice(&(i.count.clamp(1, 30_000) as i32).to_le_bytes());
+        sub(&mut d, b"CNTO", &c);
+    }
+    // Unaggressive; foolhardy or cowardly; energy and responsibility 50; neutral; no
+    // services, no training; helps nobody.
+    let mut aidt = vec![0u8, if b.coward { 0 } else { 4 }, 50, 50, 0, 0, 0, 0];
+    aidt.extend_from_slice(&[0; 12]);
+    sub(&mut d, b"AIDT", &aidt);
+    sub(&mut d, b"PKID", &(form + 1).to_le_bytes());
+    // Health and the seven attributes, the skills and their offsets: read only where the
+    // template's are not.
+    let mut data = 100i32.to_le_bytes().to_vec();
+    data.extend_from_slice(&[5; 7]);
+    sub(&mut d, b"DATA", &data);
+    sub(&mut d, b"DNAM", &[15; 14].into_iter().chain([0; 14]).collect::<Vec<u8>>());
+    let npc = w.record(b"NPC_", form, &d);
+
+    // A Sandbox about where it was put, or a Travel there and no further
+    // (docs/spec-notes/packages.md §1).
+    let mut p = Vec::new();
+    sub(&mut p, b"EDID", &w.text(&format!("{}_Place", n.npc))?);
+    let mut pkdt = vec![0, 0, 0, 0, if b.wander > 0 { 12 } else { 6 }, 0];
+    pkdt.extend_from_slice(&[0; 6]);
+    sub(&mut p, b"PKDT", &pkdt);
+    let mut pldt = 3i32.to_le_bytes().to_vec();
+    pldt.extend_from_slice(&[0; 4]);
+    pldt.extend_from_slice(&(b.wander.clamp(0, 10_000) as i32).to_le_bytes());
+    sub(&mut p, b"PLDT", &pldt);
+    // Any month, day, date and hour, for no set time.
+    sub(&mut p, b"PSDT", &[0xFF, 0xFF, 0, 0xFF, 0, 0, 0, 0]);
+    Ok((npc, w.record(b"PACK", form + 1, &p)))
+}
+
+/// The plugin of `book`'s quests and own NPCs in `lang`; `None`: it has none. `order` is the
 /// load order's plugins, by which its masters are put.
 pub fn write(book: &Book, lang: Lang, order: &[String]) -> Result<Option<Vec<u8>>, String> {
     let said = |w: &Words, what: String| match w.shown(lang) {
@@ -182,6 +251,12 @@ pub fn write(book: &Book, lang: Lang, order: &[String]) -> Result<Option<Vec<u8>
             lines.push(Line { at, form: t.form, edid: t.edid, say: said(t.say, format!("the quest {}: what the player says", q.id))?, answer, leaves: t.leaves, then: t.then });
         }
     }
+    // Those made here are in it with no quest too: they greet, and that is all.
+    for n in book.npcs.values().filter(|n| n.own()) {
+        if !people.iter().any(|(p, _)| p.key == n.key) {
+            people.push((n, Vec::new()));
+        }
+    }
     if people.is_empty() {
         return Ok(None);
     }
@@ -190,19 +265,18 @@ pub fn write(book: &Book, lang: Lang, order: &[String]) -> Result<Option<Vec<u8>
     let mut masters = vec![GAME.to_string()];
     let place = |m: &String| order.iter().position(|o| o.eq_ignore_ascii_case(m)).unwrap_or(usize::MAX);
     let mut others: Vec<String> = Vec::new();
-    for (n, _) in &people {
-        if !n.plugin.eq_ignore_ascii_case(GAME) && !others.iter().any(|o| o.eq_ignore_ascii_case(&n.plugin)) {
-            others.push(n.plugin.clone());
+    for plugin in people.iter().flat_map(|(n, _)| n.plugins()) {
+        if !plugin.eq_ignore_ascii_case(GAME) && !others.iter().any(|o| o.eq_ignore_ascii_case(plugin)) {
+            others.push(plugin.into());
         }
     }
     others.sort_by_key(|m| (place(m), m.to_lowercase()));
     masters.extend(others);
     let mut w = Writer { page: page(lang), lang, own: masters.len() as u32, count: 0 };
     let own = w.own << 24;
-    let speaker = |n: &Npc| {
-        let index = masters.iter().position(|m| m.eq_ignore_ascii_case(&n.plugin)).expect("put above") as u32;
-        index << 24 | (n.npc_form & 0xFF_FFFF)
-    };
+    // Past the masters is this plugin itself.
+    let at = |plugin: &str, form: u32| (masters.iter().position(|m| m.eq_ignore_ascii_case(plugin)).unwrap_or(masters.len()) as u32) << 24 | (form & 0xFF_FFFF);
+    let speaker = |n: &Npc| at(&n.plugin, n.npc_form);
     let choices: Vec<Vec<u32>> = people
         .iter()
         .zip(&gives)
@@ -225,7 +299,8 @@ pub fn write(book: &Book, lang: Lang, order: &[String]) -> Result<Option<Vec<u8>
     let mut hellos = Vec::new();
     for (at, (n, _)) in people.iter().enumerate() {
         let hello = said(&n.greeting, format!("{}'s greeting", n.npc))?;
-        hellos.extend(w.info(own | n.form, speaker(n), &hello, Says::Offers(&choices[at]), false)?);
+        let after = if choices[at].is_empty() { Says::Leaves } else { Says::Offers(&choices[at]) };
+        hellos.extend(w.info(own | n.form, speaker(n), &hello, after, false)?);
         if gives[at] {
             let say = said(&n.status_say, format!("{}'s topic on how the quests stand", n.npc))?;
             let answer = said(&n.status_answer, format!("{}'s answer on how the quests stand", n.npc))?;
@@ -240,10 +315,22 @@ pub fn write(book: &Book, lang: Lang, order: &[String]) -> Result<Option<Vec<u8>
     data.extend_from_slice(&5f32.to_le_bytes());
     sub(&mut b, b"DATA", &data);
     let talk = w.record(b"QUST", own | TALK, &b);
-    let mut body = w.group(*b"QUST", 0, &talk);
+    let (mut bodies, mut packs) = (Vec::new(), Vec::new());
+    for (n, _) in &people {
+        if let Some(b) = &n.body {
+            let (npc, pack) = person(&mut w, n, b, &at)?;
+            bodies.extend(npc);
+            packs.extend(pack);
+        }
+    }
+    let mut body = if bodies.is_empty() { Vec::new() } else { w.group(*b"NPC_", 0, &bodies) };
+    body.extend(w.group(*b"QUST", 0, &talk));
     let mut dial = w.group(GREETING.to_le_bytes(), 7, &hellos);
     dial.extend(topics);
     body.extend(w.group(*b"DIAL", 0, &dial));
+    if !packs.is_empty() {
+        body.extend(w.group(*b"PACK", 0, &packs));
+    }
 
     // HEDR counts the records and groups after it [observed: esm.md].
     let next = book.live().map(|q| q.form).chain(lines.iter().map(|l| l.form)).chain(people.iter().map(|(n, _)| n.form)).max().unwrap_or(TALK) + 8;
@@ -338,6 +425,46 @@ mod tests {
         forms.sort();
         forms.dedup();
         assert_eq!(forms.len(), n);
+    }
+
+    #[test]
+    fn an_npc_of_its_own_is_a_record_with_a_package() {
+        let mut b = Book::default();
+        let like = |plugin: &str, form| crate::model::Record { edid: "Like".into(), plugin: plugin.into(), form };
+        let ivan = b.new_npc(like("FalloutNV.esm", 0x104C7F), Words::new("Ivan", "Иван"));
+        assert_eq!(ivan, "own_ivan");
+        let anna = b.new_npc(like("MPTown.esp", 0x801), Words::new("Anna", ""));
+        let body = b.npcs.get_mut(&anna).unwrap().body.as_mut().unwrap();
+        body.items = vec![crate::model::Carried { edid: "Vest".into(), plugin: "MPClothes.esp".into(), form: 0x900, count: 1 }];
+        (body.mortal, body.coward, body.wander) = (true, true, 300);
+        let order = ["FalloutNV.esm", "MPClothes.esp", "MPTown.esp"].map(String::from);
+        let bytes = write(&b, Lang::Ru, &order).unwrap().expect("with no quest too");
+        let p = Plugin::parse(&bytes, NAME.into()).unwrap();
+        assert_eq!(p.header.masters.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), order);
+        assert_eq!(fnv_esm::inventory::stats_json(&p)["hedr_matches_records_plus_groups_minus_one"], true);
+        let all = records(&p);
+        let get = |r: &Record, sig: &[u8; 4]| r.subrecords().unwrap().iter().filter(|s| &s.sig == sig).map(|s| s.data.to_vec()).collect::<Vec<_>>();
+        let word = |d: &[u8], at: usize| u32::from_le_bytes(d[at..at + 4].try_into().unwrap());
+        let one = |form: u32| *all.iter().find(|r| r.header.form_id == form).unwrap();
+        let (i, a) = (&b.npcs[&ivan], &b.npcs[&anna]);
+        assert_eq!((i.npc.as_str(), i.npc_form, i.plugin.as_str()), ("MPE_own_ivan", i.form + BODY, NAME));
+        let (ri, ra) = (one(3 << 24 | i.npc_form), one(3 << 24 | a.npc_form));
+        assert_eq!((ri.sig_str(), texts(ri, b"FULL", page(Lang::Ru))), ("NPC_".into(), vec!["Иван".to_string()]));
+        // Ivan is dressed as the one he looks like, and cannot die; Anna is not, and can.
+        let acbs = |r: &Record| { let d = get(r, b"ACBS").remove(0); (d.len(), word(&d, 0), u16::from_le_bytes(d[22..24].try_into().unwrap())) };
+        assert_eq!((acbs(ri), acbs(ra)), ((24, 0x102, 0x143), (24, 0x100, 0x43)));
+        assert_eq!((word(&get(ri, b"TPLT")[0], 0), word(&get(ra, b"TPLT")[0], 0)), (0x0010_4C7F, 0x0200_0801));
+        assert_eq!((get(ri, b"CNTO").len(), get(ra, b"CNTO").iter().map(|c| (word(c, 0), word(c, 4))).collect::<Vec<_>>()), (0, vec![(0x0100_0900, 1)]));
+        assert_eq!((get(ri, b"AIDT")[0].len(), get(ri, b"AIDT")[0][1], get(ra, b"AIDT")[0][1]), (20, 4, 0));
+        for (r, ty, radius) in [(ri, 6, 0), (ra, 12, 300)] {
+            let pack = one(word(&get(r, b"PKID")[0], 0));
+            assert_eq!((pack.sig_str(), get(pack, b"PKDT")[0][4], word(&get(pack, b"PLDT")[0], 0), word(&get(pack, b"PLDT")[0], 8)), ("PACK".into(), ty, 3, radius));
+        }
+        // Each greets, says so itself, and the talk is over.
+        let hello = one(3 << 24 | i.form);
+        assert_eq!((get(hello, b"DATA")[0][2], word(&get(hello, b"ANAM")[0], 0)), (1, 3 << 24 | i.npc_form));
+        b.npcs.get_mut(&ivan).unwrap().name = Words::default();
+        assert!(write(&b, Lang::Ru, &order).unwrap_err().contains("own_ivan has no name"));
     }
 
     #[test]

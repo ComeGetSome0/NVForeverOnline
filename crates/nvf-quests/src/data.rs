@@ -18,6 +18,8 @@ pub enum What {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub what: What,
+    /// The record's kind in the data (`ARMO`, `WEAP`...).
+    pub sig: [u8; 4],
     pub edid: String,
     pub name: String,
     /// The plugin it is of and its number there.
@@ -110,7 +112,7 @@ pub fn read(paths: &[PathBuf]) -> Game {
             let Ok((Some(edid), name)) = fnv_esm::inventory::names(r) else { return };
             let key = owner(r.header.form_id);
             let plugin = p.header.masters.iter().map(|m| &m.name).chain([&p.name]).find(|n| n.to_lowercase() == key.0).cloned().unwrap_or_else(|| p.name.clone());
-            let e = Entry { what, edid, name: name.unwrap_or_default(), plugin, form: key.1, placed: false };
+            let e = Entry { what, sig: r.header.sig, edid, name: name.unwrap_or_default(), plugin, form: key.1, placed: false };
             match by_form.get(&key) {
                 Some(i) => game.entries[*i] = e,
                 None => {
@@ -138,6 +140,11 @@ impl Game {
     /// The record of an NPC by its plugin and number.
     pub fn npc(&self, plugin: &str, form: u32) -> Option<&Entry> {
         self.entries.iter().find(|e| e.what == What::Npc && e.form == form && e.plugin.eq_ignore_ascii_case(plugin))
+    }
+
+    /// The record of an item, the same way.
+    pub fn item(&self, plugin: &str, form: u32) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.what == What::Item && e.form == form && e.plugin.eq_ignore_ascii_case(plugin))
     }
 
     /// Those of `whats` with every word of `text` in their name or Editor ID.

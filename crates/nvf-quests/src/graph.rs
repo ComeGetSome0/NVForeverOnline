@@ -463,9 +463,8 @@ mod tests {
         q.settle();
         b.quests.insert("camp".into(), q);
         b.settle_forms();
-        let mut f = Folder::default();
-        f.package.points.insert("camp".into(), Point { id: "camp".into(), name: "Camp".into(), cell: "WastelandNV".into(), ..Default::default() });
-        (b, f)
+        b.points.insert("camp".into(), Point { id: "camp".into(), name: "Camp".into(), cell: "WastelandNV".into(), ..Default::default() });
+        (b, Folder::default())
     }
 
     fn wrong(b: &Book, f: &Folder) -> Vec<String> {
@@ -520,8 +519,8 @@ mod tests {
 
     #[test]
     fn a_node_s_faults_are_told_by_its_name() {
-        let (mut b, mut f) = drawn();
-        f.package.points.clear();
+        let (mut b, f) = drawn();
+        b.points.clear();
         let q = b.quests.get_mut("camp").unwrap();
         q.nodes[0].answers[0].say = Words::default();
         q.nodes[1].answers[0].give = vec![("Stimpak".into(), 0)];

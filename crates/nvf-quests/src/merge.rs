@@ -8,18 +8,22 @@ use std::collections::BTreeSet;
 
 /// Everything with a file of its own in any of `books`.
 fn things(books: &[&Book]) -> BTreeSet<Thing> {
-    books.iter().flat_map(|b| b.npcs.keys().cloned().map(Thing::Npc).chain(b.quests.keys().cloned().map(Thing::Quest))).collect()
+    books.iter().flat_map(|b| b.npcs.keys().cloned().map(Thing::Npc).chain(b.quests.keys().cloned().map(Thing::Quest)).chain(b.points.keys().cloned().map(Thing::Point))).collect()
 }
 
 /// `thing` is the same in both, but for who changed it, when, and its numbers.
 pub fn same(a: &Book, b: &Book, thing: &Thing) -> bool {
     match thing {
         Thing::Npc(k) => match (a.npcs.get(k), b.npcs.get(k)) {
-            (Some(x), Some(y)) => Npc { form: 0, ..x.clone() } == Npc { form: 0, ..y.clone() },
+            (Some(x), Some(y)) => x.same_as(y),
             (x, y) => x.is_none() && y.is_none(),
         },
         Thing::Quest(k) => match (a.quests.get(k), b.quests.get(k)) {
             (Some(x), Some(y)) => x.same_as(y) && a.folders.get(k) == b.folders.get(k),
+            (x, y) => x.is_none() && y.is_none(),
+        },
+        Thing::Point(k) => match (a.points.get(k), b.points.get(k)) {
+            (Some(x), Some(y)) => x.same_as(y),
             (x, y) => x.is_none() && y.is_none(),
         },
         Thing::Retired => a.retired == b.retired,
@@ -37,7 +41,9 @@ pub fn take(book: &mut Book, from: &Book, thing: &Thing) {
         Thing::Npc(k) => match from.npcs.get(k) {
             Some(n) => {
                 let form = book.npcs.get(k).map_or(n.form, |old| old.form);
-                book.npcs.insert(k.clone(), Npc { form, ..n.clone() });
+                let mut n = Npc { form, ..n.clone() };
+                n.settle();
+                book.npcs.insert(k.clone(), n);
             }
             // Someone's quest may still be this one's.
             None if book.quests.values().any(|q| q.people().any(|p| p == k)) => {}
@@ -60,7 +66,26 @@ pub fn take(book: &mut Book, from: &Book, thing: &Thing) {
             }
             None => book.remove(k),
         },
+        Thing::Point(k) => match from.points.get(k) {
+            Some(p) => {
+                book.points.insert(k.clone(), p.clone());
+            }
+            // Someone may still go by it.
+            None if book.by_point(k).next().is_some() => {}
+            None => {
+                book.points.remove(k);
+            }
+        },
         Thing::Retired => {}
+    }
+}
+
+/// The order in which things are taken out: what goes by another before that one.
+pub fn last(t: &Thing) -> u8 {
+    match t {
+        Thing::Quest(_) => 0,
+        Thing::Npc(_) => 1,
+        Thing::Point(_) | Thing::Retired => 2,
     }
 }
 
@@ -69,9 +94,9 @@ pub fn take(book: &mut Book, from: &Book, thing: &Thing) {
 pub fn merge(base: &Book, mine: &Book, theirs: &Book) -> (Book, Vec<Clash>) {
     let mut out = theirs.clone();
     let mut clashes = Vec::new();
-    // Quests before NPCs: whether one is still someone's is known then.
+    // Quests before NPCs, and points last: whether one is still someone's is known then.
     let mut all: Vec<Thing> = things(&[base, mine, theirs]).into_iter().collect();
-    all.sort_by_key(|t| !matches!(t, Thing::Quest(_)));
+    all.sort_by_key(last);
     for t in all {
         if same(base, mine, &t) || same(mine, theirs, &t) {
             continue;
@@ -83,6 +108,7 @@ pub fn merge(base: &Book, mine: &Book, theirs: &Book) -> (Book, Vec<Clash>) {
         let who = match &t {
             Thing::Quest(k) => theirs.quests.get(k).map(|q| q.author.clone()),
             Thing::Npc(k) => theirs.npcs.get(k).map(|_| String::new()),
+            Thing::Point(k) => theirs.points.get(k).map(|p| p.author.clone()),
             Thing::Retired => None,
         };
         clashes.push(Clash { thing: t, theirs: who });
@@ -104,6 +130,67 @@ mod tests {
             b.quests.insert(id.to_string(), q);
         }
         b
+    }
+
+    #[test]
+    fn a_point_is_merged_and_sent_with_who_stands_there() {
+        use crate::points::Point;
+        let mut base = book(&["a"]);
+        let k = base.new_npc(crate::model::Record { plugin: "FalloutNV.esm".into(), form: 5, ..Default::default() }, Words::new("Ivan", ""));
+        base.quests.get_mut("a").unwrap().giver = k.clone();
+        base.points.insert("camp".into(), Point { id: "camp".into(), name: "Camp".into(), cell: "WastelandNV".into(), ..Default::default() });
+        let (mut mine, mut theirs) = (base.clone(), base.clone());
+        // Taken out here, while there someone came to stand on it: it stays.
+        mine.points.clear();
+        theirs.npcs.get_mut(&k).unwrap().body.as_mut().unwrap().point = "camp".into();
+        let (out, clashes) = merge(&base, &mine, &theirs);
+        assert!(clashes.is_empty() && out.points.contains_key("camp"));
+        // Moved by both: it is asked.
+        let mut mine = base.clone();
+        mine.points.get_mut("camp").unwrap().x = 1.0;
+        let at = theirs.points.get_mut("camp").unwrap();
+        (at.x, at.author) = (2.0, "Ann".into());
+        let (mut out, clashes) = merge(&base, &mine, &theirs);
+        assert_eq!(clashes, [Clash { thing: Thing::Point("camp".into()), theirs: Some("Ann".into()) }]);
+        take(&mut out, &mine, &Thing::Point("camp".into()));
+        assert_eq!(out.points["camp"].x, 1.0);
+        // Called otherwise, whoever stands there does too; a quest's file has it.
+        assert_eq!(out.rename_point("camp", "Лагерь"), "lager");
+        assert_eq!(out.npcs[&k].body.as_ref().unwrap().point, "lager");
+        let mut third = Book::default();
+        crate::model::Bundle::of(&out, ["a"]).put(&mut third, "a");
+        assert_eq!(third.points["lager"].x, 1.0);
+    }
+
+    #[test]
+    fn an_npc_of_its_own_is_the_same_with_other_numbers() {
+        let mut mine = book(&["a"]);
+        let k = mine.new_npc(crate::model::Record { plugin: "FalloutNV.esm".into(), form: 5, ..Default::default() }, Words::new("Ivan", ""));
+        mine.quests.get_mut("a").unwrap().giver = k.clone();
+        let mut theirs = mine.clone();
+        // The server gave it another number: its record's follows.
+        theirs.npcs.get_mut(&k).unwrap().form += 8;
+        theirs.settle_forms();
+        assert_eq!(theirs.npcs[&k].npc_form, theirs.npcs[&k].form + crate::plugin::BODY);
+        assert!(same(&mine, &theirs, &Thing::Npc(k.clone())));
+        let base = mine.clone();
+        mine.npcs.get_mut(&k).unwrap().body.as_mut().unwrap().point = "camp".into();
+        let (out, clashes) = merge(&base, &mine, &theirs);
+        assert!(clashes.is_empty());
+        let (n, there) = (&out.npcs[&k], &theirs.npcs[&k]);
+        assert_eq!((n.form, n.npc_form, n.body.as_ref().unwrap().point.as_str()), (there.form, there.npc_form, "camp"));
+        // Sent in a file it stays who it is, and another's of the same name is taken for it.
+        let sent = crate::model::Bundle::of(&out, ["a"]);
+        let text = toml::to_string(&sent).unwrap();
+        let sent = crate::model::Bundle::read(&text).unwrap();
+        let mut third = Book::default();
+        sent.put(&mut third, "a");
+        assert_eq!((third.quests["a"].giver.as_str(), third.npcs[&k].same_as(n)), ("own_ivan", true));
+        sent.put(&mut third, "a");
+        assert_eq!(third.npcs.len(), 1);
+        // Called otherwise, its quest calls it so.
+        assert_eq!(third.rename_npc(&k, "own_petr"), "own_petr");
+        assert_eq!((third.quests["a"].giver.as_str(), third.npcs["own_petr"].npc.as_str(), third.npcs["own_petr"].status.as_str()), ("own_petr", "MPE_own_petr", "MPE_own_petr_Status"));
     }
 
     #[test]

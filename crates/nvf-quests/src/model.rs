@@ -9,6 +9,7 @@
 //! two people who write quests apart seldom pick the same ones.
 
 use crate::graph::{Node, Step};
+use crate::points::Point;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -58,6 +59,14 @@ impl Words {
         match l {
             Lang::En => &mut self.en,
             Lang::Ru => &mut self.ru,
+        }
+    }
+    /// Take the spaces around it away.
+    pub fn trim(&mut self) {
+        for t in [&mut self.en, &mut self.ru] {
+            if t.trim().len() != t.len() {
+                *t = t.trim().to_string();
+            }
         }
     }
     /// The text shown in `l`: the other language's when it has none, as the server does.
@@ -112,6 +121,103 @@ pub struct Npc {
     pub status_say: Words,
     #[serde(skip_serializing_if = "Words::is_empty")]
     pub status_answer: Words,
+    /// One made here ([`Body`]): its record is in this plugin, and the server puts it in the
+    /// world. None: the game's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<Body>,
+}
+
+/// A record of the game's data: its Editor ID (for people), its plugin and its number there.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Record {
+    pub edid: String,
+    pub plugin: String,
+    pub form: u32,
+}
+
+/// So many of a record.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Carried {
+    pub edid: String,
+    pub plugin: String,
+    pub form: u32,
+    pub count: i64,
+}
+
+/// An NPC of the editor's own (docs/design/online-server.md §26.269).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Body {
+    /// The point it stands at (`points`); empty: nowhere.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub point: String,
+    /// How far from there it walks; 0: it stands.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub wander: i64,
+    /// It can be killed, and is back after so many seconds.
+    #[serde(skip_serializing_if = "is_false")]
+    pub mortal: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub respawn: i64,
+    /// It runs from who attacks it, and does not fight back.
+    #[serde(skip_serializing_if = "is_false")]
+    pub coward: bool,
+    /// The NPC of the game whose race, sex, face, voice, skills and health it has.
+    pub like: Record,
+    /// What it wears and carries; none: as `like` does.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<Carried>,
+}
+
+/// The things an NPC of the editor's own carries, at most [design].
+pub const CARRIED_MAX: usize = 32;
+
+impl Npc {
+    pub fn own(&self) -> bool {
+        self.body.is_some()
+    }
+
+    /// Its record's number, plugin and Editor ID follow from the rest when it is an own one.
+    pub fn settle(&mut self) {
+        if self.own() {
+            self.npc = format!("MPE_{}", self.key);
+            self.plugin = crate::plugin::NAME.into();
+            self.npc_form = self.form + crate::plugin::BODY;
+        }
+    }
+
+    /// The plugins its records are of, but for this one.
+    pub fn plugins(&self) -> Vec<&str> {
+        match &self.body {
+            None => vec![&self.plugin],
+            Some(b) => std::iter::once(&b.like.plugin).chain(b.items.iter().map(|i| &i.plugin)).map(String::as_str).collect(),
+        }
+    }
+
+    /// Whether both are of one record: an own one is known by its name, for its number is
+    /// each plugin's to give.
+    pub fn same_record(&self, other: &Npc) -> bool {
+        match (self.own(), other.own()) {
+            (true, true) => self.key == other.key,
+            (false, false) => self.npc_form == other.npc_form && self.plugin.eq_ignore_ascii_case(&other.plugin),
+            _ => false,
+        }
+    }
+
+    /// The same but for its numbers.
+    pub fn same_as(&self, other: &Npc) -> bool {
+        let bare = |n: &Npc| Npc { form: 0, npc_form: if n.own() { 0 } else { n.npc_form }, ..n.clone() };
+        bare(self) == bare(other)
+    }
+
+    /// Take the spaces around its texts away.
+    pub fn trim(&mut self) {
+        for w in [&mut self.name, &mut self.greeting, &mut self.status_say, &mut self.status_answer] {
+            w.trim();
+        }
+    }
 }
 
 /// A quest: a file of `quests/`.
@@ -350,11 +456,7 @@ impl Quest {
         .into_iter()
         .chain(self.nodes.iter_mut().flat_map(Node::texts_mut))
         {
-            for t in [&mut w.en, &mut w.ru] {
-                if t.trim().len() != t.len() {
-                    *t = t.trim().to_string();
-                }
-            }
+            w.trim();
         }
     }
 
@@ -454,6 +556,13 @@ impl Quest {
     }
 }
 
+/// A key for an NPC of the editor's own called `name`: none that a record of the game's gives
+/// ([`Book::npc_for`]), for it is known by it.
+pub fn own_key(name: &str) -> String {
+    let id = id_of(&format!("own {name}"));
+    if id == "own" { "own_npc".into() } else { id }
+}
+
 /// The numbers a plugin gives out here: above those an editor of the game's own gives a new
 /// plugin first, in steps of eight.
 const FORMS: std::ops::Range<u32> = 0x1000..0xFF_FFF0;
@@ -470,11 +579,20 @@ fn free_form(taken: &BTreeSet<u32>, what: &str) -> u32 {
     (0..places).map(|i| FORMS.start + (first + i) % places * STEP).find(|f| !taken.contains(f)).unwrap_or(FORMS.start)
 }
 
-/// All the quests and NPCs of a package.
+/// Who goes by a point ([`Book::by_point`]).
+#[derive(Debug, Clone, Copy)]
+pub enum By<'a> {
+    Quest(&'a Quest),
+    Npc(&'a Npc),
+}
+
+/// All the quests, NPCs and points of a package.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Book {
     pub npcs: BTreeMap<String, Npc>,
     pub quests: BTreeMap<String, Quest>,
+    /// Places of the world (`points`).
+    pub points: BTreeMap<String, Point>,
     /// The folder of `quests/` each quest is in; one that is in none is not named.
     pub folders: BTreeMap<String, String>,
     /// Ids of quests taken out: characters may still have them, so none is given again.
@@ -517,6 +635,7 @@ impl Book {
                 changed.push(name);
             }
         }
+        self.npcs.values_mut().for_each(Npc::settle);
         changed
     }
 
@@ -530,31 +649,89 @@ impl Book {
         (2..).map(|n| format!("{base}_{n}")).find(|i| !taken(i)).expect("a number is free")
     }
 
+    /// Who goes by the point `id`: the quests with a node there, then the own NPCs who
+    /// stand there.
+    pub fn by_point<'a>(&'a self, id: &'a str) -> impl Iterator<Item = By<'a>> {
+        let quests = self.quests.values().filter(move |q| q.nodes.iter().any(|n| n.point == id)).map(By::Quest);
+        quests.chain(self.npcs.values().filter(move |n| n.body.as_ref().is_some_and(|b| b.point == id)).map(By::Npc))
+    }
+
+    /// A free id for a point called `name`.
+    pub fn free_point(&self, name: &str) -> String {
+        let id = id_of(name);
+        let base = if good_id(&id) { id } else { "point".into() };
+        if !self.points.contains_key(&base) {
+            return base;
+        }
+        let short: String = base.chars().take(ID_MAX - 4).collect();
+        (2..).map(|n| format!("{short}_{n}")).find(|i| !self.points.contains_key(i)).expect("a number is free")
+    }
+
+    /// Give the point `from` an id like `to`, for all who go by it too; its new id.
+    pub fn rename_point(&mut self, from: &str, to: &str) -> String {
+        let Some(mut p) = self.points.remove(from) else { return from.into() };
+        let id = self.free_point(to);
+        let nodes = self.quests.values_mut().flat_map(|q| &mut q.nodes).map(|n| &mut n.point);
+        for at in nodes.chain(self.npcs.values_mut().filter_map(|n| n.body.as_mut()).map(|b| &mut b.point)).filter(|p| *p == from) {
+            at.clone_from(&id);
+        }
+        p.id.clone_from(&id);
+        self.points.insert(id.clone(), p);
+        id
+    }
+
     /// The NPC for a record, made when there is none: its key.
     pub fn npc_for(&mut self, edid: &str, plugin: &str, form: u32, name: Words) -> String {
-        if let Some(n) = self.npcs.values().find(|n| n.npc_form == form && n.plugin.eq_ignore_ascii_case(plugin)) {
+        if let Some(n) = self.npcs.values().find(|n| !n.own() && n.npc_form == form && n.plugin.eq_ignore_ascii_case(plugin)) {
             return n.key.clone();
         }
-        let id = id_of(if edid.is_empty() { &name.en } else { edid });
-        let base = if id.is_empty() { "npc".to_string() } else { id };
-        let key = if self.npcs.contains_key(&base) {
-            let short: String = base.chars().take(ID_MAX - 4).collect();
-            (2..).map(|n| format!("{short}_{n}")).find(|k| !self.npcs.contains_key(k)).expect("a number is free")
-        } else {
-            base
-        };
-        let npc = Npc {
-            npc: edid.into(),
-            plugin: plugin.into(),
-            npc_form: form,
+        let key = self.free_key(&id_of(if edid.is_empty() { &name.en } else { edid }));
+        self.add_npc(key, Npc { npc: edid.into(), plugin: plugin.into(), npc_form: form, name, ..Default::default() })
+    }
+
+    /// An NPC of the editor's own who looks as `like` does: its key.
+    pub fn new_npc(&mut self, like: Record, name: Words) -> String {
+        let key = self.free_key(&own_key(name.shown(Lang::En)));
+        self.add_npc(key, Npc { name, body: Some(Body { like, respawn: 600, ..Default::default() }), ..Default::default() })
+    }
+
+    /// Call the NPC `from` by another name, in its quests too; its new key.
+    pub fn rename_npc(&mut self, from: &str, to: &str) -> String {
+        let Some(mut n) = self.npcs.remove(from) else { return from.into() };
+        let key = self.free_key(to);
+        for k in self.quests.values_mut().flat_map(Quest::people_mut).filter(|k| *k == from) {
+            k.clone_from(&key);
+        }
+        n.key.clone_from(&key);
+        if !n.status.is_empty() {
+            n.status = format!("MPE_{key}_Status");
+        }
+        n.settle();
+        self.npcs.insert(key.clone(), n);
+        key
+    }
+
+    /// A free key like `id`: itself, or with a number.
+    pub fn free_key(&self, id: &str) -> String {
+        let base = if good_id(id) { id } else { "npc" };
+        if !self.npcs.contains_key(base) {
+            return base.into();
+        }
+        let short: String = base.chars().take(ID_MAX - 4).collect();
+        (2..).map(|n| format!("{short}_{n}")).find(|k| !self.npcs.contains_key(k)).expect("a number is free")
+    }
+
+    fn add_npc(&mut self, key: String, npc: Npc) -> String {
+        let mut npc = Npc {
             status: format!("MPE_{key}_Status"),
             form: self.free_form(&format!("npc:{key}")),
-            name,
             greeting: Words::new("Hello there. Something you need?", "Здравствуй. Что-то нужно?"),
             status_say: Words::new("How do your jobs stand?", "Как там твои поручения?"),
             status_answer: Words::new("Let me remind you.", "Давай напомню."),
             key: key.clone(),
+            ..npc
         };
+        npc.settle();
         self.npcs.insert(key.clone(), npc);
         key
     }
@@ -591,7 +768,7 @@ fn stamp(secs: u64) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", secs / 3600 % 24, secs / 60 % 60)
 }
 
-/// Quests sent to another author in one file, with their NPCs.
+/// Quests sent to another author in one file, with their NPCs and points.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bundle {
@@ -600,10 +777,11 @@ pub struct Bundle {
     pub folders: BTreeMap<String, String>,
     pub npcs: Vec<Npc>,
     pub quests: Vec<Quest>,
+    pub points: Vec<Point>,
 }
 
-/// 2: diagrams (`graph`), which an editor of 1 cannot read.
-pub const BUNDLE_VERSION: u32 = 2;
+/// 2: diagrams (`graph`), which an editor of 1 cannot read. 3: NPCs of the editor's own.
+pub const BUNDLE_VERSION: u32 = 3;
 
 /// What putting in a quest of a bundle would do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -621,10 +799,13 @@ impl Bundle {
     pub fn of<'a>(book: &Book, ids: impl IntoIterator<Item = &'a str>) -> Bundle {
         let quests: Vec<Quest> = ids.into_iter().filter_map(|id| book.quests.get(id).cloned()).collect();
         let people: BTreeSet<&str> = quests.iter().flat_map(Quest::people).collect();
+        let npcs: Vec<Npc> = people.iter().filter_map(|k| book.npcs.get(*k).cloned()).collect();
+        let points: BTreeSet<&String> = quests.iter().flat_map(|q| &q.nodes).map(|n| &n.point).chain(npcs.iter().filter_map(|n| n.body.as_ref()).map(|b| &b.point)).collect();
         Bundle {
             nvf_quests: BUNDLE_VERSION,
+            points: points.into_iter().filter_map(|p| book.points.get(p).cloned()).collect(),
             folders: quests.iter().filter_map(|q| Some((q.id.clone(), book.folders.get(&q.id)?.clone()))).collect(),
-            npcs: people.iter().filter_map(|k| book.npcs.get(*k).cloned()).collect(),
+            npcs,
             quests,
         }
     }
@@ -634,7 +815,7 @@ impl Bundle {
         match b.nvf_quests {
             0 => Err("not a file of quests saved by this editor".into()),
             v if v > BUNDLE_VERSION => Err(format!("made by a newer editor (its form is {v}, this one reads {BUNDLE_VERSION})")),
-            _ => match b.quests.iter().map(|q| &q.id).chain(b.npcs.iter().map(|n| &n.key)).find(|i| !good_id(i)) {
+            _ => match b.quests.iter().map(|q| &q.id).chain(b.npcs.iter().map(|n| &n.key)).chain(b.points.iter().map(|p| &p.id)).find(|i| !good_id(i)) {
                 Some(bad) => Err(format!("a name in it cannot be a file's: {bad:?}")),
                 None => Ok(b),
             },
@@ -654,7 +835,7 @@ impl Bundle {
     fn renamed(&self, book: &Book, quest: &Quest) -> Quest {
         let key = |k: &str| {
             let theirs = self.npcs.iter().find(|n| n.key == k)?;
-            book.npcs.values().find(|n| n.npc_form == theirs.npc_form && n.plugin.eq_ignore_ascii_case(&theirs.plugin)).map(|n| n.key.clone())
+            book.npcs.values().find(|n| n.same_record(theirs)).map(|n| n.key.clone())
         };
         let mut q = quest.clone();
         for k in q.people_mut() {
@@ -671,13 +852,13 @@ impl Bundle {
         let Some(quest) = self.quests.iter().find(|q| q.id == id) else { return };
         for k in quest.people() {
             let Some(theirs) = self.npcs.iter().find(|n| n.key == k) else { continue };
-            if book.npcs.values().any(|n| n.npc_form == theirs.npc_form && n.plugin.eq_ignore_ascii_case(&theirs.plugin)) {
+            if book.npcs.values().any(|n| n.same_record(theirs)) {
                 continue;
             }
-            let taken = book.npcs.contains_key(&theirs.key);
-            if taken {
+            if book.npcs.contains_key(&theirs.key) {
                 // Another record under the same name: this one takes a name of its own.
-                let key = book.npc_for(&theirs.npc, &theirs.plugin, theirs.npc_form, theirs.name.clone());
+                let key = book.free_key(&id_of(&theirs.npc));
+                book.add_npc(key.clone(), theirs.clone());
                 let made = book.npcs.get_mut(&key).expect("made above");
                 *made = Npc { key: made.key.clone(), status: made.status.clone(), form: made.form, ..theirs.clone() };
             } else {
@@ -693,6 +874,12 @@ impl Bundle {
             book.folders.insert(id.into(), f.clone());
         }
         book.retired.remove(id);
+        // The points it goes by, where this book has none of that name.
+        let stands = q.people().filter_map(|k| book.npcs.get(k)?.body.as_ref()).map(|b| &b.point);
+        let wanted: BTreeSet<String> = q.nodes.iter().map(|n| &n.point).chain(stands).cloned().collect();
+        for p in self.points.iter().filter(|p| p.fits() && wanted.contains(&p.id)) {
+            book.points.entry(p.id.clone()).or_insert_with(|| p.clone());
+        }
         book.quests.insert(id.into(), q);
         book.settle_forms();
     }
