@@ -287,7 +287,7 @@ pub(in crate::online) fn lives_server(
         link.send_to(id, repl::pack_life(&m));
         st.last_word.insert(id, m);
     }
-    // Deaths are the server's word (module notes): a stand-in out of health.
+    // Deaths are the server's word (module notes): a stand-in out of health, or killed.
     // Held while its session is open (closing or not), as its stand-in is.
     st.dead.retain(|s| sessions.get(*s).is_some());
     if let Ok(mut r) = RULES.lock() {
@@ -304,7 +304,9 @@ pub(in crate::online) fn lives_server(
             continue;
         }
         let (health, _) = nvf_play::script::with_world(rt, sim, |rt| rt.game.health_now_and_full(r));
-        if health <= 0.0 {
+        // Killed with health left (a script's or the console's KillActor), it is dead too:
+        // left so, it would lie on the server for good while its player goes on playing.
+        if health <= 0.0 || rt.game.is_dead(r) {
             died.push((id, session, r));
         }
     }
