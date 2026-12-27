@@ -15268,7 +15268,6 @@ was played.
 The owner, 2026-12-27: take the AI of NPCs from the parent repository, about 30 pull requests, so that NPCs shuffle less at their goal and find their way better. Taken as of its 6931cc424.
 `fnv-nav` and `fnv-ai` were merged whole, file by file (base e5c91fd40, the parent our AI came from in §26.126); `fnv-game`, `fnv-phys`, `fnv-actor` and the engine are further from the parent, so its
 pull requests were put in there one by one. No protocol or schema change. The fighters' and actors' saved state has new fields (`held`, `in_sight`, `awaiting`, `put_from`, `package_reached`), each with a default: an old save loads.
-(26.274 is the number of the far-corpse branch.)
 
 - **At the goal**: no walking on the spot just short of it, and an escort whose way is blocked goes as far as it can (#10163); a far bed or chair is walked to (#10188), a bed by a side that is free (#9162); a chair that was taken is used
   once it is free (#9912); furniture whose script turns NPCs away is left alone (#8888); a creature that wanders ends its walk where it is held up instead of being pushed through what holds it (#10125).
@@ -15325,7 +15324,7 @@ she offers it at the next talk with no restart, also to a player who had joined 
 ### 26.277 The places of a server's quest on the maps and the compass (2026-12-27, claude/quest-editor-marker)
 
 The owner (2026-12-27): "Метка на карте для цели «дойти»." 26.218 left it out: the Pip-Boy listed
-the server's quests, and nothing led to them. Protocol **215** (214 is 26.276's), schema and the
+the server's quests, and nothing led to them. Protocol **214** (as 26.276; 215 on its branch), schema and the
 editor's version unchanged. Quests' files unchanged: what is drawn already has its points.
 
 - **The wire** (nvf-net `repl`): `JournalEntry::marks`, up to 8 places a quest: the interior or
@@ -15354,7 +15353,7 @@ and nvf-lua (the drawn quest's marks go from the point to the NPC), one of
 nvf-play's (the active quest).
 Not checked: a build and a running game.
 
-**For the batch, live**: server and client together (215). Take a drawn quest with a "go" to a
+**For the batch, live**: server and client together. Take a drawn quest with a "go" to a
 point outdoors: the mark is on the World Map and the compass, and goes to the next goal's place
 when it is met. A point inside a house: the mark is at its door from outside, at the point inside.
 "Talk to" an NPC of the game and one of one's own: the mark is on them and follows them. Two quests
@@ -15364,7 +15363,7 @@ marked. The log says `quest targets: the server's quest ... leads to 1 place(s)`
 ### 26.278 Forms for loot, merchants, events, safe zones and respawn points (2026-12-27, claude/quest-editor-forms)
 
 The owner (2026-12-27): "Формы для лута, торговцев, событий и safe zones. Сейчас всё это правится
-в TOML или GECK." Protocol 215 and schema unchanged; the editor's own version is **4** (3 before):
+в TOML или GECK." Protocol and schema unchanged; the editor's own version is **4** (3 before):
 server and every author's editor together.
 
 - **The rows** (nvf-quests `rows`): a preset, a merchant's rule, an event, a zone, a spawn point
@@ -15453,7 +15452,7 @@ ring and can outside it. (4) "+ Respawn", Publish, die near it: one comes back t
 ### 26.280 The editor's own NPCs: level, health, a route, and what they carry stays with them (2026-12-27, claude/quest-editor-npcs)
 
 The owner (2026-12-27): "Свои NPC сильнее. Задавать им уровень и здоровье, патрули по нескольким точкам.
-Вещи с убитого NPC сейчас падают при каждом respawn, это можно исправить." Protocol **216**, editor
+Вещи с убитого NPC сейчас падают при каждом respawn, это можно исправить." Protocol **214** (216 on its branch), editor
 version **5**, a quests' file (`nvf_quests`) of form 4; schema unchanged. It stands on 26.276-279.
 
 None of this is in the plugin: the server's script tells it after the spawn, so it changes with a
@@ -15504,7 +15503,7 @@ with the same level, and goes on along its route. (6) A route through a door.
 ### 26.281 Items that part in godmode and after a death (2026-12-27, branch claude/project-thread-e4ugy6, from b31c5bad0)
 
 The owner's list, 2026-12-27: "In godmode the inventory parts from the server's" (left open by §26.232 and §26.233), and the partings within ten seconds of a death in the logs of 2026-12-23.
-The number of this note may change in the batch. No protocol or schema change; the server and the clients are to be updated together. Four causes:
+No protocol or schema change; the server and the clients are to be updated together. Four causes:
 
 - **A god's rounds** [observed: the client logs of 2026-12-27, a parting about every ten seconds while a god fires, up to 142 rounds at once]. The server takes a round off the stand-in for each hit it judges
   (`server/hits.rs`); in godmode the player's game spends none. A hit by a player in godmode, or within 2 s of it (`Kept::god_lately`, [design]: its game hears of the end later, and its last shots are on their way), costs nothing now.
@@ -15595,8 +15594,6 @@ a running game.
 **Checked**: clippy (all targets, release) of the four branches of this audit (26.282 to 26.285) merged together: no warning in the files changed (Rust 1.101.0 has new
 lints that older files raise); the 121 tests of `nvf-net` (the recorded packets differ in the version alone); new tests of `fnv-game` (`another_games_destruction_and_limbs_are_taken_as_they_are`) and
 `nvforever` (`what_left_a_guests_area_is_not_left_behind_there`), the schedule test of both roles, and the other online tests. **Not checked**: a build and a running game.
-
-Other branches waiting for a batch took protocol 214 and 215 too: the batch gives this one the next free number and writes `golden-packets.txt` anew (`NVF_GOLDEN_WRITE=1`).
 
 **For the batch's live check**, two players and a third who joins later: shoot an NPC's head off and blow up a car (both see the car burn and explode); the third joins and sees the body without its head
 and the wreck; the car can't be blown up again. One player carries a can from one house to another and drops it there: the player who stayed in the first house no longer sees it.
