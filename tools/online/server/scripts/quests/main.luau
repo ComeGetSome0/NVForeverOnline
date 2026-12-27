@@ -58,7 +58,8 @@ for key, g in cfg.givers or {} do
 end
 for _, f in files("npcs") do
 	local key = f.row.key or string.match(f.path, "[^/]+$")
-	people[key] = { name = words(f.row, "name"), status = f.row.status }
+	-- `at`: where it is, for the map (an objective's `at`, `p:journal`).
+	people[key] = { name = words(f.row, "name"), status = f.row.status, at = if (f.row.npc or "") ~= "" then { npc = f.row.npc } else nil }
 	-- One made in the editor: the server puts it in the world.
 	if f.row.body ~= nil then
 		own[key] = f.row
@@ -72,6 +73,8 @@ for _, f in files("points") do
 end
 graph.set(points, people)
 for key, row in own do
+	local at = points[row.body.point or ""]
+	people[key].at = if at then { tag = crowd.tag_of(key), cell = at.cell, x = at.x, y = at.y, z = at.z } else nil
 	try("the NPC " .. key, crowd.define, key, row, points, people[key].name)
 end
 crowd.run()
@@ -144,8 +147,13 @@ local function define(row)
 	local at = people[taker or ""]
 	if at ~= nil then
 		def.place = at.name
+		def.place_at = at.at
 	elseif (cfg.boards or {})[def.board or ""] ~= nil then
 		def.place = words(cfg.boards[def.board], "name")
+		def.place_at = given(cfg.boards[def.board].terminal)
+	end
+	if def.kind == "talk" and people[def.receiver or ""] ~= nil then
+		def.goal_at = people[def.receiver].at
 	end
 	if def.kind == "talk" and def.target_name == nil and people[def.receiver or ""] ~= nil then
 		def.target_name = people[def.receiver].name

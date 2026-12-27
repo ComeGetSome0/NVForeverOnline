@@ -108,8 +108,13 @@ carries; `p:respawn_rule(nil)` gives it the server's own way again).
 "failed", objectives = { {text=, done=}, "words", ... }}, ... }`: the player's whole list of
 the server's quests, shown in its Pip-Boy beside the game's own (48 quests, 8 objectives
 each at most; an empty table takes them away). The same `id` keeps its place in the list.
-They are no quest records: no script of the game runs for them, and no map marker or HUD
-notice knows them.
+They are no quest records: no script of the game runs for them, and no HUD notice knows
+them. An objective still to do may name its place, `at`: a reference's Editor ID, a spot
+`{cell =, x =, y =, z =}`, `{npc = "GSEasyPete"}` for an NPC where the plugins put it, or a
+spot with `tag =` for the package's own spawn that stands there. The active quest's are
+marked on the maps and the compass (indoors at the doors on the way), and the mark follows
+an NPC that walks. The quest the player picks in the Pip-Boy is the active one, else the
+newest running.
 
 **Windows** `p:window{id, title, text, list = {...}, buttons = {"ok", {id=, label=}},
 input = "hint", on = fn(p, button, selected, input)}`: drawn by the player's game with its

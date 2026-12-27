@@ -1226,7 +1226,14 @@ fn act(
         }
         Action::Journal { session, quests } => {
             let s = live(*session)?;
-            send_window(link, s, &repl::Window::Journal(quests.iter().map(journal_to_wire).collect()));
+            let quests = quests
+                .iter()
+                .map(|q| {
+                    let marks = q.marks.iter().filter_map(|at| journal_mark(online_state, rt, at).map_err(|e| info!("lua[{package}]: journal: the quest {:?} is not marked: {e}", q.id)).ok());
+                    repl::JournalEntry { marks: marks.collect(), ..journal_to_wire(q) }
+                })
+                .collect();
+            send_window(link, s, &repl::Window::Journal(quests));
         }
     }
     Ok(())
@@ -1268,7 +1275,33 @@ fn journal_to_wire(q: &nvf_lua::JournalQuest) -> repl::JournalEntry {
         nvf_lua::JournalState::Completed => repl::JournalState::Completed,
         nvf_lua::JournalState::Failed => repl::JournalState::Failed,
     };
-    repl::JournalEntry { id: q.id.clone(), name: q.name.clone(), text: q.text.clone(), state, objectives: q.objectives.clone() }
+    repl::JournalEntry { id: q.id.clone(), name: q.name.clone(), text: q.text.clone(), state, objectives: q.objectives.clone(), marks: Vec::new() }
+}
+
+/// The place of an objective as the wire carries it (§26.277).
+fn journal_mark(online_state: &OnlineState, rt: &nvf_play::script::Runtime, at: &nvf_lua::JournalAt) -> Result<repl::JournalMark, String> {
+    let (target, reference) = match at {
+        nvf_lua::JournalAt::Place(t @ Target::Reference(r)) => (t.clone(), self::reference(rt, r)?.0),
+        nvf_lua::JournalAt::Place(t) => (t.clone(), 0),
+        nvf_lua::JournalAt::Spawned(r, t) => (t.clone(), *r),
+        nvf_lua::JournalAt::Npc(npc) => {
+            let r = placed_npc(rt, npc)?;
+            (Target::Reference(format!("{:08X}", r.0)), r.0)
+        }
+    };
+    let (world, interior, pos, _) = spot_of(online_state, rt, &target)?;
+    let indoors = world == 0;
+    Ok(repl::JournalMark { space: if indoors { interior } else { world }, indoors, pos, reference })
+}
+
+/// The reference the plugins place of the NPC with Editor ID `npc`: the first in FormID
+/// order. Looked for once a run: what is placed does not change.
+fn placed_npc(rt: &nvf_play::script::Runtime, npc: &str) -> Result<FormId, String> {
+    static FOUND: Mutex<BTreeMap<u32, Option<FormId>>> = Mutex::new(BTreeMap::new());
+    let base = form(&rt.game, npc).ok_or_else(|| format!("no NPC {npc:?}"))?;
+    let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    let at = *found.entry(base.0).or_insert_with(|| rt.game.world.placed.refs.iter().filter(|(_, p)| p.base == base && p.cell.is_some()).map(|(id, _)| *id).min());
+    at.ok_or_else(|| format!("{npc} is placed nowhere"))
 }
 
 /// A console line on the server's game.

@@ -400,7 +400,7 @@ pub fn unpack_party(item: &[u8]) -> Option<Party> {
 /// server says what is in it, the client draws it with its own widgets, a press goes back
 /// with the window's and button's ids (and the line picked, the words typed). No code
 /// travels: the client knows only these few kinds of content.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Window {
     /// Server to client: show this window (one of that id open before is replaced).
     Show(WindowView),
@@ -416,7 +416,7 @@ pub enum Window {
 }
 
 /// A quest of a server's script as the Pip-Boy lists it ([`Window::Journal`]).
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct JournalEntry {
     /// The script's own name for it: the same quest keeps its place in the list.
     pub id: String,
@@ -426,6 +426,20 @@ pub struct JournalEntry {
     pub state: JournalState,
     /// Its objectives in order: the words, and whether it is done.
     pub objectives: Vec<(String, bool)>,
+    /// The places of its objectives still to do, for the maps and the compass (§26.277).
+    pub marks: Vec<JournalMark>,
+}
+
+/// A place a [`JournalEntry`] leads to.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct JournalMark {
+    /// The interior cell it is in, or the worldspace outdoors.
+    pub space: u32,
+    pub indoors: bool,
+    pub pos: [f32; 3],
+    /// Who or what is there: the mark goes with it while the player's game knows where it
+    /// is, and stays at `pos` otherwise. 0: a place alone.
+    pub reference: u32,
 }
 
 /// Where a [`JournalEntry`] stands.
@@ -440,6 +454,8 @@ pub enum JournalState {
 /// The most quests a journal carries, objectives a quest, and bytes of a quest's text.
 pub const JOURNAL_QUESTS_MAX: usize = 48;
 pub const JOURNAL_OBJECTIVES_MAX: usize = 8;
+/// The most places of a quest's [design].
+pub const JOURNAL_MARKS_MAX: usize = 8;
 pub const JOURNAL_TEXT_MAX: usize = 600;
 
 /// What a script's window holds (its sizes are cut at [`WINDOW_TEXT_MAX`] and the like).
@@ -530,6 +546,16 @@ pub fn pack_window(m: &Window) -> Vec<u8> {
                 for (text, done) in objectives {
                     short(&mut e, text);
                     e.push(u8::from(*done));
+                }
+                let marks = &q.marks[..q.marks.len().min(JOURNAL_MARKS_MAX)];
+                e.push(marks.len() as u8);
+                for m in marks {
+                    e.extend_from_slice(&m.space.to_le_bytes());
+                    e.push(u8::from(m.indoors));
+                    for v in m.pos {
+                        e.extend_from_slice(&v.to_le_bytes());
+                    }
+                    e.extend_from_slice(&m.reference.to_le_bytes());
                 }
                 if b.len() + e.len() > WINDOW_WHOLE_MAX - 16 {
                     break;
@@ -652,7 +678,22 @@ pub fn unpack_window(item: &[u8]) -> Option<Window> {
                         }
                     })
                     .collect::<Option<Vec<_>>>()?;
-                quests.push(JournalEntry { id, name, text, state, objectives });
+                let k = r.u8()? as usize;
+                (k <= JOURNAL_MARKS_MAX).then_some(())?;
+                let marks = (0..k)
+                    .map(|_| {
+                        let space = r.u32()?;
+                        let indoors = match r.u8()? {
+                            0 => false,
+                            1 => true,
+                            _ => return None,
+                        };
+                        let pos = [r.f32()?, r.f32()?, r.f32()?];
+                        pos.iter().all(|v| v.is_finite()).then_some(())?;
+                        Some(JournalMark { space, indoors, pos, reference: r.u32()? })
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                quests.push(JournalEntry { id, name, text, state, objectives, marks });
             }
             Window::Journal(quests)
         }
@@ -2874,7 +2915,8 @@ mod tests {
     /// one does not parse; a journal past a window's whole keeps the quests that fit.
     #[test]
     fn a_journal_round_trips_and_keeps_what_fits() {
-        let q = |id: &str, state| JournalEntry { id: id.into(), name: "Шкуры гекко".into(), text: "Санни Смайлс просит шкуры.".into(), state, objectives: vec![("Принести 10 x Gecko Hide (3 из 10)".into(), false), ("Вернуться за наградой".into(), true)] };
+        let mark = JournalMark { space: 0x000D_A726, indoors: false, pos: [-68000.5, 3000.0, 8400.25], reference: 0x0010_4E84 };
+        let q = |id: &str, state| JournalEntry { id: id.into(), name: "Шкуры гекко".into(), text: "Санни Смайлс просит шкуры.".into(), state, objectives: vec![("Принести 10 x Gecko Hide (3 из 10)".into(), false), ("Вернуться за наградой".into(), true)], marks: vec![mark, JournalMark { indoors: true, reference: 0, ..mark }] };
         for m in [Window::Journal(vec![]), Window::Journal(vec![q("gecko_hides", JournalState::Running), q("coyote_hunt", JournalState::Completed), q("f", JournalState::Failed)])] {
             let b = pack_window(&m);
             assert_eq!(unpack_window(&b), Some(m.clone()));
@@ -2884,7 +2926,7 @@ mod tests {
             let got = items.iter().fold(None, |_, i| parts.take(i).unwrap_or_else(|| unpack_window(i)));
             assert_eq!(got, Some(m));
         }
-        let big = JournalEntry { id: "i".repeat(WINDOW_SHORT_MAX), name: "n".repeat(WINDOW_SHORT_MAX), text: "t".repeat(JOURNAL_TEXT_MAX), state: JournalState::Running, objectives: vec![("o".repeat(WINDOW_SHORT_MAX), false); JOURNAL_OBJECTIVES_MAX] };
+        let big = JournalEntry { id: "i".repeat(WINDOW_SHORT_MAX), name: "n".repeat(WINDOW_SHORT_MAX), text: "t".repeat(JOURNAL_TEXT_MAX), state: JournalState::Running, objectives: vec![("o".repeat(WINDOW_SHORT_MAX), false); JOURNAL_OBJECTIVES_MAX], marks: vec![mark; JOURNAL_MARKS_MAX] };
         let m = Window::Journal(vec![big; JOURNAL_QUESTS_MAX]);
         let whole = pack_window(&m);
         assert!(whole.len() <= WINDOW_WHOLE_MAX);

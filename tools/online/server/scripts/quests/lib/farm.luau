@@ -563,13 +563,13 @@ function M.pipboy(p)
 		local def = farms[id]
 		local objectives = { { text = say_of(def, "pip_clear", run.animals or 0), done = run.cleared == true } }
 		if run.cleared then
-			table.insert(objectives, { text = say_of(def, "pip_back", run.tier.caps, run.tier.xp), done = false })
+			table.insert(objectives, { text = say_of(def, "pip_back", run.tier.caps, run.tier.xp), done = false, at = def.board })
 		end
 		return { { id = "farm:" .. id, name = def.name, state = "running", objectives = objectives } }
 	end
 	local due = p:vars().farm_due
 	if type(due) == "table" and due.id ~= nil then
-		return { { id = "farm:" .. tostring(due.id), name = due.name or tostring(due.id), state = "running", objectives = { { text = W.pip_cleared, done = true }, { text = say("pip_back", due.caps or 0, due.xp or 0), done = false } } } }
+		return { { id = "farm:" .. tostring(due.id), name = due.name or tostring(due.id), state = "running", objectives = { { text = W.pip_cleared, done = true }, { text = say("pip_back", due.caps or 0, due.xp or 0), done = false, at = (farms[due.id] or {}).board } } } }
 	end
 	return {}
 end

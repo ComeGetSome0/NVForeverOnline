@@ -432,6 +432,18 @@ pub struct JournalQuest {
     pub state: JournalState,
     /// Its objectives: the words, done or not.
     pub objectives: Vec<(String, bool)>,
+    /// The places of those still to do (an objective's `at`).
+    pub marks: Vec<JournalAt>,
+}
+
+/// Where an objective of a [`JournalQuest`] is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum JournalAt {
+    Place(Target),
+    /// The NPC of this Editor ID, where the plugins put it.
+    Npc(String),
+    /// A spawn of the package's (its reference), and where it stands otherwise.
+    Spawned(u32, Target),
 }
 
 /// Where a [`JournalQuest`] stands.
