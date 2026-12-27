@@ -263,6 +263,9 @@ pub(super) struct Repl {
     /// ([`corpses_out`]); a guest's: those the host sent, to lay down here ([`corpses_in`]).
     pub(crate) host_rest: HashMap<u32, Value>,
     pub(crate) poses_in: Vec<(u32, Vec<Option<PoseBone>>)>,
+    /// A guest's: the host's poses of bodies still falling here, to compare once they lie
+    /// ([`corpses_in`]).
+    pub(crate) poses_waiting: HashMap<u32, Vec<Option<PoseBone>>>,
     /// A guest's: references the host enabled or disabled that this game changed too, for
     /// their visuals and collision to follow ([`nvf_play::RefChanged`]).
     refreshed: Vec<u32>,

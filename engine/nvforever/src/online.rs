@@ -939,6 +939,10 @@ struct NpcTrack {
     /// When its first state was heard (seconds of `Time`): a new host's first states
     /// do not take it off its furniture here ([`furniture_here`]).
     first_heard: Option<f32>,
+    /// A state of it alive was heard: a death heard after it is one this player was there
+    /// for. Dead from its first state on, it died while this player was elsewhere
+    /// (online-server.md §26.274).
+    seen_alive: bool,
     /// The attack counter played up to (None until the first state).
     played: Option<u8>,
     attacked_at: Option<f32>,
@@ -981,6 +985,7 @@ impl NpcTrack {
     /// of s187-nipton) [observed].
     fn heard(&mut self, now: f32, n: NpcState) {
         self.first_heard.get_or_insert(now);
+        self.seen_alive |= !n.has(npc_flag::DEAD);
         let at = self.samples.back().map_or(now, |&(last, _)| now.max(last + NPC_SPACING / net::NPC_HZ as f32));
         self.samples.push_back((at, n));
         while self.samples.len() > 8 {

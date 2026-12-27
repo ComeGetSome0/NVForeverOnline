@@ -15228,3 +15228,37 @@ and detection, with the 300 random fights. Live, a release-quick server and two 
   the map with texture streaming on: memory and video memory stay level, no texture left blurred. In the same places the new build held 5.4 GB and the old one 5.8 GB.
 
 **Not checked**: dragging and turning an NPC with the mouse on Windows, a coward, DLSS and FSR with frame generation, a card without RT, a save loaded from the pause menu.
+
+### 26.274 A body that fell too far from the server's lies where the server has it (2026-12-27, claude/project-thread-l02fs6)
+
+The owner, asked about the one case batch 35 left open (26.247): do it.
+
+**What was wrong**
+- A scorpion killed while the player who had fought it was far off fell a second time in that player's
+  game as they came back, slid down the slope and stayed 1390 units from the server's body [observed once,
+  batch 35]. The client had stopped following it (`NPC_FORGET`, 3 s) while it was alive, so the first
+  state heard on coming back, a dead one, was taken for a death in sight [read in the code].
+- 26.243 kept any fall of the client's own, however far off. The server lets a body be looted within 600
+  units (`remote_talk::REACH`) of where it has the actor, so one farther off may be out of reach there
+  [hypothesis: read in the code, no refused looting was seen].
+
+**What it is now**
+- `NpcTrack::seen_alive`: an NPC whose first state heard is a dead one died while this player was
+  elsewhere. It is shown lying, with no fall, and takes the server's pose once that is heard. The log says
+  "was dead before this player came: it does not fall again here".
+- A body that fell in sight is compared with the server's once it lies here, not when the server's pose
+  comes in (`Repl::poses_waiting`: until then it was judged in mid fall, or not at all when it still waited
+  for its ground). Within 400 units (`OWN_FALL_FAR`: the reach less the 200 a looting player may stand from
+  the body [design]) it stays; farther off it is put in the server's place, and the log says so
+  ("too far to loot it"). The jumps seen in play before 26.243, 19 to 398 units, stay gone.
+- Client only. No protocol or schema change.
+
+**Checked**: clippy of `nvforever` (all targets) without warnings, `manual_range_contains` allowed. The
+unit tests added or extended in `ragdoll.rs` and `client/replication.rs` compile and were not run. Nothing
+was played.
+
+**For the batch's live check**
+- Fight an NPC on a slope, go more than 3 s out of its hearing (`tp`), have it killed there (console
+  `Kill`, or the second player), come back: it lies where the second player sees it and does not fall again.
+- Kill NPCs in sight, on a slope too: the body stays where it fell ("it stays where it fell").
+- Kill one from 100 m and more: it falls, and both players can loot it.

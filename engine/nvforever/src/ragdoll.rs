@@ -362,6 +362,15 @@ impl Ragdolls {
         self.fell_here.contains(&id) && (self.rest.contains_key(&id) || phys.is_some_and(|p| p.world.has_ragdoll(id)))
     }
 
+    /// Where the body of `id` lies here (its first bone's place, game units) and whether it
+    /// has come to rest; `None` with nothing of it here.
+    pub fn lies_at(&self, id: u32, phys: Option<&PhysState>) -> Option<([f32; 3], bool)> {
+        if let Some((nodes, p)) = phys.and_then(|p| Some((p.world.ragdoll_nodes(id)?, p))) {
+            return nodes.iter().flatten().next().map(|b| (b.translation, p.world.ragdoll_asleep(id)));
+        }
+        self.rest.get(&id)?.iter().flatten().next().map(|b| (b.translation, !self.falling.contains(&id)))
+    }
+
     /// Actor `id` is alive again (or its corpse was taken away): where and how its body lay
     /// is forgotten. Whether anything was known.
     pub fn forget(&mut self, id: u32) -> bool {
@@ -1510,10 +1519,16 @@ mod tests {
         run_start(&mut world);
         let keeps = |w: &World| w.resource::<Ragdolls>().keeps_own_fall(KILLED, Some(w.resource::<PhysState>()));
         assert!(keeps(&world));
+        let lies = |w: &World| w.resource::<Ragdolls>().lies_at(KILLED, Some(w.resource::<PhysState>())).map(|(_, rests)| rests);
+        assert_eq!(lies(&world), Some(false), "still falling");
         world.resource_mut::<PhysState>().world.remove_ragdoll(KILLED);
+        assert_eq!(lies(&world), None);
         assert!(!keeps(&world), "nothing of its fall is left");
         world.resource_mut::<Ragdolls>().rest.insert(KILLED, vec![Some(Iso::IDENTITY)]);
         assert!(keeps(&world));
+        assert_eq!(lies(&world), Some(true));
+        world.resource_mut::<Ragdolls>().falling.insert(KILLED);
+        assert_eq!(lies(&world), Some(false), "taken away while falling: not at rest");
         // Alive again: its next body is another one.
         assert!(world.resource_mut::<Ragdolls>().forget(KILLED) && !keeps(&world));
         // Drawn dead (`deaths.rs` laid it out): the host's pose may take its place.

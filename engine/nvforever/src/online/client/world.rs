@@ -503,14 +503,19 @@ pub(in crate::online) fn follow_npcs(
             }
         }
     }
-    // Deaths: dead here too; a body drawn now falls as the host's did (`deaths`).
+    // Deaths: dead here too; a body drawn now falls as the host's did (`deaths`). Not one
+    // that was dead before this player came (back) to it: this game still had it alive, and
+    // it fell a second time, from where it was then; it is shown lying, in the host's pose
+    // once that is heard (`corpses_in`, online-server.md §26.274).
     for (&r, t) in &crepl.npcs {
         let Some(&(_, s)) = t.samples.back() else { continue };
         if !s.has(npc_flag::DEAD) || g.is_dead(FormId(r)) {
             continue;
         }
         g.extra.entry(FormId(r)).or_default().dead = true;
-        if bodies.contains(&r) {
+        if !t.seen_alive {
+            info!("online: {} was dead before this player came: it does not fall again here", g.data.name(FormId(r)));
+        } else if bodies.contains(&r) {
             hits.write(ActorHit { form_id: r, died: true, knocked_out: false, location: -1, crippled: false, part_crippled: false, torso_crippled: false, by: None, share: 1.0, guard_broken: false, weapon: None });
         }
     }

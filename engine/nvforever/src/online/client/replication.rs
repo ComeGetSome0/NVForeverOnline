@@ -64,32 +64,47 @@ pub(super) fn dismember_in(mut online_state: ResMut<OnlineState>, mut script: Op
 /// again; one drawn dead (the guest came by afterwards) is put in the host's pose at once
 /// [playtest 119 items 145 and 161]. Until 2026-12-22 nothing said a body had fallen here,
 /// so every one was put where the host's had come to rest, some seconds after it died
-/// (online-server.md §26.243).
+/// (online-server.md §26.243). Its own fall is kept only within [`OWN_FALL_FAR`] of the
+/// host's body, looked at once it lies here (`Repl::poses_waiting`): farther off it could
+/// not be looted, so it takes the host's pose after all (§26.274).
 pub(super) fn corpses_in(
     mut online_state: ResMut<OnlineState>,
     mut ragdolls: ResMut<crate::ragdoll::Ragdolls>,
     phys: Option<ResMut<nvf_play::phys::PhysState>>,
     mut corpses: Query<(&crate::limbs::ActorRig, &mut crate::ragdoll::Corpse)>,
 ) {
-    if online_state.repl.poses_in.is_empty() {
+    if online_state.repl.poses_in.is_empty() && online_state.repl.poses_waiting.is_empty() {
         return;
     }
+    let repl = &mut online_state.repl;
     let mut phys = phys;
+    // The newest word on a body wins; one that waited for a fall no longer there (the actor
+    // is alive again, or its body is gone) is dropped.
+    let mut poses = std::mem::take(&mut repl.poses_waiting);
+    let yet_to_fall = |c: &crate::ragdoll::Corpse| c.far.is_some() && !c.laid_out;
+    poses.retain(|id, _| ragdolls.keeps_own_fall(*id, phys.as_deref()) || corpses.iter().any(|(rig, c)| rig.reference == *id && yet_to_fall(c)));
+    poses.extend(std::mem::take(&mut repl.poses_in));
     let first = |p: &[Option<fnv_collide::Iso>]| p.iter().flatten().next().map(|i| i.translation);
-    for (id, bones) in std::mem::take(&mut online_state.repl.poses_in) {
+    for (id, bones) in poses {
         let pose: Vec<Option<fnv_collide::Iso>> = bones.iter().map(|b| b.as_ref().map(iso_of_bone)).collect();
         if ragdolls.keeps_own_fall(id, phys.as_deref()) {
-            let own = phys.as_deref().and_then(|p| p.world.ragdoll_nodes(id)).and_then(|n| n.iter().flatten().next().map(|b| b.translation)).or_else(|| ragdolls.rest.get(&id).and_then(|r| first(r)));
-            if let (Some(a), Some(b)) = (own, first(&pose)) {
-                let off = (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt();
-                info!("replication: the host's body {id:#010X} lies {off:.0} units from where it fell here: it stays where it fell");
+            let (Some((own, lies)), Some(host)) = (ragdolls.lies_at(id, phys.as_deref()), first(&pose)) else { continue };
+            if !lies {
+                repl.poses_waiting.insert(id, bones);
+                continue;
             }
-            continue;
+            let off = Vec3::from(own).distance(Vec3::from(host));
+            if !own_fall_too_far(off) {
+                info!("replication: the host's body {id:#010X} lies {off:.0} units from where it fell here: it stays where it fell");
+                continue;
+            }
+            info!("replication: the host's body {id:#010X} lies {off:.0} units from where it fell here, too far to loot it: it is put in the host's place");
         }
         let drawn = corpses.iter_mut().find(|(rig, _)| rig.reference == id);
         if let Some((_, mut c)) = drawn {
             // Killed far off, waiting for the ground under it to fall here (`Corpse::far`).
-            if c.far.is_some() && !c.laid_out {
+            if yet_to_fall(&c) {
+                repl.poses_waiting.insert(id, bones);
                 continue;
             }
             if c.body_bones().len() != pose.len() {
@@ -110,7 +125,19 @@ pub(super) fn corpses_in(
         info!("replication: the host's body {id:#010X} lies at rest at ({:.0}, {:.0}, {:.0}): laid down here in its pose", at[0], at[1], at[2]);
         ragdolls.rest.insert(id, pose);
         ragdolls.falling.remove(&id);
+        // The host's from now on, wherever it lies next.
+        ragdolls.fell_here.remove(&id);
     }
+}
+
+/// How far from the host's body one that fell here may lie and stay there (units) [design:
+/// the server lets a body be looted within [`fnv_game::remote_talk::REACH`] (600) of where
+/// it has the actor; a player looting stands up to about 200 from the body it sees].
+const OWN_FALL_FAR: f32 = fnv_game::remote_talk::REACH as f32 - 200.0;
+
+/// Whether a body that fell here, `off` units from the host's, is put in the host's place.
+fn own_fall_too_far(off: f32) -> bool {
+    off > OWN_FALL_FAR
 }
 
 pub(crate) fn iso_of_bone(b: &PoseBone) -> fnv_collide::Iso {
@@ -118,4 +145,16 @@ pub(crate) fn iso_of_bone(b: &PoseBone) -> fnv_collide::Iso {
     let m = Mat3::from_quat(Quat::from_xyzw(x, y, z, w));
     let (c0, c1, c2) = (m.x_axis, m.y_axis, m.z_axis);
     fnv_collide::Iso { translation: b.at, rotation: [c0.x, c1.x, c2.x, c0.y, c1.y, c2.y, c0.z, c1.z, c2.z] }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_own_fall_stays_only_where_the_body_can_be_looted() {
+        // The jumps of 2026-12-22 in play (19 to 398 units) stay; the scorpion's (1390) does not.
+        assert!([19.0, 94.0, 398.0].iter().all(|&off| !own_fall_too_far(off)));
+        assert!(own_fall_too_far(1390.0));
+    }
 }
