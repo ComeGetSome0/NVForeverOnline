@@ -555,7 +555,7 @@ impl App {
 
     /// Put what was picked where it was asked for.
     pub fn picked(&mut self, to: For, e: &nvf_quests::data::Entry) {
-        if self.picked_rule(to, e) || self.picked_npc(to, e) {
+        if self.picked_rule(to, e) || self.picked_npc(to, e) || self.picked_chest(to, e) {
             return;
         }
         let Some(id) = self.selected.clone() else { return };
@@ -683,7 +683,7 @@ impl For {
             For::KillName | For::KillId | For::Spawn | For::Foe(..) => &[What::Creature, What::Npc],
             For::LootItem => &[What::Item],
             For::LootList => &[What::List],
-            For::LootBox | For::EventBox => &[What::Container],
+            For::LootBox | For::EventBox | For::NewChest | For::ChestLike => &[What::Container],
             For::Merchant => &[What::Npc, What::Creature],
         }
     }

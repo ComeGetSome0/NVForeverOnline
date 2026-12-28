@@ -142,6 +142,9 @@ declare nvf: {
 		despawn: (tag: string) -> number,
 		alive: (tag: string) -> number?,
 		manner: (tag: string, how: Manner) -> number,
+		-- The tag's containers are filled by the loot file's preset: again so many minutes
+		-- after something was taken out (0: never), and at once when `fresh`.
+		stock: (tag: string, preset: string, minutes: number?, fresh: boolean?) -> number,
 		-- A cell's Editor ID, or a worldspace's (every cell of it): as authored again, and
 		-- what was left lying there (dropped items, bodies, dead players' bags) gone.
 		reset_cell: (cell: string) -> number,

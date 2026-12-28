@@ -15918,9 +15918,38 @@ once, with a start; then every author with a key.
 (which way the screen and the safe's door look) and can be walked into; the terminal opens the point's window; the ring's edge is where the panel comes and goes. The chest moved and published while there is loot in it: the loot is in
 the new one. The server started again: one of each, no second. The point deleted and published: all gone, the terminal opens nothing. A terminal and a container of the game taken with the mouse.
 
+### 26.295 Containers with a loot preset in the editor (2026-12-28, claude/project-thread-moxfcg)
+
+The owner asked to put containers into the world in the editor and to give each a loot preset. Until now a preset reached only containers a plugin already had, by the beginning of their Editor ID (26.161).
+
+- **The editor**: "+ Container" on the page "World": click the spot, choose the container in the game's data (any `CONT` of the load order), and it stands there with its own model. Its card has the name (for the authors),
+  the kind, the loot preset (a list of the server's, "+ new preset", and a link to the preset on the page "Server"), and the minutes until it is filled again. "+ One more like it" puts copies, with Shift several.
+  It is moved, turned, lifted, deleted and undone as a point is; the list on the left has all of them, and the search finds them by the preset too. A new one takes the preset last chosen. A preset's card says which
+  containers it fills, and a rename of the preset goes along to them. The button is grey while the server names no loot file.
+- **The files**: `chests/<id>.toml` in `scripts/quests` (`nvf-quests/src/chests.rs`), merged between authors as NPCs and places are. The check says: no container chosen, or one the data has not; its point is
+  gone; the preset is not there; no preset (a warning: it has what the game puts in it, once).
+- **The server**: `lib/chests.luau` puts each at its point, at once after a Publish and with no plugin; `nvf.world.stock(tag, preset, minutes, fresh)` (permission `world.write`) keeps it filled
+  (`online/server/stocks.rs`), by the same fill as 26.161 (`world_loot::fill`: rows of the database, the kept operation `loot`). These are run-time references, which the world respawn's container clock (26.28) does
+  not know, so they have a clock of their own.
+- **The clock** runs from the first change of what is in it, in real time, kept in the host's store: a restart neither fills it early nor loses its turn. A roll that gave nothing has its next turn too. When it is over,
+  what was left or laid in is gone, whoever is beside it.
+- **What a change does**: moved, turned or of another kind: put anew, with new loot. Another preset: filled from it at once. Other minutes: from now on. Deleted: gone with what is in it. Nothing changed: it stays
+  with its contents, over a Publish and a restart.
+- **Defaults** [design], the owner not asked: 60 minutes; 0 (once) to 43200 (30 days); 500 containers of a server; 10 put into the world a second; 20 filled in 2 seconds.
+- **Not in it**: a lock on such a container; a preset for a container the game or a plugin already has, by a click on it (its Editor ID in the preset's card does that, 26.278).
+- **Versions**: the editor and the server speak version 9 (8 is that of pull request 82, not merged yet): every author's editor is updated together with the server and its `scripts\quests`. The game's protocol and the database's schema are as they were.
+
+**Checked**: clippy (`-D warnings`, all targets, release) of `nvf-quests`, `nvf-editor`, `nvf-lua` and `nvforever`; the tests of `nvf-lua` (35) pass, those of `nvf-quests` passed but one, whose last assertion was
+put right after. **Not checked**: that one again (`what_a_container_lacks`), the new tests of `nvf-editor` (`view::chests`, a container's model) and of `nvforever` (`stocks`), which are written and not run (the owner: unit tests only in a
+batch); a build and a running game.
+
+**For the batch's live check**: `loot = '...'` in server.toml. A container put in the open and one in an interior, published with no restart: both stand where the editor shows them, turned the same way, open, and have the
+preset's things, the same for two players. With `refill = 1`: take one thing, after a minute it is full anew, and not before anything was taken. Restart the server between: the contents and the clock are kept,
+and there is one of each, not two. Change the preset, move it, delete it, each with a Publish. One with no preset has the game's own things. An author with a key does the same from another PC.
+
 ### 26.296 A door that leads within its own place: the Strip's gates, Hoover Dam's ladders (2026-12-28, claude/project-thread-cczfub)
 
-The owner, 2026-12-28: at some doors the server throws the player back, mostly the ladders on Hoover Dam and the way from one part of the Strip to the next. The number is provisional (a batch may renumber it).
+The owner, 2026-12-28: at some doors the server throws the player back, mostly the ladders on Hoover Dam and the way from one part of the Strip to the next.
 
 **Why** [from the code and FalloutNV.esm; no log of such a pull back was at hand]: `judge_place` (26.6) looked for a door only when a state came from another place or from 4000 units (`TELEPORT`) or more away. A door whose two
 ends are in one worldspace or one cell, nearer than that, was left to `check_move`, which knows no doors: 889 units at once is too fast and through the Strip's wall, 1300 up is no climb. Every move after it was judged

@@ -1434,6 +1434,113 @@ fn an_npc_of_the_editors_own_stands_at_its_point() {
     assert_eq!(serve(&mut h), vec![Action::Despawn { tag: tag.clone() }]);
 }
 
+/// A container of the editor's (§26.295) by lib/chests.luau: put at its point and filled, left
+/// alone by a reload and a restart, filled at once by another preset, moved with its point,
+/// put back when something takes it away, gone with its file.
+#[test]
+fn a_container_of_the_editor_s_stands_at_its_point_and_is_stocked() {
+    let dir = shipped_quests("chests");
+    let p = dir.join("quests");
+    let point = |x: f32| std::fs::write(p.join("points/yard.toml"), format!("id = 'yard'\ncell = 'WastelandNV'\nx = {x:.1}\ny = 0.0\nz = 5.0\nyaw = 90.0\n")).unwrap();
+    std::fs::create_dir_all(p.join("points")).unwrap();
+    std::fs::create_dir_all(p.join("chests")).unwrap();
+    point(1000.0);
+    let file = p.join("chests/crate.toml");
+    let chest = |loot: &str, refill: u32| std::fs::write(&file, format!("name = 'Crate'\npoint = 'yard'\nloot = '{loot}'\nrefill = {refill}\n[like]\nedid = 'FakeCrate'\nplugin = 'Fake.esm'\nform = 9\n")).unwrap();
+    chest("food", 30);
+    std::fs::write(p.join("chests/nowhere.toml"), "point = 'gone'\n[like]\nedid = 'FakeCrate'\n").unwrap();
+    let limits = || Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() };
+    let mut h = Host::new(&dir, limits());
+    assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+    assert!(h.take_log().iter().any(|l| l.warn && l.text.contains("nowhere stands nowhere")));
+    let tag = "chest:crate".to_string();
+    let stock = |loot: &str, minutes: u32, fresh: bool| Action::Stock { tag: tag.clone(), preset: loot.into(), minutes, fresh };
+    let puts = |x: f32, loot: &str| {
+        let at = Target::Spot { cell: "WastelandNV".into(), pos: [x, 0.0, 5.0], yaw: 90f32.to_radians() };
+        let mut a = vec![Action::Despawn { tag: tag.clone() }, Action::Spawn { form: "FakeCrate".into(), count: 1, at, tag: Some(tag.clone()) }];
+        a.extend((!loot.is_empty()).then(|| stock(loot, 30, true)));
+        a
+    };
+    let mut v = one_player();
+    let see = |h: &mut Host, v: &mut View, n: u32| {
+        v.tagged.insert(("quests".into(), tag.clone()), n);
+        h.set_view(v.clone());
+    };
+    let serve = |h: &mut Host| {
+        let done: Vec<(u64, Action)> = h.take_actions().into_iter().map(|(_, id, a)| (id, a)).filter(|(_, a)| !matches!(a, Action::Journal { .. })).collect();
+        for (_, a) in &done {
+            match a {
+                Action::Despawn { tag } => drop(h.take_spawns("quests", tag)),
+                Action::Spawn { tag: Some(tag), .. } => h.spawned("quests", tag, &[0xFF00_0001]),
+                _ => {}
+            }
+        }
+        done
+    };
+    let acts = |h: &mut Host| serve(h).into_iter().map(|a| a.1).collect::<Vec<_>>();
+    h.set_view(v.clone());
+    h.emit(Event::ServerStart);
+    h.tick(clock(1.0), 8.0);
+    h.tick(clock(3.0), 8.0);
+    assert_eq!(acts(&mut h), puts(1000.0, "food"), "{:?}", h.take_log());
+    see(&mut h, &mut v, 1);
+    h.tick(clock(5.0), 8.0);
+    assert_eq!(acts(&mut h), vec![]);
+    // The server starts again: it is there, and what is in it stays.
+    let rows: Vec<(String, String, String)> = h.store_values("quests").into_iter().map(|(k, v)| ("quests".to_string(), k, v)).collect();
+    let mut h = Host::new(&dir, limits());
+    h.load_store(rows);
+    h.load_all();
+    see(&mut h, &mut v, 1);
+    h.emit(Event::ServerStart);
+    h.tick(clock(1.0), 8.0);
+    h.tick(clock(3.0), 8.0);
+    assert_eq!(acts(&mut h), vec![stock("food", 30, false)], "{:?}", h.take_log());
+    // Another preset, or other minutes: no new container.
+    for (loot, minutes, fresh, at) in [("ammo", 30, true, 5.0), ("ammo", 90, false, 8.0), ("ammo", 30, false, 11.0)] {
+        chest(loot, minutes);
+        h.reload("quests").unwrap();
+        h.tick(clock(at), 8.0);
+        h.tick(clock(at + 2.0), 8.0);
+        assert_eq!(acts(&mut h), vec![stock(loot, minutes, fresh)], "{:?}", h.take_log());
+    }
+    // No preset any more: anew, as the game has such a one.
+    chest("", 30);
+    h.reload("quests").unwrap();
+    h.tick(clock(14.0), 8.0);
+    h.tick(clock(16.0), 8.0);
+    assert_eq!(acts(&mut h), puts(1000.0, ""));
+    // Its point moved.
+    chest("ammo", 30);
+    point(2000.0);
+    h.reload("quests").unwrap();
+    h.tick(clock(17.0), 8.0);
+    h.tick(clock(19.0), 8.0);
+    let done = serve(&mut h);
+    assert_eq!(done.iter().map(|a| a.1.clone()).collect::<Vec<_>>(), puts(2000.0, "ammo"));
+    // Taken away by something else: back after a few seconds.
+    see(&mut h, &mut v, 0);
+    h.tick(clock(21.0), 8.0);
+    h.tick(clock(23.0), 8.0);
+    assert_eq!(acts(&mut h), vec![]);
+    h.tick(clock(28.0), 8.0);
+    let done = serve(&mut h);
+    assert_eq!(done.iter().map(|a| a.1.clone()).collect::<Vec<_>>(), puts(2000.0, "ammo"));
+    // Not in the server's plugins: told once, and not tried again.
+    h.done("quests", done[1].0, false, "no form \"FakeCrate\"");
+    h.take_spawns("quests", &tag);
+    h.tick(clock(40.0), 8.0);
+    h.tick(clock(80.0), 8.0);
+    assert_eq!(acts(&mut h), vec![]);
+    assert_eq!(h.take_log().iter().filter(|l| l.warn && l.text.contains("is not put in the world")).count(), 1);
+    // Its file gone, so is it.
+    std::fs::remove_file(&file).unwrap();
+    h.reload("quests").unwrap();
+    h.tick(clock(82.0), 8.0);
+    h.tick(clock(84.0), 8.0);
+    assert_eq!(acts(&mut h), vec![Action::Despawn { tag: tag.clone() }]);
+}
+
 /// A quest drawn as nodes (§26.266) by lib/graph.luau: talked through before it is taken,
 /// answers by their conditions, the goals at marked points, another NPC, and the ending.
 #[test]

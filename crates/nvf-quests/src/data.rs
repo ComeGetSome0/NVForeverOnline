@@ -173,6 +173,11 @@ impl Game {
         self.entries.iter().find(|e| e.what == What::Item && e.form == form && e.plugin.eq_ignore_ascii_case(plugin))
     }
 
+    /// The record of a container, the same way.
+    pub fn container(&self, plugin: &str, form: u32) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.what == What::Container && e.form == form && e.plugin.eq_ignore_ascii_case(plugin))
+    }
+
     /// The perk of this Editor ID.
     pub fn perk(&self, edid: &str) -> Option<&Entry> {
         self.entries.iter().find(|e| e.what == What::Perk && e.edid.eq_ignore_ascii_case(edid))

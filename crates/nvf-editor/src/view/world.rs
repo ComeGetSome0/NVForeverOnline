@@ -76,6 +76,8 @@ pub enum Ask {
     Body { edid: String, wear: Vec<String> },
     /// The model of a base by its Editor ID ([`own_thing`]), which stays.
     Thing(String),
+    /// The model of the container with this Editor ID.
+    Chest(String),
     /// Where the reference stands: answered by [`Tell::Where`].
     Where(String),
 }
@@ -112,8 +114,8 @@ pub enum Tell {
     DropModel(String),
     Texture(String, Option<Image>),
     DropTexture(String),
-    /// The body of an NPC of the author's by its name ([`own_body`]), which is the model's
-    /// too, and why there is none.
+    /// The body of an NPC of the author's by its name ([`own_body`]), or a container
+    /// ([`own_chest`]), which is the model's too, and why there is none.
     Body(String, Option<String>),
     Grass(Square, Vec<(String, Vec<Stood>)>),
     DropGrass(Square),
@@ -134,6 +136,11 @@ pub fn own_body(edid: &str, wear: &[String]) -> String {
 /// The name of the model of a base that an author has something stand as.
 pub fn own_thing(edid: &str) -> String {
     format!("thing:{edid}").to_ascii_lowercase()
+}
+
+/// The name the model of an author's container goes by.
+pub fn own_chest(edid: &str) -> String {
+    format!("chest:{edid}").to_ascii_lowercase()
 }
 
 /// Ground is brought this many squares further than what stands on it.
@@ -437,6 +444,20 @@ impl Reader<'_> {
                 self.shelf.models.insert(name.clone(), (1, None));
                 let why = made.as_ref().err().cloned();
                 self.made(name.clone(), made.ok().map(|b| (b.model, b.textures)));
+                (self.tell)(Tell::Body(name, why));
+            }
+            Ask::Chest(edid) => {
+                let name = own_chest(&edid);
+                if self.shelf.models.contains_key(&name) {
+                    return;
+                }
+                let base = self.morgue.forms.by_edid(&edid).map(|f| f.0);
+                let path = base.and_then(|b| base_object(self.lo, self.schema, b)).ok_or_else(|| format!("no {edid}")).and_then(|o| o.world_model_path().ok_or_else(|| format!("{edid} has no model")));
+                let why = path.as_ref().err().cloned();
+                if let (Ok(path), Some(base)) = (path, base) {
+                    // Held for good: the author may turn back to it.
+                    self.hold_model(&name, Make::Nif { path, base });
+                }
                 (self.tell)(Tell::Body(name, why));
             }
         }

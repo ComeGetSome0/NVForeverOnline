@@ -344,11 +344,27 @@ impl App {
         }
     }
 
+    /// The same for the containers.
+    pub fn name_chests(&mut self) {
+        for c in self.book.chests.values_mut() {
+            c.name = c.name.trim().to_string();
+            c.loot = c.loot.trim().to_string();
+        }
+        let new: Vec<(String, String)> = self.book.chests.values().filter(|c| !self.folder.kept.chests.contains_key(&c.id)).map(|c| (c.id.clone(), c.name.clone())).collect();
+        for (id, name) in new {
+            if !named_so(&id, &id_of(&name)) {
+                let made = self.book.rename_chest(&id, &name);
+                self.world.chest_renamed(&id, &made);
+            }
+        }
+    }
+
     pub fn save(&mut self) {
         self.name_ids();
         self.name_npcs();
         self.name_points();
         self.name_sites();
+        self.name_chests();
         self.world.settle();
         self.look();
         // A copy of a server's may be kept unfinished: it is checked before it is published.
@@ -380,6 +396,12 @@ impl App {
             if before.is_none_or(|b| !b.same_as(s)) {
                 s.author = self.settings.author.trim().to_string();
                 s.made = when.clone();
+            }
+        }
+        for (id, c) in &mut self.book.chests {
+            if self.folder.kept.chests.get(id).is_none_or(|b| !b.same_as(c)) {
+                c.author = self.settings.author.trim().to_string();
+                c.made = when.clone();
             }
         }
         let order = self.game.as_ref().map(|g| g.order.clone()).unwrap_or_default();
@@ -706,6 +728,7 @@ impl App {
                 }
                 ("world", place) => self.show_world(place),
                 ("site", id) => self.show_site(id),
+                ("chest", id) => self.show_chest(id),
                 ("rule", id) => {
                     let (w, name) = id.split_once(' ').unwrap_or((id, ""));
                     if let Some(s) = nvf_quests::rows::Sort::of_word(w) {
@@ -806,25 +829,28 @@ impl App {
             let npc = self.shown_npc();
             let rule = self.rules.picked().filter(|_| self.rules.on);
             let site = self.world.site.as_ref().filter(|_| self.world.on);
-            let shown = |p: &Problem| if self.world.on && p.site.is_some() { p.site.as_ref() == site } else if self.rules.on { p.row == rule && rule.is_some() } else if npc.is_some() { p.npc == npc } else { p.quest == self.selected };
+            let chest = self.world.chest().filter(|_| self.world.on);
+            let shown = |p: &Problem| if p.chest.is_some() { p.chest.as_ref() == chest } else if self.world.on && p.site.is_some() { p.site.as_ref() == site } else if self.rules.on { p.row == rule && rule.is_some() } else if npc.is_some() { p.npc == npc } else { p.quest == self.selected };
             list.sort_by_key(|p| (!shown(p), !p.error));
             for p in list {
-                if !p.error && (p.quest.is_some() || p.npc.is_some() || p.row.is_some()) && !shown(p) {
+                if !p.error && (p.quest.is_some() || p.npc.is_some() || p.row.is_some() || p.chest.is_some()) && !shown(p) {
                     continue;
                 }
                 let node = p.node.as_ref().map(|n| format!(", {n}")).unwrap_or_default();
                 let who = p.quest.as_ref().map(|q| format!("{q}{node}: ")).or_else(|| p.row.as_ref().map(|r| format!("{}. ", self.rule_called(r)))).unwrap_or_default();
                 let text = RichText::new(format!("{who}{}", p.text.of(words))).color(if p.error { RED } else { AMBER });
                 if ui.add(egui::Label::new(text).sense(egui::Sense::click())).clicked() {
-                    go = Some((p.quest.clone(), p.node.clone(), p.npc.clone(), p.row.clone(), p.site.clone()));
+                    go = Some((p.quest.clone(), p.node.clone(), p.npc.clone(), p.row.clone(), p.site.clone(), p.chest.clone()));
                 }
             }
             if self.problems.is_empty() && self.said.is_none() && !self.stale {
                 ui.label(RichText::new(self.t("Nothing is wrong", "Ошибок нет")).weak());
             }
         });
-        if let Some((quest, node, npc, row, site)) = go {
-            if let Some(site) = site {
+        if let Some((quest, node, npc, row, site, chest)) = go {
+            if let Some(chest) = chest {
+                self.show_chest(&chest);
+            } else if let Some(site) = site {
                 self.show_site(&site);
             } else if let Some(row) = row {
                 self.show_rule(&row);

@@ -1,15 +1,16 @@
 --!nonstrict
 -- Quests, farms and the notice board kept by the server (tools/online/server/scripts/
 -- README.md, online-server.md §26.205, §26.255). This file only reads what there is and
--- hands it to the modules in lib/: each quest, NPC, farm and closed place is a file of its
--- own in quests/, npcs/, farms/ and places/, the notice board's are in board/. Rows of the older layout,
--- all in package.toml, still work beside them.
+-- hands it to the modules in lib/: each quest, NPC, farm, closed place and container is a file
+-- of its own in quests/, npcs/, farms/, places/ and chests/, the notice board's are in board/.
+-- Rows of the older layout, all in package.toml, still work beside them.
 
 local quest = require("lib/quest")
 local farm = require("lib/farm")
 local board = require("lib/board")
 local graph = require("lib/graph")
 local crowd = require("lib/people")
+local chests = require("lib/chests")
 local dungeon = require("lib/dungeon")
 local terms = require("lib/terms")
 local cfg = nvf.config
@@ -80,6 +81,13 @@ for key, row in own do
 	try("the NPC " .. key, crowd.define, key, row, points, people[key].name)
 end
 crowd.run()
+
+-- The containers put into the world in the editor (lib/chests.luau, §26.295).
+for _, f in files("chests") do
+	local id = string.match(f.path, "[^/]+$")
+	try("the container " .. id, chests.define, id, f.row, points)
+end
+chests.run()
 
 -- The closed places the dungeons are in (lib/dungeon.luau, §26.289).
 local places = {}

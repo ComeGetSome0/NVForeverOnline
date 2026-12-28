@@ -5,6 +5,7 @@
 
 mod body;
 pub mod captures;
+mod chests;
 mod far;
 #[cfg(test)]
 mod fake;
@@ -293,7 +294,17 @@ impl Viewport {
         name
     }
 
-    /// Why the body cannot be shown.
+    /// The model of the container `edid`, asked for once.
+    pub fn chest(&mut self, edid: &str) -> String {
+        let name = world::own_chest(edid);
+        if !self.bodies.contains_key(&name) && self.ready() {
+            self.bodies.insert(name.clone(), None);
+            self.ask(Ask::Chest(edid.to_string()));
+        }
+        name
+    }
+
+    /// Why the body, or the container, cannot be shown.
     pub fn body_problem(&self, name: &str) -> Option<&String> {
         self.bodies.get(name)?.as_ref()
     }
@@ -845,6 +856,15 @@ mod tests {
         assert!(v.model("thing:nothing").is_none());
         let t = v.thing_at(Vec3::new(-180.0, 160.0, 300.0), -Vec3::Z, 1000.0).unwrap();
         assert_eq!((t.what.as_str(), &t.sig, t.reference, t.name.as_ref()), ("FakeBarrel", b"STAT", 0xA92, None));
+    }
+
+    #[test]
+    fn an_authors_container_is_shown_as_the_game_has_it() {
+        let go = Ask::Go { cell: "FakeHouseInterior".into(), at: [0.0; 2], reach: 1, grass: false, far: false };
+        let v = views(hear(vec![Ask::Chest("FakeCrate".into()), go, Ask::Chest("Nothing".into())]));
+        let m = v.model("chest:fakecrate").expect("it stays while the camera goes elsewhere");
+        assert!((m.high.z - 80.0).abs() < 0.1 && m.textures().any(|t| t.ends_with("barrel.dds")));
+        assert!(v.body_problem("chest:fakecrate").is_none() && v.body_problem("chest:nothing").is_some());
     }
 
     /// Not a check: the fake game in the folder `NVF_EDITOR_FAKE`, to look at the window with.

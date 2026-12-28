@@ -234,6 +234,8 @@ pub struct Scripts {
     ways: BTreeMap<(String, String), Option<f32>>,
     /// The routes of those the packages spawned (`nvf.world.manner`).
     beats: super::beats::Beats,
+    /// The containers they keep stocked (`nvf.world.stock`).
+    stocks: super::stocks::Stocks,
 }
 
 impl Scripts {
@@ -488,6 +490,13 @@ pub(in crate::online) fn scripts_server(
                     Ok(())
                 })
             }
+            Action::Stock { tag, preset, minutes, fresh } => {
+                let refs: Vec<u32> = host.spawns().into_iter().filter(|(p, t, _)| *p == package && t == tag).flat_map(|(_, _, r)| r).collect();
+                match super::stocks::set(&mut scripts.stocks, host, sim, &package, &refs, preset, *minutes, *fresh, real) {
+                    0 => Err(format!("no container with the tag {tag:?}")),
+                    _ => Ok(()),
+                }
+            }
             Action::Spawn { tag: Some(tag), .. } => {
                 let from = sim.world.next_created();
                 let r = act(online_state, chars, &mut persist, &mut sessions, &mut vet, sim, rt, &package, &a, &mut scripts.windows, now);
@@ -508,6 +517,7 @@ pub(in crate::online) fn scripts_server(
         }
     }
     scripts.beats.step(sim, rt, now);
+    scripts.stocks.step(host, online_state, chars, &mut persist, sim, rt, real, now);
     // The store's writes, to the database.
     let writes = host.take_store_writes();
     if !writes.is_empty() {
@@ -1145,7 +1155,7 @@ fn act(
             }
         }
         // The host's own rows are taken in `scripts_server`, before this.
-        Action::Despawn { .. } | Action::Manner { .. } => return Err("it is made with the host's tags".into()),
+        Action::Despawn { .. } | Action::Manner { .. } | Action::Stock { .. } => return Err("it is made with the host's tags".into()),
         Action::ResetCell { cell } => {
             let cells = cells_of(&rt.game, cell)?;
             let players: std::collections::BTreeSet<FormId> = online_state.peers.stand_ins(sessions).into_values().filter_map(|(a, _)| a).collect();
