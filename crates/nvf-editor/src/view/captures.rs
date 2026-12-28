@@ -191,7 +191,7 @@ impl App {
             }
         }
         self.place_part(&name, part, &format!("{POINT}{point}"));
-        self.world.picked = Some(Picked { point, npc: None, row: Some((Sort::Capture, name.clone())) });
+        self.world.picked = Some(Picked { point, npc: None, chest: None, row: Some((Sort::Capture, name.clone())) });
         Some(name)
     }
 
@@ -252,7 +252,7 @@ impl App {
     /// Its terminal as what is picked.
     pub(super) fn capture_picked(&self, id: &Id) -> Picked {
         let point = self.book.rows.get(id).and_then(|r| r.point_in(Part::Terminal.key())).map(|p| p.0.to_string());
-        Picked { point: point.unwrap_or_default(), npc: None, row: Some(id.clone()) }
+        Picked { point: point.unwrap_or_default(), npc: None, chest: None, row: Some(id.clone()) }
     }
 
     /// The reference of the game the ring of its zone is round, or its terminal.
@@ -327,7 +327,7 @@ impl App {
                     self.world.picked = Some(self.capture_picked(id));
                     self.world.marker = Some(reference);
                 } else {
-                    self.go_to(Picked { point, npc: None, row: Some(id.clone()) });
+                    self.go_to(Picked { point, npc: None, chest: None, row: Some(id.clone()) });
                 }
             }
             Act::Put(part) | Act::Take(part) => {
