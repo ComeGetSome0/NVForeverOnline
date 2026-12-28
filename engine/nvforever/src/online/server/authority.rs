@@ -46,6 +46,9 @@
 //!   Any other is not taken at all: the server goes on as if it had not come (its area, its
 //!   stand-in, what the others are sent), and the player is put back. A player's first
 //!   state is where the server sends its character. The server's own netbots are let be.
+//!   **A way within one place** (§26.293, [`Passages::across`]): a gate or a ladder that ends
+//!   a few hundred units from where it begins is no run, no climb, no way through a wall
+//!   and no fall: the move is taken as any other trip's ([`Authority::crossing`]).
 //!   Test aid `NVF_SERVER_TEST_ANY_MOVE` (the server's): every change of place is taken,
 //!   for checks that move a player by its game's test aids.
 //!
@@ -276,6 +279,9 @@ pub struct Authority {
     /// those whose state is refused: since when, and when last put back.
     at: BTreeMap<SessionId, (Place, [f32; 3], f32)>,
     expected: BTreeMap<SessionId, Put>,
+    /// Players whose last state came by a way within its place: which place, and when it
+    /// was heard ([`Authority::crossing`]).
+    across: BTreeMap<SessionId, (Place, f32)>,
     astray: BTreeMap<SessionId, (f32, f32)>,
     /// Refusals by player and kind: how many, and when last logged.
     refused: BTreeMap<(SessionId, &'static str), (u32, f32)>,
@@ -304,6 +310,7 @@ impl Authority {
         self.refused.retain(|(id, _), _| here(*id));
         self.at.retain(|id, _| here(*id));
         self.expected.retain(|id, _| here(*id));
+        self.across.retain(|id, _| here(*id));
         self.astray.retain(|id, _| here(*id));
         self.air.retain(|id, _| here(*id));
         self.landed.retain(|(id, _)| here(*id));
@@ -374,6 +381,30 @@ impl Authority {
         true
     }
 
+    /// A trip by a way within `place` (module notes) that player `id`'s states made: `None`,
+    /// none is under way. The stand-in follows the states `delay` seconds behind and may be
+    /// drawn between a trip's two ends meanwhile, so till then its moves are not judged and
+    /// it is held where it was (`Some(false)`); then it is at `feet`, where the way led, and
+    /// that is taken like any other trip's arrival (`Some(true)`).
+    pub(in crate::online) fn crossing(&mut self, id: SessionId, place: Place, feet: [f32; 3], delay: f32, now: f32) -> Option<bool> {
+        let &(to, at) = self.across.get(&id)?;
+        if to != place {
+            // Elsewhere since: that is judged by itself.
+            self.across.remove(&id);
+            return None;
+        }
+        if now < at + delay {
+            return Some(false);
+        }
+        self.across.remove(&id);
+        self.air.remove(&id);
+        self.moves.insert(id, Move { place, feet, at: now, settle_until: now + SETTLE, seat_until: now });
+        if let Some(h) = self.held.get_mut(&id) {
+            h.0 = f32::MAX;
+        }
+        Some(true)
+    }
+
     /// Player `id`, at `feet` in `place`, was not heard anew for `dt` more seconds (module
     /// notes): they count neither as time in the air nor as time its moves were refused, and
     /// what was judged there stands: whether it was taken. `said`: only its own game says so
@@ -427,7 +458,14 @@ impl Authority {
                 None => !self.expected.contains_key(&id),
                 Some(&(p, f, at)) => {
                     let d = (f[0] - feet[0]).hypot(f[1] - feet[1]);
-                    (p == place && (d < TELEPORT || d <= MAX_SPEED * (now - at))) || {
+                    let run = p == place && (d < TELEPORT || d <= MAX_SPEED * (now - at));
+                    if let Some(w) = ways.filter(|_| run) {
+                        how = w.across((p, f), to, passable);
+                        if how.is_some() {
+                            self.across.insert(id, (place, now));
+                        }
+                    }
+                    run || {
                         let others: Vec<(Place, [f32; 3])> = self.at.iter().filter(|(o, _)| **o != id).map(|(_, a)| (a.0, a.1)).collect();
                         how = match ways {
                             Some(w) => w.way((p, f), to, &others, passable, travels),
@@ -905,6 +943,38 @@ mod tests {
         assert!(!a.judge_place(Some(&ways), &|_| true, true, who(0), shop, [9_000.0, 0.0, 0.0], 16.1));
         assert!(a.judge_place(Some(&ways), &|_| true, true, who(0), shop, [9_000.0, 0.0, 0.0], 25.0));
         assert!(!a.judge_place(Some(&ways), &|_| true, true, who(0), shop, [f32::NAN, 0.0, 0.0], 26.0));
+    }
+
+    /// A ladder whose two ends are in one place (§26.293): taken, no fall down it, and the
+    /// same move with no ladder there refused.
+    #[test]
+    fn a_door_within_one_place_is_taken() {
+        let dam = Place::Exterior(1);
+        let (foot, top) = ([0.0, 0.0, 0.0], [180.0, 0.0, 1310.0]);
+        let ways = Passages::of(vec![((dam, foot), (dam, top)), ((dam, top), (dam, foot))], Vec::new(), Vec::new());
+        let mut a = Authority::default();
+        let go = |a: &mut Authority, ways: &Passages, feet, now| a.judge_place(Some(ways), &|_| true, false, who(0), dam, feet, now);
+        assert!(go(&mut a, &ways, foot, 0.0));
+        assert_eq!(a.crossing(who(0), dam, foot, 0.1, 0.0), None);
+        assert!(a.check_move(who(0), dam, foot, 0.0, false, Some(0.0)));
+        // Up.
+        assert!(go(&mut a, &ways, top, 5.0));
+        assert_eq!(a.crossing(who(0), dam, [90.0, 0.0, 600.0], 0.1, 5.05), Some(false), "on its way");
+        assert_eq!(a.last(who(0)), Some((dam, foot)), "held there");
+        assert_eq!(a.crossing(who(0), dam, top, 0.1, 5.11), Some(true));
+        assert_eq!(a.crossing(who(0), dam, top, 0.1, 5.15), None, "once");
+        assert!(go(&mut a, &ways, [200.0, 0.0, 1310.0], 5.2));
+        assert!(a.check_move(who(0), dam, [200.0, 0.0, 1310.0], 5.2, true, Some(0.0)), "judged from its top on");
+        // Down again: no fall.
+        assert!(go(&mut a, &ways, foot, 9.0));
+        assert_eq!(a.crossing(who(0), dam, foot, 0.1, 9.11), Some(true));
+        assert!(a.check_move(who(0), dam, foot, 9.2, false, Some(0.0)));
+        assert!(a.falls().is_empty());
+        // No ladder there: from the foot, a tenth of a second before.
+        assert!(a.check_move(who(0), dam, foot, 12.0, false, Some(0.0)));
+        assert!(go(&mut a, &Passages::default(), top, 12.0));
+        assert_eq!(a.crossing(who(0), dam, top, 0.1, 12.11), None);
+        assert!(!a.check_move(who(0), dam, top, 12.11, false, Some(0.0)));
     }
 
     /// A door that leads elsewhere is no way while it is locked to the player (§26.20).

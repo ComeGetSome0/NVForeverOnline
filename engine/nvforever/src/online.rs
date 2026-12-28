@@ -3260,6 +3260,10 @@ fn stand_ins(
                 if vet.authority.awaited(s, place, now) {
                     return false;
                 }
+                // A gate or a ladder within the place (§26.293).
+                if let Some(taken) = vet.authority.crossing(s, place, feet, DELAY, now) {
+                    return taken;
+                }
                 if let Some(taken) = (silent || still).then(|| vet.authority.pause(s, place, feet, time.delta_secs(), !silent)).flatten() {
                     return taken;
                 }
