@@ -723,7 +723,7 @@ impl Book {
     pub fn by_point<'a>(&'a self, id: &'a str) -> impl Iterator<Item = By<'a>> {
         let quests = self.quests.values().filter(move |q| q.nodes.iter().any(|n| n.point == id)).map(By::Quest);
         let npcs = self.npcs.values().filter(move |n| n.body.as_ref().is_some_and(|b| b.points().any(|p| p == id))).map(By::Npc);
-        quests.chain(npcs).chain(self.rows.iter().filter(move |(_, r)| r.text("point") == id).map(|(i, _)| By::Row(i))).chain(self.sites.values().filter(move |s| s.points().any(|p| p == id)).map(By::Site))
+        quests.chain(npcs).chain(self.rows.iter().filter(move |(_, r)| r.points().any(|p| p == id)).map(|(i, _)| By::Row(i))).chain(self.sites.values().filter(move |s| s.points().any(|p| p == id)).map(By::Site))
     }
 
     /// The dungeons in the place `id`.
@@ -761,9 +761,7 @@ impl Book {
         for at in nodes.chain(self.npcs.values_mut().filter_map(|n| n.body.as_mut()).flat_map(Body::points_mut)).filter(|p| *p == from) {
             at.clone_from(&id);
         }
-        for r in self.rows.values_mut().filter(|r| r.text("point") == from) {
-            r.set("point", &id);
-        }
+        self.rows.values_mut().for_each(|r| r.rename_point(from, &id));
         for s in self.sites.values_mut().flat_map(Site::spots_mut).filter(|s| *s == from) {
             s.clone_from(&id);
         }
@@ -805,6 +803,9 @@ impl Book {
                         r.set_list("loot", new);
                     }
                 }
+                for (_, r) in self.rows.iter_mut().filter(|((s, _), r)| *s == Sort::Capture && is(r.text("loot"))) {
+                    r.set("loot", &name);
+                }
                 for t in self.quests.values_mut().filter_map(|q| q.dungeon.as_mut()).flat_map(|d| &mut d.tiers).filter(|t| is(&t.loot)) {
                     t.loot.clone_from(&name);
                 }
@@ -820,7 +821,7 @@ impl Book {
             }
             // Its name is what players read.
             Sort::Zone | Sort::Respawn => row.set("name", &name),
-            Sort::Vendor => {}
+            Sort::Vendor | Sort::Capture => {}
         }
         self.rows.insert((*sort, name.clone()), row);
         name

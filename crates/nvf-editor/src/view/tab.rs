@@ -17,6 +17,7 @@ use nvf_quests::folder::Thing;
 use nvf_quests::points::{Point, MOST};
 use nvf_quests::rows::{self, Id, Row, Sort};
 use nvf_quests::sites::Site;
+use super::captures::{self, Part};
 use super::sites::At;
 use std::collections::BTreeMap;
 
@@ -29,6 +30,9 @@ pub(super) enum Tool {
     NewNpc,
     /// A new safe zone or respawn point.
     Rule(Sort),
+    /// A part of the capture of that name, put by the click or taken from the game's things
+    /// (`true`); no name: a new one.
+    Capture(Option<String>, Part, bool),
     /// Give an NPC of the book its place.
     Put(String),
     /// One more point of an NPC's route.
@@ -47,14 +51,14 @@ enum Hold {
     Turn,
     /// Lift it: the height it had, and the pointer's then.
     Lift(f32, f32),
-    /// The edge of a safe zone.
+    /// The edge of a safe zone, or a capture's.
     Edge,
 }
 
 /// What is picked: a point, and the NPC standing there (or whose route goes there) when it
 /// was picked by its body or name, or
-/// the safe zone or respawn point that is there. One of those on a reference of the game
-/// has no point.
+/// the safe zone, respawn point or capture that is there. One of those on a reference of the
+/// game has no point.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(super) struct Picked {
     pub point: String,
@@ -68,7 +72,7 @@ impl Picked {
     }
 
     /// Whether this is what `o` shows.
-    fn is(&self, o: &Own) -> bool {
+    pub(super) fn is(&self, o: &Own) -> bool {
         self.point == o.point && (self.npc.is_none() || self.npc == o.npc) && (self.row.is_none() || self.row == o.row)
     }
 }
@@ -77,7 +81,7 @@ impl Picked {
 const ROUTE: Color32 = Color32::from_rgb(150, 205, 255);
 
 /// The rules that have a spot in the world, with what they are called here.
-const SPOTS: [Sort; 2] = [Sort::Zone, Sort::Respawn];
+const SPOTS: [Sort; 3] = [Sort::Zone, Sort::Respawn, Sort::Capture];
 
 type State = (BTreeMap<String, Point>, BTreeMap<String, Npc>, BTreeMap<Id, Row>, BTreeMap<String, Site>);
 
@@ -207,7 +211,7 @@ impl App {
         let mut on = if was { 1 } else if self.rules.on { 2 } else { 0 };
         ui.selectable_value(&mut on, 0, self.t("Quests", "Квесты"));
         ui.selectable_value(&mut on, 1, self.t("World", "Мир")).on_hover_text(self.t("The game's places as they are: put points and your NPCs there with the mouse", "Места игры как они есть: точки и свои NPC ставятся туда мышью"));
-        ui.selectable_value(&mut on, 2, self.t("Server", "Сервер")).on_hover_text(self.t("The server's rules: loot, merchants, events, safe zones, respawn points", "Правила сервера: лут, торговцы, события, safe zones, точки respawn"));
+        ui.selectable_value(&mut on, 2, self.t("Server", "Сервер")).on_hover_text(self.t("The server's rules: loot, merchants, events, safe zones, respawn and capture points", "Правила сервера: лут, торговцы, события, safe zones, точки respawn и захвата"));
         self.rules.on = on == 2;
         self.world.on = on == 1;
         if was != self.world.on {
@@ -282,13 +286,14 @@ impl App {
         if let Some(at) = self.book.points.get(&p.point) {
             return Some(Some((at.cell.clone(), spot(at))));
         }
-        let r = p.row.as_ref().and_then(|id| self.book.rows.get(id)).filter(|r| r.has("place"));
-        let Some(r) = r else { return Some(None) };
-        let at = self.world.view.stands(r.text("place").trim())?;
+        let r = p.row.as_ref().and_then(|id| Some((id.0, self.book.rows.get(id)?)));
+        let place = r.and_then(|(sort, r)| if sort == Sort::Capture { App::capture_reference(r) } else { Some(r.text("place").trim()).filter(|p| !p.is_empty()) });
+        let Some(place) = place else { return Some(None) };
+        let at = self.world.view.stands(place)?;
         Some(at.map(|(cell, at)| (cell.clone(), Vec3::from(*at))))
     }
 
-    /// The safe zones and respawn points of the book.
+    /// The safe zones, respawn points and captures of the book.
     fn spots(&self) -> BTreeMap<Id, Row> {
         self.book.rows.iter().filter(|((s, _), _)| SPOTS.contains(s)).map(|(i, r)| (i.clone(), r.clone())).collect()
     }
@@ -352,9 +357,17 @@ impl App {
     fn still_there(&mut self) {
         if let Some(mut p) = self.world.picked.take() {
             let row = p.row.as_ref().map(|id| self.book.rows.get(id));
-            if let Some(Some(r)) = row {
-                p.point = r.text("point").to_string();
+            match (row, &p.row) {
+                // Any of its parts may be the one.
+                (Some(Some(r)), Some(id)) if id.0 == Sort::Capture => {
+                    if !r.points().any(|at| at == p.point) {
+                        p = self.capture_picked(id);
+                    }
+                }
+                (Some(Some(r)), _) => p.point = r.text("point").to_string(),
+                _ => {}
             }
+            let row = p.row.as_ref().map(|id| self.book.rows.get(id));
             let gone = matches!(row, Some(None)) || (p.row.is_none() && !self.book.points.contains_key(&p.point));
             self.world.picked = (!gone).then_some(p);
         }
@@ -426,6 +439,12 @@ impl App {
                     if r.on_hover_text(about).clicked() {
                         self.world.tool = Tool::Rule(sort);
                     }
+                }
+                let kept = self.kept_there(Sort::Capture);
+                let r = ui.add_enabled(kept, egui::Button::selectable(matches!(tool, Tool::Capture(..)), self.t("+ Capture point", "+ Точка захвата")));
+                let r = r.on_disabled_hover_text(self.t("The server keeps no such rules yet: the page Server tells how to turn them on", "Сервер пока не ведёт такие правила: на странице «Сервер» написано, как включить"));
+                if r.on_hover_text(self.t("For factions: click where its terminal stands, then its chest, then drag the zone's edge", "Для фракций: кликни, где терминал, потом где ящик, затем потяни край зоны")).clicked() {
+                    self.world.tool = Tool::Capture(None, Part::Terminal, false);
                 }
                 // The route of whom is picked.
                 let who = self.world.picked.as_ref().and_then(|p| p.npc.clone()).filter(|k| self.book.npcs.get(k).and_then(|n| n.body.as_ref()).is_some_and(|b| b.route.len() < ROUTE_MAX));
@@ -501,7 +520,11 @@ impl App {
     }
 
     pub(super) fn sort_colour(sort: Sort) -> Color32 {
-        if sort == Sort::Zone { Color32::from_rgb(90, 215, 235) } else { Color32::from_rgb(225, 140, 255) }
+        match sort {
+            Sort::Zone => Color32::from_rgb(90, 215, 235),
+            Sort::Capture => Color32::from_rgb(255, 205, 80),
+            _ => Color32::from_rgb(225, 140, 255),
+        }
     }
 
     /// The author's points and NPCs, and all the places of the game.
@@ -553,6 +576,14 @@ impl App {
                     any = true;
                     let id = (sort, name.clone());
                     let on = picked.as_ref().is_some_and(|p| p.row.as_ref() == Some(&id));
+                    if sort == Sort::Capture {
+                        let wrong = self.problems.iter().any(|p| p.error && p.row.as_ref() == Some(&id));
+                        let text = RichText::new(self.capture_called(name));
+                        if ui.push_id(("capture", name), |ui| ui.selectable_label(on, if wrong { text.color(RED) } else { text })).inner.on_hover_text(name).clicked() {
+                            go = Some(self.capture_picked(&id));
+                        }
+                        continue;
+                    }
                     let place = r.text("place").trim();
                     let lost = if r.has("point") { !self.book.points.contains_key(r.text("point")) } else { r.has("place") && self.world.view.stands(place) == Some(None) };
                     let about = if lost {
@@ -579,7 +610,7 @@ impl App {
             let mut any = false;
             // Where one of those above stands is told by them.
             let theirs = self.book.npcs.values().filter_map(|n| n.body.as_ref()).flat_map(|b| b.points()).map(String::as_str);
-            let theirs: Vec<&str> = theirs.chain(self.book.rows.iter().filter(|((s, _), _)| SPOTS.contains(s)).map(|(_, r)| r.text("point"))).chain(self.book.sites.values().flat_map(Site::points)).collect();
+            let theirs: Vec<&str> = theirs.chain(self.book.rows.iter().filter(|((s, _), _)| SPOTS.contains(s)).flat_map(|(_, r)| r.points())).chain(self.book.sites.values().flat_map(Site::points)).collect();
             for p in self.book.points.values().filter(|p| !theirs.contains(&p.id.as_str()) && fits(&format!("{} {} {}", p.name, p.place, p.cell))) {
                 any = true;
                 let on = picked.as_ref().is_some_and(|s| s.point == p.id && s.npc.is_none() && s.row.is_none());
@@ -654,6 +685,9 @@ impl App {
             return;
         };
         let there = self.book.points.get(&picked.point).cloned();
+        if let Some(id) = picked.row.clone().filter(|id| id.0 == Sort::Capture) {
+            return self.capture_card(ui, &id, there);
+        }
         if picked.row.is_some() {
             self.row_form(ui, &picked);
         }
@@ -684,22 +718,9 @@ impl App {
             if picked.row.is_none() || self.book.by_point(&p.id).nth(1).is_some() {
                 row(ui, self.t("Name", "Имя"), |ui| ui.add(egui::TextEdit::singleline(&mut p.name).id_salt(&p.id).desired_width(170.0)));
             }
-            row(ui, self.t("Place", "Место"), |ui| ui.label(self.world.view.name_of(&p.cell)).on_hover_text(&p.cell));
-            for (name, v) in [("X", &mut p.x), ("Y", &mut p.y), ("Z", &mut p.z)] {
-                row(ui, name, |ui| ui.add(egui::DragValue::new(v).speed(1.0).max_decimals(1)));
-            }
-            if !picked.row.as_ref().is_some_and(|r| r.0 == Sort::Zone) {
-                row(ui, self.t("Faces", "Смотрит"), |ui| ui.add(egui::DragValue::new(&mut p.yaw).speed(1.0).suffix("°").max_decimals(1)));
-            }
-            p.yaw = turn(p.yaw);
-            ui.add_space(4.0);
+            self.point_numbers(ui, &mut p, !picked.row.as_ref().is_some_and(|r| r.0 == Sort::Zone));
             ui.horizontal_wrapped(|ui| {
-                if ui.button(self.t("On the floor", "На пол")).on_hover_text("End").clicked() {
-                    self.drop_down(&mut p);
-                }
-                if ui.button(self.t("Look at it", "Показать")).on_hover_text("F").clicked() {
-                    self.world.view.look_at(&p.cell, spot(&p));
-                }
+                self.point_moves(ui, &mut p);
                 let away = if picked.npc.is_some() { self.t("Take away from here", "Убрать отсюда") } else { self.t("Delete", "Удалить") };
                 if ui.button(RichText::new(away).color(RED)).on_hover_text("Delete").clicked() {
                     self.take_away();
@@ -744,6 +765,68 @@ impl App {
         if p.fits() {
             if let Some(there) = self.book.points.get_mut(&picked.point).filter(|t| **t != p) {
                 *there = p;
+            }
+        }
+    }
+
+    fn point_numbers(&self, ui: &mut egui::Ui, p: &mut Point, faces: bool) {
+        row(ui, self.t("Place", "Место"), |ui| ui.label(self.world.view.name_of(&p.cell)).on_hover_text(&p.cell));
+        for (name, v) in [("X", &mut p.x), ("Y", &mut p.y), ("Z", &mut p.z)] {
+            row(ui, name, |ui| ui.add(egui::DragValue::new(v).speed(1.0).max_decimals(1)));
+        }
+        if faces {
+            row(ui, self.t("Faces", "Смотрит"), |ui| ui.add(egui::DragValue::new(&mut p.yaw).speed(1.0).suffix("°").max_decimals(1)));
+        }
+        p.yaw = turn(p.yaw);
+        ui.add_space(4.0);
+    }
+
+    fn point_moves(&mut self, ui: &mut egui::Ui, p: &mut Point) {
+        if ui.button(self.t("On the floor", "На пол")).on_hover_text("End").clicked() {
+            self.drop_down(p);
+        }
+        if ui.button(self.t("Look at it", "Показать")).on_hover_text("F").clicked() {
+            self.world.view.look_at(&p.cell, spot(p));
+        }
+    }
+
+    /// The card of the capture that is picked, with the numbers of the part at the point.
+    fn capture_card(&mut self, ui: &mut egui::Ui, id: &Id, there: Option<Point>) {
+        let Some(was) = self.book.rows.get(id).cloned() else { return };
+        let (mut r, mut act, mut to, mut p) = (was.clone(), None, None, there.clone());
+        egui::ScrollArea::vertical().id_salt(("capture card", &id.1)).auto_shrink([false, false]).show(ui, |ui| {
+            ui.push_id(&id.1, |ui| {
+                ui.label(RichText::new(self.sort_name(id.0)).color(Self::sort_colour(id.0)).strong());
+                self.capture_fields(ui, &mut r, &mut act);
+                to = self.rule_name(ui, id);
+                if let Some(p) = &mut p {
+                    head(ui, &p.name);
+                    self.point_numbers(ui, p, true);
+                    ui.horizontal_wrapped(|ui| self.point_moves(ui, p));
+                }
+                ui.add_space(8.0);
+                if ui.button(RichText::new(self.t("Delete the capture point", "Удалить точку захвата")).color(RED)).clicked() {
+                    self.drop_capture(id);
+                    self.world.picked = None;
+                }
+            });
+        });
+        // It may have been deleted, and its place chosen anew.
+        if r != was && self.book.rows.get(id) == Some(&was) {
+            self.book.rows.insert(id.clone(), r);
+        }
+        if let (Some(p), Some(was)) = (p, there) {
+            if let Some(at) = self.book.points.get_mut(&p.id).filter(|at| p != was && **at == was && p.fits()) {
+                *at = p;
+            }
+        }
+        if let Some(act) = act {
+            self.capture_act(id, act);
+        }
+        if let Some(to) = to {
+            let name = self.book.rename_row(id, &to);
+            if let Some(p) = self.world.picked.as_mut().filter(|p| p.row.as_ref() == Some(id)) {
+                p.row = Some((id.0, name));
             }
         }
     }
@@ -818,6 +901,11 @@ impl App {
     /// place with it when no one else needs it); a rule goes with its point likewise.
     pub(super) fn take_away(&mut self) {
         let Some(p) = self.world.picked.clone() else { return };
+        if let Some(id) = p.row.as_ref().filter(|id| id.0 == Sort::Capture) {
+            self.capture_away(id, &p.point);
+            self.world.picked = self.book.rows.contains_key(id).then(|| self.capture_picked(id));
+            return;
+        }
         if let Some(b) = p.npc.as_ref().and_then(|k| self.book.npcs.get_mut(k)).and_then(|n| n.body.as_mut()) {
             // One point of its route goes, and what comes after it is next; without a route
             // it is put away.
@@ -915,9 +1003,11 @@ impl App {
         for p in self.book.points.values().filter(|p| p.cell.eq_ignore_ascii_case(&self.world.view.cell)).cloned().collect::<Vec<_>>() {
             let who: Vec<&String> = npcs.iter().filter(|(_, at)| *at == p.id).map(|(k, _)| k).collect();
             let rules: Vec<(&Id, &Row)> = self.book.rows.iter().filter(|((s, _), r)| SPOTS.contains(s) && r.text("point") == p.id).collect();
-            let flag = Own { point: p.id.clone(), npc: None, row: None, wide: None, name: p.name.clone(), at: spot(&p), yaw: p.yaw, model: FLAG.into(), tall: 132.0, under: 0, tint: None };
+            // Those of the captures are told below.
+            let captured = self.book.by_point(&p.id).any(|by| matches!(by, By::Row(id) if id.0 == Sort::Capture));
+            let flag = Own { point: p.id.clone(), name: p.name.clone(), at: spot(&p), yaw: p.yaw, model: FLAG.into(), tall: 132.0, faces: true, ..Default::default() };
             for (id, r) in &rules {
-                out.push(Own { row: Some(Id::clone(id)), wide: radius(id, r), name: id.1.clone(), ..flag.clone() });
+                out.push(Own { row: Some(Id::clone(id)), wide: radius(id, r), name: id.1.clone(), faces: id.0 != Sort::Zone, ..flag.clone() });
             }
             // Whose routes go there: which point of them it is.
             let stops: Vec<(String, String)> = self.book.npcs.values().filter_map(|n| {
@@ -929,7 +1019,7 @@ impl App {
             if who.is_empty() && rules.is_empty() && stops.is_empty() && !spots.is_empty() {
                 let tint = spots.first().map(|(at, _)| at.colour());
                 out.push(Own { name: spots.into_iter().map(|(_, name)| name).collect::<Vec<_>>().join(", "), tint, ..flag.clone() });
-            } else if who.is_empty() && rules.is_empty() && stops.is_empty() {
+            } else if who.is_empty() && rules.is_empty() && stops.is_empty() && !captured {
                 out.push(flag.clone());
             }
             for (key, at) in stops {
@@ -939,7 +1029,7 @@ impl App {
                 let (edid, wear) = self.seen_as(key);
                 let body = self.world.view.body(&edid, &wear);
                 let (model, tall) = self.world.view.model(&body).map_or((FLAG.to_string(), 132.0), |m| (body, m.high.z.max(20.0) + 6.0));
-                out.push(Own { point: p.id.clone(), npc: Some(key.clone()), row: None, wide: None, name: self.called(key), at: spot(&p), yaw: p.yaw, model, tall, under: 0, tint: None });
+                out.push(Own { point: p.id.clone(), npc: Some(key.clone()), name: self.called(key), at: spot(&p), yaw: p.yaw, model, tall, faces: true, ..Default::default() });
             }
         }
         // Those at a reference of the game: seen, but not moved here.
@@ -947,11 +1037,12 @@ impl App {
             let here = self.world.view.cell.clone();
             let Some(Some((_, at))) = self.world.view.stands(r.text("place").trim()).map(|s| s.filter(|(cell, _)| cell.eq_ignore_ascii_case(&here))) else { continue };
             let at = Vec3::from(*at);
-            out.push(Own { point: String::new(), npc: None, wide: radius(&id, &r), name: id.1.clone(), row: Some(id), at, yaw: 0.0, model: FLAG.into(), tall: 132.0, under: 0, tint: None });
+            out.push(Own { wide: radius(&id, &r), name: id.1.clone(), row: Some(id), at, model: FLAG.into(), tall: 132.0, ..Default::default() });
         }
         for (name, at, tint) in self.site_markers() {
-            out.push(Own { point: String::new(), npc: None, row: None, wide: None, name, at, yaw: 0.0, model: FLAG.into(), tall: 132.0, under: 0, tint: Some(tint) });
+            out.push(Own { name, at, model: FLAG.into(), tall: 132.0, tint: Some(tint), ..Default::default() });
         }
+        out.extend(self.captures_here());
         // Names of several at one spot are one over another.
         for i in 1..out.len() {
             out[i].under = out[..i].iter().filter(|o| o.at.distance_squared(out[i].at) < 100.0).count();
@@ -971,7 +1062,7 @@ impl App {
         let is_picked = |o: &Own| picked.as_ref().is_some_and(|p| p.is(o));
         let mut stand: Vec<(String, Stood)> = own
             .iter()
-            .map(|o| {
+            .flat_map(|o| {
                 let over = match (o.model == FLAG, is_picked(o)) {
                     (true, true) => [0.45, 1.0, 0.45, 1.0],
                     (true, false) if o.npc.is_some() => ROUTE.to_normalized_gamma_f32(),
@@ -979,7 +1070,8 @@ impl App {
                     (false, true) => [0.45, 1.0, 0.45, 0.25],
                     _ => [0.0; 4],
                 };
-                (o.model.clone(), stood(o.at, o.yaw, over))
+                let table = o.under_it.as_ref().map(|(model, turned)| (model.clone(), stood(o.at, o.yaw + turned, over)));
+                table.into_iter().chain([(o.model.clone(), o.stood(over))])
             })
             .collect();
         // Where the click would put it.
@@ -1098,6 +1190,7 @@ impl App {
             Tool::Point => Some(self.t("Click where the point goes. Esc: never mind", "Кликни, где нужна точка. Esc: отмена").to_string()),
             Tool::NewNpc => Some(self.t("Click where the NPC stands. Esc: never mind", "Кликни, где стоит NPC. Esc: отмена").to_string()),
             Tool::Rule(Sort::Zone) => Some(self.t("Click the middle of the safe zone. Esc: never mind", "Кликни, где середина safe zone. Esc: отмена").to_string()),
+            Tool::Capture(name, part, take) => Some(format!("{}: {}", name.as_ref().map_or(self.t("A new capture point", "Новая точка захвата").to_string(), |n| self.capture_called(n)), self.capture_hint(*part, *take))),
             Tool::Rule(_) => Some(self.t("Click where a killed player comes back. Esc: never mind", "Кликни, где появится убитый игрок. Esc: отмена").to_string()),
             Tool::Stop(k) => Some(format!("{}: {}", self.called(k), self.t("click where they go next, with Shift several. Esc: never mind", "кликни, куда он идёт дальше, с Shift несколько. Esc: отмена"))),
             Tool::Site => Some(self.t("Click where one comes into the dungeon. Esc: never mind", "Кликни, где вход в данж. Esc: отмена").to_string()),
@@ -1163,7 +1256,7 @@ impl App {
     fn edge_shown(&self, paint: &egui::Painter, rect: Rect, o: &Own, picked: bool, pointer: Option<Pos2>) {
         let Some(r) = o.wide else { return };
         let taken = picked && (self.world.hold == Some(Hold::Edge) || self.world.hold.is_none() && pointer.and_then(|p| self.handle_at(rect, o, p)) == Some(Hold::Edge));
-        let colour = if taken { Color32::WHITE } else if picked { GREEN } else { Self::sort_colour(Sort::Zone) };
+        let colour = if taken { Color32::WHITE } else if picked { GREEN } else { Self::sort_colour(o.row.as_ref().map_or(Sort::Zone, |r| r.0)) };
         let line = |to: Vec<Option<Pos2>>, s: Stroke| {
             for pair in to.windows(2) {
                 if let [Some(a), Some(b)] = pair {
@@ -1215,7 +1308,7 @@ impl App {
                 let (a, b) = (v.camera.seen(rect, o.at)?, v.camera.seen(rect, o.at + Vec3::Z * o.tall)?);
                 (apart(p, a, b) < 10.0).then_some(away)?
             } else {
-                super::meet(v.model(&o.model)?, &stood(o.at, o.yaw, [0.0; 4]).at, v.camera.eye, ahead, 60_000.0)?.0
+                super::meet(v.model(&o.model)?, &o.stood([0.0; 4]).at, v.camera.eye, ahead, 60_000.0)?.0
             };
             (d < wall + 60.0).then_some((d, o))
         });
@@ -1297,8 +1390,12 @@ impl App {
         if hold == Hold::Edge {
             let Some(Some((_, at))) = self.place_of(&picked) else { return };
             let wide = level(at).map(|to| to.length().round()).filter(|w| (1.0..=100_000.0).contains(w));
-            if let (Some(wide), Some(r)) = (wide, picked.row.as_ref().and_then(|id| self.book.rows.get_mut(id))) {
-                r.set("radius", &format!("{wide:.0}"));
+            if let (Some(wide), Some(id)) = (wide, picked.row.as_ref()) {
+                match self.book.rows.get_mut(id) {
+                    Some(r) if id.0 == Sort::Capture => captures::widen(r, wide),
+                    Some(r) => r.set("radius", &format!("{wide:.0}")),
+                    None => {}
+                }
             }
             return;
         }
@@ -1336,8 +1433,25 @@ impl App {
             self.world.about = whom.or(hit.and_then(|h| h.what)).filter(|w| !w.is_empty());
             return;
         }
-        let Some(at) = self.under(rect, p).map(|h| v.stand(&h)) else { return };
+        if let Tool::Capture(Some(name), part, true) = &tool {
+            let thing = v.thing_at(v.camera.eye, v.camera.through(rect, p), 60_000.0).cloned();
+            if self.take_part(name, *part, thing.as_ref()) {
+                self.world.tool = Tool::Pick;
+            }
+            return;
+        }
+        let Some(hit) = self.under(rect, p) else { return };
+        let at = v.stand(&hit);
         let yaw = turn(v.camera.yaw + 180.0);
+        if let Tool::Capture(name, part, _) = &tool {
+            let name_of = self.put_part(name.as_deref(), *part, at, yaw, hit.what.as_deref());
+            // A new one's chest comes next.
+            self.world.tool = match name_of {
+                Some(n) if name.is_none() => Tool::Capture(Some(n), Part::Chest, false),
+                _ => Tool::Pick,
+            };
+            return;
+        }
         match &tool {
             Tool::NewNpc => {
                 self.world.spot = Some((at, yaw));
@@ -1412,29 +1526,40 @@ fn radius((sort, _): &Id, r: &Row) -> Option<f32> {
 }
 
 /// One of the author's in the view.
-#[derive(Clone)]
-struct Own {
+#[derive(Clone, Default)]
+pub(super) struct Own {
     /// Empty: it is at a reference of the game.
-    point: String,
-    npc: Option<String>,
-    row: Option<Id>,
-    /// A safe zone's radius.
-    wide: Option<f32>,
-    name: String,
-    at: Vec3,
-    yaw: f32,
-    model: String,
-    tall: f32,
+    pub point: String,
+    pub npc: Option<String>,
+    pub row: Option<Id>,
+    /// A safe zone's radius, or a capture's.
+    pub wide: Option<f32>,
+    pub name: String,
+    pub at: Vec3,
+    pub yaw: f32,
+    pub model: String,
+    pub tall: f32,
+    /// Whether the way it faces means something.
+    pub faces: bool,
+    /// How far over the spot the model stands, and its turn from the way the spot faces.
+    pub lift: f32,
+    pub turned: f32,
+    /// What stands under it, turned so.
+    pub under_it: Option<(String, f32)>,
     /// How many names of others at the same spot are under its own.
-    under: usize,
+    pub under: usize,
     /// The colour of a dungeon's spot.
-    tint: Option<Color32>,
+    pub tint: Option<Color32>,
 }
 
 impl Own {
-    /// Whether the way it faces means something: a safe zone has none.
+    /// Whether it can be turned: what is at a reference of the game cannot.
     fn turns(&self) -> bool {
-        !self.point.is_empty() && self.row.as_ref().is_none_or(|r| r.0 != Sort::Zone)
+        !self.point.is_empty() && self.faces
+    }
+
+    fn stood(&self, over: [f32; 4]) -> Stood {
+        stood(self.at + Vec3::Z * self.lift, self.yaw + self.turned, over)
     }
 }
 

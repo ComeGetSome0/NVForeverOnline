@@ -917,6 +917,11 @@ fn open_store(k: &mut Kept) {
                 Ok(n) => info!("characters: {n} built references read"),
                 Err(e) => error!("characters: the built references could not be read: {e} (what was built is not kept as built this run)"),
             }
+            // What stands at the capture points of the quest editor's (§26.294), likewise.
+            match super::server::captures::load(&s) {
+                Ok(n) => info!("characters: {n} things of the capture points read"),
+                Err(e) => error!("characters: the things of the capture points could not be read: {e} (they are put there again)"),
+            }
             // The merchants' next restocks (§26.230), before `vendors` finds the merchants.
             match super::server::vendors::load(&s) {
                 Ok(n) => info!("characters: {n} merchants' next restocks read"),

@@ -1,6 +1,6 @@
 //! The server's files of rules read again while it runs (docs/design/online-server.md
-//! §26.278): loot presets, merchants, events, safe zones and respawn points. Main reads each
-//! once as the server starts, as before; after that:
+//! §26.278): loot presets, merchants, events, safe zones, respawn points and the points factions
+//! capture (§26.294). Main reads each once as the server starts, as before; after that:
 //!
 //! - **From the quest editor**: what an author publishes is read here first by the same code
 //!   ([`wrong`]), and refused with its words, before a file is touched. Once kept, the files
@@ -8,8 +8,8 @@
 //! - **By hand**: `rules reload` in the server's window after a file was changed.
 //! - Each part looks at its list's turn ([`Live::turn`]) and takes the new rules at its next
 //!   round: goods given and an event under way stay as they are (the part's own notes).
-//! - A zone or a respawn point may stand on one of the quest editor's points (`{ point =
-//!   "camp" }`): [`spot`] is where that is.
+//! - A zone, a respawn point or a part of a capture point may stand on one of the quest
+//!   editor's points (`{ point = "camp" }`, `point:camp`): [`spot`] is where that is.
 //!
 //! Log: `rules: ...`.
 
@@ -51,8 +51,8 @@ impl<T> Live<T> {
 static FILES: OnceLock<BTreeMap<Sort, PathBuf>> = OnceLock::new();
 
 /// The files the server's settings name (main, at start), in the order of [`Sort`]: loot,
-/// merchants, events, safe zones, respawn points.
-pub fn set_files(files: [Option<&Path>; 5]) {
+/// merchants, events, safe zones, respawn points, capture points.
+pub fn set_files(files: [Option<&Path>; nvf_quests::rows::KINDS]) {
     let _ = FILES.set(nvf_quests::rows::SORTS.into_iter().zip(files).filter_map(|(s, f)| Some((s, f?.to_path_buf()))).collect());
 }
 
@@ -94,6 +94,9 @@ pub fn wrong(texts: &BTreeMap<Sort, String>) -> Vec<String> {
     if let Some(t) = texts.get(&Sort::Respawn) {
         say(Sort::Respawn, parse(t, List::Points).map(drop));
     }
+    if let Some(t) = texts.get(&Sort::Capture) {
+        say(Sort::Capture, super::captures::parse(t).map(drop));
+    }
     out
 }
 
@@ -110,6 +113,7 @@ pub fn reload(sorts: &BTreeSet<Sort>) -> Result<String, String> {
             Sort::Event => super::events::set_file(Some(file)).map(|n| format!("{n} events")),
             Sort::Zone => crate::online::zones::set_file(Some(file)).map(|()| format!("{} safe zones", crate::online::zones::LINES.get().len())),
             Sort::Respawn => crate::online::life::set_spawn_points(Some(file)).map(|n| format!("{n} respawn points")),
+            Sort::Capture => super::captures::set_file(Some(file)).map(|n| format!("{n} capture points")),
         };
         match read {
             Ok(n) => done.push(n),
@@ -125,7 +129,7 @@ pub fn reload(sorts: &BTreeSet<Sort>) -> Result<String, String> {
     if !bad.is_empty() {
         return Err(bad.join("; "));
     }
-    Ok(if done.is_empty() { "server.toml names no file of rules (loot, vendors, events, safe-zones, spawn-points)".into() } else { format!("read again: {}", done.join(", ")) })
+    Ok(if done.is_empty() { "server.toml names no file of rules (loot, vendors, events, safe-zones, spawn-points, captures)".into() } else { format!("read again: {}", done.join(", ")) })
 }
 
 /// Where the quest editor's point `id` is: its cell, the feet and the heading (radians).
@@ -143,7 +147,7 @@ pub(super) fn spot(game: &fnv_game::Game<'_>, id: &str) -> Result<(FormId, [f32;
 
 /// The id after `point:` of a line of a list (`server_lists`).
 pub(super) fn point_named(form: &str) -> Option<&str> {
-    form.strip_prefix("point:")
+    form.strip_prefix(nvf_quests::rows::POINT)
 }
 
 #[cfg(test)]
@@ -163,6 +167,9 @@ mod tests {
         assert_eq!(wrong(&of(Sort::Event, "[e]\nevery = 5\nopen = 10\n")).len(), 1);
         assert!(wrong(&of(Sort::Zone, "zones = [{ point = \"camp\", radius = 800, name = \"Camp\" }]")).is_empty());
         assert_eq!(wrong(&of(Sort::Respawn, "points = [{ name = \"Camp\" }]")).len(), 1);
+        let dam = "[dam]\nterminal = 'point:gate'\nchest = 'point:box'\nzone = 'point:gate 900'\nloot = 'a'\n";
+        assert!(wrong(&of(Sort::Capture, dam)).is_empty());
+        assert_eq!(wrong(&of(Sort::Capture, &format!("{dam}players = 0\n"))).len(), 1);
     }
 
     #[test]

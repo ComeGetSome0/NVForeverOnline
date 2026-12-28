@@ -74,6 +74,8 @@ pub enum Ask {
     /// The body of an NPC of the author's: like the one with this Editor ID, in the clothes
     /// of these; none: in its own.
     Body { edid: String, wear: Vec<String> },
+    /// The model of a base by its Editor ID ([`own_thing`]), which stays.
+    Thing(String),
     /// Where the reference stands: answered by [`Tell::Where`].
     Where(String),
 }
@@ -84,8 +86,11 @@ pub struct Thing {
     pub model: String,
     pub at: Affine3A,
     pub reference: u32,
-    /// The Editor ID of what it is.
+    /// The reference's own Editor ID.
+    pub name: Option<String>,
+    /// The Editor ID of what it is, and its kind (`CONT`, `TERM`...).
     pub what: String,
+    pub sig: [u8; 4],
     /// A person or a creature.
     pub alive: bool,
 }
@@ -124,6 +129,11 @@ pub enum Tell {
 /// The name an author's NPC's body goes by.
 pub fn own_body(edid: &str, wear: &[String]) -> String {
     format!("own:{}:{}", edid, wear.join(",")).to_ascii_lowercase()
+}
+
+/// The name of the model of a base that an author has something stand as.
+pub fn own_thing(edid: &str) -> String {
+    format!("thing:{edid}").to_ascii_lowercase()
 }
 
 /// Ground is brought this many squares further than what stands on it.
@@ -402,6 +412,12 @@ impl Reader<'_> {
                 self.here = Some(Here { form, inside, at: at.into(), reach, grass, far });
                 self.drop_far();
                 self.look_far();
+            }
+            Ask::Thing(edid) => {
+                let base = self.morgue.forms.edids.get(&edid.to_ascii_lowercase()).map(|f| f.0);
+                if let Some((base, path)) = base.and_then(|b| Some((b, base_object(self.lo, self.schema, b)?.world_model_path()?))) {
+                    self.hold_model(&own_thing(&edid), Make::Nif { path, base });
+                }
             }
             Ask::Where(name) => {
                 let at = self.stands(&name);
@@ -756,7 +772,7 @@ impl Reader<'_> {
             };
             let size = if p.scale.is_finite() && p.scale > 0.0 { p.scale } else { 1.0 };
             let turn = Mat3::from_cols_array(&fnv_world::transform::ref_rotation(p.rotation)).transpose();
-            things.push(Thing { model: name.clone(), at: Affine3A::from_mat3_translation(turn * size, at), reference: r, what: o.edid.unwrap_or_default(), alive });
+            things.push(Thing { model: name.clone(), at: Affine3A::from_mat3_translation(turn * size, at), reference: r, name: self.edid(r), sig: o.sig, what: o.edid.unwrap_or_default(), alive });
             self.hold_model(&name, make);
             held.push(name);
         }
@@ -841,6 +857,15 @@ impl Reader<'_> {
         let c = self.index.cells.values().find(|c| c.refs.contains(&r))?;
         let cell = c.world.map_or_else(|| c.edid.clone(), |w| self.index.worldspaces.get(&w)?.edid.clone())?;
         Some((cell, self.placement(r)?.position))
+    }
+
+    /// The Editor ID of the reference: it comes first in its record.
+    fn edid(&self, r: u32) -> Option<String> {
+        let (_, record) = fnv_world::fields::winner(self.lo, r)?;
+        let p = record.payload().ok()?;
+        let n = p.get(4..6).filter(|_| p.get(..4) == Some(b"EDID"))?;
+        let text = p.get(6..6 + u16::from_le_bytes([n[0], n[1]]) as usize)?;
+        Some(String::from_utf8_lossy(text).trim_end_matches('\0').to_string()).filter(|t| !t.is_empty())
     }
 
     fn persistent(&mut self, world: u32) -> &HashMap<Square, Vec<u32>> {

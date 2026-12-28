@@ -110,8 +110,9 @@ safe-zones = 'world/safe-zones.toml'
 # the dungeon made anew at each opening (online-server.md 26.32; the template is world/events.toml).
 # Empty: none.
 events = ''
-# The points the players' factions capture and hold for their loot (online-server.md 26.293;
-# the template is world/captures.toml, its presets are in economy/loot.toml). Empty: none.
+# The points the players' factions capture and hold for their loot (online-server.md 26.293-294;
+# the template is world/captures.toml, its presets are in economy/loot.toml). With this file named,
+# points are also added in nvf-editor.exe and published. Empty: none.
 captures = ''
 # Houses the players buy: a door, a price and an upkeep each (online-server.md 26.104; the
 # template is housing/housing.toml). Empty: none.

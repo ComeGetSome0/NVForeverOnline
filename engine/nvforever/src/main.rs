@@ -2009,7 +2009,7 @@ fn main() -> AppExit {
         if let Some(line) = online::update::set(args.update_key.as_deref(), args.update_warn_seconds) {
             eprintln!("{line}");
         }
-        online::rules::set_files([args.loot.as_deref(), args.vendors.as_deref(), args.events.as_deref(), args.safe_zones.as_deref(), args.spawn_points.as_deref()]);
+        online::rules::set_files([args.loot.as_deref(), args.vendors.as_deref(), args.events.as_deref(), args.safe_zones.as_deref(), args.spawn_points.as_deref(), args.captures.as_deref()]);
         if let Some(line) = online::quests::set(args.scripts.as_deref(), mods.first().filter(|_| mo2.is_none()), &args.plugins, plugins_given, args.update_warn_seconds) {
             eprintln!("{line}");
         }

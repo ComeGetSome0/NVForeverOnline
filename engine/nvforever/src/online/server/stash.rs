@@ -165,6 +165,12 @@ pub fn share_containers_server(
                             store.set_meta(super::server::building::META_BUILT, super::server::building::meta());
                         }
                     }
+                    // One of a capture point's under its new number (§26.294).
+                    if super::server::captures::renumber(*old, *new) {
+                        if let Some(store) = chars.characters.store() {
+                            store.set_meta(super::server::captures::META_MADE, super::server::captures::meta());
+                        }
+                    }
                     // A bank's vault under its new number (§26.83).
                     if let Some(b) = chars.characters.banks.placed_vaults.remove(old) {
                         chars.characters.banks.placed_vaults.insert(*new, b);

@@ -15,8 +15,13 @@
 #   players       how many members of one faction must be in the zone the whole time (5)
 #   minutes       real minutes a capture lasts (15)
 #   map           where the point is on the map of the factions' window: a map marker, or `x y`
+#   table         'on': a table under a terminal the server puts there itself (see below)
 #
-# terminal, zone and chest are an Editor ID or a FormID of the load order. Those below are of
+# The easy way is the quest editor (nvf-editor.exe): "+ Capture point" on its tab "World", then
+# Publish. It writes its points here as `point:<id>` (`zone = 'point:<id> <radius>'`), and the
+# server puts the terminal and the chest there itself: no plugin and no restart.
+#
+# Else terminal, zone and chest are an Editor ID or a FormID of the load order. Those below are of
 # OnlineCaptures.esp, which `python tools/online/make_captures.py <Data> <folder>` writes out
 # of your own game; put it in the server's NVForever home `mods` folder. Move them in the
 # editor as you like, their Editor IDs stay.

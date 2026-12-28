@@ -13,6 +13,10 @@
 //!   <radius>`; `chest`: the container its loot comes into. Each an Editor ID or a FormID of
 //!   the load order. `tools/online/make_captures.py` makes a plugin with all three for each
 //!   point; the owner's own plugin may place them instead.
+//! - Each of the four places may be a point of the quest editor instead (§26.294; the owner,
+//!   2026-12-28: "can this be thought up in our editor somehow?"): `point:<id>`, the zone
+//!   `point:<id> <radius>`. The server puts the terminal (`table`: with a table under it) and
+//!   the chest there itself ([`stand`]), so such a point needs no plugin and no restart.
 //! - `players` (5): how many of one faction it needs; `minutes` (15): how long it lasts.
 //! - `loot`: the preset of the loot file (§26.33) rolled into the chest every `loot-minutes`
 //!   (60) while a faction holds the point, beside what is there; `stack` (3): the rounds that
@@ -37,6 +41,13 @@
 //! it or put in; with no holder nobody does. What is in it when the point changes hands is the
 //! new holder's.
 //!
+//! **What the server puts there itself** ([`Part`], [`MADE`]) is made at run time as a bank's
+//! terminal is (§26.59): the players' games have it as any thing the server places. Its
+//! numbers are kept in the database's meta ([`META_MADE`]) and its rows by `placed`, so it
+//! stands there after a restart. It is found again by the capture's name and its part: one
+//! that stands where its point is stays; one whose point was moved is made anew there, the
+//! chest with what is in it; those of a capture that is no more go, with what is in them.
+//!
 //! **What the factions' window shows** (`factions`: its pages) is told
 //! it here each round ([`Factions::points`](super::factions::Factions)).
 //!
@@ -54,7 +65,7 @@ use fnv_sim::FormId;
 use nvf_net::repl::{self, chat_channel, Chat};
 use nvf_net::sessions::{Phase, SessionId};
 use nvf_store::{FactionOp, PointRow};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 
@@ -73,6 +84,8 @@ pub struct Rule {
     pub name: String,
     pub title: String,
     pub terminal: String,
+    /// A table is put under a terminal the server makes.
+    pub table: bool,
     pub zone: String,
     pub chest: String,
     pub loot: String,
@@ -94,7 +107,7 @@ pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
         if name.contains(char::is_whitespace) || out.iter().any(|r| r.name == name) {
             return Err(format!("a point needs a name of its own, one word: [{name}]"));
         }
-        let mut r = Rule { title: name.clone(), name: name.clone(), terminal: String::new(), zone: String::new(), chest: String::new(), loot: String::new(), map: String::new(), players: 5, minutes: 15.0, loot_minutes: 60.0, stack: 3 };
+        let mut r = Rule { title: name.clone(), name: name.clone(), terminal: String::new(), table: false, zone: String::new(), chest: String::new(), loot: String::new(), map: String::new(), players: 5, minutes: 15.0, loot_minutes: 60.0, stack: 3 };
         for (key, val) in &s.keys {
             let key = key.replace('_', "-");
             let at = |e: String| format!("[{name}] {key}: {e}");
@@ -103,6 +116,13 @@ pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
             match key.as_str() {
                 "title" => r.title = v.to_string(),
                 "terminal" => r.terminal = v.to_string(),
+                "table" => {
+                    r.table = match v.to_ascii_lowercase().as_str() {
+                        "on" | "yes" | "true" | "1" => true,
+                        "off" | "no" | "false" | "0" => false,
+                        _ => return Err(at(format!("on or off, not {v:?}"))),
+                    }
+                }
                 "zone" => r.zone = v.to_string(),
                 "chest" => r.chest = v.to_string(),
                 "loot" => r.loot = v.to_string(),
@@ -112,7 +132,7 @@ pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
                 "minutes" => r.minutes = minutes(v)?.min(1000.0),
                 "loot-minutes" => r.loot_minutes = minutes(v)?,
                 "stack" => r.stack = v.parse().ok().filter(|n| (1..=1000).contains(n)).ok_or_else(|| at(format!("a whole number from 1 to 1000, not {v:?}")))?,
-                _ => return Err(at("unknown key (title, terminal, zone, chest, loot, map, players, minutes, loot-minutes and stack are)".into())),
+                _ => return Err(at("unknown key (title, terminal, table, zone, chest, loot, map, players, minutes, loot-minutes and stack are)".into())),
             }
         }
         for (key, v) in [("terminal", &r.terminal), ("zone", &r.zone), ("chest", &r.chest), ("loot", &r.loot)] {
@@ -143,6 +163,132 @@ pub fn set_file(path: Option<&std::path::Path>) -> Result<usize, String> {
 /// A chest and who may use it: the faction that holds its point (none: nobody), the
 /// point's shown name.
 type Chests = BTreeMap<u32, (Option<u32>, String)>;
+
+/// A thing the server itself puts at a capture point (module notes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Part {
+    Terminal,
+    Table,
+    Chest,
+}
+
+const PARTS: [(Part, &str); 3] = [(Part::Terminal, "terminal"), (Part::Table, "table"), (Part::Chest, "chest")];
+
+/// What it puts there, by Editor IDs of the game's own: the terminal of the banks, a table a
+/// desk terminal's height below it [observed: the master's own terminals on that table stand
+/// 55-56 units over its foot] and an empty safe.
+const TABLE_BASE: &str = "militarytable01";
+const TABLE_TOP: f32 = 55.5;
+
+/// The references made, by the capture's name and the part.
+type Made = BTreeMap<(String, Part), u32>;
+static MADE: RwLock<Made> = RwLock::new(BTreeMap::new());
+
+/// The database's meta with [`MADE`]: a line each, `<part> <number> <capture>`.
+pub(in crate::online) const META_MADE: &str = "captures_made";
+
+/// Whether run-time reference `r` is one of these (`placed` keeps the row of a table too).
+pub(in crate::online) fn is_made(r: u32) -> bool {
+    MADE.read().unwrap_or_else(|e| e.into_inner()).values().any(|m| *m == r)
+}
+
+fn meta_of(made: &Made) -> String {
+    let word = |p: Part| PARTS.iter().find(|w| w.0 == p).map_or("", |w| w.1);
+    made.iter().map(|((name, part), r)| format!("{} {r:08X} {name}\n", word(*part))).collect()
+}
+
+fn parse_meta(v: &str) -> Made {
+    let line = |l: &str| {
+        let mut w = l.splitn(3, ' ');
+        let part = w.next().and_then(|p| PARTS.iter().find(|k| k.1 == p))?.0;
+        let r = u32::from_str_radix(w.next()?, 16).ok()?;
+        Some(((w.next()?.to_string(), part), r))
+    };
+    v.lines().filter_map(line).collect()
+}
+
+/// [`META_MADE`]'s value now.
+pub(in crate::online) fn meta() -> String {
+    meta_of(&MADE.read().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// The references made as the database kept them (`characters`, as it opens the database,
+/// before `placed` brings the world to its rows); how many.
+pub(in crate::online) fn load(s: &nvf_store::Store) -> Result<usize, nvf_store::Error> {
+    let made = s.meta(META_MADE)?.map(|v| parse_meta(&v)).unwrap_or_default();
+    let n = made.len();
+    *MADE.write().unwrap_or_else(|e| e.into_inner()) = made;
+    Ok(n)
+}
+
+/// A reference made stands under a new number (`placed::restore`'s `moved`); whether it was
+/// one of these.
+pub(in crate::online) fn renumber(old: u32, new: u32) -> bool {
+    let mut m = MADE.write().unwrap_or_else(|e| e.into_inner());
+    m.values_mut().find(|r| **r == old).map(|r| *r = new).is_some()
+}
+
+/// Where a part stands: its cell, its feet and its turn (radians).
+type Spot = (FormId, [f32; 3], f32);
+
+/// Where the terminal, its table and the chest stand for a point facing `spot`'s way. A desk
+/// terminal's screen looks along its own +x, a quarter clockwise of its turn [observed: the
+/// chairs at the master's own], and the table lies across that.
+fn parts_at((cell, at, yaw): Spot, terminal: bool, table: bool) -> Vec<(Part, Spot)> {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    if !terminal {
+        return vec![(Part::Chest, (cell, at, yaw))];
+    }
+    let up = if table { TABLE_TOP } else { 0.0 };
+    let mut out = vec![(Part::Terminal, (cell, [at[0], at[1], at[2] + up], yaw - FRAC_PI_2))];
+    if table {
+        out.push((Part::Table, (cell, at, yaw - PI)));
+    }
+    out
+}
+
+/// Whether two turns are one.
+fn same_turn(a: f32, b: f32) -> bool {
+    let d = (a - b).rem_euclid(std::f32::consts::TAU);
+    d.min(std::f32::consts::TAU - d) < 0.01
+}
+
+/// The part `key` stands at `spot` (module notes): the one made before when it does, else a
+/// new one, with what the old one held.
+fn stand(world: &mut fnv_sim::World<'_>, made: &mut Made, key: (String, Part), base: FormId, (cell, pos, yaw): Spot) -> Option<FormId> {
+    let old = made.get(&key).map(|r| FormId(*r)).filter(|r| world.peek(*r).is_some_and(|s| !s.deleted() && s.base == base));
+    let stands = |s: &fnv_sim::world::RefState| s.cell == Some(cell) && (0..3).all(|i| (s.pos[i] - pos[i]).abs() < 0.5) && same_turn(s.rot[2], yaw);
+    if let Some(r) = old.filter(|r| world.peek(*r).is_some_and(stands)) {
+        return Some(r);
+    }
+    let new = world.place(base, Some(cell), pos, [0.0, 0.0, yaw.rem_euclid(std::f32::consts::TAU)], 1).map_err(|e| warn!("captures: [{}]: {base} cannot be put there: {e:?}", key.0)).ok()?;
+    if key.1 == Part::Chest {
+        // The base's own things are not the point's.
+        let held = old.and_then(|r| world.inventory_mut(r).ok().cloned()).unwrap_or_default();
+        if let Ok(inv) = world.inventory_mut(new) {
+            *inv = held;
+        }
+    }
+    if let Some(r) = old {
+        let _ = world.set_deleted(r, true);
+    }
+    info!("captures: [{}]: its {:?} is put at ({:.0}, {:.0}, {:.0}) as {new}{}", key.0, key.1, pos[0], pos[1], pos[2], old.map_or(String::new(), |r| format!(", in place of {r}")));
+    made.insert(key, new.0);
+    Some(new)
+}
+
+/// The parts of captures that want none any more go.
+fn clear(world: &mut fnv_sim::World<'_>, made: &mut Made, wanted: &BTreeSet<(String, Part)>) {
+    made.retain(|key, r| {
+        if wanted.contains(key) {
+            return true;
+        }
+        let held = if key.1 == Part::Chest { world.inventory_mut(FormId(*r)).map_or(0, |i| i.iter().count()) } else { 0 };
+        let _ = world.set_deleted(FormId(*r), true);
+        info!("captures: [{}] has no {:?} of its own any more: {r:08X} is taken away{}", key.0, key.1, if held > 0 { format!(" with {held} kinds of things in it") } else { String::new() });
+        false
+    });
+}
 
 static TERMINALS: RwLock<Vec<u32>> = RwLock::new(Vec::new());
 static CHESTS: RwLock<Chests> = RwLock::new(BTreeMap::new());
@@ -290,20 +436,53 @@ impl Captures {
 
 /// The points of the file the load order has (module notes); one that is not whole is left
 /// out, with a line for the log.
-fn find(rt: &nvf_play::script::Runtime, play: Option<&nvf_play::PlayData>, sim: &nvf_play::sim::SimState) -> Vec<Point> {
+fn find(rt: &nvf_play::script::Runtime, play: Option<&nvf_play::PlayData>, sim: &mut nvf_play::sim::SimState, made: &mut Made) -> Vec<Point> {
     let placed = sim.world.placed;
+    // Where a value names a point of the quest editor's; `None`: it names none.
+    let at_point = |rule: &Rule, what: &str| {
+        let id = super::rules::point_named(what.split_whitespace().next()?)?;
+        Some(super::rules::spot(&rt.game, id).map_err(|e| warn!("captures: [{}]: {e}", rule.name)))
+    };
     let named = |what: &str| super::terminals::reference_named(&rt.game, what).map(FormId).filter(|r| placed.get(*r).is_some());
     let mut out = Vec::new();
+    let mut wanted: BTreeSet<(String, Part)> = BTreeSet::new();
     for rule in RULES.get() {
+        // What the server puts there itself; where its point is not found now, what stands
+        // there from before stays.
+        let mut own: BTreeMap<Part, FormId> = BTreeMap::new();
+        for (what, is_terminal) in [(&rule.terminal, true), (&rule.chest, false)] {
+            let Some(spot) = at_point(rule, what) else { continue };
+            for (part, at) in parts_at(spot.unwrap_or((FormId(0), [0.0; 3], 0.0)), is_terminal, rule.table) {
+                let key = (rule.name.clone(), part);
+                wanted.insert(key.clone());
+                let base = match part {
+                    Part::Terminal => super::bank::TERMINAL_BASE,
+                    Part::Table => TABLE_BASE,
+                    Part::Chest => super::bank::VAULT_BASE,
+                };
+                let Some(base) = rt.game.data.by_edid(base) else {
+                    warn!("captures: [{}]: the game's data has no {base}", rule.name);
+                    continue;
+                };
+                if spot.is_ok() {
+                    own.extend(stand(&mut sim.world, made, key, base, at).map(|r| (part, r)));
+                }
+            }
+        }
         let zone = match super::zones::parse(&rule.zone) {
             (true, form, ..) => sim.refs.cell_by_edid(form).map(Shape::Cell),
-            (false, form, radius, _) => named(form).and_then(|r| super::zones::ref_zone(rt, play, r, radius)),
+            (false, form, radius, _) => match at_point(rule, form) {
+                Some(at) => at.ok().map(|(cell, at, _)| Shape::Sphere { cell, at, radius: radius.unwrap_or(super::zones::DEFAULT_RADIUS) }),
+                None => named(form).and_then(|r| super::zones::ref_zone(rt, play, r, radius)),
+            },
         };
-        let (terminal, chest) = (named(&rule.terminal), named(&rule.chest).filter(|c| sim.forms.sig(placed.get(*c).map_or(*c, |p| p.base)) == Some(*b"CONT")));
+        let is_chest = |c: &FormId| sim.forms.sig(placed.get(*c).map_or(*c, |p| p.base)) == Some(*b"CONT");
+        let terminal = own.get(&Part::Terminal).copied().or_else(|| named(&rule.terminal));
+        let chest = own.get(&Part::Chest).copied().or_else(|| named(&rule.chest).filter(is_chest));
         let (Some(zone), Some(terminal), Some(chest)) = (zone.clone(), terminal, chest) else {
             for (key, what, there) in [("zone", &rule.zone, zone.is_some()), ("terminal", &rule.terminal, terminal.is_some()), ("chest", &rule.chest, chest.is_some())] {
                 if !there {
-                    warn!("captures: [{}]: its {key} {what:?} is not in this load order (is its plugin loaded?): the point is left out", rule.name);
+                    warn!("captures: [{}]: its {key} {what:?} is not in this world (is its plugin loaded, its point of the editor there?): the point is left out", rule.name);
                 }
             }
             continue;
@@ -312,11 +491,13 @@ fn find(rt: &nvf_play::script::Runtime, play: Option<&nvf_play::PlayData>, sim: 
             warn!("captures: [{}]: no preset [{}] in the loot file: it gives nothing until there is one", rule.name, rule.loot);
         }
         // Its place on the World Map: what `map` names, else the terminal's, outdoors.
-        let outdoors = |r: FormId| placed.get(r).and_then(|p| Some((placed.world_of(p.cell?)?.0, [p.pos[0] as i32, p.pos[1] as i32])));
+        let on_map = |cell: FormId, pos: [f32; 3]| Some((placed.world_of(cell)?.0, [pos[0] as i32, pos[1] as i32]));
+        let outdoors = |r: FormId| placed.get(r).and_then(|p| on_map(p.cell?, p.pos));
+        let at = |what: &str| at_point(rule, what).map_or_else(|| named(what).and_then(outdoors), |p| p.ok().and_then(|(cell, pos, _)| on_map(cell, pos)));
         let xy: Vec<i32> = rule.map.split_whitespace().filter_map(|w| w.parse::<f32>().ok()).map(|v| v as i32).collect();
         let map = match xy[..] {
             [x, y] => named("VHDMapMarkerREF").and_then(outdoors).map(|(w, _)| (w, [x, y])),
-            _ => Some(rule.map.as_str()).filter(|m| !m.is_empty()).and_then(named).and_then(outdoors).or_else(|| outdoors(terminal)),
+            _ => Some(rule.map.as_str()).filter(|m| !m.is_empty()).and_then(at).or_else(|| at(&rule.terminal)),
         };
         if map.is_none() {
             warn!("captures: [{}]: its place on the map is not known (map = {:?}): it is listed without a mark", rule.name, rule.map);
@@ -324,6 +505,7 @@ fn find(rt: &nvf_play::script::Runtime, play: Option<&nvf_play::PlayData>, sim: 
         info!("captures: [{}] {:?}: terminal {terminal}, chest {chest}, {} of one faction for {} min, [{}] every {} min; zone {zone:?}", rule.name, rule.title, rule.players, rule.minutes, rule.loot, rule.loot_minutes);
         out.push(Point { rule, terminal: terminal.0, chest, zone, map });
     }
+    clear(&mut sim.world, made, &wanted);
     out
 }
 
@@ -416,9 +598,23 @@ pub(in crate::online) fn captures_server(
             st.holds.insert(r.point.to_ascii_lowercase(), Hold { faction: r.faction, since: r.since, loot_at: r.loot_at, waiting: r.waiting });
         }
     }
+    // Not before what the database keeps is on the world: it has what was made here before,
+    // and its containers' rows would undo the loot put in.
+    if !online_state.stash.kept_put() {
+        return;
+    }
     if st.points.is_none() || st.turn != RULES.turn() {
         st.turn = RULES.turn();
-        let points = find(rt, play.as_deref().map(|p| &p.0), sim);
+        // Made aside: `placed` asks for them (`is_made`) in its own systems, after this one.
+        let mut made = MADE.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let before = made.clone();
+        let points = find(rt, play.as_deref().map(|p| &p.0), sim, &mut made);
+        if made != before {
+            *MADE.write().unwrap_or_else(|e| e.into_inner()) = made;
+            if let Some(s) = chars.characters.store() {
+                s.set_meta(META_MADE, meta());
+            }
+        }
         *TERMINALS.write().unwrap_or_else(|e| e.into_inner()) = points.iter().map(|p| p.terminal).collect();
         info!("captures: {} of the file's {} points are in the world, {} held", points.len(), RULES.get().len(), st.holds.len());
         st.runs.retain(|n, _| points.iter().any(|p| p.rule.name == *n));
@@ -584,10 +780,6 @@ pub(in crate::online) fn captures_server(
             holds.remove(name);
             continue;
         }
-        // Not before the containers the database keeps are on the world: they would undo it.
-        if !online_state.stash.kept_put() {
-            continue;
-        }
         if let Some((put, next)) = loot_due(h, wall, p.rule.loot_minutes, p.rule.stack) {
             h.loot_at = next;
             if put {
@@ -712,6 +904,24 @@ mod tests {
             assert!(loot.iter().any(|l| l.name == p.loot), "[{}] names no preset of the template: {}", p.name, p.loot);
             assert_eq!((p.players, p.minutes), (5, 15.0), "the owner's numbers for the test");
         }
+    }
+
+    /// §26.294: a capture at points of the quest editor's.
+    #[test]
+    fn what_is_put_there_faces_as_its_point_does_and_is_kept() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let rule = &parse("[Gate]\nterminal = 'point:gate'\ntable = true\nchest = 'point:box'\nzone = 'point:gate 900'\nloot = 'a'\n").unwrap()[0];
+        assert!(rule.table && rule.name == "gate");
+        assert_eq!(super::super::zones::parse(&rule.zone), (false, "point:gate", Some(900.0), None));
+        let spot = (FormId(7), [1.0, 2.0, 3.0], FRAC_PI_2);
+        // The screen looks a quarter clockwise of the terminal's turn: the point's way.
+        assert_eq!(parts_at(spot, true, true), [(Part::Terminal, (FormId(7), [1.0, 2.0, 58.5], 0.0)), (Part::Table, (FormId(7), [1.0, 2.0, 3.0], -FRAC_PI_2))]);
+        assert_eq!(parts_at(spot, true, false).len(), 1);
+        assert_eq!(parts_at(spot, false, true), [(Part::Chest, spot)]);
+        assert!(same_turn(0.001, TAU - 0.001) && same_turn(-FRAC_PI_2, 3.0 * FRAC_PI_2) && !same_turn(0.0, 0.1));
+        let made: Made = [(("gate".to_string(), Part::Terminal), 0xFF00_0010), (("gate".to_string(), Part::Chest), 0xFF00_0011)].into();
+        assert_eq!(parse_meta(&meta_of(&made)), made);
+        assert!(parse_meta("").is_empty() && parse_meta("door FF000001 gate\nchest zz gate\n").is_empty());
     }
 
     #[test]

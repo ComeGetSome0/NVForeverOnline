@@ -306,9 +306,9 @@ impl Host {
             Err(e) => return (500, "the server could not write the quests: its log says why\n".into(), Then::say(true, format!("{who}: {e}"))),
         };
         let waits = self.waits();
-        // A point under a zone or a respawn may have moved.
+        // A point under a zone, a respawn or a capture may have moved.
         if !put.points.is_empty() {
-            rules.extend(book.rows.iter().filter(|(_, r)| r.has("point")).map(|((s, _), _)| *s));
+            rules.extend(book.rows.iter().filter(|(_, r)| r.points().next().is_some()).map(|((s, _), _)| *s));
         }
         let quests = put.things().iter().any(|t| !matches!(t, Thing::Row(_)));
         let then = Then { reload: files > 0 && quests && folder.package.on, rules, restart: (put.restart && author.restart && waits).then(|| author.name.clone()), log: Vec::new() };
