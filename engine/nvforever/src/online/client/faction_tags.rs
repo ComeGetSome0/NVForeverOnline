@@ -28,7 +28,7 @@ pub fn factions_client(mut online_state: ResMut<OnlineState>, state: Option<ResM
             repl::Faction::Tag { player, name } => st.told(player, name),
             // The capture it stands in, for the HUD (§26.293).
             repl::Faction::Capture { title, by, left, whole, here, need } => {
-                nvf_play::online::capture::told((!title.is_empty()).then(|| nvf_play::online::capture::Told { title, by, left, whole, here, need }));
+                nvf_play::online::capture::told((!title.is_empty()).then_some(nvf_play::online::capture::Told { title, by, left, whole, here, need }));
             }
             repl::Faction::Open => {}
         }
