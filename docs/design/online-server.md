@@ -15836,3 +15836,32 @@ editor goes together with the server and its `scripts\quests`.
 
 **Open**: a chat line in Cyrillic is `????` for a player with an English game (its fonts have no such letters); the house's panel at its door, the building bar and NVForever's other online words are English in a Russian game too; who is inside a place
 as an admin and is one no more is not put out until it comes in again; the owner's MPFarm.esp of 2026-12-21 has no `MPFarm02Enter` and `MPFarm02Exit`, so the ranch is taken and nobody is moved in (seen again).
+
+### 26.293 A door that leads within its own place: the Strip's gates, Hoover Dam's ladders (2026-12-28, claude/project-thread-cczfub)
+
+The owner, 2026-12-28: at some doors the server throws the player back, mostly the ladders on Hoover Dam and the way from one part of the Strip to the next. The number is provisional (a batch may renumber it).
+
+**Why** [from the code and FalloutNV.esm; no log of such a pull back was at hand]: `judge_place` (26.6) looked for a door only when a state came from another place or from 4000 units (`TELEPORT`) or more away. A door whose two
+ends are in one worldspace or one cell, nearer than that, was left to `check_move`, which knows no doors: 889 units at once is too fast and through the Strip's wall, 1300 up is no climb. Every move after it was judged
+from the near side, so it stayed refused, and 2 s later the player was pulled back. So the distance was not too great but too small to be taken for a trip. FalloutNV.esm has 44 doors that lead within their own place, 40 of
+them nearer than 4000 units across [observed, read from the file]: the Strip's four gates (780 to 971 units), the eight ladders and hatches of Hoover Dam's outside (222 to 1312 up or down), the Fort's gate, the tower door
+at `VMS08` (1940 up), and indoors the lifts of `ULKitchen`, Vault 34's sliding doors, the Remnants' bunker, the safehouses' ladders, `RocketLabBasement`, `OVWestSewers03`, the bootleggers' cellars and
+McCarran's interrogation room. DeadMoney.esm has two more.
+
+**What was done** (server only)
+
+- `Passages::across`: between two states in one place, a door explains the step when the player stood by it (`LEAVE`, 1200), is where it leads (`ACROSS`, 256 across and in height), went at least half as far as the door leads, and
+  may pass it (the same rule as any door's: the lock, its key, a house's guests, no door in combat). A script's move (`player.MoveTo`, a lift) within one place, of 185 units or more, is taken the same way.
+- `Authority::crossing`: the stand-in follows the states `DELAY` (0.1 s) behind, so it is held where it was till it is at the far end, and that is then taken as any other trip's arrival (settling for 1.5 s). A ladder down is no fall:
+  no fall damage from the server.
+- The log says `authority: player N is in ...: a door within the place`.
+
+No limit was widened: the same step with no door there is refused as before. **Protocol 214 and schema 16 are unchanged**; only the server needs the build.
+
+**Known**: with `predict = on` (off by default) the server's own run of the player's steps does not know such a door either; not changed here.
+
+**Checked**: clippy (`-D warnings`, `--all-targets`, release) of `nvforever`; the 18 tests of `authority` and `passages`, two of them new. The rule was tried on the 44 doors' own places read from FalloutNV.esm, from 32 spots around
+each door: it finds every door, and misses only 6 spots within 101 units of the far end, on the other side of the door's wall. Nothing was run live.
+
+**For the batch's live check**: each of the Strip's gates both ways; on Hoover Dam up and down the ladders of the towers and of the outside deck, with the health looked at after each way down; one door indoors (Vault 34 or the Fort's gate): no
+"The server moved you back", no `move refused` in the server's log. Then `NVF_ONLINE_TEST_FORGE=speed:3000` and `rise:300` beside a gate: refused and pulled back as before.

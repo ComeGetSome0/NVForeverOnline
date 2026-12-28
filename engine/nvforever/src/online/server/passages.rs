@@ -12,6 +12,9 @@
 //!   trip a conversation offers): the player's own game runs those scripts, so the server
 //!   takes an arrival at any reference some script moves the player to [design: the server
 //!   does not know which script ran; it is logged].
+//! - **Either of them within one place** ([`Passages::across`], §26.293): a ladder, a gate or
+//!   a lift may end a few hundred units from where it began (the Strip's gates, Hoover
+//!   Dam's ladders), too near for the rule above to look for a way at all.
 //! - **The server's own word** (a join, a respawn, a player put back), which
 //!   `authority` keeps ([`super::authority::Authority::expect`]).
 
@@ -25,6 +28,14 @@ use nvf_net::net::Place;
 pub const LEAVE: f32 = 1200.0;
 /// How far from a door's arrival point (or where the server put it) it may be first heard.
 pub const ARRIVE: f32 = 700.0;
+/// The same for a way within one place ([`Passages::across`]), across and up or down: its
+/// end is a few steps from where it began, so where it is heard first must be the end
+/// [design: the game puts the player on the spot itself, and its next state is a
+/// twentieth of a second later].
+pub const ACROSS: f32 = 256.0;
+/// A script's move within one place is at least this far (units) [design: a jump's rise and
+/// a run's step between two states stay under it].
+const MOVED: f32 = 185.0;
 /// How far from a map marker a fast travel may land.
 pub const MARKER: f32 = 2500.0;
 /// The functions that move a reference to a marker [observed:
@@ -37,6 +48,11 @@ type Spot = (Place, [f32; 3]);
 /// Whether two spots are within `far` of each other in one place (height aside).
 pub fn near(a: Spot, b: Spot, far: f32) -> bool {
     a.0 == b.0 && (a.1[0] - b.1[0]).hypot(a.1[1] - b.1[1]) <= far
+}
+
+/// How far apart two spots of one place are, height and all.
+fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
 }
 
 /// The place `cell` is in.
@@ -105,6 +121,24 @@ impl Passages {
         self.scripted.iter().any(|m| near(*m, to, ARRIVE)).then_some("a script's move")
     }
 
+    /// How a player got from `from`, its last state, to `to`, its next one, in the same place
+    /// by a way of the world (module notes), in words; `None`: on its feet. A door: it
+    /// stood by it and is where it leads ([`ACROSS`]), and went at least half as far as the
+    /// door leads at once (one walking about by both ends does not). A script's move: it is
+    /// where one leads, [`MOVED`] or more from where it was. `passable`: as for
+    /// [`Passages::way`].
+    pub fn across(&self, from: Spot, to: Spot, passable: &dyn Fn(FormId) -> bool) -> Option<&'static str> {
+        if from.0 != to.0 {
+            return None;
+        }
+        let went = apart(from.1, to.1);
+        let ends = |b: Spot| near(b, to, ACROSS) && (b.1[2] - to.1[2]).abs() <= ACROSS;
+        if self.doors.iter().any(|(d, a, b)| a.0 == b.0 && ends(*b) && near(*a, from, LEAVE) && went >= apart(a.1, b.1) / 2.0 && passable(*d)) {
+            return Some("a door within the place");
+        }
+        (went >= MOVED && self.scripted.iter().any(|m| ends(*m))).then_some("a script's move within the place")
+    }
+
     /// Whether a door from `from` to `to` is there but locked to the player (`passable`).
     pub fn locked_door(&self, from: Spot, to: Spot, passable: &dyn Fn(FormId) -> bool) -> bool {
         self.doors.iter().any(|(d, a, b)| near(*b, to, ARRIVE) && near(*a, from, LEAVE) && !passable(*d))
@@ -145,5 +179,27 @@ mod tests {
         assert_eq!(p.way((out, [300.0, 0.0, 0.0]), (shop, [60.0, 5.0, 0.0]), &[], &locked, true), None);
         assert!(p.locked_door((out, [300.0, 0.0, 0.0]), (shop, [60.0, 5.0, 0.0]), &locked));
         assert!(!p.locked_door((out, [300.0, 0.0, 0.0]), (shop, [60.0, 5.0, 0.0]), &|_| true));
+    }
+
+    /// A gate and a ladder whose two ends are in one place (§26.293; the sizes are the
+    /// Strip's gates' and Hoover Dam's ladders').
+    #[test]
+    fn a_door_within_one_place_is_a_way_a_walk_by_it_is_not() {
+        let strip = Place::Exterior(1);
+        let gate = ((strip, [0.0; 3]), (strip, [890.0, 0.0, 14.0]));
+        let ladder = ((strip, [20_000.0, 0.0, 0.0]), (strip, [20_180.0, 0.0, 1310.0]));
+        let p = Passages::of(vec![gate, ladder], Vec::new(), vec![(strip, [50_000.0, 0.0, 500.0])]);
+        let by = |from, to| p.across((strip, from), (strip, to), &|_| true);
+        assert_eq!(by([-150.0, 40.0, 0.0], [890.0, 0.0, 14.0]), Some("a door within the place"));
+        assert_eq!(by([20_100.0, 0.0, 0.0], [20_180.0, 5.0, 1300.0]), Some("a door within the place"));
+        assert_eq!(by([870.0, 0.0, 14.0], [900.0, 0.0, 14.0]), None, "a walk at its end");
+        assert_eq!(by([-150.0, 0.0, 0.0], [500.0, 0.0, 0.0]), None, "not where it leads");
+        assert_eq!(by([20_100.0, 0.0, 0.0], [20_180.0, 0.0, 800.0]), None, "half way up the ladder");
+        assert_eq!(by([-3000.0, 0.0, 0.0], [890.0, 0.0, 14.0]), None, "not from the door");
+        assert_eq!(by([890.0, 0.0, 14.0], [0.0; 3]), None, "a door is one way");
+        assert_eq!(by([50_000.0, 0.0, 0.0], [50_010.0, 0.0, 500.0]), Some("a script's move within the place"));
+        assert_eq!(by([50_000.0, 0.0, 440.0], [50_010.0, 0.0, 500.0]), None, "a jump by its end");
+        assert_eq!(p.across((strip, [-150.0, 0.0, 0.0]), (strip, [890.0, 0.0, 14.0]), &|_| false), None, "locked");
+        assert_eq!(p.across((Place::Interior(1), [0.0; 3]), (strip, [890.0, 0.0, 14.0]), &|_| true), None, "another place's");
     }
 }
