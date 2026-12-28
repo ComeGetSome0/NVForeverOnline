@@ -15802,3 +15802,37 @@ diagram's ending). **Not checked**: a build and a running game.
 
 **For the batch's live check**: a simple quest and a diagram with a perk each, published with no restart; the perk is in the Pip-Boy at once and after a new login; an ability perk (Life Giver)
 raises the health; the caps, XP and items of the same reward all come; the quest done by who has the perk already.
+
+### 26.292 Batch 44: Russian text, houses at the bank, perks, terms and closed dungeons, live (2026-12-28, online/batch-44)
+
+Pull requests 75 to 79 in one branch (26.287 to 26.291). Protocol 214 and schema 16 are unchanged. Together the editor and the server speak version **7** and a quests' file is of form **6**: every author's
+editor goes together with the server and its `scripts\quests`.
+
+**Changed in the batch**:
+
+- **A closed dungeon gives its perks.** The form of 26.289 and the perks of 26.291 met only here: the editor offered a perk on a dungeon, the server did not give it. It is paid with the rest now, also when the
+  dungeon was taken off the server while its party was inside, and the check says of it what it says of a quest's.
+- **A dungeon with every place taken says so at once**, not after a difficulty was picked; one number of enemies reads "3", not "3-3".
+- **A long row of a script window's list takes more lines** (its right part under its left one): "[not for you yet] The depot: Others are inside..." ran past the window's edge.
+- **ё and Ё are drawn as е and Е** where the game's fonts have no picture for them (docs/spec-notes/fonts.md §2.1): none of the Russian install's has, so the server's own Russian texts had gaps.
+
+- **A run's enemies are only those just made** (`scripting.rs`). A script's spawns were taken as every created reference from the run-time counter up, and the tables of arm wrestling and of the drinking game stand
+  under fixed numbers above it (0xFF7FA000...). Once a player had been in the room of one, the Goodsprings saloon for one, a ranch, a warehouse or a closed dungeon counted the table's pieces as alive: it was never
+  cleared till the server's restart, and its end took the table away. Older than this batch. Now only the numbers the spawn itself used count.
+
+**Checked**: Clippy (`-D warnings`, all targets, release) of `fnv-font`, `nvf-quests`, `nvf-editor`, `nvf-lua`, `nvf-net`, `nvf-play` and `nvforever`; the tests of `fnv-font`, `nvf-quests`, `nvf-editor`,
+`nvf-lua`, `nvf-net` and `nvforever`'s `online::` (300); `nvf-play` has the 14 failures it had before the batch (the settings page's tables, the social wheel, a save, a fade, a font picture, clearance). Live, a server and two clients, one with the owner's Russian data and one with the English:
+
+- **75** Names, items, the Pip-Boy, message boxes, loading screens and dialogue are Russian for the one and English for the other, side by side; the letters are right.
+- **76** `/house` and `/build` do nothing. A house bought at its door; caps put on its account (the page's days grow, 600 at most for 150 a week); a period taken within a second of its end and the owner told; with
+  too little on it unpaid, and a payment takes the period at once; eight days behind it is lost, and its things and the last 10 caps come back at the bank. A guest invited comes in while the owner is home and is put
+  outside after; removed. A shelf hidden with F8 is back from the bank. The account's 300 caps are there after a restart; sold for half its price and all of the account, the door shut. Both languages' lines fit.
+- **77** A quest and a diagram with a perk, no restart: Life Giver raises the health from 210 to 240, the rest of the reward comes, who has the perk is told so; kept over a restart.
+- **78** A party's quest refused to one alone; taken by one, both have it, kills of either count, turned in by one, both are paid. A shared cooldown is told to others, over a Publish and in the store over a restart. A
+  faction's quest by its name in any case of letters.
+- **79** A place in `MPWare01` from its markers and a dungeon there published; a party of two inside, 14 containers filled, a Publish in the middle, cleared, left by the door, paid at the NPC with the perk; from the board with a
+  difficulty picked; lost by its time with no reward; others told it is taken, and one who walks in is put out. On the release build: the board's long row in two lines; "Take the plugin's markers" on `MPWare01` (the entrance, 10 enemy spots, three doors, the containers); the ranch cleared and paid at the board (100 caps, 150 XP); with
+  the saloon's tables standing, a warehouse of 5 enemies counted as 5, cleared and paid (150 caps, 200 XP). The dungeon itself was cleared before the fix of the count and not again after it.
+
+**Open**: a chat line in Cyrillic is `????` for a player with an English game (its fonts have no such letters); the house's panel at its door, the building bar and NVForever's other online words are English in a Russian game too; who is inside a place
+as an admin and is one no more is not put out until it comes in again; the owner's MPFarm.esp of 2026-12-21 has no `MPFarm02Enter` and `MPFarm02Exit`, so the ranch is taken and nobody is moved in (seen again).
