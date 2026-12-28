@@ -15975,3 +15975,30 @@ each door: it finds every door, and misses only 6 spots within 101 units of the 
 
 **For the batch's live check**: each of the Strip's gates both ways; on Hoover Dam up and down the ladders of the towers and of the outside deck, with the health looked at after each way down; one door indoors (Vault 34 or the Fort's gate): no
 "The server moved you back", no `move refused` in the server's log. Then `NVF_ONLINE_TEST_FORGE=speed:3000` and `rise:300` beside a gate: refused and pulled back as before.
+
+### 26.297 Batch 45: doors within a place, capture points, containers from the editor, live (2026-12-28, online/batch-45)
+
+Pull requests 80 to 83 in one branch (26.293 to 26.296). Protocol **215**, database schema **17**, the editor and the server speak version **9** (8 has the capture points, 9 the containers): every player and every
+author's editor is updated together with the server.
+
+**Changed in the batch**:
+
+- **The capture's panel comes to the screen** (`replication.rs`). The game took only the factions' tags out of the server's faction messages and dropped the capture's state, so nobody saw the panel of 26.293.
+- **A capture's chest of the plugin belongs to the player** (`make_captures.py`, XOWN). Nellis' hangar is the Boomers', and each stack a faction took out of its own chest was a theft: karma -5 and, seen by them, a
+  fight. A server whose saved world has the chest from a plugin made before keeps it owned by nobody: make a new world or don't use the older plugin.
+- **A capture point picked in the editor is no container** (26.294 and 26.295 met only here), and a static is found by its Editor ID, so a point's table is drawn.
+
+**Checked**: Clippy (`-D warnings`, all targets, release) of the crates changed; the tests of `nvf-quests` (51), `nvf-editor` (32), `nvf-lua`, `nvf-net`, `nvf-store` and `nvforever`'s `online::` (322); `nvf-play` has 2680 passed and the same 14 failures as batch 44 (the settings page's tables, the social wheel, a save, a fade, a font picture, clearance). Live, a
+server and two clients, one with the owner's Russian data and one with the English:
+
+- **80** The Strip's four gates both ways, the Fort's gate, all eight of Hoover Dam's ladders and hatches; indoors Vault 34's sliding door, the Ultra-Luxe kitchen's lift both ways, the ladder of the Brotherhood's safehouse.
+  Nobody was moved back, no health lost. Forged steps beside a gate are refused as before.
+- **81** Refused with too few; two of one faction take Nellis in a minute; broken off when one leaves; the words are each player's own language. The loot comes into the chest, its members take it, a stranger is refused each stack
+  and told why. A rival killed counts once, the strength and the rating are right, the held points are green on the map. Points, their loot and their clocks are there after a restart. The panel (the point, the faction, the time left, how many are there, the bar) is on both sides' screens, goes at the zone's edge and at the end, and a rival faction takes a held point. On a new world
+  Nellis' chest is no theft.
+- **82** A point placed outdoors and one indoors, published with no restart: terminal, table and chest stand as in the editor, the point is captured, a Publish in the middle of a capture does not break it. The chest moved with its loot
+  in it; a chest of the game taken by a click in the editor (not published); the map's mark set. The point deleted: its terminal, table, chest and rows are gone at once. All kept over a restart, one of each.
+- **83** A container with a loot preset: the same for both players, no theft, refilled a minute after the first taking and not before, also over a restart; its preset changed; an interior one deleted with its rows.
+
+**Open**: the factions' window, its new tabs too, is English in a Russian game (it was never translated); a point placed outdoors is called "Mojave Wasteland" until its author names it; a stranger may open a point's chest and look,
+only the taking is refused; around HELIOS One's terminal the plant's rubble is near. Not tried: a capture with the default 5 players for 15 minutes, a second author at the same point.
