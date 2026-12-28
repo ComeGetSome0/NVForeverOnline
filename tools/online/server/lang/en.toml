@@ -236,6 +236,8 @@ no-point = "This travel point does not work."
 dead = "You cannot travel now."
 too-far = "You are too far from the travel terminal."
 combat = "You cannot travel during combat."
+no-caps = "This trip costs {caps} caps: you carry too few."
+paid = "You paid {caps} caps for the trip."
 
 # The points the players' factions capture (section 26.293).
 [capture]

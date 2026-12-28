@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use fnv_sim::FormId;
 use nvf_net::repl;
 use nvf_play::online::minigames::tables::game;
-use nvf_play::wager::Payer;
+use nvf_play::wager::{Payer, TRADE};
 use nvf_net::sessions::SessionId;
 
 /// The most caps a stake against the house may be [design: the games' own bets are tens].
@@ -73,9 +73,15 @@ pub fn wagers_server(
     };
     for (id, w, since) in due {
         let who = sessions.name(id).unwrap_or("?").to_string();
+        // What is up at that game before it, for the scripts' `casino_win`.
+        let staked = payer_of(w.payer).map_or(0, |p| chars.ledger.up(id, w.game, p, if matches!(p, Payer::Casino | Payer::Npc) { w.place } else { 0 }));
         match one(online_state, chars, &mut persist, &sessions, sim, rt, id, &who, &w, now) {
             Ok(Some(line)) => {
                 info!("wagers: {who} {line}");
+                // A trade's money goes through the book too, and is no bet.
+                if w.game != TRADE && w.change != 0 {
+                    super::scripting::casino(super::scripting::who(online_state, &sessions, id), &w, staked);
+                }
                 if let Some(store) = chars.characters.store() {
                     store.audit("wager", &who, &line);
                 }
@@ -95,6 +101,17 @@ pub fn wagers_server(
     keep_book(online_state, chars, &mut persist, &sessions, &mut sim.world);
 }
 
+/// Who pays, as the message says it.
+fn payer_of(p: u8) -> Option<Payer> {
+    Some(match p {
+        0 => Payer::Casino,
+        1 => Payer::House,
+        2 => Payer::Npc,
+        3 => Payer::Players,
+        _ => return None,
+    })
+}
+
 /// [`one`]'s refusal of a win whose stakes may still come.
 pub(super) const LATE: &str = "no such stakes against it";
 
@@ -103,13 +120,7 @@ pub(super) const LATE: &str = "no such stakes against it";
 #[allow(clippy::too_many_arguments)]
 pub(super) fn one(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sessions: &nvf_net::sessions::Sessions, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, id: SessionId, who: &str, w: &repl::Wager, now: f32) -> Result<Option<String>, String> {
     let caps = nvf_play::menu::model::CAPS;
-    let payer = match w.payer {
-        0 => Payer::Casino,
-        1 => Payer::House,
-        2 => Payer::Npc,
-        3 => Payer::Players,
-        p => return Err(format!("payer {p}")),
-    };
+    let payer = payer_of(w.payer).ok_or_else(|| format!("payer {}", w.payer))?;
     // Only a casino and an NPC are somewhere: every other stake is one book.
     let place = if matches!(payer, Payer::Casino | Payer::Npc) { w.place } else { 0 };
     let item = FormId(w.item);

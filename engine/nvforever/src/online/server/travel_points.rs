@@ -15,6 +15,9 @@
 //!   kit, as an admin's `tp`) and the authority takes its arrival there
 //!   (`authority::Authority::expect`). A refusal is a notice in the player's language
 //!   (`lang`, `travel.*`).
+//! - **The scripts** (§26.298): a trip the server would make may be refused, in words of
+//!   their own (`can_travel`), or cost caps (`travel_price`), taken as one operation before
+//!   the player goes; they hear of each made (`travel`).
 //! - **Where it arrives** ([`arrival`]): at the point's linked reference when the plugin
 //!   gives it one (`XLKR`: a marker with a heading), else [`FRONT`] units before the
 //!   terminal's screen, facing it [observed, the batch 27 live check, §26.213: the screen
@@ -37,6 +40,8 @@ pub const ESP_POINT: &str = "MPFastTravelPoint";
 /// How far before a point's terminal a trip arrives (units) [design: within reach of it,
 /// clear of the desk it stands on].
 pub const FRONT: f32 = 90.0;
+/// The game's caps, a trip's price (`travel_price`).
+const CAPS: u32 = 0x0F;
 
 /// A travel point: its terminal, its name and where a trip to it arrives.
 #[derive(Debug, Clone, PartialEq)]
@@ -140,19 +145,21 @@ fn refusal(points: &[u32], from: u32, to: u32, alive: bool, hunted: bool, out_of
 pub(in crate::online) fn travel_points_server(
     time: Res<Time<Real>>,
     mut online_state: ResMut<OnlineState>,
-    chars: Res<crate::online::ServerCharacters>,
+    mut chars: ResMut<crate::online::ServerCharacters>,
+    mut persist: ResMut<crate::online::PersistenceQueue>,
     sessions: Res<crate::online::Sessions>,
     mut vet: ResMut<crate::online::ServerChecks>,
     mut st: ResMut<TravelPoints>,
-    sim: Option<Res<nvf_play::sim::SimState>>,
+    mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     script: Option<Res<nvf_play::script::ScriptState>>,
+    mut scripts: Option<NonSendMut<super::scripting::Scripts>>,
 ) {
     let online_state = &mut *online_state;
     let asked = std::mem::take(&mut online_state.terminals.travels);
     if online_state.link.as_ref().is_none_or(|l| !l.is_host()) {
         return;
     }
-    let (Some(sim), Some(rt)) = (sim.as_deref(), script.as_deref().and_then(|s| s.rt.as_ref())) else { return };
+    let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref().and_then(|s| s.rt.as_ref())) else { return };
     let st = &mut *st;
     let points = st.points.get_or_insert_with(|| read(sim, rt.game.data));
     let link = online_state.link.as_ref().expect("hosting");
@@ -183,6 +190,30 @@ pub(in crate::online) fn travel_points_server(
             continue;
         }
         let (Some(a), Some(b)) = (points.iter().find(|p| p.reference == from), points.iter().find(|p| p.reference == to)) else { continue };
+        let (by, start, end) = (super::scripting::who(online_state, &sessions, id), a.name.clone(), b.name.clone());
+        let mut price = 0;
+        if let Some(sc) = scripts.as_deref_mut().filter(|sc| sc.hooks("can_travel") || sc.hooks("travel_price")) {
+            if let Some(nvf_lua::Answer::Allow(Err(why))) = sc.hook(&nvf_lua::Hook::CanTravel { who: by.clone(), from: start.clone(), to: end.clone() }) {
+                info!("travel points: a script refuses {who}'s trip from {start} to {end}: {why}");
+                link.send_to(id, repl::pack_notice(&why));
+                continue;
+            }
+            if let Some(nvf_lua::Answer::Number(n)) = sc.hook(&nvf_lua::Hook::TravelPrice { who: by.clone(), from: start.clone(), to: end.clone(), price: 0.0 }) {
+                price = n.clamp(0.0, 1.0e6).round() as i32;
+            }
+        }
+        if price > 0 {
+            let actors = super::ops::Live::actors_of(&online_state.peers, &sessions);
+            let paid = super::ops::take_player(&mut persist.ops, &mut chars.characters, actors, &mut sim.world, id, "travel", &[(CAPS, price)]);
+            if !matches!(paid, super::ops::Outcome::Done(_)) {
+                info!("travel points: {who} cannot pay {price} caps from {start} to {end}: {paid:?}");
+                link.send_to(id, repl::pack_notice(&lang::text(l, "travel.no-caps", &[("caps", &price)])));
+                continue;
+            }
+            chars.characters.recount(id, CAPS);
+            link.send_to(id, repl::pack_notice(&lang::text(l, "travel.paid", &[("caps", &price)])));
+        }
+        super::scripting::emit(nvf_lua::Event::Travel { who: by, from: start, to: end });
         let (world, interior) = match b.place {
             Place::Interior(c) => (0, c),
             Place::Exterior(w) => (w, 0),

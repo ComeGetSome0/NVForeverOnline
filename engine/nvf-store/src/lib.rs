@@ -834,6 +834,8 @@ pub struct Operation {
     pub vaults: Vec<(String, Vec<ItemRow>)>,
     /// The accounts' journal lines it writes (once: only when the operation is new).
     pub ledger: Vec<LedgerRow>,
+    /// Rows of the scripts' stores it writes: package, key, value (none: deleted).
+    pub scripts: Vec<(String, String, Option<String>)>,
 }
 
 /// How an operation was kept: new, or its key was kept before (its rows written again).
@@ -1768,6 +1770,9 @@ fn commit_in(db: &Connection, op: &Operation) -> Result<Committed, Error> {
     let mut st = db.prepare_cached("INSERT OR REPLACE INTO stakes (id, character, form, count, detail, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
     for s in &op.stakes {
         st.execute(params![s.id, s.character, s.form, s.count, s.detail, now()])?;
+    }
+    for (package, key, value) in &op.scripts {
+        set_script_in(db, package, key, value.as_deref())?;
     }
     if new {
         audit_in(db, &op.kind, &op.who, &op.detail)?;

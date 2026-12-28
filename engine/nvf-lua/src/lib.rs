@@ -58,6 +58,15 @@ pub const TIMERS: &str = "\u{1}t/";
 pub const SPAWNS: &str = "\u{1}s/";
 /// The most references a tag holds.
 pub const SPAWNS_MAX: usize = 256;
+/// What the key of what is kept for a character until it plays starts with (`nvf.gift`;
+/// §26.298): after it `<the character's number>/<when it was given>`, its value a [`Gift`].
+pub const GIFTS: &str = "\u{1}o/";
+/// The most of them one character has waiting in a package, and how long (seconds) one that
+/// was refused waits before it is tried again.
+pub const GIFTS_MAX: usize = 64;
+const GIFT_AGAIN: f64 = 60.0;
+/// The most zones a package has (`nvf.zones.add`).
+pub const ZONES_MAX: usize = 64;
 /// What a party's variables' keys start with.
 pub const PARTY_VARS: &str = "\u{1}g/";
 
@@ -156,6 +165,22 @@ pub(crate) struct Ctx {
     /// it asked for (`nvf.world.way`), by name in lower case.
     pub watched: BTreeSet<String>,
     pub ways: BTreeSet<(String, String)>,
+    /// Who hears of an action asked (`nvf.exchange`'s last argument), by the action's id.
+    pub answers: BTreeMap<u64, Function>,
+    /// Its zones (`nvf.zones.add`).
+    pub zones: BTreeMap<String, ZoneAt>,
+}
+
+/// What is kept for a character until it plays (`nvf.gift`).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Gift {
+    pub give: Vec<(String, i32)>,
+    pub xp: u32,
+    pub perks: Vec<String>,
+    /// Words on its screen once it has it.
+    pub note: String,
+    pub why: String,
 }
 
 impl Ctx {
@@ -211,6 +236,10 @@ pub struct Host {
     last_hour: Option<f32>,
     /// When (uptime) the kept timers were last looked at.
     kept_timers_at: f64,
+    /// The gifts under way, by their action: session, the words for its screen; and
+    /// when (uptime) each gift was last tried, by package and key.
+    gifts: BTreeMap<u64, (u64, String)>,
+    gifts_tried: BTreeMap<(String, String), f64>,
     ids: Rc<Cell<u64>>,
     stores: BTreeMap<String, Shared>,
     log: Rc<RefCell<Vec<LogLine>>>,
@@ -237,6 +266,8 @@ impl Host {
             clock: Clock::default(),
             last_hour: None,
             kept_timers_at: 0.0,
+            gifts: BTreeMap::new(),
+            gifts_tried: BTreeMap::new(),
             ids: Rc::new(Cell::new(0)),
             stores: BTreeMap::new(),
             log: Rc::new(RefCell::new(Vec::new())),
@@ -289,6 +320,28 @@ impl Host {
         let (s, d) = self.store_of(package);
         if s.borrow_mut().remove(key).is_some() {
             d.borrow_mut().insert(key.to_string());
+        }
+    }
+
+    /// Whether `rows` of `package`'s store are still as they were when they were asked to
+    /// change ([`Action::Exchange`]).
+    pub fn unchanged(&mut self, package: &str, rows: &[Row]) -> bool {
+        let (s, _) = self.store_of(package);
+        let s = s.borrow();
+        rows.iter().all(|r| s.get(&r.key) == r.was.as_ref())
+    }
+
+    /// The rows of an [`Action::Exchange`] made: in the store now. The database has them with
+    /// the exchange's items; they go to it once more with the other writes, for an exchange
+    /// whose write failed and is tried again without them.
+    pub fn write_rows(&mut self, package: &str, rows: &[Row]) {
+        let (s, d) = self.store_of(package);
+        for r in rows {
+            match &r.now {
+                Some(v) => s.borrow_mut().insert(r.key.clone(), v.clone()),
+                None => s.borrow_mut().remove(&r.key),
+            };
+            d.borrow_mut().insert(r.key.clone());
         }
     }
 
@@ -480,6 +533,8 @@ impl Host {
             terminals: BTreeSet::new(),
             watched: BTreeSet::new(),
             ways: BTreeSet::new(),
+            answers: BTreeMap::new(),
+            zones: BTreeMap::new(),
         });
         api::install(&lua).map_err(|e| e.to_string())?;
         lua.sandbox(true).map_err(|e| e.to_string())?;
@@ -568,6 +623,7 @@ impl Host {
         if clock.uptime - self.kept_timers_at >= 1.0 || clock.uptime < self.kept_timers_at {
             self.kept_timers_at = clock.uptime;
             self.kept_timers_due();
+            self.gifts_due();
         }
         // Timers: each package's due ones, in the order they are due.
         let last_hour = self.last_hour.replace(game_hour);
@@ -644,6 +700,18 @@ impl Host {
                 self.after_call(i, r, &format!("command /{name}"));
                 self.collect(i);
                 continue;
+            }
+            // Who asked for the action with a function of its own hears it first.
+            if let Event::ActionDone { id, ok, why, .. } = e {
+                let f = self.packages[i].lua.app_data_mut::<Ctx>().and_then(|mut c| c.answers.remove(id));
+                if let Some(f) = f {
+                    let r = timed(&mut self.packages[i], self.limits.call, |_| f.call::<()>((*ok, why.clone())));
+                    self.after_call(i, r, "an action's answer");
+                    if self.packages[i].off.is_some() {
+                        self.collect(i);
+                        continue;
+                    }
+                }
             }
             if let Event::Dialogue { who, topic, speaker } = e {
                 let fs: Vec<Function> = self.packages[i].lua.app_data_ref::<Ctx>().and_then(|c| c.topics.get(&topic.to_ascii_lowercase()).cloned()).unwrap_or_default();
@@ -830,7 +898,7 @@ impl Host {
     /// came due while it was away runs when it is back. Each goes out of the store and to
     /// its package as a `timer` event.
     fn kept_timers_due(&mut self) {
-        let playing: BTreeMap<String, Who> = self.view.players.iter().filter(|p| p.ready && !p.character.is_empty()).map(|p| (p.character.to_ascii_lowercase(), Who { session: p.session, character: p.character.clone(), name: p.name.clone() })).collect();
+        let playing: BTreeMap<String, Who> = self.view.players.iter().filter(|p| p.ready && !p.character.is_empty()).map(|p| (p.character.to_ascii_lowercase(), Who { session: p.session, id: p.id, character: p.character.clone(), name: p.name.clone() })).collect();
         let mut due: Vec<Event> = Vec::new();
         for p in self.packages.iter().filter(|p| p.off.is_none()) {
             let Some((store, dirty)) = self.stores.get(&p.name) else { continue };
@@ -862,6 +930,50 @@ impl Host {
         for e in due {
             self.emit(e);
         }
+    }
+
+    /// What waits for the characters playing now (module notes of [`GIFTS`]), asked as an
+    /// exchange that takes it out of the store: it comes once, or stays kept.
+    fn gifts_due(&mut self) {
+        let playing: BTreeMap<u32, u64> = self.view.players.iter().filter(|p| p.ready && !p.dead && p.id != 0).map(|p| (p.id, p.session)).collect();
+        if playing.is_empty() {
+            return;
+        }
+        let now = self.clock.uptime;
+        self.gifts_tried.retain(|_, at| now - *at < GIFT_AGAIN && *at <= now);
+        for p in self.packages.iter().filter(|p| p.off.is_none()) {
+            let Some((store, _)) = self.stores.get(&p.name) else { continue };
+            for (k, v) in store.borrow().range(GIFTS.to_string()..).take_while(|(k, _)| k.starts_with(GIFTS)) {
+                let Some(session) = k[GIFTS.len()..].split_once('/').and_then(|(id, _)| playing.get(&id.parse().ok()?)) else { continue };
+                let tried = (p.name.clone(), k.clone());
+                let Ok(g) = serde_json::from_str::<Gift>(v) else { continue };
+                if self.gifts_tried.contains_key(&tried) {
+                    continue;
+                }
+                self.gifts_tried.insert(tried, now);
+                let id = self.ids.get() + 1;
+                self.ids.set(id);
+                self.gifts.insert(id, (*session, g.note));
+                let share = Share { session: *session, take: Vec::new(), give: g.give, xp: g.xp, perks: g.perks };
+                self.actions.push((p.name.clone(), id, Action::Exchange { shares: vec![share], money: Vec::new(), rows: vec![Row { key: k.clone(), was: Some(v.clone()), now: None }], why: g.why }));
+            }
+        }
+    }
+
+    /// The zones the packages made (`nvf.zones.add`): package, id, where.
+    pub fn zones(&self) -> Vec<(String, String, ZoneAt)> {
+        let mut out = Vec::new();
+        for p in self.packages.iter().filter(|p| p.off.is_none()) {
+            if let Some(c) = p.lua.app_data_ref::<Ctx>() {
+                out.extend(c.zones.iter().map(|(id, z)| (p.name.clone(), id.clone(), z.clone())));
+            }
+        }
+        out
+    }
+
+    /// Whether any package that runs has permission `perm`.
+    pub fn permitted(&self, perm: &str) -> bool {
+        self.packages.iter().filter(|p| p.off.is_none()).any(|p| p.lua.app_data_ref::<Ctx>().is_some_and(|c| c.perms.contains(perm)))
     }
 
     /// The topics the packages gate and those they hear (Editor IDs in lower case), in
@@ -959,6 +1071,12 @@ impl Host {
         }
         if !ok {
             self.note(true, format!("lua[{package}]: action {id} refused: {why}"));
+        }
+        if let Some((session, note)) = self.gifts.remove(&id) {
+            if ok && !note.is_empty() {
+                self.actions.push((package.into(), 0, Action::Notify { session, text: note }));
+            }
+            return;
         }
         self.emit(Event::ActionDone { package: package.into(), id, ok, why: why.into() });
     }
@@ -1133,10 +1251,10 @@ fn crossed(last: f32, now: f32, h: f32) -> bool {
 fn default_answer(h: &Hook) -> Answer {
     match h {
         Hook::ChatFilter { text, .. } => Answer::Text(Some(text.clone())),
-        Hook::CanLogin { .. } | Hook::CanDamage { .. } | Hook::CanTake { .. } => Answer::Allow(Ok(())),
+        Hook::CanLogin { .. } | Hook::CanDamage { .. } | Hook::CanTake { .. } | Hook::CanCapture { .. } | Hook::CanTravel { .. } => Answer::Allow(Ok(())),
         Hook::Damage { amount, .. } => Answer::Number(*amount),
         Hook::XpReward { amount, .. } => Answer::Number(*amount),
-        Hook::BarterPrice { price, .. } => Answer::Number(*price),
+        Hook::BarterPrice { price, .. } | Hook::TravelPrice { price, .. } => Answer::Number(*price),
     }
 }
 

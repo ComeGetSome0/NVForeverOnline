@@ -570,6 +570,7 @@ pub(in crate::online) fn captures_server(
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     play: Option<Res<nvf_play::PlayWorld>>,
+    mut scripts: Option<NonSendMut<super::scripting::Scripts>>,
 ) {
     let online_state = &mut *online_state;
     let used = std::mem::take(&mut online_state.terminals.captures);
@@ -743,6 +744,15 @@ pub(in crate::online) fn captures_server(
             continue;
         };
         let by = name_of(&factions, f);
+        // The scripts may refuse it, in words of their own (`can_capture`).
+        let asks = scripts.as_deref_mut().filter(|sc| sc.hooks("can_capture"));
+        let said = asks.and_then(|sc| sc.hook(&nvf_lua::Hook::CanCapture { who: super::scripting::who(online_state, &sessions, s), point: p.rule.name.clone(), faction: by.clone() }));
+        if let Some(nvf_lua::Answer::Allow(Err(why))) = said {
+            info!("captures: a script refuses {}'s start of {}: {why}", who.name, p.rule.name);
+            show(&factions, views, holds, runs, p, who, &why);
+            continue;
+        }
+        super::scripting::emit(nvf_lua::Event::CaptureStart { who: super::scripting::who(online_state, &sessions, s), point: p.rule.name.clone(), faction: by.clone() });
         info!("captures: {by} begins to capture {} ({} started it, {here} there)", p.rule.name, who.name);
         announce(link, &players, "capture.began", &[("faction", &by), ("name", &p.rule.title), ("minutes", &p.rule.minutes)]);
         runs.insert(p.rule.name.clone(), Run { faction: f, by, ends: now + p.rule.minutes * 60.0, here: here.min(255) as u8 });
@@ -759,11 +769,14 @@ pub(in crate::online) fn captures_server(
                 Step::Broken => {
                     info!("captures: {}'s capture of {name} breaks off: {here} of {} in the zone, {:.0} s before its end", r.by, p.rule.players, r.ends - now);
                     announce(link, &players, "capture.broken", &[("faction", &r.by), ("name", &p.rule.title)]);
+                    super::scripting::emit(nvf_lua::Event::CaptureBroken { point: name.clone(), faction: r.by.clone() });
                     runs.remove(name);
                 }
                 Step::Done => {
                     info!("captures: {} captured {name} ({here} there)", r.by);
                     announce(link, &players, "capture.done", &[("faction", &r.by), ("name", &p.rule.title)]);
+                    let from = holds.get(name).and_then(|h| factions.name_by_id(h.faction)).map(str::to_string);
+                    super::scripting::emit(nvf_lua::Event::CaptureDone { point: name.clone(), faction: r.by.clone(), from });
                     let h = held_from(p, r.faction, holds.get(name).map_or(0, |h| h.waiting));
                     store.push(row(name, &h));
                     store.push(FactionOp::Log { faction: r.faction, character: 0, action: "capture".into(), detail: name.clone() });
@@ -833,6 +846,7 @@ pub(in crate::online) fn captures_server(
         .map(|p| {
             let h = holds.get(&p.rule.name);
             super::factions::PointSeen {
+                id: p.rule.name.clone(),
                 title: p.rule.title.clone(),
                 map: p.map,
                 owner: h.map(|h| (h.faction, h.since)),

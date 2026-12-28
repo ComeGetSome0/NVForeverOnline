@@ -235,7 +235,7 @@ pub(in crate::online) struct Banks {
     recent: BTreeMap<u32, VecDeque<LedgerRow>>,
     /// Every kept character's name by public id (read at start, and each player's as it
     /// comes): an admin names an account by its character.
-    names: BTreeMap<u32, String>,
+    names: std::sync::Arc<BTreeMap<u32, String>>,
     /// The bank terminals placed by `bank place` (meta `bank-terminals`), by number.
     pub placed: BTreeSet<u32>,
     /// Moved on each change of [`Banks::placed`] (the terminals' list is made again).
@@ -330,7 +330,7 @@ impl Banks {
         }
         self.recent = s.bank_recent(RECENT)?.into_iter().map(|(a, l)| (a, l.into())).collect();
         self.frozen = s.bank_frozen()?.into_iter().collect();
-        self.names = s.character_ids()?.into_iter().collect();
+        self.names = std::sync::Arc::new(s.character_ids()?.into_iter().collect());
         let day = now_secs() - 86_400;
         for l in s.bank_lines_since(SENT, day)? {
             self.sent.entry(l.account).or_default().push_back((l.at, -l.delta));
@@ -435,9 +435,14 @@ impl Banks {
 
     /// A character's name is `name` (a player whose character came).
     pub fn named(&mut self, account: u32, name: &str) {
-        if account != 0 {
-            self.names.insert(account, name.to_string());
+        if account != 0 && self.names.get(&account).is_none_or(|n| n != name) {
+            std::sync::Arc::make_mut(&mut self.names).insert(account, name.to_string());
         }
+    }
+
+    /// Every kept character's name by its public id, as it is now (the scripts' view).
+    pub fn names_shared(&self) -> std::sync::Arc<BTreeMap<u32, String>> {
+        self.names.clone()
     }
 
     /// The account of the character named `name` (any case), or `#<id>`.

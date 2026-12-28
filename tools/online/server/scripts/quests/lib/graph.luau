@@ -20,6 +20,7 @@ local G = {}
 local LEAD = 0.9 -- a goal is looked at so long after it was come to: the counts are fresh then
 local NEAR = 4000 -- a player so near to a point has its enemies appear
 local FAR = 12000 -- and so far from it, go
+local REFUSED = 30 -- seconds before an ending that was not paid is tried again
 local AGAIN = 60 -- seconds before those who are left appear anew
 local BODIES = 300 -- seconds the bodies stay once the goal is met
 local TALK = 1.5 -- a talk's gates are asked four times a second: after so long it is another talk
@@ -194,8 +195,9 @@ function G.objectives(p, def)
 	return list
 end
 
--- Move a character that has the quest to node `id`; at an ending the quest is done.
-local function go(p, def, id)
+-- Move a character that has the quest to node `id`; at an ending the quest is done. `ends`:
+-- the endings come to are put there for one exchange (`quest.settle`), else each is its own.
+local function go(p, def, id, ends)
 	local node = def.by[id]
 	local was = kept(p, def)
 	if node == nil or was == nil then
@@ -216,8 +218,9 @@ local function go(p, def, id)
 		end
 	end
 	if node.kind == "end" then
-		came[came_key(p, def)] = nil
-		quest.complete(p, def, { caps = node.caps, xp = node.xp, items = node.items, perks = node.perks })
+		-- It stays at its node until the exchange is made, in a frame's time.
+		came[came_key(p, def)] = nvf.time.uptime() + REFUSED
+		table.insert(ends, { p, { caps = node.caps, xp = node.xp, items = node.items, perks = node.perks } })
 		return
 	end
 	local path = was.p or {}
@@ -243,8 +246,12 @@ end
 
 -- Move the player on, and those who are at it together.
 local function go_on(p, def, id)
+	local ends = {}
 	for _, m in together(p, def) do
-		go(m, def, id)
+		go(m, def, id, ends)
+	end
+	if #ends > 0 then
+		quest.settle(def, ends, {}, {}, nil)
 	end
 end
 
@@ -295,8 +302,8 @@ end
 
 local function chosen(p, def, node, a, npc)
 	local now, t, taken = at_node(p, def, npc)
-	-- The list may be a quarter second old.
-	if now ~= node or not may(p, def, a) then
+	-- The list may be a quarter second old, and an answer's exchange under way.
+	if now ~= node or t.busy or not may(p, def, a) then
 		return
 	end
 	t.open[def.id] = nil
@@ -308,31 +315,61 @@ local function chosen(p, def, node, a, npc)
 		end
 		taken = true
 	end
+	local function onward()
+		if next == nil then
+			-- Left: a talk not taken begins anew.
+			t.node[def.id] = nil
+			return
+		end
+		if taken then
+			go_on(p, def, next.id)
+		else
+			t.node[def.id] = next.id
+		end
+		if on then
+			t.open[def.id] = next.id
+		end
+	end
+	-- What it takes and gives is one exchange, and the talk goes on once it is made; an ending's
+	-- reward is in the same one, so nobody pays for an ending that is not given.
+	local takes, gains = {}, {}
 	for _, it in a.take or {} do
-		quest.take_held(p, def, it[1], it[2])
+		for _, held in quest.from_held(p, def, it[1], it[2]) do
+			table.insert(takes, held)
+		end
 	end
 	-- A thing given is one, for who answered; the pay is each one's.
-	for _, it in a.give or {} do
-		p:give(it[1], it[2], "quest " .. def.id)
+	if #(a.give or {}) > 0 then
+		table.insert(gains, { p, { items = a.give } })
 	end
 	if (a.caps or 0) > 0 or (a.xp or 0) > 0 then
 		for _, m in if taken then together(p, def) else { p } do
-			m:reward(a.xp or 0, a.caps or 0)
+			table.insert(gains, { m, { caps = a.caps, xp = a.xp } })
 		end
 	end
-	if next == nil then
-		-- Left: a talk not taken begins anew.
-		t.node[def.id] = nil
+	if #takes == 0 and #gains == 0 then
+		onward()
 		return
 	end
-	if taken then
-		go_on(p, def, next.id)
-	else
-		t.node[def.id] = next.id
+	t.busy = true
+	if taken and next ~= nil and next.kind == "end" then
+		local ends = {}
+		for _, m in together(p, def) do
+			go(m, def, next.id, ends)
+		end
+		quest.settle(def, ends, takes, gains, function()
+			t.busy = nil
+		end)
+		return
 	end
-	if on then
-		t.open[def.id] = next.id
-	end
+	quest.trade("quest " .. def.id, takes, gains, function(ok, why)
+		t.busy = nil
+		if ok then
+			onward()
+		else
+			nvf.warn("the quest " .. def.id .. ": an answer of " .. p.name .. " is not taken: " .. why)
+		end
+	end)
 end
 
 function G.define(def)

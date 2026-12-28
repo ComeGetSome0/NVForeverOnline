@@ -56,9 +56,10 @@ warns.
 | Permission | Lets it |
 |---|---|
 | (none) | listen, read players and the world, tell or notify one player, show windows, keep its store, make commands, set timers |
-| `chat` | `nvf.chat.broadcast`, `nvf.chat.notify_all` |
+| `chat` | `nvf.chat.broadcast`, `nvf.chat.notify_all`, `nvf.factions.tell` |
 | `players.write` | `kick`, `teleport`, `heal`, `kill`, `set_av`, `perk` |
-| `items` | `give`, `take`, `equip`, `reward` |
+| `items` | `give`, `take`, `exchange`, `equip`, `reward`, `nvf.gift` |
+| `bank` | `nvf.bank`, `nvf.factions.treasury`, and `bank =`, `treasury =` in an exchange |
 | `world.write` | `nvf.world.spawn`, `despawn`, `reset_cell`, `fill`, `lock`, `unlock`, `respawn`, `nvf.events.open`, `close` |
 | `world.console` | `nvf.world.run`: any console line on the server's game |
 | `quests` | `nvf.quests.rule`, `start`, `stage`, `participant` |
@@ -73,13 +74,25 @@ warns.
 `xp(p, amount)`, `item_op(p, kind, lines)`, `event_open(name)`, `event_close(name)`,
 `object_respawn(reference)`, `quest_start(p?, quest)`, `quest_refused(p?, quest, why)`, `party_join(p, party)`, `party_leave(p, party)`,
 `action_done(id, ok, why)` (every action returns an id), `ui(p, window, button, selected,
-input)`, `activate(p, reference)` (a player used one of the package's terminals, below).
+input)`, `activate(p, reference)` (a player used one of the package's terminals, below),
+`capture_start(p, point, faction)`, `capture_broken(point, faction)`, `capture_done(point,
+faction, from?)` (the point by its short name in the captures' file, `from` who held it),
+`house_bought(p, house, how)` (`buy`, or `give` by the operator), `house_sold(p, house, how)`,
+`house_lost(p, house, how)` (`unpaid`, `evict`; its owner is perhaps away),
+`casino_bet(p, bet)`, `casino_win(p, bet)` (`bet`: `game`, `against` = `casino`, `house`, `npc`
+or `players`, `item`, `stake`, `won`, `place`; a win is what comes back for the stake, a stake
+lost is not told), `travel(p, from, to)` (the travel points' names), `zone_enter(p, zone)`,
+`zone_leave(p, zone)` (below), `faction_change(p, faction?, from?)`. `death`'s killer is a
+player, the one who hurt the victim last; nil when no player did.
 
 **Hooks** `nvf.hook(name, fn)` (permission `hooks`), each package asked in turn:
 `chat_filter(p, text, channel)` → text, `false` (drop) or `nil` (keep);
 `can_login(account, address)`, `can_damage(attacker, victim)`, `can_take(p, container, item)`
 → `true`, or `false, "why"`; `damage(attacker, victim, amount)`, `xp_reward(p, amount, why)`,
-`barter_price(p, merchant, price, buying)` → a number or `nil`. `can_damage` and `damage`
+`barter_price(p, merchant, price, buying)` → a number or `nil`; `can_capture(p, point,
+faction)` (asked when all else allows the start), `can_travel(p, from, to)` → `true`, or
+`false, "why"` (the player reads why); `travel_price(p, from, to, price)` → caps for the trip,
+taken as it starts. `can_damage` and `damage`
 are asked of a player's hit on a player, so only with the server's `pvp = 'on'`. `damage`
 gets the damage after the victim's armour (DT, DR, its perks), and the number it gives is
 what the victim takes (its limb damage scaled with it).
@@ -93,7 +106,9 @@ in the chat (an admin's only for admins) or `name` at the console (`p` nil).
 **Players** `nvf.players.all()`, `count()`, `max()`, `get(name)`, `by_character(id)`. A
 player `p`: `name`, `character_id`, `account`, `is_admin`, `ready`, `level`, `xp`, `hp`,
 `hp_max`, `dead`, `cell`, `cell_name`, `interior`, `pos`, `valid`, `party` (its party's
-number, nil in none), `party_leader`, `faction` (its players' faction's name, nil in none); `p:party_members()` (players), `p:inventory()`,
+number, nil in none), `party_leader`, `faction` (its players' faction's name, nil in none),
+`faction_rank` (`Leader`, `Officer`, `Member`), `id` (its character's number: what its account,
+its faction and a gift go by, and the same when it is away); `p:party_members()` (players), `p:inventory()`,
 `p:count(item)`, `p:tell(text)` (chat), `p:notify(text)` (screen), `p:window{...}`,
 `p:close_window(id)`, `p:give(item, count, why)`, `p:take(...)`, `p:equip(item)` (its
 game puts it on once it holds it; permission `items`), `p:teleport(place)` (a
@@ -104,6 +119,40 @@ more of a perk by its Editor ID, kept with the character; refused to who has eve
 `p:respawn_rule{at = place or {places}, wait = 3, keep = true}` (its next deaths: back at
 one of the places in turn after `wait` seconds, no kit; `keep`: no body, it keeps what it
 carries; `p:respawn_rule(nil)` gives it the server's own way again).
+
+**Exchanges** `p:exchange({take = {{"ScrapMetal", 3}}, give = {{"Stimpak", 1}}, caps = 20, xp =
+50, perks = {...}, bank = -100, vars = {name = value}, clear = {"name"}, timers = {name =
+seconds}, store = {key = value}, forget = {"key"}, why = "a job"}, function(ok, why) ... end)`:
+all of it at once or nothing (permission `items`). It is refused when the player has too little
+or has left, an item is none, or something it writes (the player's variables and timers, the
+store's rows) is no longer as it was at the ask: two hand-ins of one job in one frame pay
+once. The items, the accounts and the rows are one write of the database; the XP and the perks
+come after it. **Write a job as an exchange, never as `take` then `reward`**: a refused `take`
+does not stop the `reward`. `bank` is caps onto the player's account, below 0 off it.
+`nvf.exchange({ {player = p, ...}, {account = id, bank = 50}, {faction = "Khans", treasury =
+-50}, {store = {...}} }, why, fn)` does it for several: 32 parts at most.
+
+**Players who are away** `nvf.characters.get(name or number)`: `id`, `name`, `faction`, and
+`player` when it is here; nil for a name nobody has or two begin with. `nvf.gift(p or number,
+{give =, caps =, xp =, perks =, note = "words for its screen", why =})` is kept until the
+character plays, over a restart too, and comes once (64 at most wait for one character, a package).
+
+**The bank** (permission `bank`) `nvf.bank.balance(p or number)`, `add(p or number, caps, why,
+fn)` (below 0: off it), `transfer(from, to, caps, why, fn)`: no fee, here or away; refused below
+0, over the bank's own limit, and off a frozen account. Each is a line of the account's journal.
+
+**Factions** `nvf.factions.list()`, `get(name)`, `of(p or number)`: `name`, `founded`, `treasury`,
+`strength`, `points` (short names), `captures`, `rivals_killed`, `loners_killed`, `members`
+(`id`, `name`, `rank`, `player` when here), the leader first; `tell(name, text)` on the screens
+of its members, `treasury(name, caps, why, fn)`. `nvf.captures.list()`: `id`, `name`, `owner`,
+`capturing`.
+
+**Zones** `nvf.zones.add("gate", "MyTrigger")`: an area of the package's own; it hears
+`zone_enter` and `zone_leave` for it, and nobody else does. Where: `"cell:MyCell"`, a placed
+reference (a trigger box: its volume; else a sphere, `"MyMarker 800"`), `"point:gate 800"` (a
+point of the quest editor's) or `{cell =, x =, y =, z =, radius =}`. `nvf.zones.players("gate")`,
+`p:in_zone("gate")`, `remove("gate")`; 64 a package. Who is where is looked at twice a second;
+one who leaves the server is `player_leave` alone.
 
 **The Pip-Boy's quests** `p:journal{ {id=, name=, text=, state = "running" | "completed" |
 "failed", objectives = { {text=, done=}, "words", ... }}, ... }`: the player's whole list of
@@ -556,6 +605,11 @@ is in it is put out at `exit`, and without one stays (the log says so).
 ## The examples
 
 - `daily-reward`: caps and an item once every 20 h of real time, by character; `/daily`.
+- `bounty`: `/bounty` lists the heads that have a price, `/bounty <player> <caps>` puts caps on
+  one, here or away (from what the player carries, then its account; `fee` percent are the
+  server's). Whoever kills that player has them on its bank account; not one of the victim's
+  faction or party, and not in the arena. Nobody in `days`: they go back. Admins:
+  `/bounty clear <player>`. Needs `pvp = 'on'`.
 - `online`: `/online` shows who is on, their levels and places, in a window.
 - `quests`: the quests and farms above (off until its Editor IDs are the plugin's).
 - `arena`: the PvP arena of MPPvPArena.esp (its cell `MPArena`; `pvp = 'on'` in

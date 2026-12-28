@@ -158,11 +158,14 @@ pub(in crate::online) struct Command {
     /// Messages to other sessions sent with its answer, once kept (a transfer's notice
     /// to its recipient, §26.61); not sent again to a copy heard again.
     pub also: Vec<(SessionId, Vec<u8>)>,
+    /// Rows of a script package's store it writes with its items (package, key, value); a try
+    /// again leaves them out: the scripts' own writes have kept them by then.
+    pub scripts: Vec<(String, String, Option<String>)>,
 }
 
 impl Command {
     pub fn new(kind: &'static str, who: &str, detail: String, plan: Plan<Holder>) -> Command {
-        Command { key: None, kind, who: who.to_string(), detail, plan, how: BTreeMap::new(), units: BTreeMap::new(), reply: None, loose: Vec::new(), stakes: Vec::new(), stakes_gone: Vec::new(), rows: Vec::new(), ledger: Vec::new(), also: Vec::new() }
+        Command { key: None, kind, who: who.to_string(), detail, plan, how: BTreeMap::new(), units: BTreeMap::new(), reply: None, loose: Vec::new(), stakes: Vec::new(), stakes_gone: Vec::new(), rows: Vec::new(), ledger: Vec::new(), also: Vec::new(), scripts: Vec::new() }
     }
 
     /// Keeping holder `h`'s rows as they are once made.
@@ -188,6 +191,12 @@ impl Command {
     /// With the bank's journal lines `lines` (their operation's key is set as it is kept).
     pub fn ledger(mut self, lines: Vec<nvf_store::LedgerRow>) -> Command {
         self.ledger = lines;
+        self
+    }
+
+    /// With these rows of the scripts' stores.
+    pub fn scripts(mut self, rows: Vec<(String, String, Option<String>)>) -> Command {
+        self.scripts = rows;
         self
     }
 
@@ -588,7 +597,7 @@ impl Ops {
         for id in cmd.stakes.iter().map(|s| &s.id).chain(&cmd.stakes_gone) {
             self.book.insert(id.clone(), seq);
         }
-        let mut op = nvf_store::Operation { op: key, kind: cmd.kind.to_string(), who: cmd.who, detail: cmd.detail, stakes: cmd.stakes, stakes_gone: cmd.stakes_gone, ledger: cmd.ledger, ..Default::default() };
+        let mut op = nvf_store::Operation { op: key, kind: cmd.kind.to_string(), who: cmd.who, detail: cmd.detail, stakes: cmd.stakes, stakes_gone: cmd.stakes_gone, ledger: cmd.ledger, scripts: cmd.scripts, ..Default::default() };
         fill(h, &mut op, &holders, &loose, false);
         let answer = h.commit(op.clone()).map(Mutex::new);
         let saved = answer.is_none();
@@ -685,7 +694,7 @@ impl Ops {
                         continue;
                     }
                     // Again, with the rows as they are now.
-                    let mut op = nvf_store::Operation { containers: Vec::new(), characters: Vec::new(), loose: Vec::new(), loose_gone: Vec::new(), placed: Vec::new(), banks: Vec::new(), ..p.op.clone() };
+                    let mut op = nvf_store::Operation { containers: Vec::new(), characters: Vec::new(), loose: Vec::new(), loose_gone: Vec::new(), placed: Vec::new(), banks: Vec::new(), scripts: Vec::new(), ..p.op.clone() };
                     fill(h, &mut op, &p.holders, &p.loose, true);
                     let book = &self.book;
                     op.stakes.retain(|s| book.get(&s.id) == Some(&p.seq));

@@ -249,13 +249,22 @@ local function hold(p)
 	end
 end
 
-local function pay(p, job)
-	p:vars()[HOLD] = nil
-	p:reward(job.xp, job.caps)
-	local line = say("paid", job.name, pay_words(job.caps, job.xp))
-	p:notify(line)
-	p:tell(line)
-	nvf.log(string.format("board: %s finished %s (%d caps, %d XP)", p.name, job.kind, job.caps, job.xp))
+-- The things asked for against the pay, and the job is over: all of it or nothing
+-- (`nvf.exchange`, online-server.md §26.298), so one job is paid once.
+local function pay(p, job, on)
+	p:exchange({ why = "board: " .. job.kind, take = { { job.item, job.count } }, caps = job.caps, xp = job.xp, clear = { HOLD } }, function(ok, why)
+		if on ~= nil then
+			on(ok)
+		end
+		if not ok then
+			nvf.warn("board: the job of " .. p.name .. " is not paid: " .. why)
+			return
+		end
+		local line = say("paid", job.name, pay_words(job.caps, job.xp))
+		p:notify(line)
+		p:tell(line)
+		nvf.log(string.format("board: %s finished %s (%d caps, %d XP)", p.name, job.kind, job.caps, job.xp))
+	end)
 end
 
 -- The places the plugin has (their marker is placed): nil while the server looks.
@@ -362,7 +371,6 @@ local function watch_courier(p, job, was)
 		local at = nvf.world.where(job.to)
 		local d = p:distance(job.to)
 		if d ~= nil and d <= cfg.reach then
-			p:take(job.item, 1, "board: a parcel for " .. job.to)
 			pay(p, job)
 			return
 		elseif type(at) == "table" and not at.there and p.cell == at.cell and not was.away then
@@ -415,7 +423,8 @@ local function watch_bring(p, job, was)
 	end
 end
 
-function M.finish(p)
+-- `after`, if any, is called once the pay is given or refused, a frame later.
+function M.finish(p, after)
 	local job = job_of(p)
 	if job == nil then
 		return false, inside_words(p) or W.nothing
@@ -430,8 +439,14 @@ function M.finish(p)
 	if have < job.count then
 		return false, say("not_here", say("progress", job.name, have, job.count))
 	end
-	p:take(job.item, job.count, "board: " .. job.kind)
-	pay(p, job)
+	pay(p, job, function(ok)
+		if not ok then
+			p:notify(say("not_here", say("progress", job.name, math.min(p:count(job.item) or 0, job.count), job.count)))
+		end
+		if after ~= nil then
+			nvf.after(0, after)
+		end
+	end)
 	return true
 end
 
@@ -661,7 +676,12 @@ function M.open(p)
 					refused(q, row.take(q))
 				end
 			elseif button == "finish" then
-				refused(q, M.finish(q))
+				-- The board again once it is paid, as after the rest.
+				if refused(q, M.finish(q, function()
+					M.open(q)
+				end)) then
+					return
+				end
 			elseif button == "drop" then
 				refused(q, M.drop(q))
 			elseif button == "farms" then

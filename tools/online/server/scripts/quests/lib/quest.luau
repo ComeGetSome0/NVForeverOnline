@@ -371,14 +371,50 @@ function M.held(p, def, item)
 	return n
 end
 
-function M.take_held(p, def, item, n)
+-- Who of the company gives how many of them: `{ player, item, n }` each, for `M.trade`.
+function M.from_held(p, def, item, n)
+	local out = {}
 	for _, m in M.company(p, def) do
 		local k = math.min(n, m:count(item) or 0)
 		if k > 0 then
-			m:take(item, k, "quest " .. def.id)
+			table.insert(out, { m, item, k })
 			n -= k
 		end
 	end
+	return out
+end
+
+-- Items out of some and rewards to some, all or nothing (`nvf.exchange`, online-server.md
+-- §26.298). `takes`: `{ player, item, n }` each; `gains`: `{ player, reward }`, a reward as a
+-- quest's (caps, xp, items, perks), with the variables it leaves too (`vars`, `clear`,
+-- `timers`). `on(ok, why)` hears what came of it; nothing has moved when it did not.
+function M.trade(why, takes, gains, on)
+	local parts, by = {}, {}
+	local function part(p)
+		local t = by[p.session]
+		if t == nil then
+			t = { player = p, take = {}, give = {}, perks = {}, caps = 0, xp = 0 }
+			by[p.session] = t
+			table.insert(parts, t)
+		end
+		return t
+	end
+	for _, t in takes do
+		table.insert(part(t[1]).take, { t[2], t[3] })
+	end
+	for _, g in gains do
+		local t, r = part(g[1]), g[2]
+		t.caps += r.caps or 0
+		t.xp += r.xp or 0
+		for _, it in r.items or {} do
+			table.insert(t.give, { it[1] or it.item, it[2] or it.count or 1 })
+		end
+		for _, perk in r.perks or {} do
+			table.insert(t.perks, perk)
+		end
+		t.vars, t.clear, t.timers = r.vars or t.vars, r.clear or t.clear, r.timers or t.timers
+	end
+	nvf.exchange(parts, why, on)
 end
 
 local function kills(p, def)
@@ -549,7 +585,9 @@ function M.start(p, id, opts)
 	return true
 end
 
-function M.finish(p, id)
+-- Turn it in: true, or false and why. The pay comes a frame later, once the exchange is made;
+-- `after`, if any, is called then.
+function M.finish(p, id, after)
 	local def = quests[id]
 	if def == nil then
 		return false, W.unknown
@@ -565,34 +603,26 @@ function M.finish(p, id)
 			table.insert(done, m)
 		end
 	end
-	if def.kind == "fetch" or def.kind == "deliver" then
-		M.take_held(p, def, def.item, def.count)
-	end
+	local takes = if def.kind == "fetch" or def.kind == "deliver" then M.from_held(p, def, def.item, def.count) else {}
+	local ends = {}
 	for _, m in done do
-		M.complete(m, def, reward_of(def, m))
+		table.insert(ends, { m, reward_of(def, m) })
 	end
+	M.settle(def, ends, takes, {}, function(ok, _why)
+		if not ok then
+			p:notify(W.not_ready)
+		end
+		if after ~= nil then
+			nvf.after(0, after)
+		end
+	end)
 	return true
 end
 
--- The quest is done: its cooldown runs, or it is done for good; `r` is paid.
-function M.complete(p, def, r)
-	local id = def.id
-	local v = p:vars()
-	v[count_key(id)] = nil
+-- The words and the rest of a quest that is done and paid `r`.
+local function closed(p, def, r)
 	if def.cooldown and def.cooldown > 0 then
-		v[stage_key(id)] = nil
-		terms.finish(p, timer_name(id), def)
-	else
-		v[stage_key(id)] = "done"
-	end
-	if (r.caps or 0) > 0 or (r.xp or 0) > 0 then
-		p:reward(r.xp or 0, r.caps or 0)
-	end
-	for _, it in r.items or {} do
-		p:give(it[1] or it.item, it[2] or it.count or 1, "quest " .. id)
-	end
-	for _, perk in r.perks or {} do
-		p:perk(perk)
+		terms.finish(p, timer_name(def.id), def)
 	end
 	p:notify(say("finished", def.name))
 	local words = reward_words(r)
@@ -605,7 +635,43 @@ function M.complete(p, def, r)
 	if def.on_done then
 		def.on_done(p)
 	end
-	nvf.log(p.name .. " finished the quest " .. id)
+	nvf.log(p.name .. " finished the quest " .. def.id)
+end
+
+-- The quest is done for each of `ends` (`{ player, reward }`): what is taken for it, every
+-- reward and the quest's own variables (done for good, or its cooldown runs) are one exchange,
+-- so it is paid once and only for what was taken; refused, all have the quest as before.
+-- `gains`: more that some get with it (`M.trade`). `on(ok, why)`, if any, hears of it first.
+function M.settle(def, ends, takes, gains, on)
+	local id = def.id
+	local all = table.clone(gains)
+	for _, e in ends do
+		local r = table.clone(e[2])
+		if def.cooldown and def.cooldown > 0 then
+			r.clear = { count_key(id), stage_key(id) }
+			r.timers = { [timer_name(id)] = def.cooldown }
+		else
+			r.clear = { count_key(id) }
+			r.vars = { [stage_key(id)] = "done" }
+		end
+		table.insert(all, { e[1], r })
+	end
+	M.trade("quest " .. id, takes, all, function(ok, why)
+		if on ~= nil then
+			on(ok, why)
+		end
+		if not ok then
+			nvf.warn("the quest " .. id .. " of " .. ends[1][1].name .. " is not turned in: " .. why)
+			return
+		end
+		for _, e in ends do
+			closed(e[1], def, e[2])
+		end
+	end)
+end
+
+function M.complete(p, def, r)
+	M.settle(def, { { p, r } }, {}, {}, nil)
 end
 
 -- Give a taken quest up (what `deliver` gave is taken back, as far as it is still held).
@@ -983,7 +1049,12 @@ function M.board(p, ids, title, extra)
 			if button == "take" then
 				ok, why = M.start(q, id)
 			elseif button == "finish" then
-				ok, why = M.finish(q, id)
+				ok, why = M.finish(q, id, function()
+					M.board(q, ids, title, extra)
+				end)
+				if ok then
+					return
+				end
 			elseif button == "drop" then
 				ok, why = M.drop(q, id)
 			end
