@@ -37150,7 +37150,7 @@ args = ["--play", "--server", "--host", "27995", "--cell", "Goodsprings", "--hou
 env = { NVFOREVER_HOME = "online-lua-home", NVF_SERVER_TEST_COMMANDS = "6:bots 2 110 1024;70:lua;72:online;74:lua reload online;76:lua run online return nvf.players.count();78:lua off arena;80:lua reload arena", NVF_NETBOT_NAME = "Tester", NVF_NETBOT_SCRIPT = "{repo}/tools/smoke/fixtures/netbot-lua.txt" }
 run_seconds = 90
 expect = [
-  { re = 'lua: 3 script packages loaded from .* \(arena, daily-reward, online\)', label = "the three examples loaded" },
+  { re = 'lua: 4 script packages loaded from .* \(arena, bounty, daily-reward, online\)', label = "the four packages loaded" },
   { re = 'lua\[daily-reward\]: Tester1 took the daily reward', label = "the daily reward given" },
   { text = "Your daily reward is ready again in", label = "a second /daily refused" },
   { re = 'chat: Tester1: /online \(script online\)', label = "a script's command from the chat" },

@@ -16002,3 +16002,40 @@ server and two clients, one with the owner's Russian data and one with the Engli
 
 **Open**: the factions' window, its new tabs too, is English in a Russian game (it was never translated); a point placed outdoors is called "Mojave Wasteland" until its author names it; a stranger may open a point's chest and look,
 only the taking is refused; around HELIOS One's terminal the plant's rubble is near. Not tried: a capture with the default 5 players for 15 minutes, a second author at the same point.
+
+### 26.298 The scripts' API: exchanges, more events, zones, factions, the bank; a bounty on a player (2026-12-28, claude/project-thread-acyhqt)
+
+The owner, 2026-12-28, asked whether gameplay had better be written in Lua. Nothing already built is moved; what is new is made as a package of its own, and the API got what such packages lacked. The owner chose
+the whole of it and the bounty as the first one.
+
+**An exchange** (`p:exchange`, `nvf.exchange`; `Action::Exchange`, `scripting::exchange`): what players give and get, caps on accounts and in treasuries, and rows of the package's own store, all or nothing.
+
+- Before, a hand-in was `take` and then `reward`, two actions: a `take` that was refused did not stop the `reward`, so two hand-ins of one job in one frame paid twice [found by reading the code, not tried live].
+  Each row an exchange writes carries what it was at the ask, and the server refuses the whole when it has changed since: the second hand-in finds the first one's row.
+- Items, accounts and rows are one operation (`ops`) and one write of the database (`nvf_store::Operation::scripts`). XP and perks follow once it is made. A treasury is no holder of the operations (26.126): it is asked before
+  and moved right after, in the same frame, as the bank's own page of it does; a server lost between the two writes can lose that one move.
+- `quests` (hand-ins, a diagram's answers and endings, the notice board, the courier, a farm's reward) goes by exchanges now. Seen by a player: a window or a talk goes on a frame later, once the answer is there; a wrong Editor ID among
+  a reward's items refuses the hand-in, the player keeps what was brought and the log says which.
+
+**Events**: `death` names its killer (it was always nil; `combat_lock::foe`, as the factions' figures), `capture_start`, `capture_broken`, `capture_done`, `house_bought`, `house_sold`, `house_lost`, `casino_bet`, `casino_win`, `travel`,
+`faction_change`, `zone_enter`, `zone_leave`. **Hooks**: `can_capture`, `can_travel`, `travel_price` (caps, one operation `travel`, before the player goes). **Zones** (`nvf.zones`) are found as a safe zone is, points of the editor's among them,
+and looked at twice a second while a package has any.
+
+**The bank and the factions** (`nvf.bank`, `nvf.factions`, `nvf.captures`; the new permission `bank`): caps on any character's account, here or away, with a line `script` in its journal; off a frozen account they are refused.
+That the treasury is reached only through the bank (the owner, 26.135) is the players' rule: a package with the permission is the server owner's own. **Away**: `nvf.gift` keeps items, caps, XP and perks in the package's store
+until the character plays, and gives them by an exchange that takes the row out.
+
+**The bounty** (`scripts/bounty`, Lua alone): `/bounty` is the list, `/bounty <player> <caps>` puts caps on a head, here or away. Killed by a player, the caps are on the killer's account, once.
+[design, the owner has not said: 100 caps at least and 50000 on one head at most; 10% are the server's; 7 days, then back to the accounts of who put them; what the player carries first, the rest off its account; a kill by the
+victim's own faction or party, and any in the arena, pays nothing; the chat names who put it. All are rows of `package.toml`.] It is on as shipped and needs `pvp = 'on'`.
+
+**Protocol 215, schema 17 and the editor's version 9 are unchanged**: only the server and its scripts folder need the build. Left out: a timer or a counter on the players' screens for a script (it needs the protocol).
+
+**Known**: friends can still share a bounty by one letting the other kill him, without a faction or a party; the fee is what it costs them.
+
+**Checked**: clippy (`-D warnings`, `--all-targets`, release) of `nvf-lua`, `nvf-store` and `nvforever`; the packages by `luau-analyze`. The tests are written and changed (`nvf-lua`: four new) and were **not run** (the owner: tests in a batch
+alone); nothing was run live.
+
+**For the batch's live check**: the tests of `nvf-lua`, `nvf-store` and `nvforever`'s `online::`, and the smoke scenario `online-lua-scripts` (four packages now). Then two clients with `pvp = 'on'`: a quest handed in, one with two answers pressed
+fast, a board job, a courier's parcel, a diagram's ending with a reward: each paid once, the items gone once. `/bounty` on the other player, the kill, the caps on the killer's account at the bank; one on a player who is away; the same after a
+restart; `/bounty clear`. A capture, a house bought and sold and a bet, with a package that logs their events; a trip with a `travel_price`; a zone round a point of the editor's.
