@@ -66,6 +66,7 @@ pub(super) mod creation;
 pub(super) mod wagers;
 mod blackjack;
 mod travel_points;
+pub mod captures;
 mod retell;
 mod noticed;
 
@@ -85,6 +86,7 @@ pub(super) fn add(app: &mut App) {
         .init_resource::<housing::Housing>()
         .init_resource::<building::Building>()
         .init_resource::<factions::Factions>()
+        .init_resource::<captures::Captures>()
         // Receive: its players' messages sorted into each system's queue, after the link's
         // events (`replication::receive`).
         .add_systems(Update, replication::receive.after(take_events).in_set(Receive))
@@ -139,6 +141,9 @@ pub(super) fn add(app: &mut App) {
                 // The trips between travel points (`travel_points`, §26.212), which the
                 // terminals' round hears.
                 travel_points::travel_points_server.after(terminals::terminals_server),
+                // The points the factions capture (`captures`, §26.293), after the terminals'
+                // round, which hears theirs used, and the factions' (who is of which).
+                captures::captures_server.after(terminals::terminals_server).after(factions::factions_server),
                 trade::trades_server,
                 // The blackjack tables the server deals (`blackjack`, §26.177), before the
                 // stakes and wins they pay.

@@ -281,6 +281,10 @@ const HELP: &str = "commands:
   house paid <name> <days>          set its paid time to that many days from now (a check)
   factions                          the players' own factions: members and leader
   faction info|disband <name>       a faction's figures and members; end it
+  captures                          the points the factions capture: whose, when their loot comes
+  capture give <point> <faction>    a point to a faction without a capture
+  capture free|loot <point>         make a point nobody's; its loot now
+  capture reload                    read the points' file again
   vendors                           the merchants' rules: goods, caps, prices, the next restock
   restock <rule>|all                restock those merchants now
   rules reload                      read the files of loot, vendors, events, safe-zones and spawn-points again, after one was changed by hand
@@ -944,6 +948,13 @@ fn command(line: &str, online_state: &mut OnlineState, chars: &mut crate::online
         }
         "faction" if args.len() >= 2 => crate::online::factions::ask(rest)?,
         "faction" => reply(crate::online::factions::USAGE),
+        "captures" if args.is_empty() => {
+            for l in crate::online::captures::shown() {
+                reply(l);
+            }
+        }
+        "capture" if !args.is_empty() => crate::online::captures::ask(rest)?,
+        "capture" => reply(crate::online::captures::USAGE),
         "vendors" if args.is_empty() => {
             for l in crate::online::vendors::shown() {
                 reply(l);

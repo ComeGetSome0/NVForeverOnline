@@ -15837,7 +15837,55 @@ editor goes together with the server and its `scripts\quests`.
 **Open**: a chat line in Cyrillic is `????` for a player with an English game (its fonts have no such letters); the house's panel at its door, the building bar and NVForever's other online words are English in a Russian game too; who is inside a place
 as an admin and is one no more is not put out until it comes in again; the owner's MPFarm.esp of 2026-12-21 has no `MPFarm02Enter` and `MPFarm02Exit`, so the ranch is taken and nobody is moved in (seen again).
 
-### 26.293 A door that leads within its own place: the Strip's gates, Hoover Dam's ladders (2026-12-28, claude/project-thread-cczfub)
+### 26.293 Points the players' factions capture (2026-12-28, claude/project-thread-468u3v)
+
+The owner's ask: members of the players' factions capture Hoover Dam, Nellis Air Force Base and HELIOS One. It is started at a terminal; five members of one faction (for the test, three and more later) stay in the
+zone for 15 real minutes; with one too few it breaks off and is begun anew. A point held gives its own loot every so often, and only the faction that holds it takes it. The factions' window gets
+the figures of kills of players (not of creatures), of captures and of strength, and a map of the wasteland with the points.
+
+**The points** (`server.toml`'s `captures = 'world/captures.toml'`; empty, as shipped: none). A block a point: `title`, `terminal`, `zone` (a trigger box or sphere, `<reference> <radius>` or `cell:<Editor ID>`),
+`chest`, `players` (5), `minutes` (15), `loot` (a preset of `loot.toml`), `loot-minutes` (60), `stack` (3), `map` (a map marker or `x y`). A fourth point is a fourth block. A point whose references are not in the load
+order is left out, with a line in the log.
+
+**A capture** (`online/server/captures.rs`):
+
+- The terminal opens a window of the server's: who holds the point, how many of the player's faction are in the zone, what it takes, and "Start the capture". The game's own terminal does not open.
+- Counted twice a second: living members on the server, inside the zone. Fewer than needed: over at once. Others may be in the zone; one point has one capture at a time, and a held point can be taken from its holder.
+- Everyone in the zone has the capture at the top of the screen: the point, the faction, the time left, how many are there of how many, and a bar (`nvf-play` `online/capture.rs`). Every player reads in the chat
+  and as a notice that one began, broke off or was done, in its own language (`[capture]` of `server/lang/*.toml`).
+- A capture under way is not kept over a restart. A point held is (`capture_point`), until another faction takes it, its faction is disbanded or the operator frees it.
+
+**The loot** is rolled into the point's chest beside what is there, the first round `loot-minutes` after the capture. With `stack` rounds nobody came for, no more comes. It falls due by the real clock, so a server
+that was down gives one round after its start. Only members of the faction that holds the point take from the chest or put into it; when the point changes hands, what is in it goes with it. Presets: `capture-hoover-dam`
+(3000 to 5000 caps a round), `capture-nellis` (weapons, ammunition, explosives), `capture-helios-one` (craft resources, energy weapons, cells) [design: the amounts].
+
+**The factions' window** has pages, a row of tabs under its title (a click, or Page Up and Page Down):
+
+- **Faction**: as it was, with the strength in place of the creatures killed.
+- **Statistics**: players of no faction killed, players of other factions killed, deaths, captures, points held, strength.
+- **Rating**: every faction by strength.
+- **Map**: the game's own World Map picture with a numbered square on each point (green: one's own, red: another's, amber: nobody's) and beside it who holds it, since when, who captures it now and, for its holder, when
+  its loot comes. The map is part of the window's message (`repl::WindowMap`: a worldspace and marks), so squares to capture can be added to it later.
+
+A killed player counts for the faction of the player that last hurt it within the combat's seconds. Not counted: a death in the arena, one of its own, the same player again within five minutes. Strength is 10 for a
+member, 50 for a point held, 20 for a capture, 3 for a player of another faction and 1 for one of none killed [design: the weights]. The figures start from nothing: older kills were not kept by whose they were.
+
+**The places** are references of a plugin, `OnlineCaptures.esp`, which `python tools/online/make_captures.py <Data> <folder>` writes out of the owner's own game (never committed): a terminal on a table, a trunk that
+never refills by itself and a trigger box in each of `HooverDamIntODeck` (the visitor centre), `NellisHangar1` and `HELIOSOnePlant`, on the widest floor of the navmesh near a door [design]. They can be moved in the editor;
+the server knows them by Editor ID.
+
+**The operator**: `captures`; `capture give <point> <faction>`, `capture free <point>`, `capture loot <point>` (a round now), `capture reload` (the file read again).
+
+**Versions**: protocol **215** (a window's tabs and map, `Faction::Capture`), schema **17** (`faction_score`, `capture_point`). Server and clients are updated together.
+
+**Checked**: clippy (`-D warnings`, all targets, release) of `nvforever`, `nvf-play`, `nvf-net` and `nvf-store`; the tests of `nvf-net` and `nvf-store`, and `nvforever`'s of the captures, factions, languages, settings, loot, zones, terminals, chests and scripts; the plugin read back whole by `fnvtool esm verify`. The new tests of `nvf-play` (the tabs, the map's marks, the time) were not run. **Not checked**: a build and a running game.
+
+**For the batch's live check**: `captures = 'world/captures.toml'` and `loot` set, `OnlineCaptures.esp` in the server's `mods`. With `players = 2` and `minutes = 1` in the file and `capture reload`: the log names three
+points; the terminal's window; a start with one player refused; with two the panel counts down on both screens, one leaves the box and it breaks off; done, the chat says so and the map shows it. `capture loot nellis`: the
+holder's members open the trunk and take, a stranger is refused. Both languages. Restart the server: the point is held still. Look at the three places themselves: the terminal stands on its table and can be used, the trunk is on
+the floor, no NPC of the game is hostile there. Tabs by mouse and keys, the squares on the right spots of the map. A player of another faction killed counts once in Statistics.
+
+### 26.296 A door that leads within its own place: the Strip's gates, Hoover Dam's ladders (2026-12-28, claude/project-thread-cczfub)
 
 The owner, 2026-12-28: at some doors the server throws the player back, mostly the ladders on Hoover Dam and the way from one part of the Strip to the next. The number is provisional (a batch may renumber it).
 

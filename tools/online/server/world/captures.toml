@@ -1,0 +1,55 @@
+# NVForever online server: the points the players' factions capture (server.toml's
+# `captures = 'world/captures.toml'`, docs/design/online-server.md section 26.293). One
+# [name] block a point (one word, the server's commands `capture give|free|loot <name>` take
+# it), then TOML `key = value` lines; "#" starts a comment. `capture reload` reads this file
+# again without a restart.
+#
+#   title         the name the players see
+#   terminal      the reference a capture is started at
+#   zone          where the capturers stay: a trigger box or sphere, `<reference> <radius>`
+#                 or `cell:<Editor ID>` for a whole cell
+#   chest         the container its loot comes into; only the holding faction's members use it
+#   loot          the loot preset (economy/loot.toml) rolled into the chest while it is held
+#   loot-minutes  real minutes from one round of loot to the next (60 when left out)
+#   stack         the most rounds that gather in the chest with nobody taking anything (3)
+#   players       how many members of one faction must be in the zone the whole time (5)
+#   minutes       real minutes a capture lasts (15)
+#   map           where the point is on the map of the factions' window: a map marker, or `x y`
+#
+# terminal, zone and chest are an Editor ID or a FormID of the load order. Those below are of
+# OnlineCaptures.esp, which `python tools/online/make_captures.py <Data> <folder>` writes out
+# of your own game; put it in the server's NVForever home `mods` folder. Move them in the
+# editor as you like, their Editor IDs stay.
+
+[hoover-dam]
+title = 'Hoover Dam'
+terminal = 'MPCaptureHooverDamTerminal'
+zone = 'MPCaptureHooverDamZone'
+chest = 'MPCaptureHooverDamChest'
+map = 'VHDMapMarkerREF'
+loot = 'capture-hoover-dam'
+loot-minutes = 60
+players = 5
+minutes = 15
+
+[nellis]
+title = 'Nellis Air Force Base'
+terminal = 'MPCaptureNellisTerminal'
+zone = 'MPCaptureNellisZone'
+chest = 'MPCaptureNellisChest'
+map = 'NellisMapMarker'
+loot = 'capture-nellis'
+loot-minutes = 60
+players = 5
+minutes = 15
+
+[helios-one]
+title = 'HELIOS One'
+terminal = 'MPCaptureHeliosOneTerminal'
+zone = 'MPCaptureHeliosOneZone'
+chest = 'MPCaptureHeliosOneChest'
+map = 'VHeliosONEMapMarkerREF'
+loot = 'capture-helios-one'
+loot-minutes = 60
+players = 5
+minutes = 15

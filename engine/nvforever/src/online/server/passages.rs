@@ -12,7 +12,7 @@
 //!   trip a conversation offers): the player's own game runs those scripts, so the server
 //!   takes an arrival at any reference some script moves the player to [design: the server
 //!   does not know which script ran; it is logged].
-//! - **Either of them within one place** ([`Passages::across`], §26.293): a ladder, a gate or
+//! - **Either of them within one place** ([`Passages::across`], §26.296): a ladder, a gate or
 //!   a lift may end a few hundred units from where it began (the Strip's gates, Hoover
 //!   Dam's ladders), too near for the rule above to look for a way at all.
 //! - **The server's own word** (a join, a respawn, a player put back), which
@@ -181,7 +181,7 @@ mod tests {
         assert!(!p.locked_door((out, [300.0, 0.0, 0.0]), (shop, [60.0, 5.0, 0.0]), &|_| true));
     }
 
-    /// A gate and a ladder whose two ends are in one place (§26.293; the sizes are the
+    /// A gate and a ladder whose two ends are in one place (§26.296; the sizes are the
     /// Strip's gates' and Hoover Dam's ladders').
     #[test]
     fn a_door_within_one_place_is_a_way_a_walk_by_it_is_not() {

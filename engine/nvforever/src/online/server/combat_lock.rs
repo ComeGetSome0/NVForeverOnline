@@ -12,6 +12,11 @@
 //!   true without end (the owner, 2026-12-21: "an endless combat").
 //! - Sent somewhere by the server (a respawn, `life::expect`), it ends.
 //!
+//! - **Who struck a player last** ([`struck_by`], [`foe`], §26.293): the player whose hit
+//!   last took its health, while that hit still holds it in combat. A player that dies then
+//!   was killed by that one, the factions' figures say (`factions`), whatever finished it
+//!   (its bleeding, a fall): the server knows no better author of a death.
+//!
 //! Kept by session, on the server's clock (`Instant`). Log: `combat lock: ...`.
 
 use bevy::prelude::*;
@@ -38,8 +43,30 @@ pub(in crate::online) fn engaged(s: SessionId, why: &str) {
     u.retain(|_, t| *t > now);
 }
 
+/// The player that last hurt each player, and when.
+static FOES: Mutex<BTreeMap<SessionId, (SessionId, Instant)>> = Mutex::new(BTreeMap::new());
+
+fn foes() -> std::sync::MutexGuard<'static, BTreeMap<SessionId, (SessionId, Instant)>> {
+    FOES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Player `by`'s hit took health off player `s` now.
+pub(in crate::online) fn struck_by(s: SessionId, by: SessionId) {
+    if s != by {
+        foes().insert(s, (by, Instant::now()));
+    }
+}
+
+/// The player that hurt `s` last, within the rule's seconds (module notes).
+pub(in crate::online) fn foe(s: SessionId) -> Option<SessionId> {
+    let mut f = foes();
+    f.retain(|_, (_, at)| at.elapsed().as_secs_f32() <= nvf_play::online::combat_lock::SECONDS);
+    f.get(&s).map(|(by, _)| *by)
+}
+
 /// Player `s`'s combat ends now (the server sent it somewhere: a respawn).
 pub(in crate::online) fn clear(s: SessionId) {
+    foes().remove(&s);
     if until().remove(&s).is_some_and(|t| t > Instant::now()) {
         info!("combat lock: {s}'s combat ends: the server sent it elsewhere");
     }

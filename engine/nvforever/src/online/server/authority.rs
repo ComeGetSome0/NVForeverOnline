@@ -46,7 +46,7 @@
 //!   Any other is not taken at all: the server goes on as if it had not come (its area, its
 //!   stand-in, what the others are sent), and the player is put back. A player's first
 //!   state is where the server sends its character. The server's own netbots are let be.
-//!   **A way within one place** (§26.293, [`Passages::across`]): a gate or a ladder that ends
+//!   **A way within one place** (§26.296, [`Passages::across`]): a gate or a ladder that ends
 //!   a few hundred units from where it begins is no run, no climb, no way through a wall
 //!   and no fall: the move is taken as any other trip's ([`Authority::crossing`]).
 //!   Test aid `NVF_SERVER_TEST_ANY_MOVE` (the server's): every change of place is taken,
@@ -945,7 +945,7 @@ mod tests {
         assert!(!a.judge_place(Some(&ways), &|_| true, true, who(0), shop, [f32::NAN, 0.0, 0.0], 26.0));
     }
 
-    /// A ladder whose two ends are in one place (§26.293): taken, no fall down it, and the
+    /// A ladder whose two ends are in one place (§26.296): taken, no fall down it, and the
     /// same move with no ladder there refused.
     #[test]
     fn a_door_within_one_place_is_taken() {

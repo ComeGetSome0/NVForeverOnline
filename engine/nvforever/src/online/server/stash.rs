@@ -400,6 +400,16 @@ pub fn share_containers_server(
                     }
                     _ => reach,
                 };
+                // A capture point's chest (§26.293): the faction's that holds the point, and
+                // nobody's while nobody does.
+                let reach = match (reach.is_ok(), super::captures::chest(container)) {
+                    (true, Some((holder, point))) if holder.is_none() || sessions.if_live(id).and_then(|s| chars.characters.public_of(s)).and_then(|own| factions.member_of(own)).map(|f| f.0) != holder => {
+                        let l = online_state.langs.get(&id).map_or(super::server::lang::ENGLISH, String::as_str);
+                        link.send_to(id, repl::pack_notice(&super::server::lang::text(l, if holder.is_some() { "capture.chest-theirs" } else { "capture.chest-nobodys" }, &[("name", &point)])));
+                        Err("a capture point's chest, not its faction's".to_string())
+                    }
+                    _ => reach,
+                };
                 // A bank's vault (§26.83): the player's own at that bank, and what it takes.
                 let vault = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| vault_of(&sim.world, rt, &chars.characters.banks, container));
                 let mut there = Holder::Container(c);
@@ -459,6 +469,9 @@ pub fn share_containers_server(
                     st.moves += 1;
                     info!("stash: {} {} {done} of {} {} its vault at {}", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" }, vault.as_deref().unwrap_or("?"));
                 } else if done > 0 {
+                    if !put {
+                        super::captures::taken(container);
+                    }
                     changed.insert(container);
                     st.moves += 1;
                     // A placed container that comes back starts its clock (`respawn`, §26.28,

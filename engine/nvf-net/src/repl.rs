@@ -470,7 +470,51 @@ pub struct WindowView {
     pub buttons: Vec<(String, String)>,
     /// A line to type into, with this hint (none: no line).
     pub input: Option<String>,
+    /// The window's pages, over its words: id, label (none: a window of one page). One is
+    /// pressed as a button is, by its id; `tab` is the one shown (§26.293).
+    pub tabs: Vec<(String, String)>,
+    pub tab: u8,
+    /// A worldspace's map with marks on it, under the words (§26.293).
+    pub map: Option<WindowMap>,
 }
+
+/// A map in a window ([`WindowView::map`]): the client draws the worldspace's own World
+/// Map picture out of the player's data files, the server says only what is marked on it.
+/// What else it may show later (areas, for a capture by squares) goes beside `marks`.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct WindowMap {
+    /// The worldspace (a FormID of the load order).
+    pub world: u32,
+    pub marks: Vec<WindowMark>,
+}
+
+/// A place marked on a [`WindowMap`].
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct WindowMark {
+    pub name: String,
+    /// Lines about it, beside the map.
+    pub notes: Vec<String>,
+    /// Where it is in the worldspace, whole units.
+    pub at: [i32; 2],
+    pub tone: MarkTone,
+}
+
+/// How a [`WindowMark`] is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MarkTone {
+    /// Nobody's.
+    #[default]
+    Free,
+    /// The reader's own side's.
+    Own,
+    /// Another side's.
+    Other,
+}
+
+/// The most pages of a window, marks of its map and lines about one.
+pub const WINDOW_TABS_MAX: usize = 6;
+pub const WINDOW_MARKS_MAX: usize = 32;
+pub const WINDOW_NOTES_MAX: usize = 4;
 
 /// The longest id, title, label or list line of a window, bytes.
 pub const WINDOW_SHORT_MAX: usize = 120;
@@ -518,6 +562,37 @@ pub fn pack_window(m: &Window) -> Vec<u8> {
                     short(&mut b, h);
                 }
                 None => b.push(0),
+            }
+            let tabs = &w.tabs[..w.tabs.len().min(WINDOW_TABS_MAX)];
+            b.push(tabs.len() as u8);
+            for (id, label) in tabs {
+                short(&mut b, id);
+                short(&mut b, label);
+            }
+            b.push(w.tab);
+            let Some(map) = &w.map else {
+                b.push(0);
+                return b;
+            };
+            b.push(1);
+            b.extend_from_slice(&map.world.to_le_bytes());
+            let marks = &map.marks[..map.marks.len().min(WINDOW_MARKS_MAX)];
+            b.push(marks.len() as u8);
+            for m in marks {
+                short(&mut b, &m.name);
+                let notes = &m.notes[..m.notes.len().min(WINDOW_NOTES_MAX)];
+                b.push(notes.len() as u8);
+                for n in notes {
+                    short(&mut b, n);
+                }
+                for v in m.at {
+                    b.extend_from_slice(&v.to_le_bytes());
+                }
+                b.push(match m.tone {
+                    MarkTone::Free => 0,
+                    MarkTone::Own => 1,
+                    MarkTone::Other => 2,
+                });
             }
         }
         Window::Close { id } => {
@@ -640,7 +715,35 @@ pub fn unpack_window(item: &[u8]) -> Option<Window> {
                 1 => Some(short(&mut r)?),
                 _ => return None,
             };
-            Window::Show(WindowView { id, title, text, list, buttons, input })
+            let n = r.u8()? as usize;
+            (n <= WINDOW_TABS_MAX).then_some(())?;
+            let tabs = (0..n).map(|_| Some((short(&mut r)?, short(&mut r)?))).collect::<Option<Vec<_>>>()?;
+            let tab = r.u8()?;
+            let map = match r.u8()? {
+                0 => None,
+                1 => {
+                    let world = r.u32()?;
+                    let n = r.u8()? as usize;
+                    (n <= WINDOW_MARKS_MAX).then_some(())?;
+                    let mark = |r: &mut Reader| {
+                        let name = short(r)?;
+                        let n = r.u8()? as usize;
+                        (n <= WINDOW_NOTES_MAX).then_some(())?;
+                        let notes = (0..n).map(|_| short(r)).collect::<Option<Vec<_>>>()?;
+                        let at = [r.u32()? as i32, r.u32()? as i32];
+                        let tone = match r.u8()? {
+                            0 => MarkTone::Free,
+                            1 => MarkTone::Own,
+                            2 => MarkTone::Other,
+                            _ => return None,
+                        };
+                        Some(WindowMark { name, notes, at, tone })
+                    };
+                    Some(WindowMap { world, marks: (0..n).map(|_| mark(&mut r)).collect::<Option<Vec<_>>>()? })
+                }
+                _ => return None,
+            };
+            Window::Show(WindowView { id, title, text, list, buttons, input, tabs, tab, map })
         }
         1 => Window::Close { id: short(&mut r)? },
         2 => {
@@ -2092,6 +2195,11 @@ pub enum Faction {
     /// Server to client: `player` is of the faction `name`; empty: of none. Sent for each
     /// player in the world (the reader itself too) and whenever it changes.
     Tag { player: crate::net::PlayerId, name: String },
+    /// Server to client: the capture this player stands in the middle of (§26.293), for its
+    /// HUD: what is captured in the player's language, by whom, the seconds left, how many
+    /// of its faction are there and how many are needed. Sent as it changes and now and
+    /// then; the game counts the seconds down itself. An empty `title`: none any more.
+    Capture { title: String, by: String, left: u16, whole: u16, here: u8, need: u8 },
 }
 
 /// The longest name of a faction (bytes).
@@ -2107,6 +2215,14 @@ pub fn pack_faction(m: &Faction) -> Vec<u8> {
             let n = cut(name, FACTION_NAME_MAX);
             b.push(n.len() as u8);
             b.extend_from_slice(n.as_bytes());
+        }
+        Faction::Capture { title, by, left, whole, here, need } => {
+            b.push(2);
+            put_str16(&mut b, title, WINDOW_SHORT_MAX);
+            put_str16(&mut b, by, FACTION_NAME_MAX);
+            b.extend_from_slice(&left.to_le_bytes());
+            b.extend_from_slice(&whole.to_le_bytes());
+            b.extend_from_slice(&[*here, *need]);
         }
     }
     b
@@ -2126,6 +2242,7 @@ pub fn unpack_faction(item: &[u8]) -> Option<Faction> {
             (n <= FACTION_NAME_MAX).then_some(())?;
             Faction::Tag { player, name: String::from_utf8_lossy(r.take(n)?).into_owned() }
         }
+        2 => Faction::Capture { title: get_str16(&mut r, WINDOW_SHORT_MAX)?, by: get_str16(&mut r, FACTION_NAME_MAX)?, left: r.u16()?, whole: r.u16()?, here: r.u8()?, need: r.u8()? },
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -2943,8 +3060,10 @@ mod tests {
     /// A script's windows read back as they went; a cut one does not parse.
     #[test]
     fn windows_round_trip() {
-        let v = WindowView { id: "daily".into(), title: "Награда".into(), text: "Take it".into(), list: vec!["a".into(), "b".into()], buttons: vec![("ok".into(), "OK".into())], input: Some("name".into()) };
-        for m in [Window::Show(v), Window::Show(WindowView::default()), Window::Close { id: "daily".into() }, Window::Press { id: "daily".into(), button: "ok".into(), selected: Some(1), input: Some("x".into()) }, Window::Press { id: "w".into(), button: "b".into(), selected: None, input: None }] {
+        let v = WindowView { id: "daily".into(), title: "Награда".into(), text: "Take it".into(), list: vec!["a".into(), "b".into()], buttons: vec![("ok".into(), "OK".into())], input: Some("name".into()), ..Default::default() };
+        let map = WindowMap { world: 0x000D_A726, marks: vec![WindowMark { name: "Dam".into(), notes: vec!["Held by Khans".into(), "since today".into()], at: [74_712, -24_848], tone: MarkTone::Other }, WindowMark { tone: MarkTone::Own, ..Default::default() }] };
+        let paged = WindowView { id: "faction".into(), tabs: vec![("t-main".into(), "Faction".into()), ("t-map".into(), "Map".into())], tab: 1, map: Some(map), ..Default::default() };
+        for m in [Window::Show(v), Window::Show(paged), Window::Show(WindowView::default()), Window::Close { id: "daily".into() }, Window::Press { id: "daily".into(), button: "ok".into(), selected: Some(1), input: Some("x".into()) }, Window::Press { id: "w".into(), button: "b".into(), selected: None, input: None }] {
             let b = pack_window(&m);
             assert_eq!(unpack_window(&b), Some(m));
             assert_eq!(unpack_window(&b[..b.len() - 1]), None);
@@ -2955,8 +3074,8 @@ mod tests {
     /// the other end: a job board's ten lines in Russian, and the longest window there is.
     #[test]
     fn a_long_window_goes_in_parts() {
-        let board = WindowView { id: "jobs".into(), title: "Доска заданий".into(), text: "Выбери задание.".into(), list: vec!["Шкуры золотых гекко: принести 5 x Golden Gecko Hide. Награда: 250 крышек".into(); 10], buttons: vec![("take".into(), "Взять".into())], input: None };
-        let longest = WindowView { id: "w".repeat(WINDOW_SHORT_MAX), title: "t".repeat(WINDOW_SHORT_MAX), text: "x".repeat(WINDOW_TEXT_MAX), list: vec!["l".repeat(WINDOW_SHORT_MAX); WINDOW_LINES_MAX], buttons: vec![("b".repeat(WINDOW_SHORT_MAX), "c".repeat(WINDOW_SHORT_MAX)); WINDOW_BUTTONS_MAX], input: Some("i".repeat(WINDOW_SHORT_MAX)) };
+        let board = WindowView { id: "jobs".into(), title: "Доска заданий".into(), text: "Выбери задание.".into(), list: vec!["Шкуры золотых гекко: принести 5 x Golden Gecko Hide. Награда: 250 крышек".into(); 10], buttons: vec![("take".into(), "Взять".into())], ..Default::default() };
+        let longest = WindowView { id: "w".repeat(WINDOW_SHORT_MAX), title: "t".repeat(WINDOW_SHORT_MAX), text: "x".repeat(WINDOW_TEXT_MAX), list: vec!["l".repeat(WINDOW_SHORT_MAX); WINDOW_LINES_MAX], buttons: vec![("b".repeat(WINDOW_SHORT_MAX), "c".repeat(WINDOW_SHORT_MAX)); WINDOW_BUTTONS_MAX], input: Some("i".repeat(WINDOW_SHORT_MAX)), tabs: vec![("t".repeat(WINDOW_SHORT_MAX), "u".repeat(WINDOW_SHORT_MAX)); WINDOW_TABS_MAX], tab: 0, map: Some(WindowMap { world: 1, marks: vec![WindowMark { name: "m".repeat(WINDOW_SHORT_MAX), notes: vec!["n".repeat(WINDOW_SHORT_MAX); 2], ..Default::default() }; WINDOW_MARKS_MAX] }) };
         for v in [board, longest] {
             let m = Window::Show(v);
             let items = pack_window_items(&m);
@@ -3074,7 +3193,7 @@ mod tests {
     /// A faction's messages go there and back; one cut short, or of another kind, is none.
     #[test]
     fn faction_messages_round_trip() {
-        for m in [Faction::Open, Faction::Tag { player: 70_002, name: "Desert Rangers".into() }, Faction::Tag { player: 70_002, name: String::new() }] {
+        for m in [Faction::Open, Faction::Capture { title: "Захват: Hoover Dam".into(), by: "Khans".into(), left: 754, whole: 900, here: 5, need: 5 }, Faction::Capture { title: String::new(), by: String::new(), left: 0, whole: 0, here: 0, need: 0 }, Faction::Tag { player: 70_002, name: "Desert Rangers".into() }, Faction::Tag { player: 70_002, name: String::new() }] {
             let b = pack_faction(&m);
             assert_eq!(unpack_faction(&b), Some(m));
             assert_eq!(unpack_faction(&b[..b.len() - 1]), None);

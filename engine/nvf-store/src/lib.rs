@@ -48,6 +48,8 @@
 //!   their members (`faction_member`, a character in one faction at most) and what
 //!   happened to them (`faction_log`); written by [`Op::Faction`], read once at the
 //!   server's start.
+//! - **The capture points** (schema 17, §26.293): what each faction did against other
+//!   players (`faction_score`) and the points a faction holds (`capture_point`).
 //! - **A faction's treasury** (schema 16, §26.129): the caps it holds (`faction_treasury`),
 //!   who put them in and took them out in `faction_log`.
 //! - **Audit** ([`Store::audit`]): an append-only log of what happened, for support.
@@ -329,6 +331,24 @@ pub const MIGRATIONS: &[&str] = &[
     CREATE TABLE IF NOT EXISTS faction_treasury (
         faction  INTEGER PRIMARY KEY,
         caps     INTEGER NOT NULL
+    );
+",
+    // 17 (online, the capture points, §26.293): what a faction did against other players
+    // ([`FactionRow`]'s `loners`, `rivals` and `captures`), a row each faction that did
+    // anything; and each point a faction holds ([`PointRow`]; one nobody holds has no row).
+    "
+    CREATE TABLE IF NOT EXISTS faction_score (
+        faction   INTEGER PRIMARY KEY,
+        loners    INTEGER NOT NULL,
+        rivals    INTEGER NOT NULL,
+        captures  INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS capture_point (
+        point    TEXT PRIMARY KEY COLLATE NOCASE,
+        faction  INTEGER NOT NULL,
+        since    INTEGER NOT NULL,
+        loot_at  INTEGER NOT NULL,
+        waiting  INTEGER NOT NULL
     );
 ",
 ];
@@ -663,6 +683,23 @@ pub struct FactionRow {
     /// NPCs and creatures its members killed, and its members' deaths, while of it.
     pub kills: u64,
     pub deaths: u64,
+    /// Players of no faction and players of other factions its members killed, and the
+    /// points they captured, while of it (schema 17, §26.293).
+    pub loners: u64,
+    pub rivals: u64,
+    pub captures: u64,
+}
+
+/// A capture point a faction holds (schema 17, §26.293): the point's name in the server's
+/// file, the faction, since when, when its next loot is due (seconds since 1970) and how
+/// many rounds of loot lie in its chest with nobody having come for them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PointRow {
+    pub point: String,
+    pub faction: u32,
+    pub since: i64,
+    pub loot_at: i64,
+    pub waiting: u32,
 }
 
 /// A faction's member: the character's public id, its faction, its rank there (the
@@ -691,6 +728,10 @@ pub enum FactionOp {
     Log { faction: u32, character: u32, action: String, detail: String },
     /// The caps in the faction's treasury now (schema 16, §26.129).
     Treasury { faction: u32, caps: i64 },
+    /// A capture point held, new or replaced (schema 17, §26.293).
+    Point(PointRow),
+    /// Nobody holds that point any more.
+    PointFree { point: String },
 }
 
 /// [`Store::faction`] on any connection.
@@ -699,14 +740,23 @@ pub fn faction_in(db: &Connection, op: &FactionOp) -> Result<(), Error> {
         // By its number: a name another faction holds is an error, not that faction replaced.
         FactionOp::Put(r) => {
             db.execute("INSERT INTO faction (id, name, founded, kills, deaths) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET name = excluded.name, founded = excluded.founded, kills = excluded.kills, deaths = excluded.deaths", params![r.id, r.name, r.founded, r.kills as i64, r.deaths as i64])?;
+            db.execute("INSERT OR REPLACE INTO faction_score (faction, loners, rivals, captures) VALUES (?1, ?2, ?3, ?4)", params![r.id, r.loners as i64, r.rivals as i64, r.captures as i64])?;
         }
         FactionOp::Drop { id } => {
             db.execute("DELETE FROM faction WHERE id = ?1", params![id])?;
             db.execute("DELETE FROM faction_member WHERE faction = ?1", params![id])?;
             db.execute("DELETE FROM faction_treasury WHERE faction = ?1", params![id])?;
+            db.execute("DELETE FROM faction_score WHERE faction = ?1", params![id])?;
+            db.execute("DELETE FROM capture_point WHERE faction = ?1", params![id])?;
         }
         FactionOp::Treasury { faction, caps } => {
             db.execute("INSERT OR REPLACE INTO faction_treasury (faction, caps) VALUES (?1, ?2)", params![faction, caps])?;
+        }
+        FactionOp::Point(p) => {
+            db.execute("INSERT OR REPLACE INTO capture_point (point, faction, since, loot_at, waiting) VALUES (?1, ?2, ?3, ?4, ?5)", params![p.point, p.faction, p.since, p.loot_at, p.waiting])?;
+        }
+        FactionOp::PointFree { point } => {
+            db.execute("DELETE FROM capture_point WHERE point = ?1", params![point])?;
         }
         FactionOp::Member(m) => {
             db.execute("INSERT OR REPLACE INTO faction_member (character, faction, rank, joined, name) VALUES (?1, ?2, ?3, ?4, ?5)", params![m.character, m.faction, m.rank, m.joined, m.name])?;
@@ -1087,10 +1137,21 @@ impl Store {
         property_in(&self.db, op)
     }
 
-    /// The players' factions (schema 15, §26.123), by number.
+    /// The players' factions (schema 15, §26.123), by number, with what they did against
+    /// other players (schema 17, §26.293; none yet: zeros).
     pub fn factions(&self) -> Result<Vec<FactionRow>, Error> {
-        let mut st = self.db.prepare("SELECT id, name, founded, kills, deaths FROM faction ORDER BY id")?;
-        let rows = st.query_map([], |r| Ok(FactionRow { id: r.get(0)?, name: r.get(1)?, founded: r.get(2)?, kills: r.get::<_, i64>(3)?.max(0) as u64, deaths: r.get::<_, i64>(4)?.max(0) as u64 }))?;
+        let mut st = self.db.prepare("SELECT id, name, founded, kills, deaths, COALESCE(loners, 0), COALESCE(rivals, 0), COALESCE(captures, 0) FROM faction LEFT JOIN faction_score ON faction_score.faction = faction.id ORDER BY id")?;
+        let rows = st.query_map([], |r| {
+            let n = |i: usize| r.get::<_, i64>(i).map(|v| v.max(0) as u64);
+            Ok(FactionRow { id: r.get(0)?, name: r.get(1)?, founded: r.get(2)?, kills: n(3)?, deaths: n(4)?, loners: n(5)?, rivals: n(6)?, captures: n(7)? })
+        })?;
+        rows.collect()
+    }
+
+    /// The capture points held (schema 17, §26.293), by name.
+    pub fn capture_points(&self) -> Result<Vec<PointRow>, Error> {
+        let mut st = self.db.prepare("SELECT point, faction, since, loot_at, waiting FROM capture_point ORDER BY point")?;
+        let rows = st.query_map([], |r| Ok(PointRow { point: r.get(0)?, faction: r.get(1)?, since: r.get(2)?, loot_at: r.get(3)?, waiting: r.get(4)? }))?;
         rows.collect()
     }
 
@@ -3029,7 +3090,7 @@ mod tests {
     #[test]
     fn a_factions_treasury_is_kept_and_goes_with_it() {
         let mut s = Store::in_memory().unwrap();
-        s.faction(&FactionOp::Put(FactionRow { id: 1, name: "Khans".into(), founded: 100, kills: 0, deaths: 0 })).unwrap();
+        s.faction(&FactionOp::Put(FactionRow { id: 1, name: "Khans".into(), founded: 100, ..Default::default() })).unwrap();
         assert!(s.faction_treasuries().unwrap().is_empty());
         s.faction(&FactionOp::Treasury { faction: 1, caps: 500 }).unwrap();
         s.faction(&FactionOp::Log { faction: 1, character: 7, action: "deposit".into(), detail: "500 caps, Ann".into() }).unwrap();
@@ -3044,12 +3105,33 @@ mod tests {
         assert!(s.faction_treasuries().unwrap().is_empty());
     }
 
+    /// Schema 17 (§26.293): what a faction did against players is kept with its row, the
+    /// points it holds beside it, and both go with it.
+    #[test]
+    fn a_factions_score_and_its_points_are_kept_and_go_with_it() {
+        let mut s = Store::in_memory().unwrap();
+        let row = FactionRow { id: 1, name: "Khans".into(), founded: 100, kills: 4, deaths: 1, loners: 3, rivals: 2, captures: 5 };
+        s.faction(&FactionOp::Put(row.clone())).unwrap();
+        assert_eq!(s.factions().unwrap(), vec![row.clone()]);
+        // A faction of an older file has no row of its score: zeros.
+        s.db.execute("DELETE FROM faction_score", []).unwrap();
+        assert_eq!(s.factions().unwrap(), vec![FactionRow { loners: 0, rivals: 0, captures: 0, ..row }]);
+        let dam = PointRow { point: "hoover-dam".into(), faction: 1, since: 200, loot_at: 5600, waiting: 0 };
+        s.faction(&FactionOp::Point(dam.clone())).unwrap();
+        s.faction(&FactionOp::Point(PointRow { waiting: 2, ..dam.clone() })).unwrap();
+        s.faction(&FactionOp::Point(PointRow { point: "nellis".into(), ..dam.clone() })).unwrap();
+        s.faction(&FactionOp::PointFree { point: "Nellis".into() }).unwrap();
+        assert_eq!(s.capture_points().unwrap(), vec![PointRow { waiting: 2, ..dam }]);
+        s.faction(&FactionOp::Drop { id: 1 }).unwrap();
+        assert!(s.factions().unwrap().is_empty() && s.capture_points().unwrap().is_empty());
+    }
+
     /// Schema 15 (§26.123): a faction is kept with its members and its log; dropped, its
     /// row and its members go, its log stays; a name is one faction's whatever its case.
     #[test]
     fn a_faction_is_kept_with_its_members_and_its_log() {
         let mut s = Store::in_memory().unwrap();
-        let row = FactionRow { id: 1, name: "Desert Rangers".into(), founded: 100, kills: 0, deaths: 0 };
+        let row = FactionRow { id: 1, name: "Desert Rangers".into(), founded: 100, ..Default::default() };
         s.faction(&FactionOp::Put(row.clone())).unwrap();
         s.faction(&FactionOp::Put(FactionRow { kills: 3, deaths: 1, ..row.clone() })).unwrap();
         assert!(s.faction(&FactionOp::Put(FactionRow { id: 2, name: "desert rangers".into(), ..row.clone() })).is_err());

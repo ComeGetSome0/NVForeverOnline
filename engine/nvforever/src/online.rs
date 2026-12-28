@@ -172,7 +172,7 @@ pub use server::admin::note_load_order;
 use wire::*;
 // The server's own modules (`online/server/`) and the player's (`online/client/`), named
 // here as before.
-pub use server::{admin, building, events, factions, housing, loot, offline_body, quests, respawn, rules, scripting, snapshot, update, vendors};
+pub use server::{admin, building, captures, events, factions, housing, loot, offline_body, quests, respawn, rules, scripting, snapshot, update, vendors};
 pub(crate) use server::bank;
 pub(crate) use server::lang;
 use server::{areas, authority, checks, far_combat, hits, holdings, needs, ownership, passages, sessions};
@@ -3026,6 +3026,10 @@ fn stand_ins(
             if server() && h.taken && h.dealt > 0.0 {
                 if let Some(s) = sessions.session(id).filter(|s| !roles::is_god(&sessions, *s)) {
                     server::combat_lock::engaged(s, "hurt");
+                    // Another player's: who killed it, should it die of it (§26.293).
+                    if let Some(foe) = by.and_then(|b| online_state.peers.slots().find(|(_, p)| p.actor == Some(b))).and_then(|(to, _)| sessions.session(to)) {
+                        server::combat_lock::struck_by(s, foe);
+                    }
                 }
             }
             link.send_hit_to(id, encode_hurt(by, &h));
@@ -3260,7 +3264,7 @@ fn stand_ins(
                 if vet.authority.awaited(s, place, now) {
                     return false;
                 }
-                // A gate or a ladder within the place (§26.293).
+                // A gate or a ladder within the place (§26.296).
                 if let Some(taken) = vet.authority.crossing(s, place, feet, DELAY, now) {
                     return taken;
                 }

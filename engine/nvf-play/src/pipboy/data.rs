@@ -61,7 +61,7 @@
 //! plugin knows only [`draw`]).
 
 pub mod marker;
-mod model;
+pub(crate) mod model;
 pub(crate) mod outline;
 pub(crate) mod read;
 /// The placed map markers with a name (an online server's admin `tp` finds one by it).

@@ -1260,8 +1260,8 @@ fn act(
         }
         Action::Window { session, window } => {
             // The factions' windows are the server's own (`factions`, §26.123).
-            if window.id.starts_with(super::factions::WINDOW) {
-                return Err(format!("a window's id may not start with {:?}: those are the server's own", super::factions::WINDOW));
+            if window.id.starts_with(super::factions::WINDOW) || window.id == super::captures::WINDOW {
+                return Err(format!("a window's id may not start with {:?} nor be {:?}: those are the server's own", super::factions::WINDOW, super::captures::WINDOW));
             }
             let s = live(*session)?;
             windows.insert((s, window.id.clone()), package.to_string());
@@ -1313,7 +1313,7 @@ pub(super) fn send_window(link: &nvf_net::net::Link, s: SessionId, w: &repl::Win
 
 /// A script's window as the wire carries it.
 fn to_wire(w: &nvf_lua::Window) -> repl::WindowView {
-    repl::WindowView { id: w.id.clone(), title: w.title.clone(), text: w.text.clone(), list: w.list.clone(), buttons: w.buttons.clone(), input: w.input.clone() }
+    repl::WindowView { id: w.id.clone(), title: w.title.clone(), text: w.text.clone(), list: w.list.clone(), buttons: w.buttons.clone(), input: w.input.clone(), ..Default::default() }
 }
 
 /// A script's quest for the Pip-Boy as the wire carries it (§26.218).

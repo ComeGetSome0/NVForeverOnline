@@ -16,6 +16,7 @@ pub fn factions_client(mut online_state: ResMut<OnlineState>, state: Option<ResM
     if !online_state.server_heard() {
         if st.on {
             st.clear();
+            nvf_play::online::capture::told(None);
         }
         return;
     }
@@ -23,8 +24,13 @@ pub fn factions_client(mut online_state: ResMut<OnlineState>, state: Option<ResM
     // Its public id (§26.57): its own faction is the one told for it (the chat's channel).
     st.me = online_state.link.as_ref().and_then(|l| l.me());
     for (_, m) in heard {
-        if let repl::Faction::Tag { player, name } = m {
-            st.told(player, name);
+        match m {
+            repl::Faction::Tag { player, name } => st.told(player, name),
+            // The capture it stands in, for the HUD (§26.293).
+            repl::Faction::Capture { title, by, left, whole, here, need } => {
+                nvf_play::online::capture::told((!title.is_empty()).then(|| nvf_play::online::capture::Told { title, by, left, whole, here, need }));
+            }
+            repl::Faction::Open => {}
         }
     }
     if std::mem::take(&mut st.ask) {

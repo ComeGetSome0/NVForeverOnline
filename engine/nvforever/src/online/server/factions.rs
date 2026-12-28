@@ -20,9 +20,22 @@
 //! `/faction` opens it. One of no faction reads what founding costs and what it carries,
 //! types a name and founds (asked once more before the caps go), or answers the invitation
 //! it holds. One of a faction reads its figures (its leader, its members and how many are
-//! in the world now, its age, what its members killed and how often they died while of
-//! it), its members as a list, and has the buttons of its rank. The window's ids all start
+//! in the world now, its age, its strength), its members as a list, and has the buttons of
+//! its rank. The window's ids all start
 //! with [`WINDOW`], which the scripts' windows may not use.
+//!
+//! Its pages (§26.293; the owner, 2026-12-28), a row at its top: **Faction**, the above;
+//! **Statistics**, what its members did against other players while of it: the players of
+//! no faction and the players of other factions they killed (never an NPC or a creature,
+//! nor one another), their deaths, the points they captured, the points it holds, and its
+//! **strength** in one number ([`strength`]); **Rating**, every faction by strength;
+//! **Map**, the World Map with the points of `captures` on it and who holds each. One of no
+//! faction has the first and the last two.
+//!
+//! **A player killed**: the server's word that a player died (`life`) and the player that
+//! last hurt it within the combat's seconds (`combat_lock::foe`). Not an arena's death; one
+//! victim counts for a faction once in [`REPEAT`] seconds, so two friends make no figures
+//! by killing each other again and again.
 //!
 //! **Over the heads**: each player is told the faction of every player in the world
 //! (`repl::Faction::Tag`), and its game writes it over that player's name tag (nvf-play
@@ -64,8 +77,7 @@
 //! The words are this game's own, in English: the interface's font draws no Cyrillic yet,
 //! which is also why a faction's name is of Latin letters [design].
 //!
-//! Not done yet [design]: a faction's house, its kills of other players (the server does
-//! not know who killed a player yet), Lua's events.
+//! Not done yet [design]: a faction's house, Lua's events.
 //!
 //! Log: `factions: ...`.
 
@@ -98,6 +110,19 @@ const INVITE_SECONDS: f32 = 300.0;
 /// Real seconds between the rounds that tell each player's faction and keep the figures.
 const EVERY: f32 = 1.0;
 const DAY: i64 = 86_400;
+/// The pages of the main window: each one's id, as its press tells it.
+const T_MAIN: &str = "tab-main";
+const T_STATS: &str = "tab-stats";
+const T_TOP: &str = "tab-top";
+const T_MAP: &str = "tab-map";
+/// Real seconds before the same player killed counts for the same faction again [design].
+const REPEAT: f32 = 300.0;
+/// What each thing is worth in a faction's strength ([`strength`]) [design].
+const WORTH_MEMBER: u64 = 10;
+const WORTH_POINT: u64 = 50;
+const WORTH_CAPTURE: u64 = 20;
+const WORTH_RIVAL: u64 = 3;
+const WORTH_LONER: u64 = 1;
 const CAPS: u32 = 0x0F;
 /// A name's length, characters.
 const NAME_MIN: usize = 3;
@@ -260,8 +285,13 @@ pub struct Group {
     pub id: u32,
     pub name: String,
     pub founded: i64,
+    /// NPCs and creatures killed: the operator's `faction info` alone shows them.
     pub kills: u64,
     pub deaths: u64,
+    /// Players of no faction and of other factions killed, and points captured.
+    pub loners: u64,
+    pub rivals: u64,
+    pub captures: u64,
     /// Its members, the leader first, then the officers, each rank by name.
     pub members: Vec<Member>,
     /// The caps in its treasury.
@@ -272,7 +302,7 @@ pub struct Group {
 
 impl Group {
     fn row(&self) -> FactionRow {
-        FactionRow { id: self.id, name: self.name.clone(), founded: self.founded, kills: self.kills, deaths: self.deaths }
+        FactionRow { id: self.id, name: self.name.clone(), founded: self.founded, kills: self.kills, deaths: self.deaths, loners: self.loners, rivals: self.rivals, captures: self.captures }
     }
 
     fn member_row(&self, m: &Member) -> FactionMemberRow {
@@ -330,7 +360,7 @@ impl Book {
         let mut notes = Vec::new();
         for r in rows {
             book.next = book.next.max(r.id);
-            book.groups.insert(r.id, Group { id: r.id, name: r.name, founded: r.founded, kills: r.kills, deaths: r.deaths, members: Vec::new(), treasury: 0, ledger: VecDeque::new() });
+            book.groups.insert(r.id, Group { id: r.id, name: r.name, founded: r.founded, kills: r.kills, deaths: r.deaths, loners: r.loners, rivals: r.rivals, captures: r.captures, members: Vec::new(), treasury: 0, ledger: VecDeque::new() });
         }
         for m in members {
             let Some(g) = book.groups.get_mut(&m.faction) else {
@@ -459,7 +489,7 @@ impl Book {
         let name = self.may_found(character, typed)?;
         self.next += 1;
         let id = self.next;
-        let g = Group { id, name: name.clone(), founded: wall, kills: 0, deaths: 0, members: vec![Member { character, name: who.to_string(), rank: LEADER, joined: wall }], treasury: 0, ledger: VecDeque::new() };
+        let g = Group { id, name: name.clone(), founded: wall, kills: 0, deaths: 0, loners: 0, rivals: 0, captures: 0, members: vec![Member { character, name: who.to_string(), rank: LEADER, joined: wall }], treasury: 0, ledger: VecDeque::new() };
         let store = vec![FactionOp::Put(g.row()), FactionOp::Member(g.member_row(&g.members[0]))];
         self.groups.insert(id, g);
         self.of.insert(character, id);
@@ -633,6 +663,52 @@ impl Book {
         }
         Some(g.id)
     }
+
+    /// `killer` killed the player `victim`: counted for the killer's faction as a player of
+    /// no faction or of another one; not one of its own. The faction.
+    pub fn count_player(&mut self, killer: u32, victim: u32) -> Option<u32> {
+        let theirs = self.of.get(&victim).copied();
+        let g = self.groups.get_mut(self.of.get(&killer)?)?;
+        match theirs {
+            Some(t) if t == g.id => return None,
+            Some(_) => g.rivals += 1,
+            None => g.loners += 1,
+        }
+        Some(g.id)
+    }
+
+    /// Faction `id` captured a point.
+    pub fn count_capture(&mut self, id: u32) {
+        if let Some(g) = self.groups.get_mut(&id) {
+            g.captures += 1;
+        }
+    }
+}
+
+/// A faction's strength in one number (module notes): its members, the points it holds now
+/// (`held`), those it ever captured, the players it killed, those of other factions above
+/// the others.
+pub fn strength(g: &Group, held: usize) -> u64 {
+    g.members.len() as u64 * WORTH_MEMBER + held as u64 * WORTH_POINT + g.captures * WORTH_CAPTURE + g.rivals * WORTH_RIVAL + g.loners * WORTH_LONER
+}
+
+/// A capture point as the window shows it (told by `captures` each round).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::online) struct PointSeen {
+    pub title: String,
+    /// Its worldspace and place there.
+    pub map: Option<(u32, [i32; 2])>,
+    /// The faction that holds it, and since when.
+    pub owner: Option<(u32, i64)>,
+    /// Real minutes to its next loot, and the rounds of it waiting in its chest.
+    pub loot: Option<(i64, u32)>,
+    /// The faction capturing it now, and the real minutes left.
+    pub run: Option<(u32, i64)>,
+}
+
+/// How many of `points` faction `id` holds.
+fn held_by(points: &[PointSeen], id: u32) -> usize {
+    points.iter().filter(|p| p.owner.is_some_and(|o| o.0 == id)).count()
 }
 
 /// What a window's Yes does.
@@ -669,6 +745,8 @@ pub(in crate::online) struct Rows {
     members: Vec<FactionMemberRow>,
     /// Each faction's treasury: its caps, its last ins and outs.
     treasuries: Vec<(u32, i64, Vec<Entry>)>,
+    /// The capture points held (`captures`).
+    points: Vec<nvf_store::PointRow>,
 }
 
 impl Rows {
@@ -680,7 +758,7 @@ impl Rows {
             let ledger = s.faction_ledger(f.id, LEDGER)?.iter().filter_map(Entry::of).collect();
             treasuries.push((f.id, caps.get(&f.id).copied().unwrap_or(0), ledger));
         }
-        Ok(Rows { factions, members: s.faction_members()?, treasuries })
+        Ok(Rows { factions, members: s.faction_members()?, treasuries, points: s.capture_points()? })
     }
 
     pub(in crate::online) fn len(&self) -> usize {
@@ -733,9 +811,46 @@ pub struct Factions {
     told: BTreeMap<SessionId, BTreeMap<u32, String>>,
     /// The factions whose figures changed since they were last written.
     dirty: BTreeSet<u32>,
+    /// The capture points as the window shows them (`captures` puts them here).
+    pub(in crate::online) points: Vec<PointSeen>,
+    /// The points held as the database kept them, until `captures` takes them.
+    kept_points: Vec<nvf_store::PointRow>,
+    /// Until when a player killed does not count again: by the faction and the victim.
+    counted: BTreeMap<(u32, u32), f32>,
 }
 
 impl Factions {
+    /// Whether the factions are on and read (`captures` waits for them).
+    pub(in crate::online) fn ready(&self) -> bool {
+        self.book.is_some() && settings().enabled
+    }
+
+    /// The capture points held as the database kept them, once.
+    pub(in crate::online) fn kept_points(&mut self) -> Vec<nvf_store::PointRow> {
+        std::mem::take(&mut self.kept_points)
+    }
+
+    /// The faction `character` is of: its number and name.
+    pub(in crate::online) fn member_of(&self, character: u32) -> Option<(u32, &str)> {
+        self.book.as_ref()?.of(character).map(|(g, _)| (g.id, g.name.as_str()))
+    }
+
+    pub(in crate::online) fn name_by_id(&self, id: u32) -> Option<&str> {
+        Some(&self.book.as_ref()?.group(id)?.name)
+    }
+
+    pub(in crate::online) fn id_named(&self, name: &str) -> Option<u32> {
+        Some(self.book.as_ref()?.named(name)?.id)
+    }
+
+    /// Faction `id` captured a point (`captures`).
+    pub(in crate::online) fn captured(&mut self, id: u32) {
+        if let Some(b) = self.book.as_mut() {
+            b.count_capture(id);
+            self.dirty.insert(id);
+        }
+    }
+
     /// A stream started again (`server::retell`): each tag `s` was told counts as unlike
     /// any now (no faction's name has this character), so all are told again, none too.
     pub(super) fn tell_again(&mut self, s: SessionId) {
@@ -822,8 +937,16 @@ impl Factions {
 static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Each faction in words, for `factions`.
 static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
-/// The kills (false) and deaths (true) of players since the last frame.
-static COUNTS: Mutex<Vec<(SessionId, bool)>> = Mutex::new(Vec::new());
+/// What the players did since the last frame, for the figures.
+static COUNTS: Mutex<Vec<Count>> = Mutex::new(Vec::new());
+
+#[derive(Clone, Copy, Debug)]
+enum Count {
+    /// A player killed an NPC or a creature.
+    Kill(SessionId),
+    /// A player died, by another player's hand if any.
+    Death(SessionId, Option<SessionId>),
+}
 
 /// The operator's usage.
 pub(in crate::online) const USAGE: &str = "factions | faction info <name> | faction disband <name>";
@@ -846,18 +969,18 @@ pub(in crate::online) fn shown_list() -> Vec<String> {
 /// Player `s` killed an NPC or a creature (`online`'s kill credit).
 pub(in crate::online) fn killed(s: SessionId) {
     if let Ok(mut c) = COUNTS.lock() {
-        c.push((s, false));
+        c.push(Count::Kill(s));
     }
 }
 
-/// Player `s` died (`life`).
-pub(in crate::online) fn died(s: SessionId) {
+/// Player `s` died (`life`), killed by player `by` if it was one.
+pub(in crate::online) fn died(s: SessionId, by: Option<SessionId>) {
     if let Ok(mut c) = COUNTS.lock() {
-        c.push((s, true));
+        c.push(Count::Death(s, by));
     }
 }
 
-fn now_secs() -> i64 {
+pub(super) fn now_secs() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
@@ -894,12 +1017,12 @@ fn window_outside(book: &Book, set: &Settings, held: i64, invite: Option<(&Invit
     let list: Vec<String> = book.groups().take(repl::WINDOW_LINES_MAX).map(line_of).collect();
     text += if list.is_empty() { "\nNo faction is founded on this server yet." } else { "\nThe factions of this server:" };
     buttons.push(("close".into(), "Close".into()));
-    repl::WindowView { id: W_MAIN.into(), title: "Factions".into(), text, list, buttons, input: Some("Name of the new faction".into()) }
+    repl::WindowView { id: W_MAIN.into(), title: "Factions".into(), text, list, buttons, input: Some("Name of the new faction".into()), ..Default::default() }
 }
 
 /// The window of a faction's member of `rank`: the figures, the members (their
 /// characters, a line each, as the second value) and its rank's buttons.
-fn window_inside(g: &Group, rank: u8, set: &Settings, here: &BTreeSet<u32>, wall: i64, status: &str) -> (repl::WindowView, Vec<u32>) {
+fn window_inside(g: &Group, rank: u8, set: &Settings, here: &BTreeSet<u32>, held: usize, wall: i64, status: &str) -> (repl::WindowView, Vec<u32>) {
     let mut text = String::new();
     if !status.is_empty() {
         text += &format!("{status}\n\n");
@@ -908,7 +1031,7 @@ fn window_inside(g: &Group, rank: u8, set: &Settings, here: &BTreeSet<u32>, wall
     text += &format!("Leader: {}\n", g.leader().map_or("none", |m| m.name.as_str()));
     text += &format!("Members: {} of {} ({present} in the world now)\n", g.members.len(), set.max_members);
     text += &format!("Founded: {}\n", ago(wall, g.founded));
-    text += &format!("Kills: {}    Deaths: {}\n", g.kills, g.deaths);
+    text += &format!("Strength: {}\n", strength(g, held));
     text += &format!("Treasury: {} caps (kept at a bank)\n", g.treasury);
     text += &format!("Your rank: {}\n", rank_name(rank));
     if rank >= OFFICER {
@@ -933,12 +1056,92 @@ fn window_inside(g: &Group, rank: u8, set: &Settings, here: &BTreeSet<u32>, wall
         buttons.push(b("leave", "Leave"));
     }
     buttons.push(b("close", "Close"));
-    (repl::WindowView { id: W_MAIN.into(), title: format!("Faction: {}", g.name), text, list, buttons, input: None }, shown.iter().map(|m| m.character).collect())
+    (repl::WindowView { id: W_MAIN.into(), title: format!("Faction: {}", g.name), text, list, buttons, ..Default::default() }, shown.iter().map(|m| m.character).collect())
+}
+
+fn close_button() -> Vec<(String, String)> {
+    vec![("close".into(), "Close".into())]
+}
+
+/// The page of a faction's figures against other players (module notes).
+fn window_stats(g: &Group, held: usize) -> repl::WindowView {
+    let text = format!(
+        "Strength: {}\n\nLoners killed: {}\nRivals killed: {}\nDeaths: {}\nCaptures: {}\nPoints held: {held}\n\nLoners are players of no faction, rivals are players of other factions. NPCs and creatures do not count, nor does the same player killed again within {} minutes.\n\nStrength is {WORTH_MEMBER} for each member, {WORTH_POINT} for each point held, {WORTH_CAPTURE} for each capture, {WORTH_RIVAL} for each rival and {WORTH_LONER} for each loner killed.",
+        strength(g, held),
+        g.loners,
+        g.rivals,
+        g.deaths,
+        g.captures,
+        (REPEAT / 60.0) as u32
+    );
+    repl::WindowView { id: W_MAIN.into(), title: format!("Faction: {}", g.name), text, buttons: close_button(), ..Default::default() }
+}
+
+/// The page of every faction by strength, the strongest first.
+fn window_top(book: &Book, points: &[PointSeen]) -> repl::WindowView {
+    let mut all: Vec<(u64, usize, &Group)> = book
+        .groups()
+        .map(|g| {
+            let held = held_by(points, g.id);
+            (strength(g, held), held, g)
+        })
+        .collect();
+    all.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.name.cmp(&b.2.name)));
+    let s = |n: usize| if n == 1 { "" } else { "s" };
+    let list: Vec<String> = all.iter().take(repl::WINDOW_LINES_MAX).enumerate().map(|(i, (power, held, g))| format!("{}. {} - {} member{} - {held} point{} - strength {power}", i + 1, g.name, g.members.len(), s(g.members.len()), s(*held))).collect();
+    let text = if list.is_empty() { "No faction is founded on this server yet." } else { "The factions of this server by strength:" };
+    repl::WindowView { id: W_MAIN.into(), title: "Factions: rating".into(), text: text.into(), list, buttons: close_button(), ..Default::default() }
+}
+
+/// The page of the World Map with the capture points on it, for one of faction `mine`
+/// (none: of no faction).
+fn window_map(book: &Book, points: &[PointSeen], mine: Option<u32>, wall: i64) -> repl::WindowView {
+    let name = |id: u32| book.group(id).map_or("?", |g| g.name.as_str());
+    let notes = |p: &PointSeen| {
+        let mut n = vec![p.owner.map_or_else(|| "Nobody's".to_string(), |(id, _)| format!("Held by {}", name(id)))];
+        if let Some((_, since)) = p.owner {
+            n.push(format!("since {}", ago(wall, since)));
+        }
+        if let Some((id, left)) = p.run {
+            n.push(format!("{} captures it: {left} min left", name(id)));
+        }
+        // When its loot comes is its holder's to know.
+        if let Some((minutes, waiting)) = p.loot.filter(|_| mine.is_some() && p.owner.map(|o| o.0) == mine) {
+            n.push(if waiting > 0 { "Loot waits in its chest".to_string() } else { format!("Loot in {minutes} min") });
+        }
+        n
+    };
+    // The worldspace of the first point with a place: the wasteland's.
+    let world = points.iter().find_map(|p| p.map).map(|m| m.0);
+    let (on, off): (Vec<&PointSeen>, Vec<&PointSeen>) = points.iter().partition(|p| p.map.is_some_and(|m| Some(m.0) == world));
+    let mark = |p: &PointSeen| repl::WindowMark {
+        name: p.title.clone(),
+        notes: notes(p),
+        at: p.map.map_or([0; 2], |m| m.1),
+        tone: match p.owner {
+            None => repl::MarkTone::Free,
+            Some((id, _)) if Some(id) == mine => repl::MarkTone::Own,
+            Some(_) => repl::MarkTone::Other,
+        },
+    };
+    let map = world.map(|world| repl::WindowMap { world, marks: on.into_iter().map(mark).collect() });
+    let text = if points.is_empty() { "There are no points to capture on this server." } else { "" };
+    let list = off.into_iter().map(|p| format!("{} - {}", p.title, notes(p).join(", "))).collect();
+    repl::WindowView { id: W_MAIN.into(), title: "Factions: map".into(), text: text.into(), list, buttons: close_button(), map, ..Default::default() }
+}
+
+/// `view` with the main window's pages over it, `tab` the one shown; one of no faction
+/// (`inside` false) has no figures of its own.
+fn paged(mut view: repl::WindowView, tab: &str, inside: bool) -> repl::WindowView {
+    let pages = [(T_MAIN, if inside { "Faction" } else { "Factions" }), (T_STATS, "Statistics"), (T_TOP, "Rating"), (T_MAP, "Map")];
+    view.tabs = pages.into_iter().filter(|(id, _)| inside || *id != T_STATS).map(|(id, label)| (id.to_string(), label.to_string())).collect();
+    view.tab = view.tabs.iter().position(|(id, _)| id == tab).unwrap_or(0) as u8;
+    view
 }
 
 /// The window that asks once more.
 fn window_confirm(question: &str) -> repl::WindowView {
-    repl::WindowView { id: W_CONFIRM.into(), title: "Factions".into(), text: question.to_string(), list: Vec::new(), buttons: vec![("yes".into(), "Yes".into()), ("no".into(), "No".into())], input: None }
+    repl::WindowView { id: W_CONFIRM.into(), title: "Factions".into(), text: question.to_string(), list: Vec::new(), buttons: vec![("yes".into(), "Yes".into()), ("no".into(), "No".into())], ..Default::default() }
 }
 
 /// A player in the world, as a frame sees it.
@@ -977,6 +1180,7 @@ struct Frame<'a> {
     sim: Option<&'a mut nvf_play::sim::SimState>,
     set: &'a Settings,
     players: &'a [Seen],
+    points: &'a [PointSeen],
     now: f32,
     wall: i64,
 }
@@ -1060,12 +1264,25 @@ impl Frame<'_> {
         let (view, rows) = match book.of(p.public) {
             Some((g, rank)) => {
                 let here: BTreeSet<u32> = self.players.iter().map(|p| p.public).collect();
-                window_inside(g, rank, self.set, &here, self.wall, status)
+                window_inside(g, rank, self.set, &here, held_by(self.points, g.id), self.wall, status)
             }
             None => (window_outside(book, self.set, self.held(p.s), book.invited(p.public, self.now), status), Vec::new()),
         };
         views.insert(p.s, View { rows, pending: None });
-        super::scripting::send_window(self.link, p.s, &repl::Window::Show(view));
+        super::scripting::send_window(self.link, p.s, &repl::Window::Show(paged(view, T_MAIN, book.of(p.public).is_some())));
+    }
+
+    /// The page `tab` of the main window for `p` (the first one for any other id).
+    fn show_page(&self, book: &Book, views: &mut BTreeMap<SessionId, View>, p: &Seen, tab: &str) {
+        let mine = book.of(p.public).map(|(g, _)| g);
+        let view = match (tab, mine) {
+            (T_STATS, Some(g)) => window_stats(g, held_by(self.points, g.id)),
+            (T_TOP, _) => window_top(book, self.points),
+            (T_MAP, _) => window_map(book, self.points, mine.map(|g| g.id), self.wall),
+            _ => return self.show_main(book, views, p, ""),
+        };
+        views.insert(p.s, View::default());
+        super::scripting::send_window(self.link, p.s, &repl::Window::Show(paged(view, tab, mine.is_some())));
     }
 
     fn show_confirm(&self, views: &mut BTreeMap<SessionId, View>, p: &Seen, pending: Pending, question: &str) {
@@ -1086,7 +1303,7 @@ impl Frame<'_> {
         }
         buttons.push(("back".into(), "Back".into()));
         views.insert(p.s, View { rows: free.iter().map(|o| o.public).collect(), pending: None });
-        let view = repl::WindowView { id: W_INVITE.into(), title: "Factions: invite".into(), text, list: free.iter().map(|o| o.name.clone()).collect(), buttons, input: None };
+        let view = repl::WindowView { id: W_INVITE.into(), title: "Factions: invite".into(), text, list: free.iter().map(|o| o.name.clone()).collect(), buttons, ..Default::default() };
         super::scripting::send_window(self.link, p.s, &repl::Window::Show(view));
     }
 
@@ -1126,6 +1343,7 @@ impl Frame<'_> {
         let picked = selected.and_then(|i| view.rows.get(i as usize).copied());
         let name_of = |book: &Book, c: u32| book.of(c).and_then(|(g, _)| g.member(c).map(|m| m.name.clone())).unwrap_or_default();
         let status: String = match (window, button) {
+            (W_MAIN, tab @ (T_MAIN | T_STATS | T_TOP | T_MAP)) => return self.show_page(book, views, p, tab),
             (_, "close") if window != W_CONFIRM && window != W_INVITE => return,
             (W_MAIN, "found") => match book.may_found(p.public, input.as_deref().unwrap_or("")) {
                 Ok(name) if self.held(p.s) < i64::from(self.set.price) => format!("Founding {name} costs {} caps: you carry {}.", self.set.price, self.held(p.s)),
@@ -1332,8 +1550,9 @@ pub(in crate::online) fn factions_server(
         }
         info!("factions: {} kept, {} members in all, {} caps in their treasuries; {}", book.groups().count(), book.groups().map(|g| g.members.len()).sum::<usize>(), book.groups().map(|g| g.treasury).sum::<i64>(), shown(&set));
         f.book = Some(book);
+        f.kept_points = rows.points;
     }
-    let Factions { book, last, views, told, dirty, tells, .. } = f;
+    let Factions { book, last, views, told, dirty, tells, points, counted, .. } = f;
     let Some(book) = book.as_mut() else { return };
     // The players in the world.
     let players: Vec<Seen> = sessions
@@ -1344,11 +1563,28 @@ pub(in crate::online) fn factions_server(
     let seen = |s: SessionId| players.iter().find(|p| p.s == s);
     views.retain(|s, _| players.iter().any(|p| p.s == *s));
     let wall = now_secs();
-    let mut frame = Frame { link, online_state, sessions: &sessions, chars, persist: &mut persist, sim: sim.as_deref_mut(), set: &set, players: &players, now, wall };
+    let mut frame = Frame { link, online_state, sessions: &sessions, chars, persist: &mut persist, sim: sim.as_deref_mut(), set: &set, players: &players, points, now, wall };
 
     // The kills and deaths since the last frame.
-    for (s, death) in COUNTS.lock().map(|mut c| std::mem::take(&mut *c)).unwrap_or_default() {
+    for c in COUNTS.lock().map(|mut c| std::mem::take(&mut *c)).unwrap_or_default() {
+        let (s, death) = match c {
+            Count::Kill(s) => (s, false),
+            Count::Death(s, _) => (s, true),
+        };
         if let Some(id) = seen(s).and_then(|p| book.count(p.public, death)) {
+            dirty.insert(id);
+        }
+        // Killed by another player: that one's faction's, once in a while a victim.
+        let Count::Death(_, Some(by)) = c else { continue };
+        let (Some(victim), Some(killer)) = (seen(s), seen(by)) else { continue };
+        counted.retain(|_, until| *until > now);
+        let Some(id) = book.of(killer.public).map(|(g, _)| g.id) else { continue };
+        if counted.contains_key(&(id, victim.public)) {
+            continue;
+        }
+        if let Some(id) = book.count_player(killer.public, victim.public) {
+            info!("factions: {} killed {}: counted for {}", killer.name, victim.name, book.group(id).map_or("?", |g| g.name.as_str()));
+            counted.insert((id, victim.public), now + REPEAT);
             dirty.insert(id);
         }
     }
@@ -1362,7 +1598,7 @@ pub(in crate::online) fn factions_server(
         };
         match verb.to_ascii_lowercase().as_str() {
             "info" => {
-                super::admin::reply(format!("{} (#{}): founded {}, kills {}, deaths {}, {} caps in its treasury", line_of(g), g.id, ago(wall, g.founded), g.kills, g.deaths, g.treasury));
+                super::admin::reply(format!("{} (#{}): founded {}, strength {}, players killed: {} of no faction, {} of others; {} captures, NPCs and creatures killed {}, deaths {}, {} caps in its treasury", line_of(g), g.id, ago(wall, g.founded), strength(g, held_by(frame.points, g.id)), g.loners, g.rivals, g.captures, g.kills, g.deaths, g.treasury));
                 for m in &g.members {
                     super::admin::reply(format!("  {} - {} (character {}), joined {}{}", m.name, rank_name(m.rank), m.character, ago(wall, m.joined), if frame.session_of(m.character).is_some() { ", in the world" } else { "" }));
                 }
@@ -1613,12 +1849,12 @@ mod tests {
         let g = b.groups().next().unwrap();
         let here: BTreeSet<u32> = [1, 3].into();
         let ids = |w: &repl::WindowView| w.buttons.iter().map(|b| b.0.clone()).collect::<Vec<_>>().join(" ");
-        let (leader, rows) = window_inside(g, LEADER, &set, &here, 100 + 3 * DAY, "");
+        let (leader, rows) = window_inside(g, LEADER, &set, &here, 0, 100 + 3 * DAY, "");
         assert_eq!(ids(&leader), "invite promote demote kick leader disband close");
         assert_eq!((rows, leader.list[0].as_str(), leader.list[1].as_str()), (vec![1, 2, 3], "Ann - Leader - here", "Bob - Member"));
         assert!(leader.text.contains("Members: 3 of 30 (2 in the world now)") && leader.text.contains("Founded: 3 days ago"));
-        assert_eq!(ids(&window_inside(g, OFFICER, &set, &here, 100, "").0), "invite kick leave close");
-        assert_eq!(ids(&window_inside(g, MEMBER, &set, &here, 100, "").0), "leave close");
+        assert_eq!(ids(&window_inside(g, OFFICER, &set, &here, 0, 100, "").0), "invite kick leave close");
+        assert_eq!(ids(&window_inside(g, MEMBER, &set, &here, 0, 100, "").0), "leave close");
         assert!(leader.text.contains("Treasury: 0 caps"));
         assert!(leader.buttons.len() <= repl::WINDOW_BUTTONS_MAX);
         let mut b = b;
@@ -1677,7 +1913,7 @@ mod tests {
         let g = b.of(1).unwrap().0;
         assert_eq!(g.ledger.iter().map(|e| e.line(100 + DAY)).collect::<Vec<_>>(), ["today - Bob took out 20 caps", "1 day ago - Ann put in 500 caps"]);
         // The factions' window only reads the sum: the treasury is the bank's.
-        let (window, _) = window_inside(g, LEADER, &set, &BTreeSet::new(), 100, "");
+        let (window, _) = window_inside(g, LEADER, &set, &BTreeSet::new(), 0, 100, "");
         assert!(window.text.contains("Treasury: 480 caps (kept at a bank)") && !window.buttons.iter().any(|b| b.0 == "treasury"));
         // What a bank shows of a member's faction, by rank (`treasury-withdraw`: officer).
         b.set_rank(1, 2, true).unwrap();
@@ -1701,6 +1937,50 @@ mod tests {
         banks.vault_mut(5, b).add(fnv_sim::FormId(0x15038), 1);
         assert_eq!(vault_banks(&banks, 5).len(), 1, "the faction's, not character 5's");
         assert!(vault_banks(&banks, 6).is_empty());
+    }
+
+    #[test]
+    fn a_player_killed_counts_by_whose_it_was() {
+        let mut b = founded();
+        b.found(7, "Guy", "Khans", 100).unwrap();
+        let id = b.of(1).unwrap().0.id;
+        assert_eq!(b.count_player(2, 7), Some(id), "of another faction");
+        assert_eq!(b.count_player(2, 40), Some(id), "of none");
+        assert_eq!(b.count_player(2, 1), None, "one of its own");
+        assert_eq!(b.count_player(40, 1), None, "a killer of no faction");
+        b.count_capture(id);
+        let g = b.group(id).unwrap();
+        assert_eq!((g.rivals, g.loners, g.captures, g.kills), (1, 1, 1, 0));
+        assert_eq!(strength(g, 2), 3 * WORTH_MEMBER + 2 * WORTH_POINT + WORTH_CAPTURE + WORTH_RIVAL + WORTH_LONER);
+        assert_eq!((g.row().rivals, g.row().loners, g.row().captures), (1, 1, 1));
+    }
+
+    #[test]
+    fn the_pages_show_the_figures_the_rating_and_the_map() {
+        let mut b = founded();
+        b.found(7, "Guy", "Khans", 100).unwrap();
+        let (ours, khans) = (b.of(1).unwrap().0.id, b.of(7).unwrap().0.id);
+        let dam = PointSeen { title: "Hoover Dam".into(), map: Some((1, [10, 20])), owner: Some((khans, 100)), loot: Some((40, 0)), run: Some((ours, 12)) };
+        let nellis = PointSeen { title: "Nellis".into(), map: Some((1, [30, 40])), owner: Some((ours, 100)), loot: Some((7, 0)), run: None };
+        let helios = PointSeen { title: "HELIOS One".into(), map: None, owner: None, loot: None, run: None };
+        let points = [dam, nellis, helios];
+        let stats = paged(window_stats(b.group(ours).unwrap(), held_by(&points, ours)), T_STATS, true);
+        assert!(stats.text.starts_with("Strength: 80\n") && stats.text.contains("Points held: 1\n"), "{}", stats.text);
+        assert_eq!((stats.tab, stats.tabs.len(), stats.text.len() <= repl::WINDOW_TEXT_MAX), (1, 4, true));
+        let top = window_top(&b, &points);
+        assert_eq!(top.list, ["1. Desert Rangers - 3 members - 1 point - strength 80", "2. Khans - 1 member - 1 point - strength 60"]);
+        let w = paged(window_map(&b, &points, Some(ours), 100), T_MAP, true);
+        let map = w.map.unwrap();
+        assert_eq!((w.tab, map.world, map.marks.len()), (3, 1, 2));
+        assert_eq!(map.marks[0].notes, ["Held by Khans", "since today", "Desert Rangers captures it: 12 min left"]);
+        assert_eq!(map.marks[1].notes, ["Held by Desert Rangers", "since today", "Loot in 7 min"]);
+        assert_eq!((map.marks[0].tone, map.marks[1].tone), (repl::MarkTone::Other, repl::MarkTone::Own));
+        assert_eq!(w.list, ["HELIOS One - Nobody's"], "no place on the map: listed");
+        // One of no faction: no figures of its own, and no word of a holder's loot.
+        let w = paged(window_map(&b, &points, None, 100), T_MAP, false);
+        assert_eq!((w.tab, w.tabs.len()), (2, 3));
+        assert!(w.map.unwrap().marks.iter().all(|m| m.notes.len() <= repl::WINDOW_NOTES_MAX && !m.notes.iter().any(|n| n.starts_with("Loot"))));
+        assert!(window_map(&b, &[], None, 100).text.contains("no points"));
     }
 
     #[test]

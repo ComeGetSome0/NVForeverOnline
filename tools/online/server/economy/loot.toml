@@ -1703,3 +1703,64 @@ items = [
   'NVDLC02WeapWarClub 1 60%',
   'NVDLC02WeapTomahawk 3-8',
 ]
+
+# The points the players' factions capture (section 26.293, world/captures.toml's `loot`): one
+# round of each every loot-minutes while a faction holds the point, up to `stack` rounds.
+# Editor IDs are FalloutNV.esm's, as above; how many and how likely are defaults to tune.
+
+# Hoover Dam: a very great many caps.
+[capture-hoover-dam]
+items = ['Caps001 3000-5000']
+
+# Nellis: weapons, ammunition and explosives.
+[capture-nellis]
+items = [
+  'WeapNVServiceRifle 1',
+  'WeapNVTrailCarbine 1 50%',
+  'WeapNVAssaultCarbine 1 50%',
+  'WeapNVHuntingShotgun 1 50%',
+  'WeapSniperRifle 1 35%',
+  'WeapNVMarksmanCarbine 1 25%',
+  'WeapNVLightMachineGun 1 20%',
+  'WeapNVAntiMaterielRifle 1 10%',
+  'WeapNVGrenadeLauncher 1 15%',
+  'WeapMissileLauncher 1 15%',
+  'WeapFatman 1 3%',
+  'Ammo556mmArmorPiercing 120-240',
+  'Ammo5mmArmorPiercing 120-240 70%',
+  'Ammo308 40-80',
+  'Ammo12GaMagnum 30-60 70%',
+  'Ammo50MG 12-24 40%',
+  'WeapGrenadeFrag 4-8',
+  'WeapMineFrag 3-6 70%',
+  'WeapNVC4PlasticExplosive 2-4 50%',
+  'WeapNVGrenadeIncendiary 2-4 40%',
+  'Ammo40mmGrenade 8-15 70%',
+  'AmmoMissile 2-5 50%',
+  'AmmoFatMans 1 10%',
+]
+
+# HELIOS One: craft resources and energy weapons with their cells.
+[capture-helios-one]
+items = [
+  'SpareParts 6-12',
+  'ScrapElectronics 6-12',
+  'SensorModule 2-4',
+  'Conductor 2-4',
+  'FissionBattery 2-4',
+  'DuctTape 3-6',
+  'WonderGlue 3-6',
+  'NVRepairKit 1-3 60%',
+  'WeapLaserRifle 1 60%',
+  'WeapPlasmaRifle 1 60%',
+  'WeapNVLaserRCW 1 40%',
+  'WeapNVMultiPlasRifle 1 30%',
+  'WeapNVTriBeamLaserRifle 1 25%',
+  'WeapNVGaussRifle 1 12%',
+  'WeapGatlingLaser 1 10%',
+  'WeapNVPlasmaCaster 1 8%',
+  'WeapTeslaCannon 1 5%',
+  'AmmoElectronChargePackMaxCharge 120-240 60%',
+  'AmmoMicroFusionCellMaxCharge 60-120',
+  'WeapGrenadePlasma 2-4 50%',
+]
