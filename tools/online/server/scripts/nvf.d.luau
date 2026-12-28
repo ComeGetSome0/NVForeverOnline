@@ -31,6 +31,8 @@ export type Player = {
 	place: string?,
 	interior: boolean?,
 	pos: Pos?,
+	-- The players' faction it is of, by name; nil: of none.
+	faction: string?,
 	party: number?,
 	party_leader: boolean,
 	party_members: (self: Player) -> { Player },

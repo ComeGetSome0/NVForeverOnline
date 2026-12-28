@@ -318,6 +318,7 @@ pub(in crate::online) fn scripts_server(
     mut vet: ResMut<crate::online::ServerChecks>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
+    factions: Option<Res<super::factions::Factions>>,
 ) {
     let scripts = &mut *scripts;
     let online_state = &mut *online_state;
@@ -427,7 +428,7 @@ pub(in crate::online) fn scripts_server(
     let hooked = gating || nvf_lua::HOOKS.iter().any(|h| host.hooks(h));
     if host.wants(&clock, game_hour) || (hooked && now - scripts.last_view >= VIEW_EVERY) || now - scripts.last_view >= 1.0 {
         scripts.last_view = now;
-        let mut view = view(online_state, &sessions, chars, sim, rt, game_hour);
+        let mut view = view(online_state, &sessions, chars, factions.as_deref(), sim, rt, game_hour);
         // The tagged spawns that live (`nvf.world.alive`): in the world, not taken away,
         // not dead.
         for (package, tag, refs) in host.spawns() {
@@ -749,7 +750,7 @@ const VALUES: [(&str, u16); 20] = {
 };
 
 /// The frame's view of the world (module notes).
-fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::online::ServerCharacters, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, game_hour: f32) -> nvf_lua::View {
+fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::online::ServerCharacters, factions: Option<&super::factions::Factions>, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, game_hour: f32) -> nvf_lua::View {
     let mut players = Vec::new();
     let talking = rt.game.personal_talkers();
     for e in sessions.iter().filter(|e| e.closing.is_none() && e.name.is_some()) {
@@ -803,6 +804,7 @@ fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::onli
             party: p.actor.and_then(|a| rt.game.party_of(a)).unwrap_or(0),
             party_leader: p.actor.is_some_and(|a| rt.game.party_leader(a) == Some(a)),
             party_members: Vec::new(),
+            faction: factions.zip(chars.characters.public_of(s)).and_then(|(f, c)| f.name_of(c)).unwrap_or_default().to_string(),
         });
     }
     // Each party's members by session, for `p:party_members()`.

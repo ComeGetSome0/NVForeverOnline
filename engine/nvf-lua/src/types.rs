@@ -49,6 +49,8 @@ pub struct PlayerView {
     pub party: u32,
     pub party_leader: bool,
     pub party_members: Vec<u64>,
+    /// The players' faction it is of, by name (empty: of none).
+    pub faction: String,
 }
 
 /// The world as the scripts read it this frame ([`crate::Host::set_view`]).

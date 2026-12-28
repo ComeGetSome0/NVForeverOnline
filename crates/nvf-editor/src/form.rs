@@ -4,6 +4,7 @@ use crate::app::{App, AMBER};
 use nvf_quests::data::What;
 use nvf_quests::graph::{Answer, Node, Step};
 use nvf_quests::model::{good_folder, Kind, Lang, Npc, Part, Quest, Words, ID_MAX};
+use nvf_quests::terms::{Terms, ANY_FACTION, GROUP_MAX};
 use crate::windows::{For, Picker, Window};
 use eframe::egui::{self, RichText};
 
@@ -115,7 +116,7 @@ impl App {
             ui.push_id(&id, |ui| {
                 rename = self.what(ui, &mut q, &mut folder);
                 self.goal(ui, &mut q);
-                self.terms(ui, &mut q);
+                self.terms(ui, &id, &mut q.terms);
                 self.pay(ui, &mut q);
                 self.talk(ui, &q.clone(), &mut q);
             });
@@ -304,34 +305,57 @@ impl App {
         }
         row(ui, self.t("How many", "Сколько"), |ui| ui.add(egui::DragValue::new(&mut q.count).range(1..=9999)));
         row(ui, self.t("Called in the goal", "Как назвать в цели"), |ui| line(ui, &mut q.target_name, lang, 320.0));
-        row(ui, "", |ui| ui.checkbox(&mut q.party, self.t("The party's kills count too", "Убийства группы тоже считаются")));
+        if q.terms.group {
+            row(ui, "", |ui| ui.label(RichText::new(self.t("The party's kills count: it is a quest for a party", "Убийства группы считаются: квест групповой")).weak()));
+        } else {
+            row(ui, "", |ui| ui.checkbox(&mut q.party, self.t("The party's kills count too", "Убийства группы тоже считаются")));
+        }
     }
 
-    pub fn terms(&mut self, ui: &mut egui::Ui, q: &mut Quest) {
+    /// Who may take the quest `id`, and when again.
+    pub fn terms(&mut self, ui: &mut egui::Ui, id: &str, t: &mut Terms) {
         head(ui, self.t("Who may take it", "Кто может взять"));
-        row(ui, self.t("Level, at least", "Уровень не ниже"), |ui| ui.add(egui::DragValue::new(&mut q.level).range(0..=100)));
+        row(ui, self.t("Level, at least", "Уровень не ниже"), |ui| ui.add(egui::DragValue::new(&mut t.level).range(0..=100)));
         let name = |o: &Quest| format!("{} ({})", o.name.shown(self.text_lang), o.id);
         row(ui, self.t("After the quest", "После квеста"), |ui| {
             let none = self.t("any time", "без условия");
-            let now = if q.after.is_empty() { none.to_string() } else { self.book.quests.get(&q.after).map_or_else(|| format!("{}?", q.after), name) };
+            let now = if t.after.is_empty() { none.to_string() } else { self.book.quests.get(&t.after).map_or_else(|| format!("{}?", t.after), name) };
             egui::ComboBox::from_id_salt("after").width(fits(ui, 320.0)).selected_text(now).show_ui(ui, |ui| {
-                ui.selectable_value(&mut q.after, String::new(), none);
-                for o in self.book.quests.values().filter(|o| o.id != q.id && o.cooldown == 0) {
-                    ui.selectable_value(&mut q.after, o.id.clone(), name(o));
+                ui.selectable_value(&mut t.after, String::new(), none);
+                for o in self.book.quests.values().filter(|o| o.id != id && o.terms.cooldown == 0) {
+                    ui.selectable_value(&mut t.after, o.id.clone(), name(o));
                 }
             })
             .response
             .on_hover_text(self.t("Only quests done once are listed: the server remembers those", "В списке только разовые квесты: сервер помнит лишь их"));
         });
+        self.faction(ui, id, t);
+        if t.group && t.group_min == 0 {
+            t.settle();
+        }
+        row(ui, self.t("Party", "Группа"), |ui| {
+            let about = self.t("The members near the taker take it too. Kills, items and steps count for all of them together, and each gets the reward", "Квест получают и те из группы, кто рядом с взявшим. Убийства, предметы и шаги у них общие, а награду получает каждый");
+            if ui.checkbox(&mut t.group, self.t("a quest for a party", "групповой квест")).on_hover_text(about).changed() {
+                t.group_min = 0;
+                t.settle();
+            }
+            if t.group {
+                ui.label(self.t("players, at least", "игроков не меньше"));
+                ui.add(egui::DragValue::new(&mut t.group_min).range(1..=GROUP_MAX)).on_hover_text(self.t("1: it can be done alone too", "1: можно пройти и одному"));
+            } else {
+                ui.label(RichText::new(self.t("each for themselves", "каждый сам за себя")).weak());
+            }
+        });
         row(ui, self.t("Again", "Повтор"), |ui| {
-            let mut again = q.cooldown > 0;
+            let mut again = t.cooldown > 0;
             if ui.checkbox(&mut again, self.t("can be taken again after", "можно взять снова через")).changed() {
-                q.cooldown = if again { 3600 } else { 0 };
+                t.cooldown = if again { 3600 } else { 0 };
+                t.settle();
             }
             if again {
-                let mut minutes = (q.cooldown + 59) / 60;
+                let mut minutes = (t.cooldown + 59) / 60;
                 if ui.add(egui::DragValue::new(&mut minutes).range(1..=60 * 24 * 30).suffix(self.t(" min", " мин"))).changed() {
-                    q.cooldown = minutes * 60;
+                    t.cooldown = minutes * 60;
                 }
                 if minutes >= 60 {
                     ui.label(RichText::new(format!("= {} {} {} {}", minutes / 60, self.t("h", "ч"), minutes % 60, self.t("min", "мин"))).weak());
@@ -340,6 +364,39 @@ impl App {
                 ui.label(RichText::new(self.t("once for a character", "один раз на персонажа")).weak());
             }
         });
+        if t.cooldown > 0 {
+            row(ui, self.t("The wait is", "Ожидание"), |ui| {
+                ui.radio_value(&mut t.cooldown_shared, false, self.t("each player's own", "личное")).on_hover_text(self.t("It runs for who did the quest, from its end", "Идёт у того, кто выполнил квест, с момента сдачи"));
+                ui.radio_value(&mut t.cooldown_shared, true, self.t("shared by the server", "общее для сервера")).on_hover_text(self.t("One player or party took it: nobody else can until the time is over. It begins anew when the quest is done, and ends if they give it up", "Один игрок или группа взяли квест, и остальные ждут. После сдачи время идёт заново, а если квест бросили, он снова свободен"));
+            });
+        }
+    }
+
+    /// The players' faction one has to be of.
+    fn faction(&self, ui: &mut egui::Ui, id: &str, t: &mut Terms) {
+        // A name still to be typed is no choice of the file's: kept beside the field.
+        let at = ui.scope_id().with(("faction by name", id));
+        let mut by_name = !matches!(t.faction.as_str(), "" | ANY_FACTION) || ui.data(|d| d.get_temp(at).unwrap_or(false));
+        row(ui, self.t("Faction", "Фракция"), |ui| {
+            for (name, value) in [(self.t("not needed", "не нужна"), ""), (self.t("any", "любая"), ANY_FACTION)] {
+                if ui.radio(!by_name && t.faction == value, name).clicked() {
+                    t.faction = value.into();
+                    by_name = false;
+                }
+            }
+            if ui.radio(by_name, self.t("this one:", "только эта:")).clicked() && !by_name {
+                t.faction.clear();
+                by_name = true;
+            }
+            if by_name {
+                let width = fits(ui, 200.0);
+                ui.add(egui::TextEdit::singleline(&mut t.faction).char_limit(24).hint_text(self.t("its name", "название")).desired_width(width)).on_hover_text(self.t("A faction the players founded, called as in the game's faction window", "Фракция игроков, название как в окне фракции в игре"));
+                if t.faction.is_empty() {
+                    ui.label(RichText::new(self.t("no name yet: anyone may take it", "без названия квест доступен всем")).color(AMBER));
+                }
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(at, by_name));
     }
 
     pub fn pay(&mut self, ui: &mut egui::Ui, q: &mut Quest) {

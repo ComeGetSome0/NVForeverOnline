@@ -6,6 +6,7 @@
 //!   the game.
 //! - `rows`: the server's rules an author changes too: loot, merchants, events, safe zones,
 //!   respawn points.
+//! - `terms`: who may take a quest, alone or with a party, and when again.
 //! - `folder`: the files, and saving beside another author.
 //! - `talk`: what their people say. `plugin`: the bytes of the plugin with the NPCs of the
 //!   editor's own. `check`: what is wrong.
@@ -27,4 +28,5 @@ pub mod plugin;
 pub mod points;
 pub mod rows;
 pub mod talk;
+pub mod terms;
 pub mod wire;

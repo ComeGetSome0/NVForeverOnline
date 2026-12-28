@@ -6,6 +6,7 @@ use crate::folder::Folder;
 use crate::graph::{Node, Step, ANSWERS_MAX, NODES_MAX, SKILLS};
 use crate::model::{Body, Book, Kind, Lang, Npc, Part, Quest, Words, CARRIED_MAX, HEALTH_MAX, LEVEL_MAX, ROUTE_MAX};
 use crate::rows::{self, Row, Sort};
+use crate::terms::{Terms, GROUP_MAX};
 use crate::{plugin, talk};
 use std::collections::BTreeSet;
 
@@ -131,7 +132,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
     if topics > TOPICS_MAX {
         out.error(format!("{topics} dialogue topics: the server takes {TOPICS_MAX}"), format!("Тем диалога {topics}, а сервер принимает не больше {TOPICS_MAX}"));
     }
-    let once = book.live().filter(|q| q.cooldown == 0 && !q.is_dialogue()).count();
+    let once = book.live().filter(|q| q.terms.cooldown == 0 && !q.is_dialogue()).count();
     if once > ONCE_MAX {
         out.warn(format!("{once} quests are done once: a character keeps each for good and has room for about {ONCE_MAX}"), format!("Разовых квестов {once}: персонаж помнит каждый навсегда, а места примерно на {ONCE_MAX}"));
     }
@@ -209,9 +210,10 @@ fn own(out: &mut Out, n: &Npc, b: &Body, who: &str, book: &Book, lang: Lang, gam
 
 fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>) {
     out.text(&q.name, lang, "Name", "Название");
+    terms(out, &q.terms);
     if q.kind == Kind::Graph {
         graph(out, q, book, lang, game);
-        after(out, q, &q.after, book);
+        after(out, q, &q.terms.after, book);
         return;
     }
     let person = |k: &str| book.npcs.contains_key(k);
@@ -251,8 +253,18 @@ fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
     if q.caps == 0 && q.xp == 0 && q.items.is_empty() {
         out.warn("No reward", "Нет награды");
     }
-    after(out, q, &q.after, book);
+    after(out, q, &q.terms.after, book);
     lines(out, q, lang);
+}
+
+/// The terms that are its own to get wrong (`after` is told of with the other quests).
+fn terms(out: &mut Out, t: &Terms) {
+    if !t.good_faction() {
+        out.error(format!("No faction can be called {:?}: 3 to 24 Latin letters, digits and spaces", t.faction), format!("Фракция не может называться {:?}: нужно от 3 до 24 латинских букв, цифр и пробелов", t.faction));
+    }
+    if t.group && !(0..=GROUP_MAX).contains(&t.group_min) {
+        out.error(format!("A party's quest asks for {} players: a party has {GROUP_MAX} at most", t.group_min), format!("Групповой квест просит игроков: {}, а в группе их не больше {GROUP_MAX}", t.group_min));
+    }
 }
 
 /// Whether `q` can wait for the quest `name`.
@@ -264,7 +276,7 @@ fn after(out: &mut Out, q: &Quest, name: &str, book: &Book) {
         None => out.error(format!("It comes after {name}, which is no quest here"), format!("Идёт после {name}, а такого квеста нет")),
         Some(a) if a.off => out.error(format!("It comes after {name}, which is a draft"), format!("Идёт после {name}, а это черновик")),
         Some(a) if a.is_dialogue() => out.error(format!("It comes after {name}, which is only a dialogue: it is never done"), format!("Идёт после {name}, а это просто диалог, его нельзя выполнить")),
-        Some(a) if a.cooldown > 0 => out.error(format!("It comes after {name}, which can be taken again: only one done once is remembered"), format!("Идёт после {name}, а тот повторяется: сервер помнит только разовые")),
+        Some(a) if a.terms.cooldown > 0 => out.error(format!("It comes after {name}, which can be taken again: only one done once is remembered"), format!("Идёт после {name}, а тот повторяется: сервер помнит только разовые")),
         Some(_) => {
             let mut at = name;
             for _ in 0..book.quests.len() {
@@ -273,7 +285,7 @@ fn after(out: &mut Out, q: &Quest, name: &str, book: &Book) {
                     break;
                 }
                 match book.quests.get(at) {
-                    Some(next) if !next.after.is_empty() => at = &next.after,
+                    Some(next) if !next.terms.after.is_empty() => at = &next.terms.after,
                     _ => break,
                 }
             }
@@ -618,8 +630,8 @@ mod tests {
         let k = b.npc_for("Sunny", "FalloutNV.esm", 1, Words::default());
         let mut q = Quest::new("hides", &k);
         q.off = false;
-        q.after = "hides".into();
-        q.cooldown = 0;
+        q.terms.after = "hides".into();
+        q.terms.cooldown = 0;
         q.name = Words::new("", "日");
         b.quests.insert("hides".into(), q.clone());
         let game = Game { entries: vec![Entry { what: What::Item, sig: *b"MISC", edid: "Hide".into(), name: String::new(), plugin: "FalloutNV.esm".into(), form: 2, placed: false }], ..Default::default() };
@@ -628,13 +640,17 @@ mod tests {
         for want in ["Name: the game cannot show '日'", "No item chosen", "It comes after itself", "Taking it, the player's line: no text", "Turning it in, the answer: no text", "Sunny: FalloutNV.esm has no such NPC, or that plugin is not on the server"] {
             assert!(e.iter().any(|t| t == want), "{want}: {e:#?}");
         }
+        // A faction the server would not found.
+        let mut f = b.clone();
+        f.quests.get_mut("hides").unwrap().terms.faction = "Волки".into();
+        assert!(errors(&f).iter().any(|t| t.starts_with("No faction can be called")));
         // A draft stops nothing.
         b.quests.get_mut("hides").unwrap().off = true;
         assert!(errors(&b).is_empty());
         // Others: a kill of nobody, a delivery to its giver, a wait for one that repeats.
         q.kind = Kind::Kill;
         q.names = vec!["Gecko".into()];
-        q.after = "other".into();
+        q.terms.after = "other".into();
         b.quests.insert("hides".into(), q.clone());
         let mut other = Quest::new("other", &k);
         other.off = false;

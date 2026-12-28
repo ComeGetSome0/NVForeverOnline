@@ -93,7 +93,7 @@ in the chat (an admin's only for admins) or `name` at the console (`p` nil).
 **Players** `nvf.players.all()`, `count()`, `max()`, `get(name)`, `by_character(id)`. A
 player `p`: `name`, `character_id`, `account`, `is_admin`, `ready`, `level`, `xp`, `hp`,
 `hp_max`, `dead`, `cell`, `cell_name`, `interior`, `pos`, `valid`, `party` (its party's
-number, nil in none), `party_leader`; `p:party_members()` (players), `p:inventory()`,
+number, nil in none), `party_leader`, `faction` (its players' faction's name, nil in none); `p:party_members()` (players), `p:inventory()`,
 `p:count(item)`, `p:tell(text)` (chat), `p:notify(text)` (screen), `p:window{...}`,
 `p:close_window(id)`, `p:give(item, count, why)`, `p:take(...)`, `p:equip(item)` (its
 game puts it on once it holds it; permission `items`), `p:teleport(place)` (a
@@ -223,7 +223,7 @@ the server.
 | `quests\farms\` | a file a farm |
 | `quests\board\` | the notice board: `board.toml`, `courier.toml`, `bring.toml`, `warehouses.toml` |
 | `quests\points\` | places an admin marked in the game, a file each: `/point` writes them ("Points", below) |
-| `quests\lib\` | the code: `quest.luau`, `graph.luau`, `people.luau`, `farm.luau`, `board.luau` |
+| `quests\lib\` | the code: `quest.luau`, `terms.luau`, `graph.luau`, `people.luau`, `farm.luau`, `board.luau` |
 
 A file whose name begins with `_` is not read. `retired.toml` lists the quests taken out: what
 a character still has of one is forgotten. Rows of the older layout still work in
@@ -331,6 +331,26 @@ quest.define({
 | `kill` | `count` kills of `target` (an Editor ID or a list), of any creature whose Editor ID has `match` in it (a part or a list: `"gecko"` is every form of gecko), or of spawns tagged `tag`; `party = true` counts for the party's members in the cell | |
 | `talk` | choose the topic `to` | without `done`, that ends it |
 
+**Who may take it, and when again** (the editor's "Who may take it"; `lib/terms.luau`), for a
+quest of any kind:
+
+| Field | |
+|---|---|
+| `level = 5`, `after = "gecko_hides"` | the least level; a quest done before (once) |
+| `faction = "*"` | only for members of a faction the players founded; a name in place of `*`: of that one |
+| `cooldown = 3600` | seconds before it can be taken again; left out: once for a character |
+| `cooldown_shared = true` | the cooldown is the whole server's: one player or party takes the quest and nobody else can until it is over; it begins anew when the quest is done, and ends when all who took it give it up. Without it the cooldown is each player's own, from the end of the quest |
+| `group = true`, `group_min = 2` | a quest for a party, of so many players at least (1: alone too) |
+
+A party's quest is taken by one and had by every member near (in its cell, or within 8192 units
+in the same world) who may take it; the others are told why not. Those near each other share
+how it goes: kills, a talk and a step of a diagram count for all, the items are looked for
+with, and taken from, all of them, and as one turns it in each whose goal is met gets the whole
+reward. The parcel of a delivery, and a thing an answer gives, go to the one who took or
+answered. A player who asks for work and cannot have it for want of a party or a faction, or
+because others took it, is told so once every two minutes. `quest reset` clears a shared
+cooldown too.
+
 A quest of steps has `kind = "graph"`, `start` and `nodes`; its file is the editor's to write
 (the fields: `crates/nvf-quests/src/graph.rs`).
 
@@ -339,7 +359,7 @@ player's choices while the quest can be taken, `done` while its goal is met; cho
 starts and pays. Without topics, `quest.start(p, id)`, `quest.finish(p, id)`,
 `quest.drop(p, id)` do the same from a window or a command (`false, why` when refused);
 `quest.state(p, id)` is `none`, `taken`, `ready`, `done` or `wait`. Conditions (`need`):
-`quest.level(n)`, `has(item, n)`, `lacks(item)`, `done(id)`, `taken(id)`, `never(id)`,
+`quest.level(n)`, `faction(name)`, `has(item, n)`, `lacks(item)`, `done(id)`, `taken(id)`, `never(id)`,
 `var(name, op, value)`, `pair_var(npc, name, op, value)`, `night()`, `day()`, `in_party()`,
 `all(...)`, `any(...)`, `no(c)`, or any `function(p) return ok, why end`. `reward` is a table
 or a function of the player; `on_start(p)` and `on_done(p)` run anything else; `cooldown`

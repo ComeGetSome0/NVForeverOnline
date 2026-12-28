@@ -1544,3 +1544,184 @@ fn a_quest_of_nodes_goes_from_step_to_step() {
     let log = h.take_log();
     assert!(!log.iter().any(|l| l.warn), "{log:?}");
 }
+
+/// Two players of a party side by side (sessions 7 and 8), a third of none (9) with them.
+fn a_party() -> View {
+    let mut v = one_player();
+    v.players[0].character = "Ann-1".into();
+    v.players.push(PlayerView { session: 8, slot: 2, character: "Bob-1".into(), name: "Bob".into(), ready: true, level: 3, ..Default::default() });
+    v.players.push(PlayerView { session: 9, slot: 3, character: "Cid-1".into(), name: "Cid".into(), ready: true, level: 3, ..Default::default() });
+    for (i, p) in v.players.iter_mut().enumerate() {
+        (p.place, p.cell) = ("WastelandNV".into(), format!("WastelandNV {i},0"));
+        p.pos = [i as f32 * 1000.0, 0.0, 0.0];
+    }
+    for p in &mut v.players[..2] {
+        (p.party, p.party_members) = (1, vec![7, 8]);
+    }
+    v
+}
+
+/// The terms of a quest (§26.288, lib/terms.luau): a party's quest is taken by those near,
+/// goes on for all of them and pays each; a shared cooldown shuts it for everyone else from
+/// the taking, over a reload, and is over when it is given up; a faction is asked for.
+#[test]
+fn the_terms_of_a_quest() {
+    let dir = shipped_quests("terms");
+    let manifest = dir.join("quests/package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, text + "\n" + include_str!("party-quests.toml")).unwrap();
+    let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+    assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+    let (ann, bob, cid) = (who(7, "Ann"), who(8, "Bob"), who(9, "Cid"));
+    let npc = Victim { reference: 0x0A00_0001, base: 0x0A00_0002, edid: "GSSunnySmiles".into(), name: "Sunny".into() };
+    let mut now = 1.0;
+    let mut step = |h: &mut Host, events: Vec<Event>| -> Vec<Action> {
+        for e in events {
+            h.emit(e);
+        }
+        now += 0.5;
+        h.tick(clock(now), 8.0);
+        acts(h)
+    };
+    let say = |w: &Who, topic: &str| vec![Event::Dialogue { who: w.clone(), topic: topic.into(), speaker: npc.clone() }];
+    let told = |a: &[Action], s: u64| a.iter().filter_map(|a| if let Action::Notify { session, text } = a { (*session == s).then(|| text.clone()) } else { None }).collect::<Vec<_>>();
+    let mut v = a_party();
+    h.set_view(v.clone());
+
+    // In no party it is not listed, and why is told once.
+    assert!(!h.gate("CullOffer", &cid, &npc) && !h.gate("CullOffer", &cid, &npc));
+    assert_eq!(told(&step(&mut h, vec![]), 9), ["Cull: Only for a party: 2 players at least"]);
+    assert!(!h.gate("CullOffer", &cid, &npc));
+    assert!(step(&mut h, vec![]).is_empty());
+    // Of a party whose other member is far: neither.
+    v.players[1].pos = [20_000.0, 0.0, 0.0];
+    h.set_view(v.clone());
+    assert!(!h.gate("CullOffer", &ann, &npc));
+    assert_eq!(told(&step(&mut h, vec![]), 7), ["Cull: Your party needs 2 players near you who can take it, there are 1"]);
+    // Side by side both have it as one takes it.
+    v.players[1].pos = [1000.0, 0.0, 0.0];
+    h.set_view(v.clone());
+    assert!(h.gate("CullOffer", &ann, &npc), "{:?}", h.take_log());
+    let a = step(&mut h, say(&ann, "CullOffer"));
+    assert_eq!((told(&a, 7), told(&a, 8)), (vec!["Quest taken: Cull".to_string()], vec!["Quest taken: Cull".to_string()]));
+    // Everyone else waits from now on, a party too, over a reload of the scripts.
+    (v.players[2].party, v.players[2].party_members) = (2, vec![9, 10]);
+    v.players.push(PlayerView { session: 10, slot: 4, character: "Dan-1".into(), name: "Dan".into(), party: 2, party_members: vec![9, 10], ..v.players[2].clone() });
+    h.set_view(v.clone());
+    h.reload("quests").unwrap();
+    assert!(!h.gate("CullOffer", &cid, &npc));
+    assert_eq!(told(&step(&mut h, vec![]), 9), ["Cull: Someone has taken this already: free in 10 min"]);
+    // One gives it up: the other is still at it. Both: it is free.
+    let drop = |name: &str| Event::Command { who: None, package: "quests".into(), name: "quest".into(), args: vec!["drop".into(), "cull".into(), name.into()], line: format!("drop cull {name}") };
+    step(&mut h, vec![drop("Ann")]);
+    assert!(!h.gate("CullOffer", &cid, &npc));
+    step(&mut h, vec![drop("Bob")]);
+    assert!(h.gate("CullOffer", &cid, &npc), "{:?}", h.take_log());
+    // Taken anew: the kills of either count for both, and one turning it in pays both.
+    step(&mut h, say(&bob, "CullOffer"));
+    let gecko = |w: &Who| Event::Kill { killer: Some(w.clone()), victim: Victim { edid: "NVCrGecko".into(), ..npc.clone() } };
+    let a = step(&mut h, vec![gecko(&ann), gecko(&bob)]);
+    assert_eq!(told(&a, 7), ["Cull: 1 of 2", "Cull: done, go back for your reward"]);
+    assert_eq!(told(&a, 7), told(&a, 8));
+    let a = step(&mut h, say(&ann, "CullDone"));
+    for session in [7, 8] {
+        assert!(a.contains(&Action::Reward { session, xp: 0, caps: 10 }), "{a:?}");
+    }
+    assert!(!h.gate("CullDone", &bob, &npc) && !h.gate("CullOffer", &ann, &npc) && !h.gate("CullOffer", &cid, &npc));
+    step(&mut h, vec![]);
+
+    // The items are the party's together.
+    let a = step(&mut h, say(&ann, "ScrapOffer"));
+    assert_eq!(told(&a, 8), ["Quest taken: Scrap"]);
+    v.players[0].items.push(("Scrap".into(), 3));
+    v.players[1].items.push(("Scrap".into(), 4));
+    h.set_view(v.clone());
+    assert!(h.gate("ScrapDone", &bob, &npc));
+    let a = step(&mut h, say(&bob, "ScrapDone"));
+    let take = |session, count| Action::Take { session, item: "Scrap".into(), count, why: "quest scrap".into() };
+    assert!(a.contains(&take(8, 4)) && a.contains(&take(7, 1)), "{a:?}");
+    assert_eq!(a.iter().filter(|a| matches!(a, Action::Reward { caps: 20, .. })).count(), 2, "{a:?}");
+
+    // A faction: by its name, in any letters, or any at all.
+    assert!(!h.gate("GuardOffer", &ann, &npc) && !h.gate("MemberOffer", &ann, &npc));
+    let a = step(&mut h, vec![]);
+    assert_eq!(told(&a, 7), ["Guard: Only for the faction Desert Rangers", "Member: You need to be in a faction"]);
+    v.players[0].faction = "desert rangers".into();
+    v.players[1].faction = "Others".into();
+    h.set_view(v.clone());
+    assert!(h.gate("GuardOffer", &ann, &npc) && h.gate("MemberOffer", &ann, &npc));
+    assert!(!h.gate("GuardOffer", &bob, &npc) && h.gate("MemberOffer", &bob, &npc));
+    v.players[0].level = 1;
+    h.set_view(v.clone());
+    assert!(!h.gate("MemberOffer", &ann, &npc), "its level is asked for too");
+    let log = h.take_log();
+    assert!(!log.iter().any(|l| l.warn), "{log:?}");
+}
+
+/// A quest of nodes for a party (§26.288): its members at the same node go on together, and
+/// the enemies of a goal appear once for all of them.
+#[test]
+fn a_party_goes_through_the_nodes_together() {
+    let dir = shipped_quests("party-graph");
+    let p = dir.join("quests");
+    std::fs::create_dir_all(p.join("points")).unwrap();
+    std::fs::write(p.join("points/camp.toml"), "id = 'camp'\nname = 'Camp'\ncell = 'WastelandNV'\nx = 1000.0\ny = 0.0\nz = 0.0\n").unwrap();
+    std::fs::write(p.join("quests/drawn.toml"), include_str!("graph-quest.toml").replacen("kind = \"graph\"", "kind = \"graph\"\ngroup = true\ngroup_min = 2", 1)).unwrap();
+    let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+    assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+    let (ann, bob) = (who(7, "Ann"), who(8, "Bob"));
+    let sunny = Victim { reference: 0x0A00_0001, base: 0x0A00_0002, edid: "GSSunnySmiles".into(), name: "Sunny".into() };
+    let pete = Victim { reference: 0x0A00_0003, base: 0x0A00_0004, edid: "GSEasyPete".into(), name: "Pete".into() };
+    let mut v = a_party();
+    v.players[0].pos = [-5000.0, 0.0, 0.0];
+    v.players[1].pos = [-5000.0, 0.0, 0.0];
+    h.set_view(v.clone());
+    h.tick(clock(1.0), 8.0);
+    for (i, topic) in ["T0", "T1", "T3"].into_iter().enumerate() {
+        assert!(h.gate(topic, &ann, &sunny), "{topic}: {:?}", h.take_log());
+        h.emit(Event::Dialogue { who: ann.clone(), topic: topic.into(), speaker: sunny.clone() });
+        h.tick(clock(1.2 + i as f64 * 0.2), 8.0);
+    }
+    let a = acts(&mut h);
+    for session in [7, 8] {
+        assert!(a.contains(&Action::Notify { session, text: "Drawn: go to: Camp".into() }), "{a:?}");
+    }
+    // One comes to the camp: both are at the next goal, and its two geckos come once.
+    v.players[0].pos = [1100.0, 0.0, 0.0];
+    v.players[1].pos = [-500.0, 0.0, 0.0];
+    h.set_view(v.clone());
+    let mut all = Vec::new();
+    for t in [4.0, 6.0, 8.0, 10.0] {
+        h.tick(clock(t), 8.0);
+        all.extend(acts(&mut h));
+    }
+    assert!(all.contains(&Action::Notify { session: 8, text: "Drawn: Clear the camp".into() }), "{all:?}");
+    let tags: Vec<String> = all.iter().filter_map(|a| if let Action::Spawn { tag, .. } = a { tag.clone() } else { None }).collect();
+    assert_eq!(tags.len(), 1, "{all:?}");
+    h.spawned("quests", &tags[0], &[0xFF00_0001, 0xFF00_0002]);
+    v.tagged.insert(("quests".into(), tags[0].clone()), 2);
+    h.set_view(v.clone());
+    for reference in [0xFF00_0001, 0xFF00_0002] {
+        h.emit(Event::Kill { killer: Some(bob.clone()), victim: Victim { reference, base: 1, edid: "NVCrGecko".into(), name: "Gecko".into() } });
+    }
+    h.tick(clock(12.0), 8.0);
+    h.tick(clock(14.0), 8.0);
+    let a = acts(&mut h);
+    for session in [7, 8] {
+        assert!(a.contains(&Action::Notify { session, text: "Drawn: talk to Easy Pete".into() }), "{a:?}");
+    }
+    // The hides are looked for with both; the pay is each one's.
+    v.players[0].items.push(("GeckoHide".into(), 1));
+    v.players[1].items.push(("GeckoHide".into(), 2));
+    h.set_view(v.clone());
+    assert!(h.gate("T4", &bob, &pete), "{:?}", h.take_log());
+    h.emit(Event::Dialogue { who: bob.clone(), topic: "T4".into(), speaker: pete.clone() });
+    h.tick(clock(14.2), 8.0);
+    let a = acts(&mut h);
+    for (session, count) in [(8, 2), (7, 1)] {
+        assert!(a.contains(&Action::Take { session, item: "GeckoHide".into(), count, why: "quest drawn".into() }), "{a:?}");
+        assert!(a.contains(&Action::Reward { session, xp: 0, caps: 10 }) && a.contains(&Action::Reward { session, xp: 50, caps: 100 }), "{a:?}");
+    }
+    let log = h.take_log();
+    assert!(!log.iter().any(|l| l.warn), "{log:?}");
+}

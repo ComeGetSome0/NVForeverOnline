@@ -592,8 +592,8 @@ impl App {
         let Some(mut q) = self.book.quests.remove(id) else { return };
         let to = self.book.free_id(&to);
         q.become_new(&to);
-        for other in self.book.quests.values_mut().filter(|o| o.after == id) {
-            other.after = to.clone();
+        for other in self.book.quests.values_mut().filter(|o| o.terms.after == id) {
+            other.terms.after = to.clone();
         }
         if let Some(f) = self.book.folders.remove(id) {
             self.book.folders.insert(to.clone(), f);

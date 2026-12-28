@@ -1,0 +1,43 @@
+# Quests of a party's, a shared cooldown and a faction, for the tests (26.288).
+[[config.quests]]
+id = "cull"
+name = "Cull"
+kind = "kill"
+match = ["gecko"]
+count = 2
+offer = "CullOffer"
+done = "CullDone"
+caps = 10
+cooldown = 600
+cooldown_shared = true
+group = true
+group_min = 2
+
+[[config.quests]]
+id = "scrap"
+name = "Scrap"
+kind = "fetch"
+item = "Scrap"
+count = 5
+offer = "ScrapOffer"
+done = "ScrapDone"
+caps = 20
+group = true
+
+[[config.quests]]
+id = "guard"
+name = "Guard"
+kind = "talk"
+to = "GuardTo"
+offer = "GuardOffer"
+cooldown = 60
+faction = "Desert Rangers"
+
+[[config.quests]]
+id = "member"
+name = "Member"
+kind = "talk"
+to = "MemberTo"
+offer = "MemberOffer"
+faction = "*"
+level = 2

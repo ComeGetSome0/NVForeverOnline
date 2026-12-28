@@ -502,7 +502,7 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
     for q in &put.quests {
         let ids = topics(q);
         let things = |l: &'_ [(String, i64)]| l.iter().map(|i| i.0.clone()).collect::<Vec<_>>();
-        let names = [&q.giver, &q.receiver, &q.item, &q.after].into_iter().chain(&q.target).chain(&q.part).chain(&q.names).cloned().chain(things(&q.items));
+        let names = [&q.giver, &q.receiver, &q.item, &q.terms.after, &q.terms.faction].into_iter().chain(&q.target).chain(&q.part).chain(&q.names).cloned().chain(things(&q.items));
         let lists = [q.target.len(), q.part.len(), q.names.len(), q.items.len()];
         if !nodes_fit(q) {
             bad(&q.id, "its diagram is not as it should be", "неверная схема квеста");
@@ -520,7 +520,7 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
                 bad(&q.id, "its topic is another quest's", "его тема диалога занята другим квестом");
             }
         }
-        if [q.count, q.level, q.cooldown, q.caps, q.xp].into_iter().chain(q.items.iter().map(|i| i.1)).any(|n| !(0..=1_000_000_000).contains(&n)) {
+        if !q.terms.fits() || [q.count, q.caps, q.xp].into_iter().chain(q.items.iter().map(|i| i.1)).any(|n| !(0..=1_000_000_000).contains(&n)) {
             bad(&q.id, "a number is below 0 or too big", "число меньше нуля или слишком большое");
         }
     }

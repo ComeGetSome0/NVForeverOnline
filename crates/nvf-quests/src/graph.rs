@@ -445,7 +445,7 @@ mod tests {
         let mut b = Book::default();
         let sunny = b.npc_for("GSSunnySmiles", "FalloutNV.esm", 0x104E84, w("Sunny"));
         let pete = b.npc_for("GSEasyPete", "FalloutNV.esm", 0x104C7F, w("Pete"));
-        let mut q = Quest { id: "camp".into(), kind: Kind::Graph, name: w("The camp"), cooldown: 60, ..Default::default() };
+        let mut q = Quest { id: "camp".into(), kind: Kind::Graph, name: w("The camp"), terms: crate::terms::Terms { cooldown: 60, ..Default::default() }, ..Default::default() };
         for k in [Step::Talk, Step::Talk, Step::Go, Step::Talk, Step::End] {
             q.add_node(k, 0, 0);
         }

@@ -303,6 +303,8 @@ impl UserData for PlayerRef {
         // Its party's number (nil in none), whether it leads it.
         fields.add_field_method_get("party", |lua, p| Ok(p.get(lua, |v| v.party).filter(|n| *n != 0)));
         fields.add_field_method_get("party_leader", |lua, p| Ok(p.get(lua, |v| v.party_leader).unwrap_or(false)));
+        // The players' faction it is of, by name (nil in none).
+        fields.add_field_method_get("faction", |lua, p| Ok(p.get(lua, |v| v.faction.clone()).filter(|f| !f.is_empty())));
         fields.add_field_method_get("dead", |lua, p| Ok(p.get(lua, |v| v.dead)));
         fields.add_field_method_get("cell", |lua, p| Ok(p.get(lua, |v| v.cell.clone())));
         // The interior's Editor ID, or the worldspace's outdoors: as a spot names its cell.
