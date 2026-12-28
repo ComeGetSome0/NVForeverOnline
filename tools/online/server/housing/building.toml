@@ -1,6 +1,6 @@
 # NVForever online server: what a house's owner builds inside it (server.toml's
 # `building = 'server/building.toml'`, docs/design/online-server.md section 26.130). One
-# [name] block a thing to build (a name of one word: the players type /build <name>),
+# [name] block a thing to build (a name of one word, for the server's log),
 # then TOML `key = value` lines; "#" starts a comment.
 #
 #   base     the base object: an Editor ID, a load-order FormID, or plugin.esp:<its FormID
@@ -11,10 +11,8 @@
 #   category where the placing mode (F8) lists it, its levels parted by '>'
 #            ('Furniture > Beds'; empty: Other)
 #
-# Only the house's owner builds, and only inside the house. In the placing mode (F8) a
-# thing stands where the player aims; with /build <name>, in front of the player.
-# The players' commands: /build (the list), /build info, /build <name> [degrees],
-# /build remove, /build turn [degrees], /build move, /build restore.
+# Only the house's owner builds, and only inside the house, in the placing mode (F8): a
+# thing stands where the player aims.
 
 # The rules, for every house (these are the defaults).
 [building]
@@ -23,10 +21,10 @@ max-objects = 60
 max-containers = 6
 # Degrees every heading is brought to.
 turn-step = 15
-# Percent of the price given back for a thing taken away (/build remove).
+# Percent of the price given back for a thing taken away (F8, Delete).
 remove-refund = 50
 # Of the house's own things (placed by the plugins: furniture, clutter, containers), how
-# many its owner may hide (F8, then Tab to select, Delete); /build restore shows them.
+# many its owner may hide (F8, then Tab to select, Delete); the house's page at a bank shows them again.
 max-hidden = 100
 
 # Things of FalloutNV.esm to start with (Editor IDs read from the plugin, 2026-12-13).

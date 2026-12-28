@@ -40,24 +40,31 @@
 //! `online::houses`, §26.119; the owner, 2026-12-13): the server tells each player of
 //! each house as it reads it ([`card_of`], `repl::House::Card`: its name, price, upkeep,
 //! its owner's name, what the reader is to it), and the panel's Buy asks for it
-//! (`repl::House::Buy`), which is `/house buy` of that house.
+//! (`repl::House::Buy`).
 //!
-//! **Bought** at the door (`/house buy` within [`DOOR_REACH`] of it): the price is taken
+//! **Bought** at the door (within [`DOOR_REACH`] of it): the price is taken
 //! from the character as one operation (`ops`), the house's containers are emptied of
 //! what the plugins put in them, and the cell never resets while it has an owner
 //! (`fnv_sim::World::set_kept_cells`: neither the cell's own reset nor the per-object
 //! respawn touches it), so what the owner keeps there stays. What lies on the floor is
 //! left as it is [design: a start].
 //!
-//! **Upkeep** runs on real time. `/house pay [periods]` takes it; unpaid for `grace-days`
-//! the house is free again, and what its containers held goes, one operation a container,
-//! to the owner's lost and found: a vault of the bank's kind ([`LOST_BANK`]; so it is kept
-//! and read as the bank's are), given back whole by `/house claim` within `lost-days`.
-//! `/house sell` does the same and gives back a part of the price.
+//! **Everything else is done at a bank** (§26.290; the owner, 2026-12-28: "a house sold
+//! only at a bank, or caps put on an account the upkeep is taken from", and no commands
+//! for it in the chat): the bank's screen, a terminal's or a banker's (`terminals`), has
+//! a page of the player's property ([`Housing::property`], [`Housing::at_bank`]).
 //!
-//! The chat's `/house`: nothing (the house at this door, or one's own), `list`, `buy`,
-//! `pay [periods]`, `sell`, `invite <name>`, `remove <name>`, `guests`, `claim`. The
-//! operator's: `houses`, `house info|evict|log <name>`, `house give <name> <player>`,
+//! **Upkeep** runs on real time and is taken from the house's own account
+//! ([`HOUSE_ACCOUNT`]: a vault of the bank's kind that holds caps alone, so it is kept and
+//! read as the bank's are). The owner puts caps on it at a bank, `prepay-periods` of
+//! upkeep at most; the moment the paid time ends the next period is taken from it
+//! ([`charge_plan`]), the owner in the world or not. With too little on it the house is
+//! unpaid, and after `grace-days` it is free again: what its containers held goes, one
+//! operation a container, and what its account held, to the owner's lost and found: a
+//! vault too ([`LOST_BANK`]), given back whole at a bank within `lost-days`. A house sold
+//! gives back a part of the price and all of its account, and its things the same way.
+//!
+//! The operator's: `houses`, `house info|evict|log <name>`, `house give <name> <player>`,
 //! `house paid <name> <days>` (its paid time set to that many days from now, for a check).
 //!
 //! Not done yet [design]: the containers' and beds' authored ownership (a container of an
@@ -99,6 +106,8 @@ const REMIND_DAYS: i64 = 2;
 const CAPS: u32 = 0x0F;
 /// The bank a character's lost and found is a vault of (`bank::Banks::bank_no`).
 pub const LOST_BANK: &str = "NVFLostAndFound";
+/// The bank a house's account is its owner's vault of, the house's name after it.
+pub const HOUSE_ACCOUNT: &str = "NVFHouseAccount-";
 /// The property kind of a house.
 const KIND_HOUSE: &str = "house";
 
@@ -281,17 +290,102 @@ pub fn due(now: i64, paid_until: i64, grace_days: i64) -> Due {
     }
 }
 
-/// What `/house pay` of `asked` periods (none: as many as bring the house up to date, at
-/// least one) comes to: the periods and the new paid time; `Err`: the most periods that
-/// can be paid now (the time paid ahead is `prepay` periods at most).
-pub fn pay_plan(now: i64, paid_until: i64, period: i64, prepay: i64, asked: Option<i64>) -> Result<(i64, i64), i64> {
-    let behind = if paid_until < now { (now - paid_until).div_euclid(period) + 1 } else { 1 };
-    let most = (now + prepay * period - paid_until).div_euclid(period).max(0);
-    let n = asked.unwrap_or(behind).max(1);
-    if n > most.max(behind) {
-        return Err(most.max(behind));
+/// What a house's account (`balance` caps) pays of its upkeep (`upkeep` caps for each
+/// `period` seconds) at `now`, paid until `paid_until`: the periods and the new paid time.
+/// `None`: nothing is due, or the account has less than one period's upkeep. It pays as
+/// many of the periods behind as it can.
+pub fn charge_plan(now: i64, paid_until: i64, period: i64, upkeep: i64, balance: i64) -> Option<(i64, i64)> {
+    let behind = (now - paid_until + period - 1).div_euclid(period);
+    let n = if upkeep > 0 { behind.min(balance.max(0) / upkeep) } else { behind };
+    (n > 0).then_some((n, paid_until + n * period))
+}
+
+/// How a house stands with `account` caps on its account: whether its upkeep is behind,
+/// and the days it is paid for, those its account pays with them (behind: the days before
+/// it is lost).
+fn standing(now: i64, paid_until: i64, set: &Settings, upkeep: i64, account: i64) -> (bool, i64) {
+    match due(now, paid_until, set.grace_days) {
+        Due::Paid(n) => (false, n + if upkeep > 0 { account.max(0) / upkeep * set.upkeep_days } else { 0 }),
+        Due::Grace(n) => (true, n),
+        Due::Over => (true, 0),
     }
-    Ok((n, paid_until + n * period))
+}
+
+/// The caps on the account of house `def`, `owner`'s.
+fn account_of(banks: &super::bank::Banks, owner: u32, def: &str) -> i64 {
+    banks.bank_known(&format!("{HOUSE_ACCOUNT}{def}")).and_then(|b| banks.vault(owner, b)).map_or(0, |i| i64::from(i.count(FormId(CAPS))))
+}
+
+/// A house as its owner reads it at a bank ([`Housing::property`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::online) struct Home {
+    /// Its number ([`Housing::at_bank`] takes it).
+    pub id: u16,
+    pub title: String,
+    pub upkeep: i64,
+    /// Its upkeep is behind; the days it is paid for, or has left ([`standing`]).
+    pub behind: bool,
+    pub days: i64,
+    /// The caps on its account, and the most it holds.
+    pub account: i64,
+    pub most: i64,
+    pub guests: Vec<(u32, String)>,
+    /// Things of the house's own its owner hid (`building`).
+    pub hidden: usize,
+    /// What is given back for it, its account aside.
+    pub refund: i64,
+}
+
+/// A kind of house for sale, as a bank lists it: its name, price and upkeep, and how many
+/// of the kind there are.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::online) struct Offer {
+    pub title: String,
+    pub price: i64,
+    pub upkeep: i64,
+    pub count: usize,
+}
+
+/// A player's property as a bank shows it (module notes).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::online) struct Property {
+    pub homes: Vec<Home>,
+    pub for_sale: Vec<Offer>,
+    /// Days a period of upkeep lasts, and days the lost and found is kept.
+    pub period: i64,
+    pub lost_days: i64,
+    /// Items waiting in the player's lost and found.
+    pub waiting: i64,
+}
+
+impl Property {
+    pub fn home(&self, id: u16) -> Option<&Home> {
+        self.homes.iter().find(|h| h.id == id)
+    }
+}
+
+/// What a player asks of its property at a bank ([`Housing::at_bank`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::online) enum HomeAsk {
+    /// Caps it carries onto the house's account.
+    PutIn(i64),
+    Sell,
+    /// This character is a guest from now; its session, when it is on the server.
+    Invite(u32, Option<SessionId>),
+    Remove(u32),
+    /// What its owner hid of the house's own shown again.
+    Restore,
+    /// The lost and found given back.
+    Claim,
+}
+
+/// The player who asks at a bank.
+pub(in crate::online) struct By<'a> {
+    pub s: SessionId,
+    pub account: u32,
+    pub who: &'a str,
+    /// Its language.
+    pub lang: &'a str,
 }
 
 /// A house's doors and cell found in the load order.
@@ -330,8 +424,8 @@ struct House {
 pub struct Housing {
     houses: Option<Vec<House>>,
     last: f32,
-    /// `/house <words>` heard in the chat, by sender.
-    pub(in crate::online) lines: Vec<(SessionId, String)>,
+    /// The houses asked to buy at their doors, by who asks.
+    buys: Vec<(SessionId, u16)>,
     /// The doors each player was told it passes.
     told: BTreeMap<SessionId, Vec<u32>>,
     /// The players inside a house rightly, as last seen.
@@ -357,6 +451,133 @@ impl Housing {
     pub(super) fn tell_again(&mut self, s: SessionId) {
         self.told.remove(&s);
         self.cards.retain(|(o, _), _| *o != s);
+    }
+
+    /// The property of character `account` as a bank shows it (module notes); `None` while
+    /// this server has no houses.
+    pub(in crate::online) fn property(&self, banks: &super::bank::Banks, world: &fnv_sim::World<'_>, account: u32) -> Option<Property> {
+        let (set, wall) = (&FILE.get()?.0, now_secs());
+        let houses = self.houses.as_ref()?;
+        let mut p = Property { period: set.upkeep_days, lost_days: set.lost_days, ..Default::default() };
+        for (i, h) in houses.iter().enumerate() {
+            let Some(f) = &h.found else { continue };
+            match &h.owned {
+                Some(o) if o.owner == account => {
+                    let held = account_of(banks, account, &h.def.name);
+                    let (behind, days) = standing(wall, o.paid_until, set, h.def.upkeep, held);
+                    p.homes.push(Home {
+                        id: i as u16,
+                        title: f.title.clone(),
+                        upkeep: h.def.upkeep,
+                        behind,
+                        days,
+                        account: held,
+                        most: h.def.upkeep * set.prepay_periods,
+                        guests: o.guests.iter().map(|g| (*g, banks.name_of(*g))).collect(),
+                        hidden: super::building::hidden_in(world, f.cell).len(),
+                        refund: h.def.price * set.sell_refund / 100,
+                    });
+                }
+                Some(_) => {}
+                None => match p.for_sale.iter_mut().find(|o| (o.title.as_str(), o.price, o.upkeep) == (f.title.as_str(), h.def.price, h.def.upkeep)) {
+                    Some(o) => o.count += 1,
+                    None => p.for_sale.push(Offer { title: f.title.clone(), price: h.def.price, upkeep: h.def.upkeep, count: 1 }),
+                },
+            }
+        }
+        p.waiting = banks.bank_known(LOST_BANK).and_then(|b| banks.vault(account, b)).map_or(0, |inv| inv.iter().filter(|(_, n)| *n > 0).map(|(_, n)| i64::from(n)).sum());
+        (!houses.is_empty()).then_some(p)
+    }
+
+    /// What player `by` asks of its house `id` at a bank (its page's checks made:
+    /// `terminals`): the words for the page's last line, done or refused.
+    pub(super) fn at_bank(&mut self, round: &mut Round<'_, '_>, by: &By<'_>, id: u16, ask: HomeAsk) -> Result<String, String> {
+        let t = |key: &str, with: &[(&str, &dyn Display)]| super::lang::text(by.lang, &format!("property.{key}"), with);
+        let (s, account, set) = (by.s, by.account, round.set);
+        if ask == HomeAsk::Claim {
+            let given = round.claim(s, account);
+            if given == 0 {
+                return Err(t("not-done", &[]));
+            }
+            self.lost.remove(&account);
+            round.store(PropertyOp::Lost { character: account, until: None });
+            info!("housing: {} took {given} items from its lost and found", by.who);
+            return Ok(t("claimed", &[("count", &given)]));
+        }
+        let Housing { houses, lost, .. } = self;
+        let Some(house) = houses.as_mut().and_then(|h| h.get_mut(usize::from(id))).filter(|h| h.owned.as_ref().is_some_and(|o| o.owner == account)) else {
+            return Err(t("gone", &[]));
+        };
+        let name = house.def.name.clone();
+        let held = round.balance(account, &name);
+        match ask {
+            HomeAsk::PutIn(caps) => {
+                let room = (house.def.upkeep * set.prepay_periods - held).max(0);
+                if caps < 1 || caps > room {
+                    return Err(t("not-put", &[("max", &room)]));
+                }
+                let mut plan = Plan::new();
+                plan.take(Holder::Player(s), CAPS, caps).give(round.account(account, &name), CAPS, caps);
+                if !round.run("house-account", by.who, format!("{name}: {caps} caps onto its account"), plan) {
+                    return Err(t("not-done", &[]));
+                }
+                round.chars.characters.recount(s, CAPS);
+                round.log(&name, account, "put-in", format!("{caps} caps onto its account"));
+                info!("housing: {} put {caps} caps on the account of {name}", by.who);
+                // A house behind with its upkeep pays at once.
+                round.charge(house);
+                let (behind, days) = standing(round.wall, house.owned.as_ref().map_or(0, |o| o.paid_until), set, house.def.upkeep, round.balance(account, &name));
+                Ok(t(if behind { "put-in-behind" } else { "put-in" }, &[("caps", &caps), ("days", &days)]))
+            }
+            HomeAsk::Sell => {
+                // The caps first (a part of its price and all of its account), as one
+                // operation: a house whose caps are refused is not sold.
+                let caps = house.def.price * set.sell_refund / 100 + held;
+                if caps > 0 {
+                    let mut plan = Plan::new();
+                    if held > 0 {
+                        plan.take(round.account(account, &name), CAPS, held);
+                    }
+                    plan.give(Holder::Player(s), CAPS, caps);
+                    if !round.run("house-sell", by.who, format!("{name}: {caps} caps, {held} of them its account's"), plan) {
+                        return Err(t("not-done", &[]));
+                    }
+                    round.chars.characters.recount(s, CAPS);
+                }
+                round.free(house, lost, "sell");
+                Ok(t("sold", &[("caps", &caps)]))
+            }
+            HomeAsk::Restore => {
+                let Some(f) = &house.found else { return Err(t("not-done", &[])) };
+                let back = super::building::restore(round.world, round.chars, by.who, f.cell, &f.title);
+                Ok(t("restored", &[("count", &back)]))
+            }
+            HomeAsk::Invite(guest, session) => {
+                let title = house.found.as_ref().map_or(name.clone(), |f| f.title.clone());
+                let Some(o) = house.owned.as_mut().filter(|_| guest != account) else { return Err(t("not-done", &[])) };
+                if o.guests.len() >= set.max_guests && !o.guests.contains(&guest) {
+                    return Err(t("guests-full", &[("max", &set.max_guests)]));
+                }
+                let shown = round.chars.characters.banks.name_of(guest);
+                if o.guests.insert(guest) {
+                    round.store(PropertyOp::Access { def: name.clone(), character: guest, role: Some("guest".into()), by: account });
+                    round.log(&name, account, "invite", format!("{shown} (character {guest})"));
+                    if let Some(g) = session {
+                        round.say(g, "you-invited", &[("player", &by.who), ("name", &title)]);
+                    }
+                }
+                Ok(t("invited", &[("player", &shown)]))
+            }
+            HomeAsk::Remove(guest) => {
+                let shown = round.chars.characters.banks.name_of(guest);
+                if house.owned.as_mut().is_some_and(|o| o.guests.remove(&guest)) {
+                    round.store(PropertyOp::Access { def: name.clone(), character: guest, role: None, by: account });
+                    round.log(&name, account, "remove", format!("{shown} (character {guest})"));
+                }
+                Ok(t("removed", &[("player", &shown)]))
+            }
+            HomeAsk::Claim => Err(t("not-done", &[])),
+        }
     }
 }
 
@@ -554,30 +775,73 @@ fn named<'p>(name: &str, players: &'p [Seen]) -> Option<&'p Seen> {
     }
 }
 
-/// What a round works with besides the houses themselves.
-struct Round<'a> {
-    link: &'a nvf_net::net::Link,
-    online_state: &'a OnlineState,
-    sessions: &'a crate::online::Sessions,
-    chars: &'a mut crate::online::ServerCharacters,
-    persist: &'a mut crate::online::PersistenceQueue,
-    sim: &'a mut nvf_play::sim::SimState,
+/// What a round (or a bank's page) works with besides the houses themselves.
+pub(super) struct Round<'a, 'w> {
+    pub link: &'a nvf_net::net::Link,
+    pub langs: &'a BTreeMap<SessionId, String>,
+    /// The players' stand-ins ([`Live::actors_of`]).
+    pub actors: BTreeMap<SessionId, Option<FormId>>,
+    pub chars: &'a mut crate::online::ServerCharacters,
+    pub persist: &'a mut crate::online::PersistenceQueue,
+    pub world: &'a mut fnv_sim::World<'w>,
     set: &'a Settings,
     /// Seconds since 1970.
     wall: i64,
 }
 
-impl Round<'_> {
+impl<'a, 'w> Round<'a, 'w> {
+    pub fn new(link: &'a nvf_net::net::Link, langs: &'a BTreeMap<SessionId, String>, actors: BTreeMap<SessionId, Option<FormId>>, chars: &'a mut crate::online::ServerCharacters, persist: &'a mut crate::online::PersistenceQueue, world: &'a mut fnv_sim::World<'w>) -> Option<Self> {
+        Some(Round { link, langs, actors, chars, persist, world, set: &FILE.get()?.0, wall: now_secs() })
+    }
+
     /// Words to player `to`, in its language (`house.<key>`, `lang`).
     fn say(&self, to: SessionId, key: &str, with: &[(&str, &dyn Display)]) {
-        let l = self.online_state.langs.get(&to).map_or(super::lang::ENGLISH, String::as_str);
+        let l = self.langs.get(&to).map_or(super::lang::ENGLISH, String::as_str);
         self.link.send_to(to, repl::pack_notice(&super::lang::text(l, &format!("house.{key}"), with)));
     }
 
-    /// `/house`'s usage to player `to`, in its chat (§26.138), in its language.
-    fn help(&self, to: SessionId) {
-        let l = self.online_state.langs.get(&to).map_or(super::lang::ENGLISH, String::as_str);
-        crate::online::chat::help(self.link, to, &super::lang::text(l, "house.usage", &[]));
+    /// `plan` made as one operation; whether it was.
+    fn run(&mut self, kind: &'static str, who: &str, detail: String, plan: Plan<Holder>) -> bool {
+        let mut live = Live { world: &mut *self.world, kept: &mut self.chars.characters, actors: self.actors.clone() };
+        match self.persist.ops.execute(&mut live, Command::new(kind, who, detail, plan)) {
+            Outcome::Done(_) => true,
+            other => {
+                info!("housing: {who}'s {kind} not made: {other:?}");
+                false
+            }
+        }
+    }
+
+    /// The holder of the account of house `def`, `owner`'s.
+    fn account(&mut self, owner: u32, def: &str) -> Holder {
+        Holder::Vault(owner, self.chars.characters.banks.bank_no(&format!("{HOUSE_ACCOUNT}{def}")))
+    }
+
+    fn balance(&self, owner: u32, def: &str) -> i64 {
+        account_of(&self.chars.characters.banks, owner, def)
+    }
+
+    /// The upkeep now due taken from the house's account ([`charge_plan`]); the caps taken.
+    fn charge(&mut self, house: &mut House) -> i64 {
+        let Some((owner, paid_until)) = house.owned.as_ref().map(|o| (o.owner, o.paid_until)) else { return 0 };
+        let name = house.def.name.clone();
+        let Some((n, until)) = charge_plan(self.wall, paid_until, self.set.upkeep_days * DAY, house.def.upkeep, self.balance(owner, &name)) else { return 0 };
+        let caps = n * house.def.upkeep;
+        if caps > 0 {
+            let mut plan = Plan::new();
+            plan.take(self.account(owner, &name), CAPS, caps);
+            if !self.run("house-upkeep", "server", format!("{name}: {caps} caps of upkeep from its account, {n} periods"), plan) {
+                return 0;
+            }
+        }
+        if let Some(o) = house.owned.as_mut() {
+            o.paid_until = until;
+            let o = o.clone();
+            self.put(&name, &o);
+        }
+        self.log(&name, owner, "upkeep", format!("{caps} caps from its account for {n} periods"));
+        info!("housing: {name}: {caps} caps of upkeep taken from its account ({n} periods); {} left", self.balance(owner, &name));
+        caps
     }
 
     fn store(&self, op: PropertyOp) {
@@ -601,31 +865,19 @@ impl Round<'_> {
             return true;
         }
         let Ok(n) = i32::try_from(caps) else { return false };
-        let actors = Live::actors_of(&self.online_state.peers, self.sessions);
-        let done = matches!(super::ops::take_player(&mut self.persist.ops, &mut self.chars.characters, actors, &mut self.sim.world, s, kind, &[(CAPS, n)]), Outcome::Done(_));
+        let done = matches!(super::ops::take_player(&mut self.persist.ops, &mut self.chars.characters, self.actors.clone(), self.world, s, kind, &[(CAPS, n)]), Outcome::Done(_));
         if done {
             self.chars.characters.recount(s, CAPS);
         }
         done
     }
 
-    fn give_caps(&mut self, s: SessionId, caps: i64, kind: &'static str) {
-        let Ok(n) = i32::try_from(caps) else { return };
-        if n <= 0 {
-            return;
-        }
-        let actors = Live::actors_of(&self.online_state.peers, self.sessions);
-        if matches!(super::ops::give_player(&mut self.persist.ops, &mut self.chars.characters, actors, &mut self.sim.world, (s, false), kind, &[(CAPS, n)]), Outcome::Done(_)) {
-            self.chars.characters.recount(s, CAPS);
-        }
-    }
-
     /// The house's containers emptied of what they hold (a house bought), their rows kept.
     fn clear(&mut self, f: &Found) -> usize {
-        let list = containers(&self.sim.world, f.cell);
+        let list = containers(self.world, f.cell);
         let mut cleared = Vec::new();
         for &c in &list {
-            if self.sim.world.remove_all_items(c).is_ok_and(|gone| !gone.is_empty()) {
+            if self.world.remove_all_items(c).is_ok_and(|gone| !gone.is_empty()) {
                 cleared.push(c);
             }
         }
@@ -634,8 +886,8 @@ impl Round<'_> {
             for c in &cleared {
                 cmd = cmd.rows_of(Holder::Container(*c));
             }
-            let actors = Live::actors_of(&self.online_state.peers, self.sessions);
-            let mut live = Live { world: &mut self.sim.world, kept: &mut self.chars.characters, actors };
+            let actors = self.actors.clone();
+            let mut live = Live { world: &mut *self.world, kept: &mut self.chars.characters, actors };
             self.persist.ops.keep(&mut live, cmd);
         }
         cleared.len()
@@ -646,8 +898,8 @@ impl Round<'_> {
     fn move_to_lost(&mut self, f: &Found, owner: u32) -> i64 {
         let bank = self.chars.characters.banks.bank_no(LOST_BANK);
         let mut moved = 0;
-        for c in containers(&self.sim.world, f.cell) {
-            let totals: BTreeMap<u32, i64> = match self.sim.world.inventory_mut(c) {
+        for c in containers(self.world, f.cell) {
+            let totals: BTreeMap<u32, i64> = match self.world.inventory_mut(c) {
                 Ok(inv) => inv.iter().filter(|(_, n)| *n > 0).map(|(form, n)| (form.0, i64::from(n))).collect(),
                 Err(_) => continue,
             };
@@ -656,8 +908,8 @@ impl Round<'_> {
             }
             let mut plan = Plan::new();
             plan.moving(Holder::Container(c), Holder::Vault(owner, bank), &totals);
-            let actors = Live::actors_of(&self.online_state.peers, self.sessions);
-            let mut live = Live { world: &mut self.sim.world, kept: &mut self.chars.characters, actors };
+            let actors = self.actors.clone();
+            let mut live = Live { world: &mut *self.world, kept: &mut self.chars.characters, actors };
             let count: i64 = totals.values().sum();
             match self.persist.ops.execute(&mut live, Command::new("house-lost", "server", format!("{}: {count} items of container {c} to the lost and found of character {owner}", f.title), plan)) {
                 Outcome::Done(_) => moved += count,
@@ -671,11 +923,21 @@ impl Round<'_> {
     /// found, its row gone. The owner it had and the items moved.
     fn free(&mut self, house: &mut House, lost: &mut BTreeMap<u32, i64>, why: &str) -> Option<(u32, i64)> {
         let owned = house.owned.take()?;
-        let moved = house.found.clone().map_or(0, |f| self.move_to_lost(&f, owned.owner));
+        let mut moved = house.found.clone().map_or(0, |f| self.move_to_lost(&f, owned.owner));
+        // What is left on its account waits with them.
+        let left = self.balance(owned.owner, &house.def.name);
+        if left > 0 {
+            let (account, lost_no) = (self.account(owned.owner, &house.def.name), self.chars.characters.banks.bank_no(LOST_BANK));
+            let mut plan = Plan::new();
+            plan.take(account, CAPS, left).give(Holder::Vault(owned.owner, lost_no), CAPS, left);
+            if self.run("house-lost", "server", format!("{}: {left} caps of its account to the lost and found of character {}", house.def.name, owned.owner), plan) {
+                moved += left;
+            }
+        }
         // What its owner built there goes with the owner (`building`, §26.130), after the
         // containers among it gave their things to the lost and found.
         if let Some(f) = &house.found {
-            let gone = super::building::strip(&mut self.sim.world, f.cell);
+            let gone = super::building::strip(self.world, f.cell);
             if gone > 0 {
                 if let Some(s) = self.chars.characters.store() {
                     s.set_meta(super::building::META_BUILT, super::building::meta());
@@ -683,7 +945,7 @@ impl Round<'_> {
                 info!("housing: {}: {gone} objects its owner built taken away", house.def.name);
             }
             // And what the owner hid of the house's own is there again (§26.140).
-            let back = super::building::unhide(&mut self.sim.world, f.cell);
+            let back = super::building::unhide(self.world, f.cell);
             if back > 0 {
                 if let Some(s) = self.chars.characters.store() {
                     s.set_meta(super::building::META_HIDDEN, super::building::hidden_meta());
@@ -729,8 +991,8 @@ impl Round<'_> {
         plan.moving(Holder::Vault(account, bank), Holder::Player(s), &totals);
         let count: i64 = totals.values().sum();
         let who = self.chars.characters.name_of(s);
-        let actors = Live::actors_of(&self.online_state.peers, self.sessions);
-        let mut live = Live { world: &mut self.sim.world, kept: &mut self.chars.characters, actors };
+        let actors = self.actors.clone();
+        let mut live = Live { world: &mut *self.world, kept: &mut self.chars.characters, actors };
         match self.persist.ops.execute(&mut live, Command::new("house-claim", &who, format!("{count} items from the lost and found"), plan)) {
             Outcome::Done(_) => {
                 for form in totals.keys() {
@@ -754,8 +1016,8 @@ impl Round<'_> {
             for (form, n) in &totals {
                 plan.take(Holder::Vault(account, bank), *form, *n);
             }
-            let actors = Live::actors_of(&self.online_state.peers, self.sessions);
-            let mut live = Live { world: &mut self.sim.world, kept: &mut self.chars.characters, actors };
+            let actors = self.actors.clone();
+            let mut live = Live { world: &mut *self.world, kept: &mut self.chars.characters, actors };
             let out = self.persist.ops.execute(&mut live, Command::new("house-lost-expired", "server", format!("the lost and found of character {account}: {} stacks gone, not claimed in time", totals.len()), plan));
             info!("housing: the lost and found of character {account} ran out: {} stacks gone ({})", totals.len(), if matches!(out, Outcome::Done(_)) { "done" } else { "refused" });
         }
@@ -764,7 +1026,7 @@ impl Round<'_> {
 }
 
 /// A house in words, for the operator.
-fn line_of(h: &House, wall: i64, set: &Settings, name: &dyn Fn(u32) -> String) -> String {
+fn line_of(h: &House, wall: i64, set: &Settings, banks: &super::bank::Banks, name: &dyn Fn(u32) -> String) -> String {
     let Some(f) = &h.found else { return format!("{}: not running (its door or cell was not found; see the log)", h.def.name) };
     match &h.owned {
         None => format!("{} ({}): for sale, {} caps, upkeep {} caps every {} days", h.def.name, f.title, h.def.price, h.def.upkeep, set.upkeep_days),
@@ -774,23 +1036,23 @@ fn line_of(h: &House, wall: i64, set: &Settings, name: &dyn Fn(u32) -> String) -
                 Due::Grace(n) => format!("NOT PAID, lost in {n} days"),
                 Due::Over => "lost at the next round".to_string(),
             };
-            format!("{} ({}): {} (character {}), {d}, {} guests", h.def.name, f.title, name(o.owner), o.owner, o.guests.len())
+            format!("{} ({}): {} (character {}), {d}, {} caps on its account, {} guests", h.def.name, f.title, name(o.owner), o.owner, account_of(banks, o.owner, &h.def.name), o.guests.len())
         }
     }
 }
 
 /// House `i` as the character `public` reads it at its door ([`repl::HouseCard`]):
-/// `owner` its owner's name, `party` whether the reader is in the owner's party.
+/// `owner` its owner's name, `party` whether the reader is in the owner's party, `account`
+/// the caps on its account.
 #[allow(clippy::too_many_arguments)]
-fn card_of(i: usize, hs: &House, f: &Found, set: &Settings, wall: i64, public: u32, owner: Option<&str>, party: bool) -> repl::HouseCard {
+fn card_of(i: usize, hs: &House, f: &Found, set: &Settings, wall: i64, public: u32, owner: Option<&str>, party: bool, account: i64) -> repl::HouseCard {
     let caps = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
     let (role, left) = match &hs.owned {
         Some(o) if o.owner == public => (
             repl::HOUSE_OWNER,
-            match due(wall, o.paid_until, set.grace_days) {
-                Due::Paid(n) => n.clamp(0, i64::from(i16::MAX)) as i16,
-                Due::Grace(n) => -(n.clamp(0, i64::from(i16::MAX)) as i16),
-                Due::Over => 0,
+            match standing(wall, o.paid_until, set, hs.def.upkeep, account) {
+                (false, n) => n.clamp(0, i64::from(i16::MAX)) as i16,
+                (true, n) => -(n.clamp(0, i64::from(i16::MAX)) as i16),
             },
         ),
         Some(o) if party || o.guests.contains(&public) => (repl::HOUSE_GUEST, 0),
@@ -830,32 +1092,24 @@ pub(in crate::online) fn housing_server(
         return;
     }
     h.last = now;
-    // A purchase asked on a door's panel (`repl::House::Buy`, §26.119) is `/house buy` of
-    // that house: one a player a round.
-    let mut bought = BTreeSet::new();
+    // A purchase asked on a door's panel (`repl::House::Buy`, §26.119): one a player a round.
     for (s, m) in std::mem::take(&mut online_state.repl.house_in) {
         if let repl::House::Buy { id } = m {
-            if bought.insert(s) {
-                h.lines.push((s, format!("buy #{id}")));
+            if h.buys.iter().all(|b| b.0 != s) {
+                h.buys.push((s, id));
             }
         }
     }
     let online_state = &*online_state;
     let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
-    let lines = std::mem::take(&mut h.lines);
     let Some((set, defs)) = FILE.get().filter(|f| !f.1.is_empty()) else {
-        // No houses on this server: the chat's `/house` says so.
-        for (s, _) in lines {
-            let l = online_state.langs.get(&s).map_or(super::lang::ENGLISH, String::as_str);
-            link.send_to(s, repl::pack_notice(&super::lang::text(l, "house.off", &[])));
-        }
+        h.buys.clear();
         return;
     };
     let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     let chars = &mut *chars;
     // The database's rows first (`characters` reads them as it opens the database).
     if !chars.characters.store_opened() {
-        h.lines = lines;
         return;
     }
     let wall = now_secs();
@@ -903,6 +1157,7 @@ pub(in crate::online) fn housing_server(
         h.lost = rows.lost.into_iter().collect();
         h.houses = Some(list);
     }
+    let buys = std::mem::take(&mut h.buys);
     let Housing { houses, told, welcome, leaving, put_out, near, greeted, lost, cards, .. } = h;
     let Some(houses) = houses.as_mut() else { return };
     // The players in the world.
@@ -915,7 +1170,8 @@ pub(in crate::online) fn housing_server(
             Some(Seen { s: e.id, public: chars.characters.public_of(e.id)?, name: p.name.clone(), place: st.place, feet: st.feet, admin: super::roles::is_admin(&sessions, e.id) })
         })
         .collect();
-    let mut round = Round { link, online_state, sessions: &sessions, chars, persist: &mut persist, sim, set, wall };
+    let actors = Live::actors_of(&online_state.peers, &sessions);
+    let mut round = Round { link, langs: &online_state.langs, actors, chars, persist: &mut persist, world: &mut sim.world, set, wall };
     let at_door = |f: &Found, p: &Seen, far: f32| f.spots.iter().any(|d| super::passages::near(*d, (p.place, p.feet), far));
     let inside = |f: &Found, p: &Seen| p.place == Place::Interior(f.cell.0);
 
@@ -930,7 +1186,7 @@ pub(in crate::online) fn housing_server(
         let name = houses[i].def.name.clone();
         match (args[0].to_ascii_lowercase().as_str(), args.len()) {
             ("info", 2) => {
-                reply(line_of(&houses[i], wall, set, &|a| round.name_of(a, &players)));
+                reply(line_of(&houses[i], wall, set, &round.chars.characters.banks, &|a| round.name_of(a, &players)));
                 if let Some(o) = &houses[i].owned {
                     reply(format!("  guests: {}", if o.guests.is_empty() { "none".to_string() } else { o.guests.iter().map(|g| round.name_of(*g, &players)).collect::<Vec<_>>().join(", ") }));
                 }
@@ -940,14 +1196,14 @@ pub(in crate::online) fn housing_server(
                 (None, _) => reply(format!("no player {:?} in the world", args[2])),
                 (Some(p), _) => {
                     round.own(&mut houses[i], p.public, "give", "given by the operator".into());
-                    round.say(p.s, "given", &[("name", &houses[i].found.as_ref().map_or(name.clone(), |f| f.title.clone())), ("days", &set.upkeep_days)]);
+                    round.say(p.s, "given-bank", &[("name", &houses[i].found.as_ref().map_or(name.clone(), |f| f.title.clone())), ("days", &set.upkeep_days)]);
                     reply(format!("{name} is {}'s", p.name));
                 }
             },
             ("evict", 2) => match round.free(&mut houses[i], lost, "evict") {
                 Some((owner, moved)) => {
                     if let Some(p) = players.iter().find(|p| p.public == owner) {
-                        round.say(p.s, "evicted-admin", &[("name", &houses[i].found.as_ref().map_or(name.clone(), |f| f.title.clone())), ("days", &set.lost_days)]);
+                        round.say(p.s, "lost-server", &[("name", &houses[i].found.as_ref().map_or(name.clone(), |f| f.title.clone())), ("days", &set.lost_days)]);
                     }
                     reply(format!("{name} is free again; {moved} items to the lost and found of character {owner}"));
                 }
@@ -986,165 +1242,45 @@ pub(in crate::online) fn housing_server(
         }
     }
 
-    // What the players ask.
-    for (s, words) in lines {
+    // The houses asked to buy at their doors.
+    for (s, id) in buys {
         let Some(p) = players.iter().find(|p| p.s == s) else { continue };
-        let (verb, rest) = words.trim().split_once(char::is_whitespace).map_or((words.trim(), ""), |(v, r)| (v, r.trim()));
-        let here = houses.iter().position(|h| h.found.as_ref().is_some_and(|f| at_door(f, p, DOOR_REACH) || inside(f, p)));
-        let mine = houses.iter().position(|h| h.owned.as_ref().is_some_and(|o| o.owner == p.public));
         let title = |h: &House| h.found.as_ref().map_or(h.def.name.clone(), |f| f.title.clone());
-        match verb.to_ascii_lowercase().as_str() {
-            "" | "info" => match here.or(mine) {
-                Some(i) => {
-                    let hs = &houses[i];
-                    match &hs.owned {
-                        None => round.say(s, "for-sale", &[("name", &title(hs)), ("price", &hs.def.price), ("upkeep", &hs.def.upkeep), ("days", &set.upkeep_days)]),
-                        Some(o) if o.owner == p.public => match due(wall, o.paid_until, set.grace_days) {
-                            Due::Paid(n) => round.say(s, "status", &[("name", &title(hs)), ("days", &n), ("upkeep", &hs.def.upkeep)]),
-                            Due::Grace(n) => round.say(s, "grace", &[("name", &title(hs)), ("days", &n), ("upkeep", &hs.def.upkeep)]),
-                            Due::Over => {}
-                        },
-                        Some(o) => round.say(s, "locked", &[("name", &title(hs)), ("owner", &round.name_of(o.owner, &players))]),
-                    }
-                }
-                None => round.help(s),
-            },
-            "list" => {
-                let free: Vec<String> = houses.iter().filter(|h| h.found.is_some() && h.owned.is_none()).map(|h| format!("{} ({})", title(h), h.def.price)).collect();
-                if free.is_empty() {
-                    round.say(s, "list-none", &[]);
-                } else {
-                    round.say(s, "list", &[("names", &free.join(", "))]);
-                }
-            }
-            "buy" => {
-                // The house the panel named (`buy #<its number>`), else the one stood by.
-                let named = rest.strip_prefix('#').map(|n| n.parse::<usize>().ok().filter(|i| *i < houses.len()));
-                let Some(i) = named.unwrap_or(here).filter(|i| houses[*i].found.as_ref().is_some_and(|f| at_door(f, p, DOOR_REACH))) else {
-                    round.say(s, "not-at-door", &[]);
-                    continue;
-                };
-                if let Some(o) = &houses[i].owned {
-                    round.say(s, "locked", &[("name", &title(&houses[i])), ("owner", &round.name_of(o.owner, &players))]);
-                    continue;
-                }
-                if houses.iter().filter(|h| h.owned.as_ref().is_some_and(|o| o.owner == p.public)).count() >= set.max_houses {
-                    round.say(s, "limit", &[("max", &set.max_houses)]);
-                    continue;
-                }
-                let price = houses[i].def.price;
-                if !round.take_caps(s, price, "house-buy") {
-                    round.say(s, "no-caps", &[("caps", &price)]);
-                    continue;
-                }
-                round.own(&mut houses[i], p.public, "buy", format!("{price} caps, by {}", p.name));
-                round.say(s, "bought", &[("name", &title(&houses[i])), ("caps", &price), ("days", &set.upkeep_days)]);
-            }
-            "pay" => {
-                let Some(i) = mine else {
-                    round.say(s, "none", &[]);
-                    continue;
-                };
-                let asked = rest.parse::<i64>().ok().filter(|n| *n >= 1);
-                let (upkeep, paid_until) = (houses[i].def.upkeep, houses[i].owned.as_ref().map_or(wall, |o| o.paid_until));
-                match pay_plan(wall, paid_until, set.upkeep_days * DAY, set.prepay_periods, asked) {
-                    Err(most) => round.say(s, "paid-ahead", &[("periods", &most)]),
-                    Ok((n, until)) => {
-                        let caps = n * upkeep;
-                        if !round.take_caps(s, caps, "house-upkeep") {
-                            round.say(s, "no-caps", &[("caps", &caps)]);
-                            continue;
-                        }
-                        if let Some(o) = houses[i].owned.as_mut() {
-                            o.paid_until = until;
-                            let o = o.clone();
-                            round.put(&houses[i].def.name, &o);
-                        }
-                        round.log(&houses[i].def.name, p.public, "pay", format!("{caps} caps for {n} periods"));
-                        info!("housing: {} paid {caps} caps of upkeep for {} ({n} periods)", p.name, houses[i].def.name);
-                        let days = match due(wall, until, set.grace_days) {
-                            Due::Paid(d) => d,
-                            _ => 0,
-                        };
-                        round.say(s, "paid", &[("name", &title(&houses[i])), ("caps", &caps), ("days", &days)]);
-                    }
-                }
-            }
-            "sell" => {
-                let Some(i) = mine else {
-                    round.say(s, "none", &[]);
-                    continue;
-                };
-                let refund = houses[i].def.price * set.sell_refund / 100;
-                if round.free(&mut houses[i], lost, "sell").is_some() {
-                    round.give_caps(s, refund, "house-sell");
-                    round.say(s, "sold", &[("name", &title(&houses[i])), ("caps", &refund)]);
-                }
-            }
-            "invite" | "add" | "remove" | "kick" | "guests" => {
-                let Some(i) = mine else {
-                    round.say(s, "none", &[]);
-                    continue;
-                };
-                let name = houses[i].def.name.clone();
-                let shown = title(&houses[i]);
-                let Some(o) = houses[i].owned.as_mut() else { continue };
-                match verb.to_ascii_lowercase().as_str() {
-                    "guests" => {
-                        let names: Vec<String> = o.guests.iter().map(|g| round.name_of(*g, &players)).collect();
-                        round.say(s, "guests", &[("name", &shown), ("names", &if names.is_empty() { "-".to_string() } else { names.join(", ") })]);
-                    }
-                    "invite" | "add" => match named(rest, &players).filter(|g| g.public != p.public) {
-                        None => round.say(s, "no-player", &[]),
-                        Some(_) if o.guests.len() >= set.max_guests => round.say(s, "guests-full", &[("max", &set.max_guests)]),
-                        Some(g) => {
-                            o.guests.insert(g.public);
-                            round.store(PropertyOp::Access { def: name.clone(), character: g.public, role: Some("guest".into()), by: p.public });
-                            round.log(&name, p.public, "invite", format!("{} (character {})", g.name, g.public));
-                            round.say(s, "invited", &[("player", &g.name), ("name", &shown)]);
-                            round.say(g.s, "you-invited", &[("player", &p.name), ("name", &shown)]);
-                        }
-                    },
-                    _ => {
-                        // A guest here by its name, or one away by the name the bank knows.
-                        let lower = rest.to_lowercase();
-                        let gone = named(rest, &players).map(|g| g.public).filter(|g| o.guests.contains(g)).or_else(|| o.guests.iter().copied().find(|g| !lower.is_empty() && round.name_of(*g, &players).to_lowercase() == lower));
-                        match gone {
-                            None => round.say(s, "no-guest", &[]),
-                            Some(g) => {
-                                o.guests.remove(&g);
-                                round.store(PropertyOp::Access { def: name.clone(), character: g, role: None, by: p.public });
-                                round.log(&name, p.public, "remove", format!("character {g}"));
-                                round.say(s, "removed", &[("player", &round.name_of(g, &players)), ("name", &shown)]);
-                            }
-                        }
-                    }
-                }
-            }
-            "claim" => {
-                let given = round.claim(s, p.public);
-                if given > 0 {
-                    lost.remove(&p.public);
-                    round.store(PropertyOp::Lost { character: p.public, until: None });
-                    info!("housing: {} took {given} items from its lost and found", p.name);
-                    round.say(s, "claimed", &[("count", &given)]);
-                } else {
-                    round.say(s, "lost-none", &[]);
-                }
-            }
-            _ => round.help(s),
+        let Some(i) = Some(usize::from(id)).filter(|i| houses.get(*i).and_then(|h| h.found.as_ref()).is_some_and(|f| at_door(f, p, DOOR_REACH))) else {
+            round.say(s, "not-at-door", &[]);
+            continue;
+        };
+        if let Some(o) = &houses[i].owned {
+            round.say(s, "locked", &[("name", &title(&houses[i])), ("owner", &round.name_of(o.owner, &players))]);
+            continue;
         }
+        if houses.iter().filter(|h| h.owned.as_ref().is_some_and(|o| o.owner == p.public)).count() >= set.max_houses {
+            round.say(s, "limit", &[("max", &set.max_houses)]);
+            continue;
+        }
+        let price = houses[i].def.price;
+        if !round.take_caps(s, price, "house-buy") {
+            round.say(s, "no-caps", &[("caps", &price)]);
+            continue;
+        }
+        round.own(&mut houses[i], p.public, "buy", format!("{price} caps, by {}", p.name));
+        round.say(s, "bought-bank", &[("name", &title(&houses[i])), ("caps", &price), ("days", &set.upkeep_days)]);
     }
 
-    // Upkeep: a house not paid past its grace is free again.
+    // Upkeep: what is due from the house's account; a house not paid past its grace is free
+    // again.
     for hs in houses.iter_mut() {
+        let caps = round.charge(hs);
+        if let Some(p) = hs.owned.as_ref().filter(|_| caps > 0).and_then(|o| players.iter().find(|p| p.public == o.owner)) {
+            round.say(p.s, "charged", &[("name", &hs.found.as_ref().map_or(hs.def.name.clone(), |f| f.title.clone())), ("caps", &caps), ("left", &round.balance(p.public, &hs.def.name))]);
+        }
         let over = hs.owned.as_ref().is_some_and(|o| due(wall, o.paid_until, set.grace_days) == Due::Over);
         if !over {
             continue;
         }
         if let Some((owner, _)) = round.free(hs, lost, "unpaid") {
             if let Some(p) = players.iter().find(|p| p.public == owner) {
-                round.say(p.s, "evicted", &[("name", &hs.found.as_ref().map_or(hs.def.name.clone(), |f| f.title.clone())), ("days", &set.lost_days)]);
+                round.say(p.s, "lost-unpaid", &[("name", &hs.found.as_ref().map_or(hs.def.name.clone(), |f| f.title.clone())), ("days", &set.lost_days)]);
             }
         }
     }
@@ -1162,14 +1298,14 @@ pub(in crate::online) fn housing_server(
         }
         for hs in houses.iter().filter(|h| h.owned.as_ref().is_some_and(|o| o.owner == p.public)) {
             let (Some(o), Some(f)) = (&hs.owned, &hs.found) else { continue };
-            match due(wall, o.paid_until, set.grace_days) {
-                Due::Grace(n) => round.say(p.s, "grace", &[("name", &f.title), ("days", &n), ("upkeep", &hs.def.upkeep)]),
-                Due::Paid(n) if n <= REMIND_DAYS => round.say(p.s, "status", &[("name", &f.title), ("days", &n), ("upkeep", &hs.def.upkeep)]),
+            match standing(wall, o.paid_until, set, hs.def.upkeep, round.balance(p.public, &hs.def.name)) {
+                (true, n) => round.say(p.s, "unpaid", &[("name", &f.title), ("days", &n)]),
+                (false, n) if n <= REMIND_DAYS && hs.def.upkeep > 0 => round.say(p.s, "due-soon", &[("name", &f.title), ("days", &n)]),
                 _ => {}
             }
         }
         if let Some(until) = lost.get(&p.public) {
-            round.say(p.s, "lost-waiting", &[("days", &((until - wall + DAY - 1).div_euclid(DAY)).max(0))]);
+            round.say(p.s, "things-wait", &[("days", &((until - wall + DAY - 1).div_euclid(DAY)).max(0))]);
         }
     }
 
@@ -1177,7 +1313,7 @@ pub(in crate::online) fn housing_server(
     let mut shared = Shared::default();
     for (i, hs) in houses.iter().enumerate() {
         let Some(f) = &hs.found else { continue };
-        if shut(&mut round.sim.world, f) {
+        if shut(round.world, f) {
             info!("housing: {}: its doors' locks were not as the houses keep them: set again", hs.def.name);
         }
         for d in &f.doors {
@@ -1202,12 +1338,12 @@ pub(in crate::online) fn housing_server(
         }
         if let Some(o) = &hs.owned {
             shared.cells.insert(f.cell, i);
-            let exits = f.inner.iter().filter_map(|d| round.sim.world.placed.get(*d).map(|p| p.pos)).collect();
+            let exits = f.inner.iter().filter_map(|d| round.world.placed.get(*d).map(|p| p.pos)).collect();
             shared.homes.insert(f.cell, (o.owner, exits, f.title.clone()));
         }
     }
     // A house with an owner never resets (module notes).
-    round.sim.world.set_kept_cells(shared.cells.keys().copied());
+    round.world.set_kept_cells(shared.cells.keys().copied());
 
     // The doors each player passes, told when they change (and once to a new session).
     told.retain(|s, _| sessions.live(*s));
@@ -1224,8 +1360,9 @@ pub(in crate::online) fn housing_server(
     for (i, hs) in houses.iter().enumerate() {
         let Some(f) = &hs.found else { continue };
         let owner_name = hs.owned.as_ref().map(|o| round.name_of(o.owner, &players));
+        let account = hs.owned.as_ref().map_or(0, |o| round.balance(o.owner, &hs.def.name));
         for p in &players {
-            let card = card_of(i, hs, f, set, wall, p.public, owner_name.as_deref(), hs.owned.as_ref().and_then(|o| players.iter().find(|q| q.public == o.owner)).is_some_and(|o| o.s != p.s && parties.together(o.s, p.s)));
+            let card = card_of(i, hs, f, set, wall, p.public, owner_name.as_deref(), hs.owned.as_ref().and_then(|o| players.iter().find(|q| q.public == o.owner)).is_some_and(|o| o.s != p.s && parties.together(o.s, p.s)), account);
             if cards.get(&(p.s, i)) != Some(&card) {
                 link.send_to(p.s, repl::pack_house(&repl::House::Card(card.clone())));
                 cards.insert((p.s, i), card);
@@ -1289,13 +1426,13 @@ pub(in crate::online) fn housing_server(
             // words; only the owner behind with its upkeep is told so.
             if let Some(o) = hs.owned.as_ref().filter(|o| o.owner == p.public) {
                 if let Due::Grace(n) = due(wall, o.paid_until, set.grace_days) {
-                    round.say(p.s, "grace", &[("name", &f.title), ("days", &n), ("upkeep", &hs.def.upkeep)]);
+                    round.say(p.s, "unpaid", &[("name", &f.title), ("days", &n)]);
                 }
             }
         }
     }
 
-    let lines: Vec<String> = houses.iter().map(|hs| line_of(hs, wall, set, &|a| round.name_of(a, &players))).collect();
+    let lines: Vec<String> = houses.iter().map(|hs| line_of(hs, wall, set, &round.chars.characters.banks, &|a| round.name_of(a, &players))).collect();
     if let Ok(mut s) = SHOWN.lock() {
         *s = lines;
     }
@@ -1370,21 +1507,32 @@ mod tests {
         assert_eq!(due(paid + 1, paid, 0), Due::Over);
     }
 
-    /// A payment brings the house up to date by default, is at least one period, and
-    /// never pays further ahead than the rule lets.
+    /// The account pays nothing before its time, then what is behind, as far as it goes; a
+    /// house with no upkeep never falls behind.
     #[test]
-    fn a_payment_covers_what_is_behind_and_not_too_far_ahead() {
+    fn the_account_pays_what_is_due_as_far_as_it_goes() {
         let (week, now) = (7 * DAY, 1000 * DAY);
-        // Paid for three more days: one period more; four ahead at most.
-        assert_eq!(pay_plan(now, now + 3 * DAY, week, 4, None), Ok((1, now + 3 * DAY + week)));
-        assert_eq!(pay_plan(now, now + 3 * DAY, week, 4, Some(3)), Ok((3, now + 3 * DAY + 3 * week)));
-        assert_eq!(pay_plan(now, now + 3 * DAY, week, 4, Some(4)), Err(3));
-        // Ten days behind: two periods bring it up to date; one is not refused either.
-        assert_eq!(pay_plan(now, now - 10 * DAY, week, 4, None), Ok((2, now + 4 * DAY)));
-        assert_eq!(pay_plan(now, now - 10 * DAY, week, 4, Some(1)), Ok((1, now - 3 * DAY)));
-        // Paid four periods ahead already: one more is the least a payment is.
-        assert_eq!(pay_plan(now, now + 4 * week, week, 4, None), Ok((1, now + 5 * week)));
-        assert_eq!(pay_plan(now, now + 4 * week, week, 4, Some(2)), Err(1));
+        assert_eq!(charge_plan(now, now + 1, week, 250, 5000), None);
+        assert_eq!(charge_plan(now, now, week, 250, 5000), None);
+        assert_eq!(charge_plan(now, now - 1, week, 250, 5000), Some((1, now - 1 + week)));
+        // Ten days behind: two periods, or the one it has caps for.
+        assert_eq!(charge_plan(now, now - 10 * DAY, week, 250, 5000), Some((2, now + 4 * DAY)));
+        assert_eq!(charge_plan(now, now - 10 * DAY, week, 250, 499), Some((1, now - 3 * DAY)));
+        assert_eq!(charge_plan(now, now - 10 * DAY, week, 250, 249), None);
+        assert_eq!(charge_plan(now, now - 10 * DAY, week, 0, 0), Some((2, now + 4 * DAY)));
+        // Whole periods behind to the second: that many.
+        assert_eq!(charge_plan(now, now - week, week, 250, 5000), Some((1, now)));
+    }
+
+    /// The days a house is paid for count what its account pays; one behind has its grace.
+    #[test]
+    fn a_house_stands_paid_with_its_account_counted() {
+        let (set, now) = (Settings::default(), 1000 * DAY);
+        assert_eq!(standing(now, now + 3 * DAY, &set, 250, 0), (false, 3));
+        assert_eq!(standing(now, now + 3 * DAY, &set, 250, 749), (false, 17));
+        assert_eq!(standing(now, now + 3 * DAY, &set, 0, 0), (false, 3));
+        assert_eq!(standing(now, now - DAY, &set, 250, 100), (true, 6));
+        assert_eq!(standing(now, now - 8 * DAY, &set, 250, 0), (true, 0));
     }
 
     #[test]

@@ -465,6 +465,11 @@ impl Banks {
         }
     }
 
+    /// The number of the bank named `bank`, when it has one ([`Banks::bank_no`]).
+    pub fn bank_known(&self, bank: &str) -> Option<u16> {
+        self.bank_ids.iter().position(|b| b.eq_ignore_ascii_case(bank)).map(|i| i as u16)
+    }
+
     /// The Editor ID of bank number `b`.
     pub fn bank_name(&self, b: u16) -> &str {
         self.bank_ids.get(usize::from(b)).map_or("?", String::as_str)

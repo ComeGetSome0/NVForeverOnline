@@ -5,6 +5,7 @@
 pub(crate) use crate::online::terminals::*;
 use crate::online::lang;
 use crate::online::server::bank::{self, Ask, Done, Kind, Refused};
+use crate::online::server::housing::{By, HomeAsk, Round};
 use crate::online::server::ops::{Holder, Holdings, Key, Live};
 use crate::online::OnlineState;
 use bevy::prelude::*;
@@ -95,8 +96,10 @@ pub(in crate::online) fn terminals_server(
     script: Option<Res<nvf_play::script::ScriptState>>,
     mut progress: Option<ResMut<nvf_play::online::progress::OnlineProgress>>,
     mut factions: ResMut<super::factions::Factions>,
+    mut housing: ResMut<super::housing::Housing>,
 ) {
     let online_state = &mut *online_state;
+    let housing = &mut *housing;
     let factions = &mut *factions;
     let chars = &mut *chars;
     let persist = &mut *persist;
@@ -342,6 +345,8 @@ pub(in crate::online) fn terminals_server(
         let online: Vec<(u32, String)> = sessions.iter().filter(|e| e.closing.is_none() && e.id != id).filter_map(|e| chars.characters.public_of(e.id).map(|a| (a, chars.characters.banks.name_of(a)))).collect();
         // The player's faction as this command found it (§26.135).
         let mine = factions.mine(account);
+        // And its property (§26.290).
+        let property = housing.property(&chars.characters.banks, &sim.world, account);
         // What the page shows, read now.
         let seen = |chars: &mut crate::online::ServerCharacters, world: &mut fnv_sim::World<'_>, at: At, screen: &mut Screen| -> Seen {
             let banks = &mut chars.characters.banks;
@@ -363,11 +368,24 @@ pub(in crate::online) fn terminals_server(
                 choices = list.iter().map(|a| banks.name_of(*a)).collect();
                 screen.recipients = list;
             }
+            // A house's guests, or the players on the server who are none of them.
+            let mut more = false;
+            if let (At::Guests(_, p) | At::Invite(_, p), Some(guests)) = (at, at.home().and_then(|i| property.as_ref()?.home(i)).map(|h| h.guests.clone())) {
+                let mut list = guests.clone();
+                if matches!(at, At::Invite(..)) {
+                    list = online.iter().filter(|(a, _)| guests.iter().all(|g| g.0 != *a)).cloned().collect();
+                    list.sort_by_key(|(a, n)| (n.to_lowercase(), *a));
+                }
+                let (shown, others) = names_page(&list, p);
+                choices = shown.iter().map(|g| g.1.clone()).collect();
+                screen.recipients = shown.iter().map(|g| g.0).collect();
+                more = others;
+            }
             let mut live = Live { world, kept: &mut chars.characters, actors: actors.clone() };
             let held = live.inventory(Holder::Player(id)).map_or(0, |i| i64::from(i.free_count(FormId(CAPS))));
             let greeting = banker.as_ref().map(|b| greeting(l, &b.bank, &b.shown, &name));
             let bank = banker.as_ref().map_or_else(|| settings.name.clone(), |b| b.shown.clone());
-            Seen { name, bank, balance, held, frozen, rules: settings.rules, to, choices, left_today, greeting, faction: mine.clone() }
+            Seen { name, bank, balance, held, frozen, rules: settings.rules, to, choices, more, left_today, greeting, faction: mine.clone(), property: property.clone() }
         };
         let statement = |chars: &crate::online::ServerCharacters| chars.characters.banks.recent(account, STATEMENT);
         let n = t.page_number();
@@ -402,7 +420,17 @@ pub(in crate::online) fn terminals_server(
             refuse(screen, &r, chars, &mut sim.world);
             continue;
         }
+        // The house its page is of went (lost, given back) since: the property's page.
+        if screen.at.home().is_some_and(|i| property.as_ref().is_none_or(|p| p.home(i).is_none())) {
+            screen.at = if property.is_some() { At::Property } else { At::Main };
+            refuse(screen, &lang::text(l, "property.gone", &[]), chars, &mut sim.world);
+            continue;
+        }
         let rules = settings.rules;
+        // The names as the page the choice was made on listed them (`seen` lists them anew).
+        let listed = screen.recipients.clone();
+        // What the choice asks of the player's property (§26.290).
+        let mut home_ask: Option<(u16, HomeAsk)> = None;
         let held_now = seen(chars, &mut sim.world, screen.at, screen);
         // What the choice is: a page to go to, an amount to move, or out.
         let mv: Option<(Move, i64)> = match (asked, screen.at) {
@@ -418,24 +446,19 @@ pub(in crate::online) fn terminals_server(
                 continue;
             }
             (Asked::Row(repl::TERM_BACK), at) => {
-                screen.at = match at {
-                    At::Amount(m) => At::Pick(m),
-                    At::Pick(Move::Transfer(_)) => At::Recipients,
-                    At::Pick(Move::FactionIn | Move::FactionOut) => At::Faction,
-                    At::Confirm(to, _) => At::Pick(Move::Transfer(to)),
-                    _ => At::Main,
-                };
+                screen.at = at.before();
                 screen.result.clear();
                 None
             }
             (Asked::Row(row), At::Main) => {
                 screen.result.clear();
-                match main_rows(banker.is_some(), mine.is_some()).get(usize::from(row)).copied().unwrap_or(MainRow::Exit) {
+                match main_rows(banker.is_some(), mine.is_some(), property.is_some()).get(usize::from(row)).copied().unwrap_or(MainRow::Exit) {
                     MainRow::Deposit => screen.at = At::Pick(Move::Deposit),
                     MainRow::Withdraw => screen.at = At::Pick(Move::Withdraw),
                     MainRow::Transfer => screen.at = At::Recipients,
                     MainRow::Statement => screen.at = At::Statement,
                     MainRow::Treasury => screen.at = At::Faction,
+                    MainRow::Property => screen.at = At::Property,
                     // A banker's vault, the player's own or its faction's: its bank's vault
                     // container near the banker opens.
                     row @ (MainRow::Vault | MainRow::FactionVault) if banker.is_some() => {
@@ -483,6 +506,57 @@ pub(in crate::online) fn terminals_server(
                 }
                 None
             }
+            (Asked::Row(row), At::Property) => {
+                screen.result.clear();
+                let homes = property.as_ref().map(|p| p.homes.as_slice()).unwrap_or_default();
+                match (usize::from(row), homes.len()) {
+                    (r, n) if r < n => screen.at = At::Home(homes[r].id),
+                    (r, n) if r == n => screen.at = At::ForSale,
+                    (r, n) if r == n + 1 => home_ask = Some((0, HomeAsk::Claim)),
+                    _ => screen.at = At::Main,
+                }
+                None
+            }
+            (Asked::Row(row), At::Home(i)) => {
+                screen.result.clear();
+                let rows = held_now.home(i).map(|h| home_rows(h, held_now.held)).unwrap_or_default();
+                match rows.get(usize::from(row)).filter(|r| r.1).map(|r| r.0) {
+                    Some(HomeRow::PutIn) => screen.at = At::Pick(Move::HomeIn(i)),
+                    Some(HomeRow::Guests) => screen.at = At::Guests(i, 0),
+                    Some(HomeRow::Restore) => home_ask = Some((i, HomeAsk::Restore)),
+                    Some(HomeRow::Sell) => screen.at = At::Sell(i),
+                    Some(HomeRow::Back) => screen.at = At::Property,
+                    None => {}
+                }
+                None
+            }
+            (Asked::Row(row), At::Sell(i)) => {
+                screen.result.clear();
+                match row {
+                    0 if held_now.frozen => screen.result = lang::text(l, "bank.refused-frozen", &[]),
+                    0 => home_ask = Some((i, HomeAsk::Sell)),
+                    _ => screen.at = At::Home(i),
+                }
+                None
+            }
+            (Asked::Row(row), at @ (At::Guests(i, p) | At::Invite(i, p))) => {
+                screen.result.clear();
+                let inviting = matches!(at, At::Invite(..));
+                let row = usize::from(row);
+                // The rows under the names: More, Invite (of the guests' page), Back.
+                let under = row.checked_sub(listed.len()).map(|u| u + usize::from(!held_now.more));
+                match (listed.get(row).copied(), under) {
+                    (Some(who), _) if inviting => home_ask = Some((i, HomeAsk::Invite(who, session_of(chars, &sessions, who)))),
+                    (Some(who), _) => home_ask = Some((i, HomeAsk::Remove(who))),
+                    (None, Some(0)) => {
+                        let guests = held_now.home(i).map_or(0, |h| h.guests.len());
+                        screen.at = if inviting { At::Invite(i, names_after(online.iter().filter(|(a, _)| held_now.home(i).is_none_or(|h| h.guests.iter().all(|g| g.0 != *a))).count(), p)) } else { At::Guests(i, names_after(guests, p)) };
+                    }
+                    (None, Some(1)) if !inviting => screen.at = At::Invite(i, 0),
+                    _ => screen.at = at.before(),
+                }
+                None
+            }
             (Asked::Row(row), At::Recipients) => {
                 screen.result.clear();
                 screen.at = match screen.recipients.get(usize::from(row)) {
@@ -504,11 +578,7 @@ pub(in crate::online) fn terminals_server(
                     screen.result.clear();
                     None
                 } else {
-                    screen.at = match m {
-                        Move::Transfer(_) => At::Recipients,
-                        Move::FactionIn | Move::FactionOut => At::Faction,
-                        _ => At::Main,
-                    };
+                    screen.at = At::Pick(m).before();
                     screen.result.clear();
                     None
                 };
@@ -541,6 +611,46 @@ pub(in crate::online) fn terminals_server(
                 continue;
             }
         };
+        if let Some((Move::HomeIn(i), amount)) = mv {
+            home_ask = Some((i, HomeAsk::PutIn(amount)));
+        }
+        // The player's property (§26.290): the houses' own move, its page again.
+        if let Some((i, ask)) = home_ask {
+            if settings.rules.no_combat && crate::online::server::combat_lock::fighting(id) {
+                refuse(screen, &lang::text(l, "bank.combat", &[]), chars, &mut sim.world);
+                continue;
+            }
+            let said = match Round::new(link, langs, actors.clone(), chars, persist, &mut sim.world) {
+                Some(mut round) => housing.at_bank(&mut round, &By { s: id, account, who: &who, lang: l }, i, ask),
+                None => Err(lang::text(l, "property.not-done", &[])),
+            };
+            info!("terminals: {who} asks of its property at {reference:08X}: {ask:?}: {}", match &said {
+                Ok(_) => "done".to_string(),
+                Err(why) => format!("refused: {why}"),
+            });
+            if said.is_ok() {
+                screen.at = match ask {
+                    HomeAsk::PutIn(_) | HomeAsk::Restore => At::Home(i),
+                    HomeAsk::Sell | HomeAsk::Claim => At::Property,
+                    HomeAsk::Invite(..) | HomeAsk::Remove(_) => At::Guests(i, 0),
+                };
+            }
+            screen.page = n;
+            screen.result = match said {
+                Ok(t) | Err(t) => t,
+            };
+            // The page as the property is now.
+            let mut s = seen(chars, &mut sim.world, screen.at, screen);
+            s.property = housing.property(&chars.characters.banks, &sim.world, account);
+            if let (At::Guests(i, p), true) = (screen.at, s.property.is_some()) {
+                let list = s.home(i).map(|h| h.guests.clone()).unwrap_or_default();
+                let (shown, others) = names_page(&list, p);
+                (s.choices, s.more) = (shown.iter().map(|g| g.1.clone()).collect(), others);
+                screen.recipients = shown.iter().map(|g| g.0).collect();
+            }
+            send(page(screen.at, n, reference, &s, &screen.result, &statement(chars), l));
+            continue;
+        }
         let Some((m, amount)) = mv else {
             let (at, r) = (screen.at, screen.result.clone());
             screen.page = n;
@@ -577,13 +687,13 @@ pub(in crate::online) fn terminals_server(
                 Move::Deposit => "bank.deposited",
                 Move::Withdraw if d.quote.fee > 0 => "bank.withdrew-fee",
                 Move::Withdraw => "bank.withdrew",
-                Move::Transfer(_) | Move::FactionIn | Move::FactionOut => "bank.sent",
+                Move::Transfer(_) | Move::FactionIn | Move::FactionOut | Move::HomeIn(_) => "bank.sent",
             };
             let to = base.to.as_ref().map_or_else(String::new, |t| t.0.clone());
             lang::text(l, key, &[("credit", &d.quote.credit), ("amount", &d.quote.amount), ("fee", &d.quote.fee), ("balance", &d.balance), ("name", &to)])
         };
         let reply = |d: &Done| {
-            let s = Seen { balance: d.balance, held: d.held, name: base.name.clone(), bank: base.bank.clone(), frozen: base.frozen, rules: base.rules, to: None, choices: Vec::new(), left_today: None, greeting: base.greeting.clone(), faction: base.faction.clone() };
+            let s = Seen { balance: d.balance, held: d.held, name: base.name.clone(), bank: base.bank.clone(), frozen: base.frozen, rules: base.rules, to: None, choices: Vec::new(), more: false, left_today: None, greeting: base.greeting.clone(), faction: base.faction.clone(), property: base.property.clone() };
             Some(repl::pack_term(&Term::Page(page(At::Main, n, reference, &s, &result(d), &[], l))))
         };
         let outcome = match m {
@@ -602,12 +712,12 @@ pub(in crate::online) fn terminals_server(
         let what = match m {
             Move::Deposit => "deposit",
             Move::Withdraw => "withdrawal",
-            Move::Transfer(_) | Move::FactionIn | Move::FactionOut => "transfer",
+            Move::Transfer(_) | Move::FactionIn | Move::FactionOut | Move::HomeIn(_) => "transfer",
         };
         match outcome {
             Ok(done) => {
                 chars.characters.recount(id, CAPS);
-                info!("terminals: {who} {} {} at {reference:08X}: balance {}, caps on the character {}", match m { Move::Deposit => "deposits", Move::Withdraw => "withdraws", Move::Transfer(_) | Move::FactionIn | Move::FactionOut => "transfers" }, done.quote.amount, done.balance, done.held);
+                info!("terminals: {who} {} {} at {reference:08X}: balance {}, caps on the character {}", match m { Move::Deposit => "deposits", Move::Withdraw => "withdraws", Move::Transfer(_) | Move::FactionIn | Move::FactionOut | Move::HomeIn(_) => "transfers" }, done.quote.amount, done.balance, done.held);
                 screen.at = At::Main;
                 screen.page = n;
                 screen.result.clear();
@@ -766,7 +876,7 @@ mod tests {
     /// terminal's has neither.
     #[test]
     fn a_bankers_page_greets_and_offers_the_vault() {
-        let seen = |greeting: Option<&str>| Seen { name: "Benny".into(), bank: "Goodsprings Bank".into(), balance: 10, held: 5, frozen: false, rules: Rules::default(), to: None, choices: Vec::new(), left_today: None, greeting: greeting.map(str::to_string), faction: None };
+        let seen = |greeting: Option<&str>| Seen { name: "Benny".into(), bank: "Goodsprings Bank".into(), balance: 10, held: 5, frozen: false, rules: Rules::default(), to: None, choices: Vec::new(), left_today: None, greeting: greeting.map(str::to_string), faction: None, more: false, property: None };
         let p = page(At::Main, 3, 7, &seen(Some("Welcome, Benny.")), "", &[], "en");
         assert_eq!(p.body.first().map(String::as_str), Some("Welcome, Benny."));
         assert_eq!(p.header, vec!["Goodsprings Bank".to_string()]);
@@ -783,7 +893,7 @@ mod tests {
         assert_eq!(labels[4..], [lang::text("en", "bank.menu-vault", &[]), lang::text("en", "bank.menu-faction", &[]), lang::text("en", "bank.menu-faction-vault", &[]), lang::text("en", "bank.menu-exit", &[])]);
         let p = page(At::Main, 3, 7, &of(None), "", &[], "en");
         assert_eq!((p.rows.len(), p.rows[4].0.clone()), (6, lang::text("en", "bank.menu-faction", &[])));
-        assert_eq!(main_rows(false, true), [MainRow::Deposit, MainRow::Withdraw, MainRow::Transfer, MainRow::Statement, MainRow::Treasury, MainRow::Exit]);
+        assert_eq!(main_rows(false, true, false), [MainRow::Deposit, MainRow::Withdraw, MainRow::Transfer, MainRow::Statement, MainRow::Treasury, MainRow::Exit]);
         // Its page: the sum, the ins and outs; a member puts in and takes nothing out.
         let p = page(At::Faction, 4, 7, &of(None), "", &[], "en");
         assert!(p.body.iter().any(|l| l.contains("Khans")) && p.body.iter().any(|l| l.contains("300")));
@@ -795,5 +905,54 @@ mod tests {
         assert_eq!(page(At::Faction, 4, 7, &officer, "", &[], "en").rows.iter().map(|r| r.1).collect::<Vec<_>>(), [true, true, true]);
         let g = greeting("ru", "NVFBankVaultBank", "Банк Гудспрингса", "Бенни");
         assert!(g.contains("Банк Гудспрингса") && g.contains("Бенни"), "{g}");
+    }
+
+    /// §26.290: on a server with houses the main page has Property; its pages, a house's
+    /// rows, and every page's lines within what a page carries, in both languages.
+    #[test]
+    fn a_players_property_is_a_page_of_the_bank() {
+        use crate::online::server::housing::{Home, Offer, Property};
+        let home = Home { id: 4, title: "Goodsprings House".into(), upkeep: 2000, behind: false, days: 21, account: 4000, most: 8000, guests: (1..=12).map(|i| (i, format!("Guest {i}"))).collect(), hidden: 2, refund: 20_000 };
+        let property = Property { homes: vec![home.clone()], for_sale: vec![Offer { title: "Goodsprings House".into(), price: 40_000, upkeep: 2000, count: 11 }], period: 7, lost_days: 30, waiting: 3 };
+        let seen = |property: Option<Property>, held: i64| Seen { name: "Benny".into(), bank: "Bank".into(), balance: 10, held, frozen: false, rules: Rules::default(), to: None, choices: vec!["Ann".into()], more: true, left_today: None, greeting: None, faction: None, property };
+        let mine = seen(Some(property.clone()), 5000);
+        assert_eq!(main_rows(false, false, true)[4..], [MainRow::Property, MainRow::Exit]);
+        assert_eq!(page(At::Main, 1, 7, &mine, "", &[], "en").rows[4].0, lang::text("en", "property.menu", &[]));
+        let p = page(At::Property, 1, 7, &mine, "", &[], "en");
+        assert_eq!((p.rows.len(), p.rows[0].0.as_str(), p.rows[2].1), (4, "Goodsprings House", true));
+        // The most put in: what the account has room for, or what the player carries.
+        assert_eq!((mine.max(Move::HomeIn(4)), seen(Some(property.clone()), 300).max(Move::HomeIn(4)), mine.max(Move::HomeIn(5))), (4000, 300, 0));
+        assert_eq!(home_rows(&home, 1).iter().map(|r| r.0).collect::<Vec<_>>(), [HomeRow::PutIn, HomeRow::Guests, HomeRow::Restore, HomeRow::Sell, HomeRow::Back]);
+        assert!(!home_rows(&home, 0)[0].1 && !home_rows(&Home { account: 8000, ..home.clone() }, 1)[0].1);
+        assert_eq!(home_rows(&Home { upkeep: 0, hidden: 0, ..home.clone() }, 1).len(), 3);
+        // A sale says what is given back, its account with it.
+        assert!(page(At::Sell(4), 1, 7, &mine, "", &[], "en").body.iter().any(|l| l.contains("24000")));
+        assert_eq!(page(At::Guests(4, 0), 1, 7, &mine, "", &[], "en").rows.len(), 4);
+        assert_eq!(page(At::Invite(4, 0), 1, 7, &mine, "", &[], "en").rows.len(), 3);
+        for l in ["en", "ru"] {
+            for at in [At::Property, At::ForSale, At::Home(4), At::Sell(4), At::Guests(4, 0), At::Invite(4, 0), At::Pick(Move::HomeIn(4)), At::Amount(Move::HomeIn(4))] {
+                let p = page(at, 1, 7, &mine, "", &[], l);
+                assert!(p.body.len() <= repl::TERM_LINES && p.rows.len() <= repl::TERM_LINES);
+                for line in p.body.iter().chain(&p.note).chain(p.rows.iter().map(|r| &r.0)).chain([&p.result]) {
+                    assert!(line.len() <= repl::TERM_LINE, "{l} {at:?}: {line:?} is {} bytes", line.len());
+                }
+            }
+            for (key, with) in [("put-in", 8000), ("put-in-behind", 8000), ("not-put", 8000), ("not-done", 0), ("gone", 0), ("sold", 28_000), ("claimed", 1200), ("restored", 100), ("guests-full", 16)] {
+                let t = lang::text(l, &format!("property.{key}"), &[("caps", &with), ("days", &28), ("max", &with), ("count", &with)]);
+                assert!(t.len() <= repl::TERM_LINE && !t.contains("property.") && !t.contains('{'), "{l} {key}: {t:?} is {} bytes", t.len());
+            }
+        }
+    }
+
+    /// Each page's way back, and the names' pages.
+    #[test]
+    fn a_houses_pages_lead_back_and_its_names_go_round() {
+        assert_eq!([At::Invite(4, 1), At::Guests(4, 1), At::Sell(4), At::Pick(Move::HomeIn(4)), At::Home(4), At::ForSale, At::Property].map(At::before), [At::Guests(4, 0), At::Home(4), At::Home(4), At::Home(4), At::Property, At::Property, At::Main]);
+        assert_eq!([At::Amount(Move::Withdraw), At::Pick(Move::Transfer(1)), At::Confirm(1, 5), At::Statement].map(At::before), [At::Pick(Move::Withdraw), At::Recipients, At::Pick(Move::Transfer(1)), At::Main]);
+        let names: Vec<u32> = (0..23).collect();
+        assert_eq!((names_page(&names, 0), names_page(&names, 2)), ((&names[..10], true), (&names[20..], true)));
+        assert_eq!((names_page(&names[..10], 0), names_page(&names[..0], 0)), ((&names[..10], false), (&names[..0], false)));
+        assert_eq!([0, 1, 2].map(|p| names_after(23, p)), [1, 2, 0]);
+        assert_eq!(names_after(10, 0), 0);
     }
 }

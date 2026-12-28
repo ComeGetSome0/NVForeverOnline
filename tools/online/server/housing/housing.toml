@@ -13,23 +13,26 @@
 #   doors    the other doors into the same cell (a list), so no back door stays open
 #   cell     the house, an interior cell (empty: where the door leads)
 #   name     what the players read (empty: the cell's name)
-#   price    caps, taken once when it is bought at its door (/house buy)
-#   upkeep   caps for each period (/house pay)
+#   price    caps, taken once when it is bought at its door
+#   upkeep   caps for each period, taken from the house's own account at the bank
 #
-# The players' commands: /house, /house list, buy, pay [periods], sell, invite <name>,
-# remove <name>, guests, claim. The server's: houses, house info|evict|log <name>,
-# house give <name> <player>, house paid <name> <days>.
+# A house is bought at its door. All the rest is on the bank's screen (a terminal or a
+# banker: Property): caps put on the house's account, its guests, its sale, the lost and
+# found; so a server with houses needs a bank terminal or a banker. The server's commands:
+# houses, house info|evict|log <name>, house give <name> <player>, house paid <name> <days>.
 
 # The rules, for every house (these are the defaults).
 [housing]
 # Houses one character owns at most.
 max-houses = 1
-# Real days one period of upkeep lasts, and how many periods can be paid ahead.
+# Real days one period of upkeep lasts, and how many periods' upkeep a house's account
+# holds at most.
 upkeep-days = 7
 prepay-periods = 4
-# Real days after the paid time before the house is lost and for sale again.
+# Real days after the paid time, with too little on its account, before the house is lost
+# and for sale again.
 grace-days = 7
-# Real days the things of a lost or sold house wait in the lost and found (/house claim).
+# Real days the things of a lost or sold house wait at the bank (its lost and found).
 lost-days = 30
 # Percent of the price given back when its owner sells the house.
 sell-refund = 50

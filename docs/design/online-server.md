@@ -7699,6 +7699,8 @@ dead and logs in again is found dead anew by the server (§26.92's "logs in dead
 would start the wait over; to be seen in the same check.
 ### 26.104 Houses the players own: the property, its door, its price and its upkeep (2026-12-11)
 
+**Since 26.290** the chat has no `/house`: a house is bought at its door, the rest is done at a bank.
+
 The owner, 2026-12-08: "property for the players: houses on the map, the door bought, only
 the owner and its party or guests come in", and 2026-12-11, the start: the housing
 design's stages H1 (the property) and H2 (houses on the map), with one house a character,
@@ -9053,6 +9055,8 @@ sayer's head for a faction's line, one for a Nearby line still; `treasury-withdr
 'leader'` in server.toml.
 
 ### 26.130 Building in one's own house, stage B0: the server's side and `/build` (2026-12-13, online/house-build-0)
+
+**Since 26.290** the chat has no `/build`: building is the placing mode's (F8) alone, and a bank shows the hidden things again.
 
 The owner, 2026-12-12: building in one's own property (furniture, containers), and
 2026-12-13: go, with no answer yet to the open choices, so the defaults below are this
@@ -15739,3 +15743,42 @@ game's data, a running server.
 **For the batch's live check**, two players in a party and a third in none: make a place in `MPWare01` with "Take the plugin's markers" and a dungeon there with an NPC and the board, Publish; take it in the talk (both are
 inside, the containers are filled), Publish anything while inside (it goes on), kill all, leave by the door, the reward at the NPC; again from the board after the cooldown; the third at the board meanwhile is told
 others are inside; one run left to its time is lost with no reward; a warehouse and the ranch as before.
+
+### 26.290 A house's upkeep, guests and sale at the bank; no property commands in the chat (2026-12-28, claude/project-thread-cmbkzq)
+
+The owner, 2026-12-28: "move the dealings with property to the banks, so that only at a bank a house can be sold, or caps put on an account that the upkeep is taken from", and "remove the commands
+typed in the chat for property, I don't like them". From `online/p1-server` bdf5db7d6; protocol 214 and schema 16 as they were. The server and the players' games change (the door's panel says where to
+go); an older game still plays.
+
+**The bank's screen** (a terminal's or a banker's) has a row **Property** on a server with houses (`server::housing::Housing::property`; the pages are `online::terminals`' `At::Property` and after):
+
+- the player's houses; **Houses for sale** (alike ones as one line with their number, their price and upkeep); **Take your things back**, the lost and found (`/house claim` before);
+- a house's page: how long it is paid, its upkeep, its account. **Put caps on the house's account**, **Guests** (choose one to remove; Invite lists the players on the server, ten a page), **Show hidden
+  things again** (`/build restore` before; only when something is hidden), **Sell the house**, asked once more on a page that says what is given back and what is lost.
+
+Every choice passes the bank's own checks (the reach, a banker alive and not fighting, not in combat, the page's number), then `Housing::at_bank` finds the house by its owner again. The names' pages act
+on the list the player was shown, not on one made anew. A frozen account sells no house.
+
+**The house's account** is a vault of its owner's (`Holder::Vault` at the bank `NVFHouseAccount-<house>`), as the lost and found is: rows of `items`, no new table. Caps the player carries go on it, at
+most `prepay-periods` of upkeep. The moment the paid time ends the houses' round takes the next period from it (`charge_plan`), the owner in the world or not; after a server's stop it takes as many
+periods as are behind and it has caps for. The owner in the world is told what was taken. With too little on it the house is unpaid as before: `grace-days`, then lost. A payment while behind is taken at
+once. A house bought is paid for its first period, as before.
+
+**A sale** is one operation of caps (`sell-refund` percent of the price and all of the account, to the character); only when it is made is the house freed. A house lost or taken by the operator gives what
+its account held to the lost and found, with its things.
+
+**The chat's `/house` and `/build` are gone** for every player. A house is still bought on its door's panel (26.119); the panel of one's own house says "Upkeep, guests and sale: at a bank". What F8 did not
+have before is gone with `/build`: turning or moving a built thing (take it away, half its price back, and build it again) and the count of what is built. An admin, whom every door lets through, reads
+a house for sale without Buy: the server's `house give <name> <player>`. The server's commands stay.
+
+**Texts**: new keys (`property.*`, and new names for the `house.*` ones whose words changed), since a server's own `lang` files are never written over and would have gone on naming `/house pay`.
+
+[design], the owner may say otherwise: a house's own account beside the player's (not taken from the player's balance: a withdrawal can't lose a house); nothing is taken back out of it but by the sale;
+caps carried, no fee.
+
+**Checked**: clippy (`-D warnings`, all targets, release) of `nvforever`, `nvf-play` and `nvf-net`. Unit tests of the houses, building, bank, terminals and languages, and of the door's panel: pass (new: the account's charge, how a house stands, the pages and their lines in both languages). **Not checked**: a running game.
+
+**For the batch's live check**: a server with `housing`, `building` and a bank terminal or banker. `/house` and `/build` do nothing for a player. Buy at the door; at the bank Property > the house > put in
+caps: the page's days grow by a period for each upkeep, no more than `prepay-periods`. `house paid <name> -1`: within a second a period is taken and the owner told; with an empty account it is unpaid, and
+`house paid <name> -8` loses it, its things and the rest of its account in Take your things back. Invite the second player, who comes in while the owner is home; remove it. Hide a thing (F8, Tab, Delete), show
+it again at the bank. Sell: the caps, the things, the door shut. The account's caps are there after a restart. Both languages' lines fit the screen.

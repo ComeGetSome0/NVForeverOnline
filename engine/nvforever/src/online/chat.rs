@@ -12,8 +12,7 @@
 //! - **An admin's commands** (§26.25): a line `/god` from an admin switches its own
 //!   godmode (`online::roles`), `/fly [on|off|<speed>]` its flying and `/hide [on|off]`
 //!   its invisibility (§26.154); it goes to nobody, the answer is a notice on its screen.
-//! - **Help** (the commands' list, a command's usage: `/party`, `/house`, `/build`,
-//!   `/pay`, `/f`) is said in the asker's chat by "Server" ([`help`], §26.138), not in a
+//! - **Help** (the commands' list, a command's usage: `/party`, `/pay`, `/f`) is said in the asker's chat by "Server" ([`help`], §26.138), not in a
 //!   notice.
 //! - **The faction's channel** (`chat_channel::FACTION`, or `/f <words>` on any channel;
 //!   §26.129) goes to the factions (`server::factions`), which send it to the sayer's

@@ -11,7 +11,8 @@
 //! - **Shown** while the crosshair is on one of a house's doors outside ([`follow`], after
 //!   the target is found): a framed panel over the place of the crosshair's prompt
 //!   ([`Panel::of`]). For sale: "For sale", its price, its upkeep, and the Activate
-//!   control's "Buy". One's own: "Your house" and how long its upkeep is paid. Another
+//!   control's "Buy". One's own: "Your house", how long its upkeep is paid, and that the
+//!   rest is done at a bank (§26.290). Another
 //!   player's: "Owner" and its name, nothing more (one it lets in reads "You are a guest"
 //!   under it).
 //! - **Bought there**: Activate on a house for sale asks once more ("Confirm: buy for N
@@ -69,7 +70,7 @@ pub struct Card {
     /// Empty: for sale.
     pub owner: String,
     pub role: Role,
-    /// The owner's: days of upkeep paid ahead; negative: days before the house is lost.
+    /// The owner's: days of upkeep paid ahead (the house's account counted); negative: days before the house is lost.
     pub left: i16,
 }
 
@@ -164,10 +165,9 @@ impl Panel {
             p.state = "For sale".into();
             p.rows.push(("Price".into(), caps(c.price)));
             p.rows.extend(upkeep);
-            p.action = Some(match step {
-                // The server lets this player through any door (an admin): Activate is the
-                // door's, and the house is bought in the chat.
-                _ if passes => ("Buy: /house buy".into(), true),
+            // The server lets this player through any door (an admin): Activate is the door's,
+            // and the house is not bought here (the server's `house give`).
+            p.action = (!passes).then(|| match step {
                 Step::Asked => ("Buying...".into(), true),
                 _ if held < i64::from(c.price) => (format!("Not enough caps (you have {})", held.max(0)), true),
                 Step::Armed => (format!("{key} Confirm: buy for {}", caps(c.price)), false),
@@ -179,9 +179,12 @@ impl Panel {
             match c.left {
                 n if n < 0 => {
                     p.rows.push(("Not paid".into(), format!("lost in {}", days(i64::from(-n)))));
-                    p.note = Some("Pay: /house pay".into());
+                    p.note = Some("Pay at a bank".into());
                 }
-                n => p.rows.push(("Paid for".into(), days(i64::from(n)))),
+                n => {
+                    p.rows.push(("Paid for".into(), days(i64::from(n))));
+                    p.note = Some("Upkeep, guests and sale: at a bank".into());
+                }
             }
         } else {
             p.rows.push(("Owner".into(), c.owner.clone()));
@@ -430,7 +433,7 @@ mod tests {
         assert_eq!(Panel::of(&card(), false, 120, Step::Armed, "E)").action, Some(("Not enough caps (you have 120)".into(), true)));
         // No upkeep: no row for it. A door the server lets one through is the door's.
         let free = Panel::of(&Card { upkeep: 0, ..card() }, true, 6000, Step::Offered, "E)");
-        assert_eq!((free.rows.len(), free.action), (1, Some(("Buy: /house buy".into(), true))));
+        assert_eq!((free.rows.len(), free.action), (1, None));
     }
 
     /// With an owner: only its name; one's own: how its upkeep stands.
@@ -443,7 +446,7 @@ mod tests {
         let mine = Panel::of(&Card { owner: "Me".into(), role: Role::Owner, left: 1, ..card() }, true, 0, Step::Offered, "E)");
         assert_eq!((mine.state.as_str(), mine.rows.last().cloned(), mine.action.clone()), ("Your house", Some(("Paid for".to_string(), "1 day".to_string())), None));
         let behind = Panel::of(&Card { owner: "Me".into(), role: Role::Owner, left: -3, ..card() }, true, 0, Step::Offered, "E)");
-        assert_eq!((behind.rows.last().cloned(), behind.note.as_deref()), (Some(("Not paid".to_string(), "lost in 3 days".to_string())), Some("Pay: /house pay")));
+        assert_eq!((behind.rows.last().cloned(), behind.note.as_deref()), (Some(("Not paid".to_string(), "lost in 3 days".to_string())), Some("Pay at a bank")));
     }
 
     /// The server's word replaces a house's card and answers a purchase asked.

@@ -47,10 +47,19 @@
 //!   treasury-withdraw` names. The vault opens as the player's own does, the faction's
 //!   account in its place (`stash::Stashes::faction_vaults`).
 //!
+//! - **A player's property** (§26.290; the owner, 2026-12-28: a house is sold only at a
+//!   bank, and caps are put there on an account its upkeep is taken from): on a server with
+//!   houses (`server::housing`) the main page has Property, whose page lists the player's
+//!   houses, the houses for sale and what waits in its lost and found. A house's page
+//!   reads how its upkeep stands and its account, puts caps the player carries on it
+//!   ([`Move::HomeIn`]), names its guests, shows again what its owner hid there, and sells
+//!   it, asked once more on a page that says what is given back.
+//!
 //! Log: `terminals: ...`, the transfers' `bank: ...`.
 
 use super::lang;
 use super::server::bank::{self, Ask, Done, Kind, Refused};
+use super::server::housing::{Home, Property};
 use super::server::ops::{Key, Live};
 use bevy::prelude::*;
 use fnv_game::online::bank::{offered, Rules};
@@ -64,6 +73,9 @@ use std::time::Instant;
 pub(crate) const STATEMENT: usize = 10;
 /// Ins and outs of a faction's treasury on its page, over the rows.
 const FACTION_LINES: usize = 5;
+/// The names a page of a house's guests, or of the players to invite, lists; the rest on
+/// its next pages [design: a terminal's screen of rows].
+pub(crate) const NAMES: usize = 10;
 
 /// Where caps go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +88,8 @@ pub(crate) enum Move {
     FactionIn,
     /// Out of it.
     FactionOut,
+    /// Onto the account of the player's house of this number (§26.290).
+    HomeIn(u16),
 }
 
 /// Which of the bank's pages a screen shows.
@@ -93,6 +107,78 @@ pub(crate) enum At {
     Confirm(u32, i64),
     /// The player's faction's treasury (§26.135).
     Faction,
+    /// The player's property (§26.290).
+    Property,
+    /// The houses for sale.
+    ForSale,
+    /// One of the player's houses, by its number.
+    Home(u16),
+    /// Its sale, asked once more.
+    Sell(u16),
+    /// Its guests, this page of them.
+    Guests(u16, u16),
+    /// The players it may invite, this page of them.
+    Invite(u16, u16),
+}
+
+impl At {
+    /// The page before this one.
+    pub(crate) fn before(self) -> At {
+        match self {
+            At::Amount(m) => At::Pick(m),
+            At::Pick(Move::Transfer(_)) => At::Recipients,
+            At::Pick(Move::FactionIn | Move::FactionOut) => At::Faction,
+            At::Pick(Move::HomeIn(i)) | At::Sell(i) | At::Guests(i, _) => At::Home(i),
+            At::Confirm(to, _) => At::Pick(Move::Transfer(to)),
+            At::ForSale | At::Home(_) => At::Property,
+            At::Invite(i, _) => At::Guests(i, 0),
+            At::Main | At::Pick(Move::Deposit | Move::Withdraw) | At::Statement | At::Recipients | At::Faction | At::Property => At::Main,
+        }
+    }
+
+    /// The player's house this page is of.
+    pub(crate) fn home(self) -> Option<u16> {
+        match self {
+            At::Home(i) | At::Sell(i) | At::Guests(i, _) | At::Invite(i, _) | At::Pick(Move::HomeIn(i)) | At::Amount(Move::HomeIn(i)) => Some(i),
+            _ => None,
+        }
+    }
+}
+
+/// A row of a house's page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HomeRow {
+    PutIn,
+    Guests,
+    Restore,
+    Sell,
+    Back,
+}
+
+/// A house's page's rows, and whether each can be chosen: `held` the caps the player
+/// carries.
+pub(crate) fn home_rows(h: &Home, held: i64) -> Vec<(HomeRow, bool)> {
+    let mut rows = Vec::new();
+    if h.upkeep > 0 {
+        rows.push((HomeRow::PutIn, held > 0 && h.account < h.most));
+    }
+    rows.push((HomeRow::Guests, true));
+    if h.hidden > 0 {
+        rows.push((HomeRow::Restore, true));
+    }
+    rows.extend([(HomeRow::Sell, true), (HomeRow::Back, true)]);
+    rows
+}
+
+/// The names page `p` lists of `all` ([`NAMES`] a page), and whether there are others.
+pub(crate) fn names_page<T>(all: &[T], p: u16) -> (&[T], bool) {
+    let first = (usize::from(p) * NAMES).min(all.len());
+    (&all[first..(first + NAMES).min(all.len())], all.len() > NAMES)
+}
+
+/// The page of names after page `p` of `n` names: the first again after the last.
+pub(crate) fn names_after(n: usize, p: u16) -> u16 {
+    if (usize::from(p) + 1) * NAMES < n { p + 1 } else { 0 }
 }
 
 /// A row of the main page.
@@ -108,11 +194,14 @@ pub(crate) enum MainRow {
     Treasury,
     /// A banker's, for one of a faction: its vault.
     FactionVault,
+    /// The player's property, on a server with houses (§26.290).
+    Property,
     Exit,
 }
 
-/// The main page's rows: a banker's has the vault, one of a faction's the faction's.
-pub(crate) fn main_rows(banker: bool, faction: bool) -> Vec<MainRow> {
+/// The main page's rows: a banker's has the vault, one of a faction's the faction's, a
+/// server's with houses the property.
+pub(crate) fn main_rows(banker: bool, faction: bool, property: bool) -> Vec<MainRow> {
     let mut rows = vec![MainRow::Deposit, MainRow::Withdraw, MainRow::Transfer, MainRow::Statement];
     if banker {
         rows.push(MainRow::Vault);
@@ -122,6 +211,9 @@ pub(crate) fn main_rows(banker: bool, faction: bool) -> Vec<MainRow> {
         if banker {
             rows.push(MainRow::FactionVault);
         }
+    }
+    if property {
+        rows.push(MainRow::Property);
     }
     rows.push(MainRow::Exit);
     rows
@@ -141,7 +233,7 @@ pub(crate) struct Screen {
     pub(crate) at: At,
     pub(crate) page: u32,
     pub(crate) result: String,
-    /// The accounts the recipients' page listed, by row.
+    /// The accounts the recipients' page (or a house's guests', or invited) listed, by row.
     pub(crate) recipients: Vec<u32>,
 }
 
@@ -233,15 +325,24 @@ pub(crate) struct Seen {
     pub(crate) to: Option<(String, i64)>,
     /// A banker's greeting, over its main page; its main page has the vault's row.
     pub(crate) greeting: Option<String>,
-    /// The recipients' page's names, by row.
+    /// The recipients' page's names (or a house's guests', or invited), by row.
     pub(crate) choices: Vec<String>,
+    /// There are other names than those of [`Seen::choices`] ([`NAMES`]).
+    pub(crate) more: bool,
     /// What the account may still send today (`None`: no limit).
     pub(crate) left_today: Option<i64>,
     /// The player's faction (§26.135), if it is of one.
     pub(crate) faction: Option<super::factions::Mine>,
+    /// The player's property (§26.290), on a server with houses.
+    pub(crate) property: Option<Property>,
 }
 
 impl Seen {
+    /// The player's house `i`.
+    pub(crate) fn home(&self, i: u16) -> Option<&Home> {
+        self.property.as_ref()?.home(i)
+    }
+
     /// The most this page lets move.
     pub(crate) fn max(&self, m: Move) -> i64 {
         match m {
@@ -253,6 +354,7 @@ impl Seen {
             }
             Move::FactionIn => self.held.max(0),
             Move::FactionOut => self.faction.as_ref().filter(|f| f.may_take).map_or(0, |f| f.treasury.max(0)),
+            Move::HomeIn(i) => self.home(i).map_or(0, |h| self.held.min(h.most - h.account).max(0)),
         }
     }
 }
@@ -278,10 +380,19 @@ pub(crate) fn page(at: At, n: u32, reference: u32, s: &Seen, result: &str, state
         rows
     };
     let to_name = s.to.as_ref().map_or_else(String::new, |t| t.0.clone());
+    // A house's lines: its name, how its upkeep stands, its account (§26.290).
+    let home_lines = |h: &Home| -> Vec<String> {
+        let mut lines = vec![t("property.house", &[("name", &h.title)]), t(if h.behind { "property.unpaid" } else { "property.paid" }, &[("days", &h.days)])];
+        if h.upkeep > 0 {
+            lines.push(t("property.upkeep", &[("upkeep", &h.upkeep), ("days", &s.property.as_ref().map_or(0, |p| p.period))]));
+            lines.push(t("property.account", &[("caps", &h.account), ("max", &h.most)]));
+        }
+        lines
+    };
     let or = |key: &str| if result.is_empty() { t(key, &[]) } else { result.to_string() };
     let (rows, note, amount, result) = match at {
         At::Main => (
-            main_rows(s.greeting.is_some(), s.faction.is_some())
+            main_rows(s.greeting.is_some(), s.faction.is_some(), s.property.is_some())
                 .into_iter()
                 .map(|r| match r {
                     MainRow::Deposit => (t("bank.menu-deposit", &[]), open && s.held > 0),
@@ -291,6 +402,7 @@ pub(crate) fn page(at: At, n: u32, reference: u32, s: &Seen, result: &str, state
                     MainRow::Vault => (t("bank.menu-vault", &[]), true),
                     MainRow::Treasury => (t("bank.menu-faction", &[]), true),
                     MainRow::FactionVault => (t("bank.menu-faction-vault", &[]), true),
+                    MainRow::Property => (t("property.menu", &[]), true),
                     MainRow::Exit => (t("bank.menu-exit", &[]), true),
                 })
                 .collect(),
@@ -315,6 +427,83 @@ pub(crate) fn page(at: At, n: u32, reference: u32, s: &Seen, result: &str, state
             }
             let rows = vec![(t("bank.faction-put", &[]), f.is_some() && s.held > 0), (t("bank.faction-take", &[]), may && f.is_some_and(|f| f.treasury > 0)), back];
             (rows, Vec::new(), None, or(if f.is_some() { "bank.faction-ask" } else { "bank.faction-none" }))
+        }
+        At::Property => {
+            let p = s.property.clone().unwrap_or_default();
+            if p.homes.is_empty() {
+                body.push(t("property.none", &[]));
+            }
+            let mut rows: Vec<(String, bool)> = p.homes.iter().map(|h| (h.title.clone(), true)).collect();
+            rows.push((t("property.for-sale", &[]), true));
+            rows.push((t("property.claim", &[("count", &p.waiting)]), p.waiting > 0));
+            rows.push(back);
+            (rows, Vec::new(), None, or("property.ask"))
+        }
+        At::ForSale => {
+            let p = s.property.clone().unwrap_or_default();
+            let mut note = vec![t("property.for-sale-head", &[])];
+            for o in &p.for_sale {
+                let name = if o.count > 1 { format!("{} x{}", o.title, o.count) } else { o.title.clone() };
+                note.push(t("property.for-sale-line", &[("name", &name), ("price", &o.price), ("upkeep", &o.upkeep), ("days", &p.period)]));
+            }
+            if p.for_sale.is_empty() {
+                note = vec![t("property.for-sale-none", &[])];
+            }
+            note.push(t("property.buy-hint", &[]));
+            (Vec::new(), note, None, or("bank.statement-back"))
+        }
+        At::Home(i) => {
+            let rows = s.home(i).map_or_else(Vec::new, |h| {
+                body.extend(home_lines(h));
+                home_rows(h, s.held)
+                    .into_iter()
+                    .map(|(r, on)| {
+                        let text = match r {
+                            HomeRow::PutIn => t("property.menu-put", &[]),
+                            HomeRow::Guests => t("property.menu-guests", &[("count", &h.guests.len())]),
+                            HomeRow::Restore => t("property.menu-restore", &[("count", &h.hidden)]),
+                            HomeRow::Sell => t("property.menu-sell", &[]),
+                            HomeRow::Back => t("bank.back", &[]),
+                        };
+                        (text, on)
+                    })
+                    .collect()
+            });
+            (rows, Vec::new(), None, or("property.ask-house"))
+        }
+        At::Sell(i) => {
+            if let Some(h) = s.home(i) {
+                body.push(t("property.house", &[("name", &h.title)]));
+                body.push(t("property.sell-get", &[("caps", &(h.refund + h.account))]));
+                if h.account > 0 {
+                    body.push(t("property.sell-account", &[("caps", &h.account)]));
+                }
+                body.push(t("property.sell-things", &[("days", &s.property.as_ref().map_or(0, |p| p.lost_days))]));
+                body.push(t("property.sell-built", &[]));
+            }
+            (vec![(t("property.sell-yes", &[]), open), back], Vec::new(), None, or("property.sell-ask"))
+        }
+        At::Guests(..) | At::Invite(..) => {
+            let guests = matches!(at, At::Guests(..));
+            if let Some(h) = at.home().and_then(|i| s.home(i)) {
+                body.push(t("property.house", &[("name", &h.title)]));
+            }
+            body.push(t("property.guests-hint", &[]));
+            let mut rows: Vec<(String, bool)> = s.choices.iter().map(|c| (c.clone(), true)).collect();
+            let ask = match (guests, rows.is_empty()) {
+                (true, true) => "property.guests-none",
+                (true, false) => "property.guests-ask",
+                (false, true) => "property.invite-none",
+                (false, false) => "property.invite-ask",
+            };
+            if s.more {
+                rows.push((t("property.more", &[]), true));
+            }
+            if guests {
+                rows.push((t("property.menu-invite", &[]), true));
+            }
+            rows.push(back);
+            (rows, Vec::new(), None, or(ask))
         }
         At::Pick(m) => {
             let ask = match m {
@@ -343,6 +532,10 @@ pub(crate) fn page(at: At, n: u32, reference: u32, s: &Seen, result: &str, state
                         "bank.ask-faction-out"
                     }
                 }
+                Move::HomeIn(i) => {
+                    body.extend(s.home(i).map(home_lines).unwrap_or_default());
+                    "property.ask-put"
+                }
             };
             let mut rows = amounts(s.max(m));
             rows.push(back);
@@ -368,6 +561,7 @@ pub(crate) fn page(at: At, n: u32, reference: u32, s: &Seen, result: &str, state
                 }
                 Move::FactionIn => "bank.amount-faction-in",
                 Move::FactionOut => "bank.amount-faction-out",
+                Move::HomeIn(_) => "property.amount-put",
             };
             let prompt = t(key, &[("max", &max)]);
             (Vec::new(), Vec::new(), Some((1, max, 0)), if result.is_empty() { prompt } else { format!("{result} {prompt}") })
