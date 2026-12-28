@@ -7,6 +7,7 @@ use crate::folder::Folder;
 use crate::graph::{Node, Step, ANSWERS_MAX, NODES_MAX, SKILLS};
 use crate::model::{Body, Book, Kind, Lang, Npc, Part, Quest, Words, CARRIED_MAX, HEALTH_MAX, LEVEL_MAX, ROUTE_MAX};
 use crate::rows::{self, Row, Sort};
+use crate::chests::{Chest, REFILL_MAX};
 use crate::sites::{spot, Site, Spot, SPAWNS_MAX};
 use crate::terms::{Terms, GROUP_MAX};
 use crate::{plugin, talk};
@@ -35,6 +36,8 @@ pub struct Problem {
     pub row: Option<rows::Id>,
     /// The closed dungeons' place it is of.
     pub site: Option<String>,
+    /// The container put into the world it is of.
+    pub chest: Option<String>,
     pub error: bool,
     /// In English and in Russian.
     pub text: Words,
@@ -46,6 +49,7 @@ struct Out {
     npc: Option<String>,
     row: Option<rows::Id>,
     site: Option<String>,
+    chest: Option<String>,
     list: Vec<Problem>,
     /// This computer lacks a plugin the server has: a record not found may be in it.
     unsure: bool,
@@ -53,7 +57,7 @@ struct Out {
 
 impl Out {
     fn add(&mut self, error: bool, en: String, ru: String) {
-        self.list.push(Problem { quest: self.quest.clone(), node: self.node.clone(), npc: self.npc.clone(), row: self.row.clone(), site: self.site.clone(), error, text: Words { en, ru } });
+        self.list.push(Problem { quest: self.quest.clone(), node: self.node.clone(), npc: self.npc.clone(), row: self.row.clone(), site: self.site.clone(), chest: self.chest.clone(), error, text: Words { en, ru } });
     }
     fn error(&mut self, en: impl Into<String>, ru: impl Into<String>) {
         self.add(true, en.into(), ru.into());
@@ -90,7 +94,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
         (Some(_), Some(named), Some(g)) => named.iter().filter(ours).filter(|n| !g.order.iter().any(|o| o.eq_ignore_ascii_case(n))).collect(),
         _ => Vec::new(),
     };
-    let mut out = Out { quest: None, node: None, npc: None, row: None, site: None, list: Vec::new(), unsure: !lacks.is_empty() };
+    let mut out = Out { quest: None, node: None, npc: None, row: None, site: None, chest: None, list: Vec::new(), unsure: !lacks.is_empty() };
     if !lacks.is_empty() {
         let l = lacks.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ");
         out.warn(format!("The server has plugins that are not on this computer, so their NPCs and items cannot be picked or checked here: {l}. The game fetches them when it joins the server"), format!("На сервере есть плагины, которых нет на этом компьютере, их NPC и предметы здесь не выбрать и не проверить: {l}. Игра скачает их, когда зайдёт на сервер"));
@@ -144,6 +148,11 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
         }
     }
     out.site = None;
+    for c in book.chests.values() {
+        out.chest = Some(c.id.clone());
+        chest(&mut out, c, book, game);
+    }
+    out.chest = None;
     let rows: usize = folder.package.rows.iter().filter(|(id, _)| !book.quests.contains_key(*id)).map(|(_, n)| n).sum();
     let topics = rows + book.live().map(|q| q.topics().len()).sum::<usize>() + book.npcs.values().filter(|n| !n.status.is_empty()).count();
     if topics > TOPICS_MAX {
@@ -340,6 +349,31 @@ fn dungeon(out: &mut Out, q: &Quest, d: &Dungeon, book: &Book, lang: Lang, game:
         if t.caps == 0 && t.xp == 0 && q.items.is_empty() {
             out.warn(format!("{en}: no reward"), format!("{ru}: нет награды"));
         }
+    }
+}
+
+/// A container put into the world.
+fn chest(out: &mut Out, c: &Chest, book: &Book, game: Option<&Game>) {
+    let who = if c.name.is_empty() { &c.id } else { &c.name };
+    if c.like.plugin.is_empty() {
+        out.error(format!("{who}: choose which container it is"), format!("{who}: выбери вид контейнера"));
+    } else if game.is_some_and(|g| g.container(&c.like.plugin, c.like.form).is_none()) {
+        out.unknown(format!("{who}: {} has no container {}", c.like.plugin, c.like.edid), format!("{who}: в {} нет контейнера {}", c.like.plugin, c.like.edid));
+    }
+    if c.point.is_empty() {
+        out.warn(format!("{who} stands nowhere: put it into the world again"), format!("{who} нигде не стоит: поставь его в мир заново"));
+    } else if !book.points.contains_key(&c.point) {
+        out.error(format!("{who}: there is no point {}", c.point), format!("{who}: нет точки {}", c.point));
+    }
+    let loot = c.loot.trim();
+    if loot.is_empty() {
+        out.warn(format!("{who}: no loot preset is chosen, so it has what the game puts in such a container, once"), format!("{who}: loot preset не выбран, внутри будет то, что кладёт сама игра, и только один раз"));
+    } else if book.rows.keys().any(|k| k.0 == Sort::Loot) && !rows::of(&book.rows, Sort::Loot).any(|(n, _)| n.eq_ignore_ascii_case(loot)) {
+        // A server that keeps its loot file to itself sends no presets.
+        out.error(format!("{who}: there is no loot preset {loot}"), format!("{who}: нет пресета лута {loot}"));
+    }
+    if !(0..=REFILL_MAX).contains(&c.refill) {
+        out.error(format!("{who}: filled again after 0 to {REFILL_MAX} minutes"), format!("{who}: пополнение через 0–{REFILL_MAX} минут"));
     }
 }
 
@@ -740,6 +774,31 @@ mod tests {
     use crate::data::Entry;
 
     #[test]
+    fn what_a_container_lacks() {
+        let mut b = Book::default();
+        b.chests.insert("crate".into(), Chest { id: "crate".into(), name: "Crate".into(), point: "yard".into(), loot: "Supplies".into(), ..Default::default() });
+        let told = |b: &Book| check(b, &Folder::default(), Lang::En, None).into_iter().filter(|p| p.chest.as_deref() == Some("crate")).map(|p| (p.error, p.text.en)).collect::<Vec<_>>();
+        // A server that sends no presets is not asked about one.
+        assert_eq!(told(&b).iter().map(|t| t.0).collect::<Vec<_>>(), [true, true], "{:?}", told(&b));
+        b.points.insert("yard".into(), crate::points::Point { id: "yard".into(), ..Default::default() });
+        b.chests.get_mut("crate").unwrap().like = crate::model::Record { edid: "FakeCrate".into(), plugin: "Fake.esm".into(), form: 9 };
+        assert_eq!(told(&b), []);
+        b.rows.insert((Sort::Loot, "Food".into()), Row::default());
+        assert!(told(&b)[0].1.contains("no loot preset Supplies"));
+        // The preset is called by its name, in whatever letters.
+        b.chests.get_mut("crate").unwrap().loot = "food".into();
+        assert_eq!((told(&b), b.by_loot("Food").count()), (vec![], 1));
+        assert_eq!(b.rename_row(&(Sort::Loot, "Food".into()), "Meals"), "Meals");
+        assert_eq!(b.chests["crate"].loot, "Meals");
+        b.rename_point("yard", "Back yard");
+        assert_eq!(b.rename_chest("crate", "Old crate"), "old_crate");
+        assert_eq!(b.chests["old_crate"].point, "back_yard");
+        b.chests.get_mut("old_crate").unwrap().loot.clear();
+        let last: Vec<bool> = check(&b, &Folder::default(), Lang::En, None).into_iter().filter(|p| p.chest.is_some()).map(|p| p.error).collect();
+        assert_eq!(last, [false], "without a preset it is only told of");
+    }
+
+    #[test]
     fn a_rule_the_server_would_refuse_is_told_here_first() {
         let mut b = Book::default();
         let mut put = |s: Sort, n: &str, r: Row| b.rows.insert((s, n.to_string()), r);
@@ -813,7 +872,7 @@ mod tests {
         let perk = |edid: &str| Entry { what: What::Perk, sig: *b"PERK", edid: edid.into(), name: String::new(), plugin: "FalloutNV.esm".into(), form: 3, placed: false };
         let game = Game { entries: vec![perk("Tough"), perk("Trained")], stage_perks: ["trained".to_string()].into(), ..Default::default() };
         let told = |list: &[&str], again: bool| {
-            let mut out = Out { quest: None, node: None, npc: None, row: None, site: None, list: Vec::new(), unsure: false };
+            let mut out = Out { quest: None, node: None, npc: None, row: None, site: None, chest: None, list: Vec::new(), unsure: false };
             perks(&mut out, &list.iter().map(|p| p.to_string()).collect::<Vec<_>>(), again, Some(&game));
             out.list.into_iter().map(|p| p.error).collect::<Vec<bool>>()
         };

@@ -17,6 +17,7 @@
 //!   Only the plugin with the NPCs of the authors' own waits beside its place for the
 //!   server's next start ([`Place::aside`]), where there is another than the one loaded.
 
+use crate::chests::{self, Chest};
 use crate::authors::{Author, Authors};
 use crate::folder::{Folder, Place, Saved, Thing};
 use crate::graph::{Node, ANSWERS_MAX, NODES_MAX};
@@ -251,6 +252,7 @@ impl Host {
             quests: book.quests.values().cloned().collect(),
             points: book.points.values().cloned().collect(),
             sites: book.sites.values().cloned().collect(),
+            chests: book.chests.values().cloned().collect(),
             rows: book.rows.iter().map(|(id, r)| Named::of(id, r)).collect(),
         }
     }
@@ -316,7 +318,7 @@ impl Host {
         let names = |l: Vec<String>| if l.is_empty() { "nothing".to_string() } else { l.join(", ") };
         let line = format!(
             "{who} publishes {}{}; {files} files written; {}",
-            names(put.quests.iter().map(|q| q.id.clone()).chain(put.npcs.iter().map(|n| format!("npc {}", n.key))).chain(put.points.iter().map(|p| format!("point {}", p.id))).chain(put.sites.iter().map(|s| format!("place {}", s.id))).chain(put.rows.iter().map(|r| format!("{} {}", r.sort.word(), r.name))).collect()),
+            names(put.quests.iter().map(|q| q.id.clone()).chain(put.npcs.iter().map(|n| format!("npc {}", n.key))).chain(put.points.iter().map(|p| format!("point {}", p.id))).chain(put.sites.iter().map(|s| format!("place {}", s.id))).chain(put.chests.iter().map(|c| format!("container {}", c.id))).chain(put.rows.iter().map(|r| format!("{} {}", r.sort.word(), r.name))).collect()),
             if put.gone.is_empty() { String::new() } else { format!(", takes out {}", put.gone.join(", ")) },
             match (&then.restart, waits) {
                 (Some(_), _) => "the server restarts for the authors' own NPCs",
@@ -355,6 +357,12 @@ impl Host {
                 "Скрипты сервера старее закрытых данжей: владелец сервера копирует scripts\\quests\\main.luau и lib из новой сборки и перезапускает сервер",
             ));
         }
+        if main.as_ref().is_ok_and(|m| !m.contains("lib/chests")) && !book.chests.is_empty() {
+            out.push(Words::new(
+                "The server's scripts are older than containers of the editor's: its owner copies scripts\\quests\\main.luau and lib of the new build and restarts it",
+                "Скрипты сервера старее контейнеров из редактора: владелец сервера копирует scripts\\quests\\main.luau и lib из новой сборки и перезапускает сервер",
+            ));
+        }
         if main.is_ok_and(|m| !m.contains("lib/people")) && book.npcs.values().any(|n| n.own()) {
             out.push(Words::new(
                 "The server's scripts are older than NPCs of the editor's own: its owner copies scripts\\quests\\main.luau and lib of the new build and restarts it",
@@ -370,6 +378,10 @@ impl Host {
             for p in lacks {
                 out.push(Words { en: format!("{}: the server has no plugin {p}", n.key), ru: format!("{}: на сервере нет плагина {p}", n.key) });
             }
+        }
+        for c in book.chests.values().filter(|c| !self.order.iter().any(|o| o.eq_ignore_ascii_case(&c.like.plugin))) {
+            let p = &c.like.plugin;
+            out.push(Words { en: format!("{}: the server has no plugin {p}", c.id), ru: format!("{}: на сервере нет плагина {p}", c.id) });
         }
         out
     }
@@ -391,6 +403,9 @@ fn changed(kept: &Book, put: &Put, name: &str) -> Book {
     }
     for s in &put.sites {
         book.sites.insert(s.id.clone(), Site { author: name.into(), made: when.clone(), ..s.clone() });
+    }
+    for c in &put.chests {
+        book.chests.insert(c.id.clone(), Chest { author: name.into(), made: when.clone(), ..c.clone() });
     }
     for r in &put.rows {
         book.rows.insert(r.id(), r.row());
@@ -457,7 +472,7 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
     let edid = |s: &str| s.len() <= MOST_NAME && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let short = |s: &str| s.chars().count() <= MOST_NAME && !s.chars().any(char::is_control);
     let text = |w: &Words| [&w.en, &w.ru].iter().all(|t| t.chars().count() <= MOST_TEXT);
-    let ids = put.npcs.iter().map(|n| &n.key).chain(put.quests.iter().map(|q| &q.id)).chain(put.points.iter().map(|p| &p.id)).chain(put.sites.iter().map(|s| &s.id)).cloned();
+    let ids = put.npcs.iter().map(|n| &n.key).chain(put.quests.iter().map(|q| &q.id)).chain(put.points.iter().map(|p| &p.id)).chain(put.sites.iter().map(|s| &s.id)).chain(put.chests.iter().map(|c| &c.id)).cloned();
     let mut seen = BTreeSet::new();
     for (id, name) in ids.map(|i| (i.clone(), i)).chain(put.gone.iter().filter(|n| !matches!(wire::thing_of(n), Some(Thing::Row(_)))).map(|n| (n.split_once(':').map_or("", |x| x.1).to_string(), n.clone()))) {
         if !good_id(&id) {
@@ -517,6 +532,14 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
     }
     if kept.sites.keys().chain(put.sites.iter().map(|s| &s.id)).collect::<BTreeSet<_>>().len() > sites::MOST {
         bad("places", "too many for one server", "слишком много для одного сервера");
+    }
+    for c in &put.chests {
+        if !c.fits(&short, &plugin) {
+            bad(&c.id, "this container is not as it should be", "неверное описание контейнера");
+        }
+    }
+    if kept.chests.keys().chain(put.chests.iter().map(|c| &c.id)).collect::<BTreeSet<_>>().len() > chests::MOST {
+        bad("containers", "too many for one server", "слишком много для одного сервера");
     }
     for q in &put.quests {
         if q.dungeon.as_ref().is_some_and(|d| !d.fits(&short) || !d.tiers.iter().all(|t| text(&t.name))) {
@@ -705,6 +728,52 @@ mod tests {
         b.points.clear();
         assert_eq!(put(&h, &anna, &Put::of(&one, &b)).0, 200);
         assert!(!h.place.package.join("places/hole.toml").exists() && all(&h, &anna).points.is_empty());
+    }
+
+    #[test]
+    fn a_container_is_put_filled_by_a_preset_and_taken_away() {
+        use crate::model::Record;
+        let h = host("chests");
+        let (anna, bob) = (key(&h, "Anna"), key(&h, "Bob"));
+        let there = all(&h, &anna);
+        let mut b = there.book();
+        b.points.insert("yard".into(), Point { id: "yard".into(), name: "Yard".into(), cell: "WastelandNV".into(), ..Default::default() });
+        let like = Record { edid: "FakeCrate".into(), plugin: "FalloutNV.esm".into(), form: 0x99 };
+        b.chests.insert("crate".into(), Chest { id: "crate".into(), name: "Crate".into(), like, point: "yard".into(), author: "somebody else".into(), ..Default::default() });
+        assert!(matches!(b.by_point("yard").next(), Some(crate::model::By::Chest(_))));
+        // Scripts that know no containers would leave it out without a word.
+        std::fs::write(h.place.package.join("main.luau"), "nvf.files lib/people").unwrap();
+        let (code, text, _) = put(&h, &anna, &Put::of(&there, &b));
+        assert!(code == 422 && text.contains("older than containers"), "{text}");
+        std::fs::write(h.place.package.join("main.luau"), "nvf.files lib/people lib/chests").unwrap();
+        // One of a plugin the server has not, and one that is no container's description.
+        let mut bad = b.clone();
+        bad.chests.get_mut("crate").unwrap().like.plugin = "Other.esp".into();
+        let (code, text, _) = put(&h, &anna, &Put::of(&there, &bad));
+        assert!(code == 422 && text.contains("no plugin Other.esp"), "{text}");
+        bad.chests.get_mut("crate").unwrap().refill = -5;
+        assert_eq!(put(&h, &anna, &Put::of(&there, &bad)).0, 422);
+        let (code, text, then) = put(&h, &anna, &Put::of(&there, &b));
+        assert!(code == 200 && then.reload, "{text}");
+        let one = toml::from_str::<Done>(&text).unwrap().there;
+        assert_eq!((one.chests[0].author.as_str(), one.chests[0].refill), ("Anna", crate::chests::REFILL));
+        assert!(h.place.package.join("chests/crate.toml").is_file());
+        // Two authors change the same one: the second is told, and what each did stays whole.
+        let (mut hers, mut his) = (one.book(), one.book());
+        hers.chests.get_mut("crate").unwrap().refill = 5;
+        his.chests.get_mut("crate").unwrap().refill = 9;
+        assert_eq!(put(&h, &anna, &Put::of(&one, &hers)).0, 200);
+        assert_eq!(put(&h, &bob, &Put::of(&one, &his)).0, 409);
+        let now = all(&h, &bob);
+        let (_, clashes) = crate::merge::merge(&one.book(), &his, &now.book());
+        assert_eq!((clashes[0].thing.clone(), clashes[0].theirs.as_deref()), (Thing::Chest("crate".into()), Some("Anna")));
+        // It goes with its point.
+        let mut b = now.book();
+        b.chests.clear();
+        b.points.clear();
+        assert_eq!(put(&h, &anna, &Put::of(&now, &b)).0, 200);
+        let last = all(&h, &anna);
+        assert!(last.points.is_empty() && last.chests.is_empty() && !h.place.package.join("chests/crate.toml").exists());
     }
 
     #[test]

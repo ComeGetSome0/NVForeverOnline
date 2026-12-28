@@ -12,6 +12,7 @@ use crate::dungeon::Dungeon;
 use crate::graph::{Node, Step};
 use crate::points::Point;
 use crate::rows::{self, Row, Sort};
+use crate::chests::Chest;
 use crate::sites::Site;
 use crate::terms::Terms;
 use serde::{Deserialize, Serialize};
@@ -649,6 +650,7 @@ pub enum By<'a> {
     Npc(&'a Npc),
     Row(&'a rows::Id),
     Site(&'a Site),
+    Chest(&'a Chest),
 }
 
 /// All the quests, NPCs and points of a package.
@@ -660,6 +662,8 @@ pub struct Book {
     pub points: BTreeMap<String, Point>,
     /// The closed dungeons' places (`sites`).
     pub sites: BTreeMap<String, Site>,
+    /// The containers put into the world (`chests`).
+    pub chests: BTreeMap<String, Chest>,
     /// The folder of `quests/` each quest is in; one that is in none is not named.
     pub folders: BTreeMap<String, String>,
     /// Ids of quests taken out: characters may still have them, so none is given again.
@@ -719,11 +723,11 @@ impl Book {
     }
 
     /// Who goes by the point `id`: the quests with a node there, then the own NPCs who
-    /// stand there, then the server's rules and the dungeons' places.
+    /// stand there, then the server's rules, the dungeons' places and the containers.
     pub fn by_point<'a>(&'a self, id: &'a str) -> impl Iterator<Item = By<'a>> {
         let quests = self.quests.values().filter(move |q| q.nodes.iter().any(|n| n.point == id)).map(By::Quest);
         let npcs = self.npcs.values().filter(move |n| n.body.as_ref().is_some_and(|b| b.points().any(|p| p == id))).map(By::Npc);
-        quests.chain(npcs).chain(self.rows.iter().filter(move |(_, r)| r.text("point") == id).map(|(i, _)| By::Row(i))).chain(self.sites.values().filter(move |s| s.points().any(|p| p == id)).map(By::Site))
+        quests.chain(npcs).chain(self.rows.iter().filter(move |(_, r)| r.text("point") == id).map(|(i, _)| By::Row(i))).chain(self.sites.values().filter(move |s| s.points().any(|p| p == id)).map(By::Site)).chain(self.chests.values().filter(move |c| c.point == id).map(By::Chest))
     }
 
     /// The dungeons in the place `id`.
@@ -748,6 +752,25 @@ impl Book {
         id
     }
 
+    /// A free id for a container called `name`.
+    pub fn free_chest(&self, name: &str) -> String {
+        free_name(&id_of(name), "chest", |i| self.chests.contains_key(i))
+    }
+
+    /// Give the container `from` an id like `to`; its new id.
+    pub fn rename_chest(&mut self, from: &str, to: &str) -> String {
+        let Some(mut c) = self.chests.remove(from) else { return from.into() };
+        let id = self.free_chest(to);
+        c.id.clone_from(&id);
+        self.chests.insert(id.clone(), c);
+        id
+    }
+
+    /// The containers the loot preset `name` fills.
+    pub fn by_loot<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Chest> {
+        self.chests.values().filter(move |c| c.loot.trim().eq_ignore_ascii_case(name))
+    }
+
     /// A free id for a point called `name`.
     pub fn free_point(&self, name: &str) -> String {
         free_name(&id_of(name), "point", |i| self.points.contains_key(i))
@@ -766,6 +789,9 @@ impl Book {
         }
         for s in self.sites.values_mut().flat_map(Site::spots_mut).filter(|s| *s == from) {
             s.clone_from(&id);
+        }
+        for c in self.chests.values_mut().filter(|c| c.point == from) {
+            c.point.clone_from(&id);
         }
         p.id.clone_from(&id);
         self.points.insert(id.clone(), p);
@@ -807,6 +833,9 @@ impl Book {
                 }
                 for t in self.quests.values_mut().filter_map(|q| q.dungeon.as_mut()).flat_map(|d| &mut d.tiers).filter(|t| is(&t.loot)) {
                     t.loot.clone_from(&name);
+                }
+                for c in self.chests.values_mut().filter(|c| is(&c.loot)) {
+                    c.loot.clone_from(&name);
                 }
             }
             Sort::Event => {

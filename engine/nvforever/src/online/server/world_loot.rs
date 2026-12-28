@@ -148,15 +148,16 @@ pub(super) fn fill_now(online_state: &mut OnlineState, chars: &mut crate::online
 
 /// Empty each container and give it a roll of its preset; each fill kept as one operation.
 #[allow(clippy::too_many_arguments)]
-fn fill(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, due: &[(FormId, &super::loot::Preset)], rng: &mut super::loot::Rng, who: &str) {
+pub(super) fn fill(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, due: &[(FormId, &super::loot::Preset)], rng: &mut super::loot::Rng, who: &str) {
     let filled: Vec<FormId> = nvf_play::script::with_world(rt, sim, |rt| {
         let game = &mut rt.game;
         let mut filled = Vec::new();
         for &(r, preset) in due {
             let _ = game.world.remove_all_items(r);
             let got = super::loot::give(game, r, preset, rng, who);
-            let base = game.world.placed.get(r).map_or(r, |p| p.base);
-            info!("{who}: {} {r} ({}) from [{}]: {}", game.data.name(base), game.world.placed.get(r).and_then(|p| p.cell).map_or_else(|| "?".into(), |c| game.data.name(c)), preset.name, if got.is_empty() { "nothing this time".into() } else { got.join(", ") });
+            // One made at run time (`stocks`) is in the world's states alone.
+            let (base, cell) = game.world.placed.get(r).map(|p| (p.base, p.cell)).or_else(|| game.world.peek(r).map(|s| (s.base, s.cell))).unwrap_or((r, None));
+            info!("{who}: {} {r} ({}) from [{}]: {}", game.data.name(base), cell.map_or_else(|| "?".into(), |c| game.data.name(c)), preset.name, if got.is_empty() { "nothing this time".into() } else { got.join(", ") });
             filled.push(r);
         }
         filled

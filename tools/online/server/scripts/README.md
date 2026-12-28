@@ -157,7 +157,10 @@ the other, or to the load door that starts the way there; `false` when no way le
 **Loot** `nvf.world.fill("MPWare01Loot", "ware-ammo-1")`: every placed container whose Editor ID
 begins so is emptied and given a roll of that preset of the loot file, now. A third argument,
 a cell's or a worldspace's Editor ID, keeps it to the containers there; with it the first may be
-`""`, for every container of that place.
+`""`, for every container of that place. `nvf.world.stock("box1", "ware-ammo-1", 60, true)`: the
+containers spawned under the tag `box1` are filled by that preset from now on, again 60 real
+minutes after something was first taken out or laid in (0: never), and at once with the last
+argument. The clock runs over a restart. A tag with no container in the world: `action_done` says so.
 
 **Quests** `nvf.quests.rule(edid, {cooldown = seconds, per = "player"|"server",
 min_players = n, message = "... {time}"})`: the server's game holds a start of that quest to
@@ -227,7 +230,8 @@ the server.
 | `quests\board\` | the notice board: `board.toml`, `courier.toml`, `bring.toml`, `warehouses.toml` |
 | `quests\points\` | places an admin marked in the game, a file each: `/point` writes them ("Points", below) |
 | `quests\places\` | the places of closed dungeons, a file each: the editor's ("A closed dungeon", below) |
-| `quests\lib\` | the code: `quest.luau`, `terms.luau`, `graph.luau`, `people.luau`, `farm.luau`, `dungeon.luau`, `board.luau` |
+| `quests\chests\` | the containers put into the world in the editor, a file each ("Containers", below) |
+| `quests\lib\` | the code: `quest.luau`, `terms.luau`, `graph.luau`, `people.luau`, `chests.luau`, `farm.luau`, `dungeon.luau`, `board.luau` |
 
 A file whose name begins with `_` is not read. `retired.toml` lists the quests taken out: what
 a character still has of one is forgotten. Rows of the older layout still work in
@@ -314,6 +318,29 @@ back, and its greeting. It gives and takes quests as any other. Its record is in
 `OnlineQuests.esp`, so a new one is in the world after the server's next restart; one moved to
 another point goes there at once. The server keeps one of each (`lib/people.luau`, the tag
 `npc:<key>`); the fields of `[body]`: `crates/nvf-quests/src/model.rs`.
+
+**Containers.** "+ Container" on the editor's page "World": click where it stands, choose which
+container of the game (or of a plugin) it is, then on the right its loot preset, one of the
+server's loot file (the page "Server" has them), and after how many minutes it is filled again.
+The time is real and runs from the moment something was taken out or put in; when it is over,
+what is in it goes and the preset is rolled anew. 0 minutes: it is filled once. No preset: it
+has what the game puts in such a container, once. There is no plugin and no restart. One moved,
+turned or made of another container is put there anew, with new loot; one with another preset is
+filled from it at once; one taken away in the editor goes with what is in it. A file each,
+`quests\chests\<id>.toml` (`lib/chests.luau`, the tag `chest:<id>`):
+
+```toml
+id = "crate_by_the_gate"
+name = "Crate by the gate"      # for the authors; players see the game's name of it
+point = "crate_by_the_gate"     # points\<id>.toml
+loot = "trails"                 # a preset of the loot file
+refill = 60                     # minutes, 0 to 43200
+
+[like]
+edid = "MyCrate"                # the Editor ID of the container it is
+plugin = "FalloutNV.esm"
+form = 0                        # filled in by the editor: its number in that plugin
+```
 
 **A quest** is a variable of the character and a template that moves it:
 

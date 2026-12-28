@@ -13,10 +13,12 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Modifiers, Po
 use glam::{Affine3A, Vec3};
 use nvf_quests::data;
 use nvf_quests::model::{now, By, Npc, ROUTE_MAX};
+use nvf_quests::chests::Chest;
 use nvf_quests::folder::Thing;
 use nvf_quests::points::{Point, MOST};
 use nvf_quests::rows::{self, Id, Row, Sort};
 use nvf_quests::sites::Site;
+use super::chests::COLOUR as CHEST;
 use super::sites::At;
 use std::collections::BTreeMap;
 
@@ -37,6 +39,10 @@ pub(super) enum Tool {
     Site,
     /// A spot of the place.
     Spot(String, At),
+    /// A new container; one more like that of the book; one of the book that stands nowhere.
+    NewChest,
+    SameChest(String),
+    PutChest(String),
 }
 
 /// What the held button does.
@@ -60,6 +66,8 @@ pub(super) struct Picked {
     pub point: String,
     pub npc: Option<String>,
     pub row: Option<Id>,
+    /// The container that stands there.
+    pub chest: Option<String>,
 }
 
 impl Picked {
@@ -69,7 +77,7 @@ impl Picked {
 
     /// Whether this is what `o` shows.
     fn is(&self, o: &Own) -> bool {
-        self.point == o.point && (self.npc.is_none() || self.npc == o.npc) && (self.row.is_none() || self.row == o.row)
+        self.point == o.point && (self.npc.is_none() || self.npc == o.npc) && (self.row.is_none() || self.row == o.row) && (self.chest.is_none() || self.chest == o.chest)
     }
 }
 
@@ -79,7 +87,7 @@ const ROUTE: Color32 = Color32::from_rgb(150, 205, 255);
 /// The rules that have a spot in the world, with what they are called here.
 const SPOTS: [Sort; 2] = [Sort::Zone, Sort::Respawn];
 
-type State = (BTreeMap<String, Point>, BTreeMap<String, Npc>, BTreeMap<Id, Row>, BTreeMap<String, Site>);
+type State = (BTreeMap<String, Point>, BTreeMap<String, Npc>, BTreeMap<Id, Row>, BTreeMap<String, Site>, BTreeMap<String, Chest>);
 
 pub struct World {
     pub on: bool,
@@ -100,8 +108,10 @@ pub struct World {
     pub(super) marker: Option<String>,
     hold: Option<Hold>,
     find: String,
-    /// The spot a new NPC is chosen for.
-    spot: Option<(Vec3, f32)>,
+    /// The spot a new NPC or container is chosen for.
+    pub(super) spot: Option<(Vec3, f32)>,
+    /// The loot preset last given to a container: the next new one has it too.
+    pub(super) loot: Option<String>,
     /// What was clicked that is not the author's.
     pub(super) about: Option<String>,
     /// The game's own speed of flight, times this.
@@ -109,8 +119,8 @@ pub struct World {
     /// Where the camera goes once its place is known.
     later: Option<Picked>,
     /// The book as it was before what is being done now.
-    calm: Option<State>,
-    past: Vec<State>,
+    pub(super) calm: Option<State>,
+    pub(super) past: Vec<State>,
     again: Vec<State>,
     /// Where on the window the picture is, for the test aid.
     pub rect: Option<Rect>,
@@ -132,6 +142,7 @@ impl Default for World {
             hold: None,
             find: String::new(),
             spot: None,
+            loot: None,
             about: None,
             speed: 1.0,
             later: None,
@@ -155,6 +166,18 @@ impl World {
     pub fn renamed(&mut self, from: &str, to: &str) {
         if let Some(p) = self.picked.as_mut().filter(|p| p.point == from) {
             p.point = to.to_string();
+        }
+    }
+
+    /// The container that is picked.
+    pub fn chest(&self) -> Option<&String> {
+        self.picked.as_ref()?.chest.as_ref()
+    }
+
+    /// The container `from` has another id.
+    pub fn chest_renamed(&mut self, from: &str, to: &str) {
+        if let Some(c) = self.picked.as_mut().and_then(|p| p.chest.as_mut()).filter(|c| *c == from) {
+            *c = to.to_string();
         }
     }
 
@@ -355,6 +378,8 @@ impl App {
             if let Some(Some(r)) = row {
                 p.point = r.text("point").to_string();
             }
+            // One taken away by a step back leaves its point no better.
+            p.chest = p.chest.filter(|c| self.book.chests.contains_key(c));
             let gone = matches!(row, Some(None)) || (p.row.is_none() && !self.book.points.contains_key(&p.point));
             self.world.picked = (!gone).then_some(p);
         }
@@ -366,9 +391,14 @@ impl App {
         }
     }
 
+    /// What the steps back and on are between.
+    pub(super) fn state(&self) -> State {
+        (self.book.points.clone(), self.book.npcs.clone(), self.spots(), self.book.sites.clone(), self.book.chests.clone())
+    }
+
     /// Note what was done, once it is done, and go back or on by the keys.
     fn steps(&mut self, ui: &egui::Ui) {
-        let now = (self.book.points.clone(), self.book.npcs.clone(), self.spots(), self.book.sites.clone());
+        let now = self.state();
         let writes = ui.ctx().text_edit_focused();
         let busy = writes || self.world.hold.is_some() || ui.input(|i| i.pointer.any_down());
         let w = &mut self.world;
@@ -392,12 +422,12 @@ impl App {
         }
     }
 
-    fn step(&mut self, back: bool) {
+    pub(super) fn step(&mut self, back: bool) {
         let w = &mut self.world;
         let Some(to) = (if back { &mut w.past } else { &mut w.again }).pop() else { return };
         let from = w.calm.replace(to.clone());
         (if back { &mut w.again } else { &mut w.past }).extend(from);
-        (self.book.points, self.book.npcs, self.book.sites) = (to.0, to.1, to.3);
+        (self.book.points, self.book.npcs, self.book.sites, self.book.chests) = (to.0, to.1, to.3, to.4);
         self.book.rows.retain(|(s, _), _| !SPOTS.contains(s));
         self.book.rows.extend(to.2);
     }
@@ -426,6 +456,12 @@ impl App {
                     if r.on_hover_text(about).clicked() {
                         self.world.tool = Tool::Rule(sort);
                     }
+                }
+                let (kept, games) = (self.kept_there(Sort::Loot), self.game.is_some());
+                let r = ui.add_enabled(kept && games, egui::Button::selectable(matches!(tool, Tool::NewChest | Tool::SameChest(_) | Tool::PutChest(_)), self.t("+ Container", "+ Контейнер")));
+                let r = r.on_disabled_hover_text(if kept { self.t("The game's data is not read: set its folder in the settings", "Данные игры не прочитаны: укажи папку в настройках") } else { self.t("The server keeps no loot presets yet: the page Server tells how to turn them on", "Сервер пока не ведёт loot presets: на странице «Сервер» написано, как включить") });
+                if r.on_hover_text(self.t("Click where it stands, choose the container, then its loot preset on the right", "Кликни, где он стоит, выбери контейнер, а справа его loot preset")).clicked() {
+                    self.world.tool = Tool::NewChest;
                 }
                 // The route of whom is picked.
                 let who = self.world.picked.as_ref().and_then(|p| p.npc.clone()).filter(|k| self.book.npcs.get(k).and_then(|n| n.body.as_ref()).is_some_and(|b| b.route.len() < ROUTE_MAX));
@@ -518,6 +554,7 @@ impl App {
         let mut go = None;
         let mut place_it = None;
         let mut site = None;
+        let mut put_chest = None;
         let picked = self.world.picked.clone();
         let half = ui.available_height() * 0.45;
         egui::ScrollArea::vertical().id_salt("own places").max_height(half).auto_shrink([false, true]).show(ui, |ui| {
@@ -531,7 +568,7 @@ impl App {
                 ui.horizontal(|ui| {
                     if let Some(p) = here {
                         if ui.selectable_label(on, self.called(&n.key)).on_hover_text(self.world.view.name_of(&p.cell)).clicked() {
-                            go = Some(Picked { point, npc: Some(n.key.clone()), row: None });
+                            go = Some(Picked { point, npc: Some(n.key.clone()), ..Default::default() });
                         }
                     } else {
                         ui.label(RichText::new(self.called(&n.key)).weak());
@@ -565,7 +602,7 @@ impl App {
                     let text = RichText::new(name);
                     let b = ui.selectable_label(on, if lost { text.color(RED) } else { text });
                     if (if about.is_empty() { b } else { b.on_hover_text(about) }).clicked() {
-                        go = Some(Picked { point: r.text("point").to_string(), npc: None, row: Some(id) });
+                        go = Some(Picked { point: r.text("point").to_string(), row: Some(id), ..Default::default() });
                     }
                 }
                 if !any {
@@ -573,13 +610,17 @@ impl App {
                 }
             }
             ui.add_space(4.0);
+            let (to, put) = self.chest_list(ui, &fits);
+            go = to.or(go.take());
+            put_chest = put;
+            ui.add_space(4.0);
             site = self.site_list(ui, &fits);
             ui.add_space(4.0);
             ui.label(RichText::new(self.t("Points", "Точки")).small().strong());
             let mut any = false;
             // Where one of those above stands is told by them.
             let theirs = self.book.npcs.values().filter_map(|n| n.body.as_ref()).flat_map(|b| b.points()).map(String::as_str);
-            let theirs: Vec<&str> = theirs.chain(self.book.rows.iter().filter(|((s, _), _)| SPOTS.contains(s)).map(|(_, r)| r.text("point"))).chain(self.book.sites.values().flat_map(Site::points)).collect();
+            let theirs: Vec<&str> = theirs.chain(self.book.rows.iter().filter(|((s, _), _)| SPOTS.contains(s)).map(|(_, r)| r.text("point"))).chain(self.book.sites.values().flat_map(Site::points)).chain(self.book.chests.values().map(|c| c.point.as_str())).collect();
             for p in self.book.points.values().filter(|p| !theirs.contains(&p.id.as_str()) && fits(&format!("{} {} {}", p.name, p.place, p.cell))) {
                 any = true;
                 let on = picked.as_ref().is_some_and(|s| s.point == p.id && s.npc.is_none() && s.row.is_none());
@@ -634,6 +675,9 @@ impl App {
         if let Some(key) = place_it {
             self.world.tool = Tool::Put(key);
         }
+        if let Some(id) = put_chest {
+            self.world.tool = Tool::PutChest(id);
+        }
     }
 
     /// What is picked, by its numbers.
@@ -678,10 +722,14 @@ impl App {
                 }
                 ui.add_space(4.0);
             }
+            if let Some(id) = &picked.chest {
+                self.chest_form(ui, id, &mut p);
+            }
             self.site_of_point(ui, &p.id);
             head(ui, self.t("Point", "Точка"));
-            // Where only the rule goes by the point, its name is the rule's.
-            if picked.row.is_none() || self.book.by_point(&p.id).nth(1).is_some() {
+            // Where only the rule or the container goes by the point, its name is theirs.
+            let lone = picked.row.is_none() && picked.chest.is_none();
+            if lone || self.book.by_point(&p.id).nth(1).is_some() {
                 row(ui, self.t("Name", "Имя"), |ui| ui.add(egui::TextEdit::singleline(&mut p.name).id_salt(&p.id).desired_width(170.0)));
             }
             row(ui, self.t("Place", "Место"), |ui| ui.label(self.world.view.name_of(&p.cell)).on_hover_text(&p.cell));
@@ -710,17 +758,19 @@ impl App {
                 .book
                 .by_point(&picked.point)
                 .filter(|by| !matches!(by, By::Row(id) if picked.row.as_ref() == Some(*id)))
+                .filter(|by| !matches!(by, By::Chest(c) if picked.chest.as_ref() == Some(&c.id)))
                 .map(|by| match by {
                     By::Quest(q) => (Thing::Quest(q.id.clone()), self.quest_name(&q.id, None)),
                     By::Npc(n) => (Thing::Npc(n.key.clone()), format!("NPC {}", self.called(&n.key))),
                     By::Row(id) => (Thing::Row(id.clone()), self.rule_called(id)),
                     By::Site(s) => (Thing::Site(s.id.clone()), format!("{} {}", self.t("place", "место"), self.site_called(&s.id))),
+                    By::Chest(c) => (Thing::Chest(c.id.clone()), format!("{} {}", self.t("container", "контейнер"), self.chest_called(&c.id))),
                 })
                 .collect();
-            if picked.row.is_none() || !users.is_empty() {
+            if lone || !users.is_empty() {
                 head(ui, self.t("Who goes by it", "Кто ею пользуется"));
             }
-            if users.is_empty() && picked.row.is_none() {
+            if users.is_empty() && lone {
                 ui.label(RichText::new(self.t("nobody yet: choose it in a step of a quest or in an NPC's card", "пока никто: выбери её в шаге квеста или в карточке NPC")).weak().small());
             }
             for (what, name) in users {
@@ -728,6 +778,10 @@ impl App {
                     if let Thing::Site(id) = &what {
                         self.world.site = Some(id.clone());
                         self.world.picked = None;
+                        continue;
+                    }
+                    if let Thing::Chest(id) = &what {
+                        self.world.picked = Some(Picked { chest: Some(id.clone()), ..Picked::point(&picked.point) });
                         continue;
                     }
                     match what {
@@ -815,7 +869,8 @@ impl App {
     }
 
     /// Take away what is picked: a point nobody goes by, or an NPC from its place (and the
-    /// place with it when no one else needs it); a rule goes with its point likewise.
+    /// place with it when no one else needs it); a rule or a container goes with its point
+    /// likewise.
     pub(super) fn take_away(&mut self) {
         let Some(p) = self.world.picked.clone() else { return };
         if let Some(b) = p.npc.as_ref().and_then(|k| self.book.npcs.get_mut(k)).and_then(|n| n.body.as_mut()) {
@@ -829,14 +884,18 @@ impl App {
         if let Some(id) = &p.row {
             self.book.rows.remove(id);
         }
+        if let Some(id) = &p.chest {
+            self.book.chests.remove(id);
+        }
         // A spot of a place alone goes from it too.
-        if p.npc.is_none() && p.row.is_none() && self.book.by_point(&p.point).all(|by| matches!(by, By::Site(_))) {
+        let lone = p.npc.is_none() && p.row.is_none() && p.chest.is_none();
+        if lone && self.book.by_point(&p.point).all(|by| matches!(by, By::Site(_))) {
             self.book.sites.values_mut().for_each(|s| s.forget(&p.point));
         }
         let used = self.book.by_point(&p.point).next().is_some();
         if !used {
             self.book.points.remove(&p.point);
-        } else if p.npc.is_none() && p.row.is_none() {
+        } else if lone {
             self.said = Some((false, self.t("The point is in use: see on the right by whom", "Точкой пользуются: справа видно, кто").to_string()));
             return;
         }
@@ -870,7 +929,7 @@ impl App {
         if let Some(b) = self.book.npcs.get_mut(key).and_then(|n| n.body.as_mut()) {
             b.point.clone_from(&id);
         }
-        self.world.picked = Some(Picked { point: id, npc: Some(key.to_string()), row: None });
+        self.world.picked = Some(Picked { point: id, npc: Some(key.to_string()), ..Default::default() });
     }
 
     /// A new point of the route of `key`: after the one that is picked, or the last.
@@ -884,7 +943,7 @@ impl App {
         }
         let i = after.and_then(|a| b.route.iter().rposition(|r| *r == a)).map_or(n, |i| i + 1);
         b.route.insert(i, id.clone());
-        self.world.picked = Some(Picked { point: id, npc: Some(key.to_string()), row: None });
+        self.world.picked = Some(Picked { point: id, npc: Some(key.to_string()), ..Default::default() });
     }
 
     /// A new safe zone or respawn point there.
@@ -898,7 +957,7 @@ impl App {
         }
         let id = (sort, name);
         self.book.rows.insert(id.clone(), r);
-        self.world.picked = Some(Picked { point, npc: None, row: Some(id) });
+        self.world.picked = Some(Picked { point, row: Some(id), ..Default::default() });
     }
 
     /// Whom an NPC of the book looks like, and what it has on.
@@ -908,14 +967,14 @@ impl App {
     }
 
     /// What of the author's is where the camera is: each point with the NPCs standing at it,
-    /// the safe zones and the respawn points.
-    fn own_here(&mut self) -> Vec<Own> {
+    /// the safe zones, the respawn points and the containers.
+    pub(super) fn own_here(&mut self) -> Vec<Own> {
         let mut out: Vec<Own> = Vec::new();
         let npcs: Vec<(String, String)> = self.book.npcs.values().filter_map(|n| Some((n.key.clone(), n.body.as_ref()?.point.clone()))).collect();
         for p in self.book.points.values().filter(|p| p.cell.eq_ignore_ascii_case(&self.world.view.cell)).cloned().collect::<Vec<_>>() {
             let who: Vec<&String> = npcs.iter().filter(|(_, at)| *at == p.id).map(|(k, _)| k).collect();
             let rules: Vec<(&Id, &Row)> = self.book.rows.iter().filter(|((s, _), r)| SPOTS.contains(s) && r.text("point") == p.id).collect();
-            let flag = Own { point: p.id.clone(), npc: None, row: None, wide: None, name: p.name.clone(), at: spot(&p), yaw: p.yaw, model: FLAG.into(), tall: 132.0, under: 0, tint: None };
+            let flag = Own { chest: None, point: p.id.clone(), npc: None, row: None, wide: None, name: p.name.clone(), at: spot(&p), yaw: p.yaw, model: FLAG.into(), tall: 132.0, under: 0, tint: None };
             for (id, r) in &rules {
                 out.push(Own { row: Some(Id::clone(id)), wide: radius(id, r), name: id.1.clone(), ..flag.clone() });
             }
@@ -926,11 +985,18 @@ impl App {
                 (!at.is_empty()).then(|| (n.key.clone(), at.join(", ")))
             }).collect();
             let spots = self.site_spots(&p.id);
-            if who.is_empty() && rules.is_empty() && stops.is_empty() && !spots.is_empty() {
+            let chests: Vec<(String, String)> = self.book.chests.values().filter(|c| c.point == p.id).map(|c| (c.id.clone(), c.like.edid.clone())).collect();
+            let nobody = who.is_empty() && rules.is_empty() && stops.is_empty() && chests.is_empty();
+            if nobody && !spots.is_empty() {
                 let tint = spots.first().map(|(at, _)| at.colour());
                 out.push(Own { name: spots.into_iter().map(|(_, name)| name).collect::<Vec<_>>().join(", "), tint, ..flag.clone() });
-            } else if who.is_empty() && rules.is_empty() && stops.is_empty() {
+            } else if nobody {
                 out.push(flag.clone());
+            }
+            for (id, edid) in chests {
+                let body = self.world.view.chest(&edid);
+                let (model, tall) = self.world.view.model(&body).map_or((FLAG.to_string(), 132.0), |m| (body, m.high.z.max(20.0) + 6.0));
+                out.push(Own { name: self.chest_called(&id), chest: Some(id), model, tall, tint: Some(CHEST), ..flag.clone() });
             }
             for (key, at) in stops {
                 out.push(Own { name: format!("{}: {at}", self.called(&key)), npc: Some(key), ..flag.clone() });
@@ -939,7 +1005,7 @@ impl App {
                 let (edid, wear) = self.seen_as(key);
                 let body = self.world.view.body(&edid, &wear);
                 let (model, tall) = self.world.view.model(&body).map_or((FLAG.to_string(), 132.0), |m| (body, m.high.z.max(20.0) + 6.0));
-                out.push(Own { point: p.id.clone(), npc: Some(key.clone()), row: None, wide: None, name: self.called(key), at: spot(&p), yaw: p.yaw, model, tall, under: 0, tint: None });
+                out.push(Own { chest: None, point: p.id.clone(), npc: Some(key.clone()), row: None, wide: None, name: self.called(key), at: spot(&p), yaw: p.yaw, model, tall, under: 0, tint: None });
             }
         }
         // Those at a reference of the game: seen, but not moved here.
@@ -947,10 +1013,10 @@ impl App {
             let here = self.world.view.cell.clone();
             let Some(Some((_, at))) = self.world.view.stands(r.text("place").trim()).map(|s| s.filter(|(cell, _)| cell.eq_ignore_ascii_case(&here))) else { continue };
             let at = Vec3::from(*at);
-            out.push(Own { point: String::new(), npc: None, wide: radius(&id, &r), name: id.1.clone(), row: Some(id), at, yaw: 0.0, model: FLAG.into(), tall: 132.0, under: 0, tint: None });
+            out.push(Own { chest: None, point: String::new(), npc: None, wide: radius(&id, &r), name: id.1.clone(), row: Some(id), at, yaw: 0.0, model: FLAG.into(), tall: 132.0, under: 0, tint: None });
         }
         for (name, at, tint) in self.site_markers() {
-            out.push(Own { point: String::new(), npc: None, row: None, wide: None, name, at, yaw: 0.0, model: FLAG.into(), tall: 132.0, under: 0, tint: Some(tint) });
+            out.push(Own { chest: None, point: String::new(), npc: None, row: None, wide: None, name, at, yaw: 0.0, model: FLAG.into(), tall: 132.0, under: 0, tint: Some(tint) });
         }
         // Names of several at one spot are one over another.
         for i in 1..out.len() {
@@ -1102,6 +1168,9 @@ impl App {
             Tool::Stop(k) => Some(format!("{}: {}", self.called(k), self.t("click where they go next, with Shift several. Esc: never mind", "кликни, куда он идёт дальше, с Shift несколько. Esc: отмена"))),
             Tool::Site => Some(self.t("Click where one comes into the dungeon. Esc: never mind", "Кликни, где вход в данж. Esc: отмена").to_string()),
             Tool::Spot(id, at) => Some(format!("{}: {}", self.site_called(id), self.site_hint(*at))),
+            Tool::NewChest => Some(self.t("Click where the container stands. Esc: never mind", "Кликни, где стоит контейнер. Esc: отмена").to_string()),
+            Tool::SameChest(id) => Some(format!("{}: {}", self.chest_called(id), self.t("click where one more like it goes, with Shift several. Esc: never mind", "кликни, куда поставить ещё такой же, с Shift несколько. Esc: отмена"))),
+            Tool::PutChest(id) => Some(format!("{}: {}", self.chest_called(id), self.t("click where it stands. Esc: never mind", "кликни, где он стоит. Esc: отмена"))),
             Tool::Put(k) => Some(format!("{}: {}", self.called(k), self.t("click where they stand. Esc: never mind", "кликни, где он стоит. Esc: отмена"))),
         };
         if let Some(t) = below {
@@ -1219,7 +1288,7 @@ impl App {
             };
             (d < wall + 60.0).then_some((d, o))
         });
-        met.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, o)| Picked { point: o.point.clone(), npc: o.npc.clone(), row: o.row.clone() })
+        met.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, o)| Picked { point: o.point.clone(), npc: o.npc.clone(), row: o.row.clone(), chest: o.chest.clone() })
     }
 
     fn mouse(&mut self, ui: &egui::Ui, rect: Rect, r: &egui::Response, own: &[Own]) {
@@ -1343,6 +1412,16 @@ impl App {
                 self.world.spot = Some((at, yaw));
                 self.window = Some(Window::Pick(Picker::new(For::NewNpc)));
             }
+            Tool::NewChest => {
+                self.world.spot = Some((at, yaw));
+                self.window = Some(Window::Pick(Picker::new(For::NewChest)));
+            }
+            Tool::SameChest(id) => {
+                if let Some(like) = self.book.chests.get(id).cloned() {
+                    self.add_chest(like, at, yaw);
+                }
+            }
+            Tool::PutChest(id) => self.put_chest(id, at, yaw),
             Tool::Put(key) => self.stand_at(key, at, yaw),
             Tool::Stop(key) => self.add_stop(key, at, yaw),
             Tool::Site => self.add_site(at, yaw),
@@ -1357,7 +1436,7 @@ impl App {
             }
         }
         // With Shift one puts several.
-        if !(more && matches!(tool, Tool::Point | Tool::Rule(_) | Tool::Stop(_) | Tool::Spot(_, At::Foe))) {
+        if !(more && matches!(tool, Tool::Point | Tool::Rule(_) | Tool::Stop(_) | Tool::SameChest(_) | Tool::Spot(_, At::Foe))) {
             self.world.tool = Tool::Pick;
         }
     }
@@ -1413,10 +1492,11 @@ fn radius((sort, _): &Id, r: &Row) -> Option<f32> {
 
 /// One of the author's in the view.
 #[derive(Clone)]
-struct Own {
+pub(super) struct Own {
     /// Empty: it is at a reference of the game.
     point: String,
     npc: Option<String>,
+    pub(super) chest: Option<String>,
     row: Option<Id>,
     /// A safe zone's radius.
     wide: Option<f32>,
@@ -1427,7 +1507,7 @@ struct Own {
     tall: f32,
     /// How many names of others at the same spot are under its own.
     under: usize,
-    /// The colour of a dungeon's spot.
+    /// The colour of a dungeon's spot, or of a container's name.
     tint: Option<Color32>,
 }
 
@@ -1460,7 +1540,7 @@ mod tests {
         let b = a.book.npcs[&key].body.clone().unwrap();
         assert_eq!((b.wander, b.wait), (0, crate::npc::WAIT));
         // The NPC itself picked: at the end; the first point picked: after it.
-        let pick = |p: &str| Some(Picked { point: p.into(), npc: Some(key.clone()), row: None });
+        let pick = |p: &str| Some(Picked { point: p.into(), npc: Some(key.clone()), ..Default::default() });
         a.world.picked = pick(&b.point);
         a.add_stop(&key, at(3.0), 0.0);
         a.world.picked = pick(&b.route[0]);

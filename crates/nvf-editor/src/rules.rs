@@ -172,7 +172,7 @@ impl App {
         let picked = self.rules.picked().filter(|id| self.book.rows.contains_key(id));
         ui.horizontal(|ui| {
             if ui.button(self.t("+ New", "+ Новый")).clicked() {
-                self.new_rule(sort);
+                let _ = self.new_rule(sort);
             }
             if ui.add_enabled(picked.is_some(), egui::Button::new(self.t("Copy", "Копия"))).clicked() {
                 self.copy_rule();
@@ -221,7 +221,8 @@ impl App {
         self.book.free_row(sort, if self.lang() == Lang::Ru { ru } else { en })
     }
 
-    fn new_rule(&mut self, sort: Sort) {
+    /// A new rule, on the page: which one.
+    pub fn new_rule(&mut self, sort: Sort) -> Id {
         let name = self.new_rule_name(sort);
         let mut r = Row::default();
         match sort {
@@ -234,7 +235,9 @@ impl App {
             Sort::Zone => r.set("radius", "1000"),
             Sort::Loot | Sort::Respawn => {}
         }
-        self.add_rule((sort, name), r);
+        let id = (sort, name);
+        self.add_rule(id.clone(), r);
+        id
     }
 
     fn add_rule(&mut self, id: Id, mut r: Row) {
@@ -257,10 +260,14 @@ impl App {
         ui.heading(self.t("Delete it?", "Удалить?"));
         ui.label(self.rule_called(id));
         let users = self.goes_by(id);
-        if !users.is_empty() {
+        let boxes = self.boxes_of(id);
+        if !users.is_empty() || !boxes.is_empty() {
             ui.label(RichText::new(self.t("These go by it, and lack it then:", "Им пользуются, и без него там будет ошибка:")).color(AMBER));
             for u in &users {
                 ui.label(self.rule_called(u));
+            }
+            if !boxes.is_empty() {
+                ui.label(format!("{}: {}", self.t("Containers", "Контейнеры"), boxes.len()));
             }
         }
         ui.horizontal(|ui| {
@@ -338,7 +345,7 @@ impl App {
         let mut text = self.rules.name.take().filter(|(i, _)| i == id).map_or_else(|| id.1.clone(), |(_, t)| t);
         let r = row(ui, self.t("Name", "Название"), |ui| ui.add(egui::TextEdit::singleline(&mut text).char_limit(70).desired_width(ui.available_width().clamp(100.0, 300.0))));
         let about = match id.0 {
-            Sort::Loot => self.t("One word. Merchants and events go by it", "Одно слово. По нему пресет выбирают торговцы и события"),
+            Sort::Loot => self.t("One word. Merchants, events and containers go by it", "Одно слово. По нему пресет выбирают торговцы, события и контейнеры"),
             Sort::Vendor => self.t("One word, for the command `restock <name>`. The rule named default is for every merchant no other rule names", "Одно слово, для команды `restock <имя>`. Правило с именем default действует на всех торговцев, которых нет в других правилах"),
             Sort::Event => self.t("One word, for the command `event open <name>` and the scripts", "Одно слово, для команды `event open <имя>` и скриптов"),
             Sort::Zone => self.t("Players see it as they enter", "Игроки видят его, когда входят"),
@@ -366,7 +373,8 @@ impl App {
         }
         head(ui, self.t("Who goes by it", "Кто им пользуется"));
         let users = self.goes_by(id);
-        if users.is_empty() {
+        let boxes = self.boxes_of(id);
+        if users.is_empty() && boxes.is_empty() {
             ui.label(RichText::new(self.t("nobody yet", "пока никто")).weak());
         }
         for u in users {
@@ -374,6 +382,16 @@ impl App {
                 self.rules.pick(&u);
             }
         }
+        for b in boxes {
+            if ui.link(format!("{} {}", self.t("container", "контейнер"), self.chest_called(&b))).on_hover_text(self.t("See it on the page World", "Показать на вкладке «Мир»")).clicked() {
+                self.show_chest(&b);
+            }
+        }
+    }
+
+    /// The containers put into the world that the preset `id` fills.
+    fn boxes_of(&self, id: &Id) -> Vec<String> {
+        if id.0 == Sort::Loot { self.book.by_loot(&id.1).map(|c| c.id.clone()).collect() } else { Vec::new() }
     }
 
     fn seek(&mut self, ui: &mut egui::Ui, text: &str, to: For) {

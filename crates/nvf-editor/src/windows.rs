@@ -40,6 +40,9 @@ pub enum For {
     LootBox,
     Merchant,
     EventBox,
+    /// Which container of the game a new one put into the world is, or the picked one.
+    NewChest,
+    ChestLike,
 }
 
 pub struct Picker {
@@ -283,7 +286,7 @@ impl App {
         ui.heading(match p.to {
             For::Giver | For::Receiver | For::Talk => self.t("An NPC", "NPC"),
             For::LootList => self.t("A list the game rolls items from", "Список, из которого игра выбирает предметы"),
-            For::LootBox | For::EventBox => self.t("A kind of container", "Вид контейнера"),
+            For::LootBox | For::EventBox | For::NewChest | For::ChestLike => self.t("A kind of container", "Вид контейнера"),
             For::Merchant => self.t("A merchant", "Торговец"),
             For::LootItem | For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) | For::Carry => self.t("An item", "Предмет"),
             For::Perk => self.t("A perk", "Перк"),
@@ -516,6 +519,10 @@ impl App {
                         let name = self.book.sites.get(id).or_else(|| there.sites.get(id)).map_or(id, |s| &s.name);
                         (format!("{} {name}", self.t("place", "место")), self.book.sites.contains_key(id), there.sites.contains_key(id), false)
                     }
+                    Thing::Chest(id) => {
+                        let name = self.book.chests.get(id).or_else(|| there.chests.get(id)).map_or(id, |c| &c.name);
+                        (format!("{} {name}", self.t("container", "контейнер")), self.book.chests.contains_key(id), there.chests.contains_key(id), false)
+                    }
                     Thing::Row(id) => (self.rule_called(id), self.book.rows.contains_key(id), there.rows.contains_key(id), false),
                     Thing::Retired => continue,
                 };
@@ -603,6 +610,7 @@ impl App {
                         Thing::Npc(key) => format!("NPC {key}"),
                         Thing::Point(id) => self.point_called(id, &self.folder.kept),
                         Thing::Site(id) => format!("{} {}", self.t("place", "место"), self.site_called(id)),
+                        Thing::Chest(id) => format!("{} {}", self.t("container", "контейнер"), self.chest_called(id)),
                         Thing::Row(id) => self.rule_called(id),
                         Thing::Retired => "retired.toml".into(),
                     };

@@ -1109,6 +1109,16 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         "manner",
         lua.create_function(|lua, (tag, t): (String, Table)| act(lua, Action::Manner { tag: spawn_tag("nvf.world.manner", &tag)?, manner: manner(&t)? }))?,
     )?;
+    world.set(
+        "stock",
+        lua.create_function(|lua, (tag, preset, minutes, fresh): (String, String, Option<f64>, Option<bool>)| {
+            let (tag, preset, minutes) = (spawn_tag("nvf.world.stock", &tag)?, preset.trim().to_string(), minutes.unwrap_or(0.0));
+            if preset.is_empty() || preset.len() > 200 || !(0.0..=525_600.0).contains(&minutes) {
+                return Err(mlua::Error::runtime("nvf.world.stock: a tag, a loot preset's name and minutes from 0 to a year"));
+            }
+            act(lua, Action::Stock { tag, preset, minutes: minutes as u32, fresh: fresh.unwrap_or(false) })
+        })?,
+    )?;
     // How many of a tag's spawns live: nil for a tag that holds none (never spawned, taken
     // away, or spawned so lately that the server has not counted them yet).
     world.set(

@@ -65,6 +65,7 @@ impl Ref {
 
 const HOUSE: u32 = 0x800;
 const BARREL: u32 = 0x801;
+const CRATE: u32 = 0x840;
 const FENCE: u32 = 0x802;
 const PANE: u32 = 0x803;
 const ROOM: u32 = 0x804;
@@ -148,6 +149,7 @@ fn plugin() -> Vec<u8> {
     out.extend(top(b"LTEX", &[ltex(SAND, "FakeSand"), ltex(GRASS, "FakeGrass")]));
     let stat = |id: u32, name: &str, model: &str| record(b"STAT", id, &[sub(b"EDID", z(name)), sub(b"MODL", z(model))]);
     out.extend(top(b"STAT", &[stat(HOUSE, "FakeHouse", "fake\\house.nif"), stat(BARREL, "FakeBarrel", "fake\\barrel.nif"), stat(FENCE, "FakeFence", "fake\\fence.nif"), stat(PANE, "FakePane", "fake\\pane.nif"), stat(ROOM, "FakeRoom", "fake\\room.nif"), stat(HIDDEN, "FakeMarker", "markers\\marker_x.nif")]));
+    out.extend(top(b"CONT", &[record(b"CONT", CRATE, &[sub(b"EDID", z("FakeCrate")), sub(b"FULL", z("Crate")), sub(b"MODL", z("fake\\barrel.nif")), sub(b"DATA", vec![0; 5])])]));
     out.extend(top(b"DOOR", &[record(b"DOOR", DOOR, &[sub(b"EDID", z("FakeDoor")), sub(b"MODL", z("fake\\door.nif"))])]));
     // The people: a race of a body and a head, and a coat for one of them.
     let mut race = vec![sub(b"EDID", z("FakeRace")), sub(b"DATA", cat(&[&[0; 16], &floats(&[1.0, 1.0, 1.0, 1.0]), &form(0)])), sub(b"NAM0", vec![]), sub(b"MNAM", vec![])];

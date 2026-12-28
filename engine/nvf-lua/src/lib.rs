@@ -284,6 +284,14 @@ impl Host {
         d.borrow_mut().insert(key.to_string());
     }
 
+    /// The host's own value under `package` and `key` is kept no longer.
+    pub fn store_drop(&mut self, package: &str, key: &str) {
+        let (s, d) = self.store_of(package);
+        if s.borrow_mut().remove(key).is_some() {
+            d.borrow_mut().insert(key.to_string());
+        }
+    }
+
     /// The server made `refs` for `package`'s spawn under `tag`: kept with the tag's others
     /// in the package's store (so a restart still knows them), [`SPAWNS_MAX`] at most.
     pub fn spawned(&mut self, package: &str, tag: &str, refs: &[u32]) {

@@ -255,12 +255,13 @@ fn package() -> Result<&'static Path, String> {
     HOST.get().map(|h| h.place.package.as_path()).ok_or_else(|| "this server has no quests package, or runs no scripts (server.toml's scripts)".into())
 }
 
-/// Who goes by the point `id`: a quest (with its drafts, or without) or an NPC of the
-/// editor's own.
+/// Who goes by the point `id`: a quest (with its drafts, or without), an NPC of the
+/// editor's own or a container it put into the world.
 fn by_point(package: &Path, id: &str, drafts: bool) -> Option<String> {
     let book = Folder::read(Place { package: package.to_path_buf(), ..Default::default() }).kept;
     let quest = book.quests.values().find(|q| (drafts || !q.off) && q.nodes.iter().any(|n| n.point == id)).map(|q| format!("the quest {}", q.id));
     let quest = quest.or_else(|| book.npcs.values().find(|n| n.body.as_ref().is_some_and(|b| b.points().any(|p| p == id))).map(|n| format!("the NPC {}", n.key)));
+    let quest = quest.or_else(|| book.chests.values().find(|c| c.point == id).map(|c| format!("the container {}", c.id)));
     quest.or_else(|| rules_by_point(id).first().map(|(_, what)| what.clone()))
 }
 

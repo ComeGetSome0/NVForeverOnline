@@ -357,6 +357,10 @@ pub enum Action {
     Despawn { tag: String },
     /// What every actor spawned under the package's `tag` is like from now on.
     Manner { tag: String, manner: Manner },
+    /// The containers spawned under the package's `tag` are filled by the loot file's `preset`
+    /// from now on: again `minutes` of real time after something was taken out (0: never),
+    /// and now when `fresh`.
+    Stock { tag: String, preset: String, minutes: u32, fresh: bool },
     /// Everything of a cell (its Editor ID) with a respawn clock running is back as
     /// authored now: emptied containers, taken items, the dead placed there.
     ResetCell { cell: String },
@@ -400,7 +404,7 @@ impl Action {
             Action::Broadcast { .. } | Action::NotifyAll { .. } => "chat",
             Action::Kick { .. } | Action::Teleport { .. } | Action::RespawnRule { .. } | Action::Heal { .. } | Action::Kill { .. } | Action::SetAv { .. } | Action::Perk { .. } => "players.write",
             Action::Give { .. } | Action::Take { .. } | Action::Equip { .. } | Action::Reward { .. } => "items",
-            Action::Spawn { .. } | Action::Despawn { .. } | Action::Manner { .. } | Action::ResetCell { .. } | Action::Fill { .. } | Action::Lock { .. } | Action::Unlock { .. } | Action::Respawn { .. } | Action::EventOpen { .. } | Action::EventClose { .. } => "world.write",
+            Action::Spawn { .. } | Action::Despawn { .. } | Action::Manner { .. } | Action::Stock { .. } | Action::ResetCell { .. } | Action::Fill { .. } | Action::Lock { .. } | Action::Unlock { .. } | Action::Respawn { .. } | Action::EventOpen { .. } | Action::EventClose { .. } => "world.write",
             Action::Run { .. } => "world.console",
             Action::QuestStart { .. } | Action::QuestStage { .. } | Action::QuestParticipant { .. } => "quests",
         })
