@@ -1,10 +1,10 @@
 //! What a house's owner builds inside it (private fork, docs/design/online-server.md
 //! §26.130; the owner, 2026-12-12: "building in one's own property: furniture,
 //! containers", and 2026-12-13: go). Stages B0 and B1 of the building plan: the server's
-//! side, the chat's `/build`, and what a player's game asks from its placing mode
-//! (nvf-play `online::build`, §26.131: the catalogue told to each game, a thing built or
-//! taken away where the player aims, [`PLACE_REACH`]); the catalogue's window and
-//! furniture that works are later stages.
+//! side, and what a player's game asks from its placing mode (nvf-play `online::build`,
+//! §26.131: the catalogue told to each game, a thing built or taken away where the player
+//! aims, [`PLACE_REACH`]); the catalogue's window and furniture that works are later
+//! stages. The chat's `/build` of stage B0 is gone (§26.287; the owner, 2026-12-28).
 //!
 //! **The catalogue** is a file of its own (server.toml's `building`, `--building <file>`;
 //! the template `tools/online/server/housing/building.toml`), TOML, one `[name]` table a thing to build:
@@ -33,9 +33,8 @@
 //! is lost or sold; then everything built there is taken away ([`strip`]), nothing given
 //! back for it [design].
 //!
-//! **Where it stands**: [`AHEAD`] units in front of the player, on the height of its
-//! feet, facing the player, its heading brought to the turn step; not within
-//! [`DOOR_CLEAR`] units of a door inside the house (the way out stays free) nor within
+//! **Where it stands**: where the player aims, its heading brought to the turn step; not
+//! within [`DOOR_CLEAR`] units of a door inside the house (the way out stays free) nor within
 //! [`PLAYER_CLEAR`] of another player.
 //!
 //! **The house's own things** (§26.140; the owner, 2026-12-14: the things that were in
@@ -46,16 +45,9 @@
 //! (`World::set_enabled`, so every game stops drawing it and its collision) and kept
 //! here ([`HIDDEN`]) and in the database's meta ([`META_HIDDEN`]); at a start it is
 //! switched off again whatever the world's snapshot holds. At most `max-hidden` a house
-//! (100). Nothing is paid or given back for it [design]. `/build restore` shows them all
-//! again; so does the house's having no owner any more (`housing`: the next owner gets
+//! (100). Nothing is paid or given back for it [design]. The house's page at a bank shows
+//! them all again ([`restore`], §26.287); so does the house's having no owner any more (`housing`: the next owner gets
 //! the house as the plugins made it) [design].
-//!
-//! The chat's `/build`: nothing or `list` (the catalogue), `info` (how much is built),
-//! `<name> [degrees]` (build it, turned by so much), `remove` (the built thing nearest,
-//! within [`REACH`]: taken away, a part of its price back; a container must be empty),
-//! `turn [degrees]` and `move` (the nearest turned by so much, or brought in front of the
-//! player; a container must be empty: it is made anew under a new number), `restore`
-//! (the house's own things hidden shown again).
 //!
 //! Log: `building: ...`.
 
@@ -72,14 +64,10 @@ use std::sync::{OnceLock, RwLock};
 
 /// The base kinds built [design: what stands still and is no item].
 pub const KINDS: [&[u8; 4]; 6] = [b"STAT", b"FURN", b"CONT", b"LIGH", b"ACTI", b"MSTT"];
-/// How far in front of the player a thing is built (units) [design].
-pub const AHEAD: f32 = 120.0;
 /// How near a door inside the house nothing is built (units) [design].
 pub const DOOR_CLEAR: f32 = 100.0;
 /// How near another player nothing is built (units) [design].
 pub const PLAYER_CLEAR: f32 = 50.0;
-/// How far the built thing a command means may be (units) [design].
-pub const REACH: f32 = 250.0;
 /// How far from the player a thing is built where it aims (`repl::House::Place`; units)
 /// [design: across a room, not through the house].
 pub const PLACE_REACH: f32 = 600.0;
@@ -151,8 +139,8 @@ pub fn parse(text: &str) -> Result<(Settings, Vec<Def>), String> {
             }
             continue;
         }
-        if name.contains(char::is_whitespace) || ["list", "info", "remove", "turn", "move", "restore"].iter().any(|w| name.eq_ignore_ascii_case(w)) {
-            return Err(format!("[{name}]: a thing's name is one word, and none of /build's own (list, info, remove, turn, move, restore)"));
+        if name.contains(char::is_whitespace) {
+            return Err(format!("[{name}]: a thing's name is one word"));
         }
         if defs.iter().any(|d| d.name.eq_ignore_ascii_case(name)) {
             return Err(format!("a thing to build needs a name of its own: [{name}]"));
@@ -215,7 +203,7 @@ pub(in crate::online) fn hidden_meta() -> String {
 }
 
 /// The hidden references of `cell` (the plugins placed them there).
-fn hidden_in(world: &fnv_sim::World<'_>, cell: FormId) -> Vec<FormId> {
+pub(super) fn hidden_in(world: &fnv_sim::World<'_>, cell: FormId) -> Vec<FormId> {
     hidden().into_iter().map(FormId).filter(|r| world.placed.get(*r).is_some_and(|p| p.cell == Some(cell))).collect()
 }
 
@@ -229,6 +217,20 @@ pub(in crate::online) fn unhide(world: &mut fnv_sim::World<'_>, cell: FormId) ->
             back += 1;
         }
         HIDDEN.write().unwrap_or_else(|e| e.into_inner()).remove(&r.0);
+    }
+    back
+}
+
+/// The house's own things its owner hid shown again, asked by the owner `who` at a bank
+/// (`housing`, §26.287), and kept so. How many.
+pub(super) fn restore(world: &mut fnv_sim::World<'_>, chars: &crate::online::ServerCharacters, who: &str, cell: FormId, title: &str) -> usize {
+    let back = unhide(world, cell);
+    if back > 0 {
+        if let Some(st) = chars.characters.store() {
+            st.set_meta(META_HIDDEN, hidden_meta());
+            st.audit("build restore", who, &format!("{back} of the house's own shown again in {title}"));
+        }
+        info!("building: {who} showed {back} of the house's own things again in {title}");
     }
     back
 }
@@ -301,12 +303,6 @@ pub fn snap(yaw: f32, step: f32) -> f32 {
     ((yaw / step).round() * step).rem_euclid(std::f32::consts::TAU)
 }
 
-/// Where a thing is built by a player at `feet` facing `yaw` (compass: 0 north, π/2
-/// east), turned by `turn` degrees more: its position and heading (module notes).
-pub fn spot(feet: [f32; 3], yaw: f32, turn: f32, step: f32) -> ([f32; 3], f32) {
-    ([feet[0] + AHEAD * yaw.sin(), feet[1] + AHEAD * yaw.cos(), feet[2]], snap(yaw + std::f32::consts::PI + turn.to_radians(), step))
-}
-
 fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
 }
@@ -337,8 +333,9 @@ struct Item {
 /// The building's state (each frame on a server).
 #[derive(Resource, Default)]
 pub struct Building {
-    /// `/build <words>` heard in the chat, by sender.
-    pub(in crate::online) lines: Vec<(SessionId, String)>,
+    /// What the players' games asked where they aim (`repl::House::Place`, `Remove`), not
+    /// yet read.
+    asks: Vec<(SessionId, repl::House)>,
     /// The catalogue found in the load order, once the world is there.
     items: Option<Vec<Item>>,
     /// The players told the catalogue (`repl::House::Catalog`, §26.131).
@@ -364,7 +361,6 @@ struct Asker {
     name: String,
     cell: Option<FormId>,
     feet: [f32; 3],
-    yaw: f32,
     admin: bool,
 }
 
@@ -384,12 +380,7 @@ fn find(game: &fnv_game::Game<'_>, defs: &[Def]) -> Vec<Item> {
     out
 }
 
-/// The built thing nearest `feet` in `cell`, within [`REACH`].
-fn nearest(world: &fnv_sim::World<'_>, cell: FormId, feet: [f32; 3]) -> Option<FormId> {
-    built_in(world, cell).into_iter().filter_map(|r| world.peek(r).map(|s| (r, dist(s.pos, feet)))).filter(|(_, d)| *d <= REACH).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(r, _)| r)
-}
-
-/// Each frame on a server: the chat's `/build` (module notes).
+/// Each frame on a server (module notes).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::online) fn building_server(
     mut online_state: ResMut<OnlineState>,
@@ -400,27 +391,15 @@ pub(in crate::online) fn building_server(
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
 ) {
-    // What a player's game asks where it aims (§26.131) is a line of `/build`'s own.
-    for (s, m) in std::mem::take(&mut online_state.repl.build_in) {
-        match m {
-            repl::House::Place { item, pos, yaw } => building.lines.push((s, format!("@place {item} {} {} {} {yaw}", pos[0], pos[1], pos[2]))),
-            repl::House::Remove { reference } => building.lines.push((s, format!("remove {reference:08X}"))),
-            _ => {}
-        }
-    }
+    building.asks.append(&mut online_state.repl.build_in);
     let online_state = &*online_state;
     let Some(link) = online_state.link.as_ref().filter(|l| l.is_host()) else { return };
     let say = |to: SessionId, key: &str, with: &[(&str, &dyn Display)]| {
         let l = online_state.langs.get(&to).map_or(super::lang::ENGLISH, String::as_str);
         link.send_to(to, repl::pack_notice(&super::lang::text(l, &format!("build.{key}"), with)));
     };
-    // Help in the asker's chat, not a notice (§26.138): the usage and the list of things.
-    let help = |to: SessionId, key: &str, with: &[(&str, &dyn Display)]| {
-        let l = online_state.langs.get(&to).map_or(super::lang::ENGLISH, String::as_str);
-        crate::online::chat::help(link, to, &super::lang::text(l, &format!("build.{key}"), with));
-    };
     let Some((set, defs)) = FILE.get().filter(|f| !f.1.is_empty()) else {
-        for (s, _) in std::mem::take(&mut building.lines) {
+        for (s, _) in std::mem::take(&mut building.asks) {
             say(s, "off", &[]);
         }
         return;
@@ -463,7 +442,7 @@ pub(in crate::online) fn building_server(
         building.items = Some(items);
     }
     // The catalogue to each player's game, once a session (§26.131).
-    let Building { lines, items, told, mine } = &mut *building;
+    let Building { asks, items, told, mine } = &mut *building;
     let items = items.as_deref().unwrap_or_default();
     told.retain(|s| sessions.live(*s));
     mine.retain(|s, _| sessions.live(*s));
@@ -487,8 +466,8 @@ pub(in crate::online) fn building_server(
             link.send_to(e.id, repl::pack_house(&repl::House::Catalog { first: (n * repl::BUILD_ITEMS_MAX) as u16, total: items.len() as u16, step: set.turn_step as u8, items: part }));
         }
     }
-    let lines = std::mem::take(lines);
-    if lines.is_empty() {
+    let asks = std::mem::take(asks);
+    if asks.is_empty() {
         return;
     }
     let players: Vec<Asker> = sessions
@@ -501,24 +480,11 @@ pub(in crate::online) fn building_server(
                 Place::Interior(c) => Some(FormId(c)),
                 _ => None,
             };
-            Some(Asker { s: e.id, public: chars.characters.public_of(e.id)?, name: p.name.clone(), cell, feet: st.feet, yaw: st.yaw, admin: super::roles::is_admin(&sessions, e.id) })
+            Some(Asker { s: e.id, public: chars.characters.public_of(e.id)?, name: p.name.clone(), cell, feet: st.feet, admin: super::roles::is_admin(&sessions, e.id) })
         })
         .collect();
-    for (s, words) in lines {
+    for (s, ask) in asks {
         let Some(p) = players.iter().find(|p| p.s == s) else { continue };
-        let args: Vec<&str> = words.split_whitespace().collect();
-        let word = args.first().map(|w| w.to_ascii_lowercase()).unwrap_or_default();
-        if word.is_empty() || word == "list" {
-            if items.is_empty() {
-                say(s, "off", &[]);
-            }
-            // A chat line holds 200 bytes: a few things a line.
-            for chunk in items.chunks(5) {
-                let list = chunk.iter().map(|i| format!("{} {}", i.name, i.price)).collect::<Vec<_>>().join(", ");
-                help(s, "list", &[("items", &list)]);
-            }
-            continue;
-        }
         // In one's own house (an admin: in any house with an owner).
         let Some((cell, exits, title)) = p.cell.and_then(|c| super::housing::home(c).filter(|h| h.0 == p.public || p.admin).map(|h| (c, h.1, h.2))) else {
             say(s, "not-home", &[]);
@@ -528,27 +494,12 @@ pub(in crate::online) fn building_server(
         let boxes = there.iter().filter(|r| sim.world.peek(**r).is_some_and(|st| sim.world.forms.sig(st.base).as_ref() == Some(b"CONT"))).count();
         let item_of = |world: &fnv_sim::World<'_>, r: FormId| world.peek(r).and_then(|st| items.iter().find(|i| i.base == st.base));
         let others: Vec<[f32; 3]> = players.iter().filter(|o| o.s != s && o.cell == Some(cell)).map(|o| o.feet).collect();
-        let turn_of = |i: usize| args.get(i).map(|t| t.trim_end_matches('°').parse::<f32>().ok().filter(|t| t.is_finite() && t.abs() <= 360.0));
-        match word.as_str() {
-            "info" => say(s, "info", &[("name", &title), ("objects", &there.len()), ("max", &set.max_objects), ("containers", &boxes), ("max-containers", &set.max_containers), ("hidden", &hidden_in(&sim.world, cell).len())]),
-            "restore" => {
-                let back = unhide(&mut sim.world, cell);
-                if back == 0 {
-                    say(s, "none-hidden", &[]);
-                    continue;
-                }
-                keep(chars);
-                if let Some(st) = chars.characters.store() {
-                    st.audit("build restore", &p.name, &format!("{back} of the house's own shown again in {title}"));
-                }
-                info!("building: {} showed {back} of the house's own things again in {title}", p.name);
-                say(s, "restored", &[("count", &back)]);
-            }
-            "remove" => {
-                // The one named (a player's game names what it aims at, §26.131), else the nearest.
-                let asked = args.get(1).and_then(|h| u32::from_str_radix(h, 16).ok()).map(FormId);
+        match ask {
+            repl::House::Remove { reference } => {
+                let asked = FormId(reference);
                 // One of the house's own (the plugins placed it): hidden (§26.140).
-                if let Some(r) = asked.filter(|r| !r.is_dynamic() && !there.contains(r)) {
+                if !asked.is_dynamic() && !there.contains(&asked) {
+                    let r = asked;
                     let fit = sim.world.placed.get(r).filter(|pl| pl.cell == Some(cell)).map(|pl| (pl.base, pl.pos, pl.teleport.is_some() || pl.enable_parent.is_some() || pl.in_persistent_group));
                     let Some((base, at, fixed)) = fit.filter(|_| sim.world.is_enabled(r).unwrap_or(false) && sim.world.peek(r).is_none_or(|st| !st.deleted())) else {
                         say(s, "none-near", &[]);
@@ -583,11 +534,10 @@ pub(in crate::online) fn building_server(
                         st.audit("build hide", &p.name, &format!("{:08X} ({what}) in {title}", r.0));
                     }
                     info!("building: {} hid {what} ({r}), the house's own, in {title}", p.name);
-                    say(s, "hidden", &[("item", &what)]);
+                    say(s, "hidden-bank", &[("item", &what)]);
                     continue;
                 }
-                let named = asked.filter(|r| there.contains(r));
-                let Some(r) = named.or_else(|| nearest(&sim.world, cell, p.feet)) else {
+                let Some(r) = Some(asked).filter(|r| there.contains(r)) else {
                     say(s, "none-near", &[]);
                     continue;
                 };
@@ -614,66 +564,13 @@ pub(in crate::online) fn building_server(
                 info!("building: {} took away {what} ({r}) in {title}; {back} caps back", p.name);
                 say(s, "removed", &[("item", &what), ("caps", &back)]);
             }
-            "turn" | "move" => {
-                let Some(turn) = turn_of(1).unwrap_or(Some(if word == "turn" { set.turn_step } else { 0.0 })) else {
-                    help(s, "usage", &[]);
-                    continue;
-                };
-                let Some(r) = nearest(&sim.world, cell, p.feet) else {
-                    say(s, "none-near", &[]);
-                    continue;
-                };
-                if !empty(&mut sim.world, r) {
-                    say(s, "not-empty", &[]);
+            repl::House::Place { item, pos, yaw } => {
+                let Some(item) = items.get(usize::from(item)).filter(|_| yaw.is_finite() && pos.iter().all(|v| v.is_finite())) else { continue };
+                if dist(pos, p.feet) > PLACE_REACH {
+                    say(s, "too-far", &[]);
                     continue;
                 }
-                let Some((base, old_pos, old_yaw)) = sim.world.peek(r).map(|st| (st.base, st.pos, st.rot[2])) else { continue };
-                let (pos, yaw) = if word == "turn" { (old_pos, snap(old_yaw + turn.to_radians(), set.turn_step)) } else { spot(p.feet, p.yaw, turn, set.turn_step) };
-                if let Some(why) = blocked(pos, &exits, &others) {
-                    say(s, why, &[]);
-                    continue;
-                }
-                // Made anew at its new pose, under a new number (module notes).
-                let Ok(made) = sim.world.place(base, Some(cell), pos, [0.0, 0.0, yaw], 1) else { continue };
-                let _ = sim.world.remove_all_items(made);
-                let _ = sim.world.set_deleted(r, true);
-                {
-                    let mut b = BUILT.write().unwrap_or_else(|e| e.into_inner());
-                    b.remove(&r.0);
-                    b.insert(made.0);
-                }
-                keep(chars);
-                let what = item_of(&sim.world, made).map_or("?".to_string(), |i| i.title.clone());
-                info!("building: {} {} {what} in {title}: {r} is {made} at ({:.0}, {:.0}, {:.0}) heading {:.0}", p.name, if word == "turn" { "turned" } else { "moved" }, pos[0], pos[1], pos[2], yaw.to_degrees());
-                say(s, if word == "turn" { "turned" } else { "moved" }, &[("item", &what), ("degrees", &(yaw.to_degrees().round() as i32))]);
-            }
-            _ => {
-                // Where the player's game aims (`@place <number> <x> <y> <z> <heading>`,
-                // §26.131), or by name in front of the player.
-                let (item, pos, yaw) = if word == "@place" {
-                    let n: Vec<f32> = args[1..].iter().filter_map(|a| a.parse::<f32>().ok().filter(|v| v.is_finite())).collect();
-                    let (Some(item), true) = (args.get(1).and_then(|i| i.parse::<usize>().ok()).and_then(|i| items.get(i)), n.len() == 5 && args.len() == 6) else {
-                        help(s, "usage", &[]);
-                        continue;
-                    };
-                    let pos = [n[1], n[2], n[3]];
-                    if dist(pos, p.feet) > PLACE_REACH {
-                        say(s, "too-far", &[]);
-                        continue;
-                    }
-                    (item, pos, snap(n[4], set.turn_step))
-                } else {
-                    let Some(item) = items.iter().find(|i| i.name.eq_ignore_ascii_case(&word)) else {
-                        say(s, "unknown", &[("item", &word)]);
-                        continue;
-                    };
-                    let Some(turn) = turn_of(1).unwrap_or(Some(0.0)) else {
-                        help(s, "usage", &[]);
-                        continue;
-                    };
-                    let (pos, yaw) = spot(p.feet, p.yaw, turn, set.turn_step);
-                    (item, pos, yaw)
-                };
+                let yaw = snap(yaw, set.turn_step);
                 if there.len() >= set.max_objects {
                     say(s, "full", &[("max", &set.max_objects)]);
                     continue;
@@ -717,6 +614,7 @@ pub(in crate::online) fn building_server(
                 info!("building: {} built {} ({made}) in {title} at ({:.0}, {:.0}, {:.0}) heading {:.0} for {} caps; {} of {} there", p.name, item.name, pos[0], pos[1], pos[2], yaw.to_degrees(), item.price, there.len() + 1, set.max_objects);
                 say(s, "built", &[("item", &item.title), ("price", &item.price), ("objects", &(there.len() + 1)), ("max", &set.max_objects)]);
             }
+            _ => {}
         }
     }
 }
@@ -751,14 +649,8 @@ mod tests {
     }
 
     #[test]
-    fn a_thing_stands_ahead_facing_the_player_on_the_step() {
-        // Facing north: 120 units north, on the feet's height, facing south.
-        let (pos, yaw) = spot([10.0, 20.0, 5.0], 0.0, 0.0, 15.0);
-        assert!((pos[0] - 10.0).abs() < 1e-3 && (pos[1] - 140.0).abs() < 1e-3 && pos[2] == 5.0);
-        assert!((yaw.to_degrees() - 180.0).abs() < 1e-2);
-        // Facing 50 degrees: its heading 230 is brought to 225; 20 more: 255.
-        assert!((spot([0.0; 3], 50f32.to_radians(), 0.0, 15.0).1.to_degrees() - 225.0).abs() < 1e-2);
-        assert!((spot([0.0; 3], 50f32.to_radians(), 20.0, 15.0).1.to_degrees() - 255.0).abs() < 1e-2);
+    fn a_heading_is_brought_to_the_turn_step() {
+        assert!((snap(230f32.to_radians(), 15.0).to_degrees() - 225.0).abs() < 1e-2);
         assert!(snap(-0.01, 15.0) < 1e-3 || (snap(-0.01, 15.0) - std::f32::consts::TAU).abs() < 1e-3);
     }
 

@@ -1912,7 +1912,7 @@ pub struct HouseCard {
     pub owner: String,
     /// What this player is to it ([`HOUSE_STRANGER`], [`HOUSE_OWNER`], [`HOUSE_GUEST`]).
     pub role: u8,
-    /// The owner's: whole days of upkeep paid ahead; negative: not paid, that many days
+    /// The owner's: whole days of upkeep paid ahead, by its account too; negative: not paid, that many days
     /// before the house is lost. Zero for anyone else.
     pub left: i16,
 }

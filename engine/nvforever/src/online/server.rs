@@ -127,11 +127,10 @@ pub(super) fn add(app: &mut App) {
                 // The parties: who plays with whom (`party`, §26.84), after the chat's `/party`.
                 party::party_server.after(chat::chat_server),
                 // The players' houses: who owns which and who comes in (`housing`, §26.104),
-                // after the chat's `/house` and the parties (a party's members come in
-                // with the owner).
+                // after the parties (a party's members come in with the owner).
                 housing::housing_server.after(chat::chat_server).after(party::party_server),
-                // What an owner builds in its house (`building`, §26.130), after the chat's
-                // `/build` and the houses' round (whose house is whose).
+                // What an owner builds in its house (`building`, §26.130), after the houses'
+                // round (whose house is whose).
                 building::building_server.after(chat::chat_server).after(housing::housing_server),
                 // The players' own factions (`factions`, §26.123), after the chat's `/faction`.
                 factions::factions_server.after(chat::chat_server),
