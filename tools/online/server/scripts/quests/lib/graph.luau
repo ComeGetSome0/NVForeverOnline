@@ -7,8 +7,12 @@
 --   { n = "n3", k = 2, p = { "n1", "n2" } }  (kills made there; the nodes left behind)
 -- Before that, and in a plain dialogue, the talk's place lasts as long as the conversation.
 -- A node's kinds: `talk`, the goals `fetch`, `kill` and `go`, and `end`.
+--
+-- Of a party's quest (`group`, lib/terms.luau) each member has its own place; those near
+-- each other and at the same node go on together, whoever of them met the goal or answered.
 
 local quest = require("lib/quest")
+local terms = require("lib/terms")
 local say = quest.say
 
 local G = {}
@@ -60,6 +64,19 @@ end
 
 local function keep(p, def, at)
 	p:vars()[quest.count_key(def.id)] = at
+end
+
+-- The player and those who do the quest with it and are at the same node.
+local function together(p, def)
+	local at = kept(p, def)
+	local out = {}
+	for i, m in quest.company(p, def) do
+		local there = if i == 1 or at == nil then nil else kept(m, def)
+		if i == 1 or (there ~= nil and there.n == at.n) then
+			table.insert(out, m)
+		end
+	end
+	return out
 end
 
 -- When a character came to its node, for LEAD.
@@ -138,9 +155,9 @@ local function goal_at(node)
 	return nil
 end
 
-local function far(p, node, at)
+local function far(p, def, node, at)
 	if node.kind == "fetch" then
-		return math.min(p:count(node.item) or 0, node.count or 1)
+		return math.min(quest.held(p, def, node.item), node.count or 1)
 	elseif node.kind == "kill" then
 		return math.min(at.k or 0, node.count or 1)
 	end
@@ -158,7 +175,7 @@ function G.words(p, def)
 		return ""
 	end
 	local node = def.by[at.n]
-	return words(def, node, far(p, node, at))
+	return words(def, node, far(p, def, node, at))
 end
 
 function G.objectives(p, def)
@@ -224,6 +241,13 @@ local function go(p, def, id)
 	end
 end
 
+-- Move the player on, and those who are at it together.
+local function go_on(p, def, id)
+	for _, m in together(p, def) do
+		go(m, def, id)
+	end
+end
+
 -- quest.start: at the beginning (its variable is cleared before).
 function G.begin(p, def)
 	keep(p, def, { n = def.start, k = 0, p = {} })
@@ -249,7 +273,7 @@ local function at_node(p, def, npc)
 end
 
 -- Whether the player may choose answer `a`: what it asks for.
-local function may(p, a)
+local function may(p, def, a)
 	if a.level and p.level < a.level then
 		return false
 	end
@@ -261,7 +285,7 @@ local function may(p, a)
 	end
 	for _, list in { a.has or {}, a.take or {} } do
 		for _, it in list do
-			if (p:count(it[1]) or 0) < it[2] then
+			if quest.held(p, def, it[1]) < it[2] then
 				return false
 			end
 		end
@@ -272,7 +296,7 @@ end
 local function chosen(p, def, node, a, npc)
 	local now, t, taken = at_node(p, def, npc)
 	-- The list may be a quarter second old.
-	if now ~= node or not may(p, a) then
+	if now ~= node or not may(p, def, a) then
 		return
 	end
 	t.open[def.id] = nil
@@ -284,15 +308,17 @@ local function chosen(p, def, node, a, npc)
 		end
 		taken = true
 	end
-	local why = "quest " .. def.id
 	for _, it in a.take or {} do
-		p:take(it[1], it[2], why)
+		quest.take_held(p, def, it[1], it[2])
 	end
+	-- A thing given is one, for who answered; the pay is each one's.
 	for _, it in a.give or {} do
-		p:give(it[1], it[2], why)
+		p:give(it[1], it[2], "quest " .. def.id)
 	end
 	if (a.caps or 0) > 0 or (a.xp or 0) > 0 then
-		p:reward(a.xp or 0, a.caps or 0)
+		for _, m in if taken then together(p, def) else { p } do
+			m:reward(a.xp or 0, a.caps or 0)
+		end
 	end
 	if next == nil then
 		-- Left: a talk not taken begins anew.
@@ -300,7 +326,7 @@ local function chosen(p, def, node, a, npc)
 		return
 	end
 	if taken then
-		go(p, def, next.id)
+		go_on(p, def, next.id)
 	else
 		t.node[def.id] = next.id
 	end
@@ -334,8 +360,15 @@ function G.define(def)
 		end
 		if node.kind == "talk" then
 			local ask = node.ask ~= nil
+			-- Why the quest cannot be taken is told where it begins.
+			local function offered(p)
+				if node.id == def.start and kept(p, def) == nil then
+					quest.offered(p, def.id)
+				end
+			end
 			if ask then
 				nvf.dialogue.gate(node.topic, function(p, npc)
+					offered(p)
 					local now, t = at_node(p, def, npc)
 					return now == node and t.open[def.id] ~= node.id
 				end)
@@ -348,8 +381,11 @@ function G.define(def)
 			end
 			for _, a in node.answers or {} do
 				nvf.dialogue.gate(a.topic, function(p, npc)
+					if not ask then
+						offered(p)
+					end
 					local now, t = at_node(p, def, npc)
-					return now == node and (not ask or t.open[def.id] == node.id) and may(p, a)
+					return now == node and (not ask or t.open[def.id] == node.id) and may(p, def, a)
 				end)
 				nvf.dialogue.on(a.topic, function(p, npc)
 					chosen(p, def, node, a, npc)
@@ -384,6 +420,15 @@ local function enemies(p, def, node, at)
 	if d > NEAR or (there ~= nil and (now - there.at < AGAIN or (nvf.world.alive(tag) or 0) > 0)) then
 		return
 	end
+	-- A party's are those of one of its members.
+	if def.group and there == nil and p.party ~= nil then
+		for _, m in p:party_members() do
+			local theirs = m.character_id ~= p.character_id and out[tag_of(m, def)]
+			if theirs and theirs.node == node.id and not theirs.met then
+				return
+			end
+		end
+	end
 	-- Those of the last start of the server, or bodies, first.
 	nvf.world.despawn(tag)
 	out[tag] = { at = now, node = node.id, who = p.character_id, quest = def.id }
@@ -411,18 +456,18 @@ local function look()
 				local node = at and def.by[at.n]
 				if node ~= nil and not p.dead and now - (came[came_key(p, def)] or 0) >= LEAD then
 					if node.kind == "fetch" then
-						if far(p, node, at) >= (node.count or 1) then
-							go(p, def, node.next)
+						if far(p, def, node, at) >= (node.count or 1) then
+							go_on(p, def, node.next)
 						end
 					elseif node.kind == "go" then
 						local where = spot(node.point)
 						local d = where and p:distance(where)
 						if d ~= nil and d <= (node.radius or 600) then
-							go(p, def, node.next)
+							go_on(p, def, node.next)
 						end
 					elseif node.kind == "kill" then
 						if (at.k or 0) >= (node.count or 1) then
-							go(p, def, node.next)
+							go_on(p, def, node.next)
 						elseif node.spawn ~= nil then
 							enemies(p, def, node, at)
 						end
@@ -463,7 +508,9 @@ local function killed(killer, victim)
 			local at = p and kept(p, def)
 			local node = at and def.by[at.n]
 			if node ~= nil and node.kind == "kill" and node.spawn ~= nil and there.node == node.id then
-				credit(p, def, node, at)
+				for _, m in together(p, def) do
+					credit(m, def, node, kept(m, def))
+				end
 			end
 		elseif killer ~= nil then
 			local function count(p)
@@ -475,7 +522,13 @@ local function killed(killer, victim)
 				return node
 			end
 			count(killer)
-			if killer.party ~= nil then
+			if def.group then
+				for i, m in terms.company(killer) do
+					if i > 1 then
+						count(m)
+					end
+				end
+			elseif killer.party ~= nil then
 				for _, m in killer:party_members() do
 					if m.character_id ~= killer.character_id and m.cell == killer.cell then
 						local at = kept(m, def)

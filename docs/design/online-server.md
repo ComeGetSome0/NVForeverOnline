@@ -15642,3 +15642,35 @@ a release-quick server and two clients on the owner's data:
 space is taken back; `p:kill()` of a script was not tried again after the fix; a raven in the editor's world tab is drawn as white boxes.
 
 **Not checked**: a courier's mark, a mark inside a house, crates with `still-things = off`, a carried thing left behind by who leaves, an event changed in its form, Chet's trade beside a quest of his.
+
+### 26.288 The terms of a quest: a party's, a shared cooldown, a faction (2026-12-28, claude/project-thread-2grlxn)
+
+**Asked by the owner**: whether a quest is a party's, whether its cooldown is shared or each player's own and how long it is, and whether a faction is needed to take it. The farms and
+warehouses of the editor (a later task) take the same terms, so they are of no quest in particular.
+
+**In the editor**, "Who may take it" of a simple quest and of a diagram: Faction (not needed, any, this one: its name), Party (a quest for a party, players at least), Again (as before) and, with it,
+The wait is (each player's own, shared by the server). `nvf_quests::terms::Terms` has them with the level and the quest before: `level`, `after`, `faction`, `cooldown`, `cooldown_shared`,
+`group`, `group_min`. A quest's file keeps them among its own fields (`serde(flatten)`), so the older files are read as they were and mean what they did.
+
+**On the server**, `scripts/quests/lib/terms.luau`: `check(p, key, t)` (true, or false, why and which term), `gather(p, t, can)` (who takes it together, and who stays behind and why),
+`begin(list, key, t)`, `finish(p, key, t)`, `drop(p, key)`, `wait(p, key, t)`, `free(key)`. `lib/quest.luau` and `lib/graph.luau` go by it; `key` is `q.<id>` for a quest.
+
+- **Faction**: the players' own (§26.122), by name in any letters, or any (`*`). A script reads it as `p.faction`, new in the players' view. It is asked at the taking only: who leaves the
+  faction afterwards may finish. A faction renamed or disbanded leaves its quests to nobody; the editor does not know which there are and checks the name's form alone.
+- **Shared cooldown** [design]: from the **taking**, so that one player or party at a time is at the quest, and anew from its end. If it ran from the end alone, any number who had taken it
+  meanwhile would be paid. Who takes it and stays away holds it up for one cooldown at most. When all who took it give it up it is free at once. It is a row of the package's store
+  (`cooldown:<key>`: when it is due, who is at it), so a Publish's reload and a restart leave it; not a kept timer, of which the server has 32. Who did the quest has the cooldown as its own too.
+- **A party's quest** [design]: each member has it as its own quest, taken as one of them takes it, by those near (the same cell, or 8192 units) who may take it. Those left behind are told why, and so is the taker.
+  `group_min` counts those near who take it or have it already. Near each other they share how it goes: `quest.company`. Kills count for each; items are counted over and taken from
+  all of them, from who turns them in first; a talk is told for all; members at the same node of a diagram go on together, and the enemies of its goal appear once for them. As one turns it in,
+  every member near whose goal is met is paid in full. One who was away for a kill or a step goes on from where they are.
+- A topic that is not listed says nothing of why, so a player who lacks a party or a faction, or comes while others have the quest, is told (once in two minutes a quest).
+
+**Protocol** of the game and schema: unchanged. The editor and the server speak version **6**, a quests' file (`nvf_quests`) is of form 5: the server, its `scripts\quests` and every author's editor go together.
+
+**Checked**: clippy (`-D warnings`, all targets, release) of `nvf-quests`, `nvf-editor`, `nvf-lua` and `nvforever`; the tests of `nvf-quests` and `nvf-lua`, with new ones that run the shipped Lua
+with a party: `the_terms_of_a_quest`, `a_party_goes_through_the_nodes_together`. **Not checked**: a build, the form on a screen, a running game.
+
+**For the batch's live check**, two players in a party and a third in none: a party's quest (the third is told it needs a party; one of the two takes it, both have it in the Pip-Boy; kills of either count
+for both; one turns it in, both are paid); a shared cooldown of 5 minutes (the third is told how long, over a Publish too; given up by both it is free); a quest for a faction by name, taken by a member
+and refused to another; a quest published before this, unchanged.

@@ -10,6 +10,7 @@ local farm = require("lib/farm")
 local board = require("lib/board")
 local graph = require("lib/graph")
 local crowd = require("lib/people")
+local terms = require("lib/terms")
 local cfg = nvf.config
 local lang = cfg.lang or "en"
 
@@ -130,14 +131,7 @@ local function define(row)
 		end
 		def.nodes = nodes
 	end
-	-- A row's conditions: `level` (the least level) and `after` (a quest done before).
-	def.need = {}
-	if def.level then
-		table.insert(def.need, quest.level(def.level))
-	end
-	if def.after then
-		table.insert(def.need, quest.done(def.after))
-	end
+	-- Who may take it is in its fields (lib/terms.luau).
 	if def.caps or def.xp or def.items then
 		def.reward = { caps = def.caps, xp = def.xp, items = def.items }
 	end
@@ -196,6 +190,7 @@ local retired = {}
 for _, id in (try("retired.toml", nvf.toml, "retired") or {}).ids or {} do
 	if not quest.exists(id) then
 		table.insert(retired, id)
+		terms.free("q." .. id)
 	end
 end
 if #retired > 0 then

@@ -11,6 +11,7 @@
 use crate::graph::{Node, Step};
 use crate::points::Point;
 use crate::rows::{self, Row, Sort};
+use crate::terms::Terms;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -279,14 +280,9 @@ pub struct Quest {
     pub count: i64,
     #[serde(skip_serializing_if = "is_false")]
     pub party: bool,
-    /// Who may take it: the least level, a quest done before.
-    #[serde(skip_serializing_if = "is_zero")]
-    pub level: i64,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub after: String,
-    /// Seconds before it can be taken again; none: once.
-    #[serde(skip_serializing_if = "is_zero")]
-    pub cooldown: i64,
+    /// Who may take it, and when again: fields of its own file.
+    #[serde(flatten)]
+    pub terms: Terms,
     #[serde(skip_serializing_if = "is_zero")]
     pub caps: i64,
     #[serde(skip_serializing_if = "is_zero")]
@@ -407,7 +403,7 @@ fn latin(c: char) -> String {
 impl Quest {
     /// A new quest `id` of `giver`, with the topics' Editor IDs it keeps for good.
     pub fn new(id: &str, giver: &str) -> Quest {
-        let mut q = Quest { id: id.into(), giver: giver.into(), off: true, count: 1, cooldown: 3600, ..Default::default() };
+        let mut q = Quest { id: id.into(), giver: giver.into(), off: true, count: 1, terms: Terms { cooldown: 3600, ..Default::default() }, ..Default::default() };
         q.settle();
         q
     }
@@ -415,6 +411,7 @@ impl Quest {
     /// Put in order what follows from the rest: a topic for each part the kind has and none
     /// for the others, no goal of another kind's.
     pub fn settle(&mut self) {
+        self.terms.settle();
         if self.kind == Kind::Graph {
             // Only what a diagram has: the rest is in its nodes.
             let whole = std::mem::take(self);
@@ -422,9 +419,7 @@ impl Quest {
                 id: whole.id,
                 off: whole.off,
                 kind: Kind::Graph,
-                level: whole.level,
-                after: whole.after,
-                cooldown: whole.cooldown,
+                terms: whole.terms,
                 form: whole.form,
                 author: whole.author,
                 edited: whole.edited,
@@ -872,8 +867,8 @@ pub struct Bundle {
 }
 
 /// 2: diagrams (`graph`), which an editor of 1 cannot read. 3: NPCs of the editor's own.
-/// 4: their level, health and route.
-pub const BUNDLE_VERSION: u32 = 4;
+/// 4: their level, health and route. 5: a quest's terms (`terms`).
+pub const BUNDLE_VERSION: u32 = 5;
 
 /// What putting in a quest of a bundle would do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1026,6 +1021,15 @@ mod tests {
         assert!(text.contains("items = [[\"Stimpak\", 2]]"), "{text}");
         assert!(!text.contains("match") && !text.contains("offer_say"), "nothing empty is written: {text}");
         assert_eq!(toml::from_str::<Quest>(&text).unwrap(), b.quests["hides"]);
+        // Its terms are fields of its own, each on a line of the file.
+        let mut q = b.quests["hides"].clone();
+        q.terms = Terms { level: 3, after: "word".into(), faction: "*".into(), cooldown: 60, cooldown_shared: true, group: true, group_min: 3 };
+        let text = toml::to_string(&q).unwrap();
+        for line in ["level = 3", "after = \"word\"", "faction = \"*\"", "cooldown = 60", "cooldown_shared = true", "group = true", "group_min = 3"] {
+            assert!(text.lines().any(|l| l == line), "{line}: {text}");
+        }
+        assert_eq!(toml::from_str::<Quest>(&text).unwrap(), q);
+        assert_eq!(serde_json::from_str::<Quest>(&serde_json::to_string(&q).unwrap()).unwrap(), q);
         let npc = &b.npcs["gssunnysmiles"];
         assert_eq!(&toml::from_str::<Npc>(&toml::to_string(npc).unwrap()).unwrap(), npc);
     }

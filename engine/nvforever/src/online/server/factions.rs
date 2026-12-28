@@ -744,6 +744,11 @@ impl Factions {
         }
     }
 
+    /// The name of `character`'s faction, if it is of one (the scripts' `p.faction`).
+    pub(in crate::online) fn name_of(&self, character: u32) -> Option<&str> {
+        Some(&self.book.as_ref()?.of(character)?.0.name)
+    }
+
     /// `character`'s faction as a bank shows it (module notes), if it is of one.
     pub(in crate::online) fn mine(&self, character: u32) -> Option<Mine> {
         let (g, rank) = self.book.as_ref()?.of(character)?;

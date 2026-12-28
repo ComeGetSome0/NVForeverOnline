@@ -436,7 +436,7 @@ impl App {
         if !q.author.is_empty() {
             ui.label(RichText::new(format!("{} {} UTC", q.author, q.edited)).weak());
         }
-        self.terms(ui, q);
+        self.terms(ui, &q.id, &mut q.terms);
         ui.add_space(8.0);
         ui.label(RichText::new(self.t("Pick a node to see its fields here.", "Выбери ноду, и здесь появятся её поля.")).weak());
         rename
@@ -736,6 +736,7 @@ impl App {
             Step::Fetch | Step::Kill | Step::End => {
                 let mut one = form::step(&n);
                 one.id.clone_from(&n.id);
+                one.terms.group = q.terms.group;
                 match n.kind {
                     Step::End => self.pay(ui, &mut one),
                     Step::Kill => self.inspect_kill(ui, &mut n, &mut one),
@@ -873,7 +874,7 @@ impl App {
                 let now = if a.after.is_empty() { none.to_string() } else { self.book.quests.get(&a.after).map_or_else(|| format!("{}?", a.after), name) };
                 egui::ComboBox::from_id_salt("after").width(200.0).selected_text(now).show_ui(ui, |ui| {
                     ui.selectable_value(&mut a.after, String::new(), none);
-                    for o in self.book.quests.values().filter(|o| o.id != q.id && o.cooldown == 0 && !o.is_dialogue()) {
+                    for o in self.book.quests.values().filter(|o| o.id != q.id && o.terms.cooldown == 0 && !o.is_dialogue()) {
                         ui.selectable_value(&mut a.after, o.id.clone(), name(o));
                     }
                 });

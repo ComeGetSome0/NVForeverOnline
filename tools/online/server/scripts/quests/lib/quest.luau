@@ -27,6 +27,14 @@
 -- id)` do the same from a terminal's window or a command, and answer `false, why` when the
 -- quest's state or its conditions say no. `quest.state(p, id)` is `none`, `taken`,
 -- `ready`, `done` or `wait` (its cooldown runs).
+--
+-- Who may take it is told by its terms too (lib/terms.luau): `level`, `after`, `faction`,
+-- `cooldown_shared`, and `group`, `group_min` for a quest that a party does together. Each
+-- of the party has such a quest as its own, and those who are near share how it goes: a
+-- kill, a word said and a step of a diagram count for all of them, the items are looked for
+-- with (and taken from) all of them, and as one turns it in all whose goal is met are paid.
+
+local terms = require("lib/terms")
 
 local M = {}
 
@@ -43,11 +51,11 @@ local WORDS = {
 		unknown = "No such quest",
 		already = "You have this quest already",
 		done_once = "You have done this quest",
-		wait = "You can take this quest again in %s",
-		need_level = "You need level %d",
 		need_item = "You need %d x %s",
 		need_quest = "Another quest comes first",
 		need = "You cannot take this quest now",
+		left_behind = "%s stays without the quest: %s",
+		cannot = "%s: %s",
 		not_taken = "You do not have this quest",
 		not_ready = "The quest's goal is not met yet",
 		taken = "Quest taken: %s",
@@ -93,16 +101,17 @@ local WORDS = {
 		pip_back = "Go back for your reward",
 		pip_back_at = "Go back for your reward: %s",
 		pip_where = "Turned in at: %s",
+		pip_group = "A quest for a party: do it together.",
 	},
 	ru = {
 		unknown = "Такого квеста нет",
 		already = "Этот квест у тебя уже есть",
 		done_once = "Ты уже выполнил этот квест",
-		wait = "Этот квест можно взять снова через %s",
-		need_level = "Нужен уровень %d",
 		need_item = "Нужно %d x %s",
 		need_quest = "Сначала выполни другой квест",
 		need = "Сейчас этот квест взять нельзя",
+		left_behind = "%s остаётся без квеста: %s",
+		cannot = "%s: %s",
 		not_taken = "У тебя нет этого квеста",
 		not_ready = "Цель квеста ещё не выполнена",
 		taken = "Квест взят: %s",
@@ -148,6 +157,7 @@ local WORDS = {
 		pip_back = "Вернуться за наградой",
 		pip_back_at = "Вернуться за наградой: %s",
 		pip_where = "Сдавать: %s",
+		pip_group = "Групповой квест: выполняйте его вместе.",
 	},
 }
 local W = WORDS[nvf.config.lang or "en"] or WORDS.en
@@ -157,17 +167,7 @@ local function say(key, ...)
 end
 M.say = say
 
--- Seconds as words: "45 s", "12 min", "3 h 20 min".
-function M.time_words(secs)
-	if secs < 60 then
-		return string.format("%d s", math.max(1, math.ceil(secs)))
-	end
-	local m = math.ceil(secs / 60)
-	if m < 60 then
-		return string.format("%d min", m)
-	end
-	return string.format("%d h %d min", math.floor(m / 60), m % 60)
-end
+M.time_words = terms.time_words
 
 local function stage_key(id)
 	return "q." .. id
@@ -177,17 +177,13 @@ local function count_key(id)
 	return "q." .. id .. ".n"
 end
 
-local function timer_name(id)
-	return "q." .. id
-end
+-- What the quest's cooldown is kept by (`terms`).
+local timer_name = stage_key
 
 -- Conditions: functions of the player answering true, or false and why.
 
-function M.level(n)
-	return function(p)
-		return p.level >= n, say("need_level", n)
-	end
-end
+M.level = terms.level
+M.faction = terms.faction
 
 function M.has(item, n)
 	n = n or 1
@@ -203,11 +199,7 @@ function M.lacks(item)
 end
 
 -- The quest `id` was done (once), is taken, or was never taken.
-function M.done(id)
-	return function(p)
-		return p:vars()[stage_key(id)] == "done", W.need_quest
-	end
-end
+M.done = terms.done
 
 function M.taken(id)
 	return function(p)
@@ -337,6 +329,40 @@ local function ready_words(def)
 	return say("ready", def.name)
 end
 
+-- Those who do the quest with the player: itself, first, and for a quest of a party's the
+-- members near it who have it too.
+function M.company(p, def)
+	if not def.group or p:vars()[stage_key(def.id)] ~= "taken" then
+		return { p }
+	end
+	local out = {}
+	for i, m in terms.company(p) do
+		if i == 1 or m:vars()[stage_key(def.id)] == "taken" then
+			table.insert(out, m)
+		end
+	end
+	return out
+end
+
+-- How many of an item the quest's company has, and taking `n` of them, from the player first.
+function M.held(p, def, item)
+	local n = 0
+	for _, m in M.company(p, def) do
+		n += m:count(item) or 0
+	end
+	return n
+end
+
+function M.take_held(p, def, item, n)
+	for _, m in M.company(p, def) do
+		local k = math.min(n, m:count(item) or 0)
+		if k > 0 then
+			m:take(item, k, "quest " .. def.id)
+			n -= k
+		end
+	end
+end
+
 local function kills(p, def)
 	return p:vars()[count_key(def.id)] or 0
 end
@@ -347,7 +373,7 @@ local function goal(p, def)
 		return false, def.own.progress(p, def)
 	end
 	if def.kind == "fetch" or def.kind == "deliver" then
-		local have = math.min(p:count(def.item), def.count)
+		local have = math.min(M.held(p, def, def.item), def.count)
 		return have >= def.count, have, def.count
 	elseif def.kind == "kill" then
 		local n = math.min(kills(p, def), def.count)
@@ -357,7 +383,8 @@ local function goal(p, def)
 	return n == 1, n, 1
 end
 
--- `none`, `taken`, `ready`, `done` or `wait`; then how far (have, of) or the seconds left.
+-- `none`, `taken`, `ready`, `done` or `wait`; then how far (have, of), or the seconds left
+-- and whether others' taking it is all that the player waits for.
 function M.state(p, id)
 	local def = quests[id]
 	if def == nil then
@@ -370,35 +397,79 @@ function M.state(p, id)
 	elseif stage == "done" then
 		return "done"
 	end
-	local left = p:timer_left(timer_name(id))
+	local left, shared = terms.wait(p, timer_name(id), def)
 	if left ~= nil then
-		return "wait", left
+		return "wait", left, shared
 	end
 	return "none"
 end
 
--- Whether the player may take the quest now: true, or false and why. Reads only, so a
--- topic's gate may ask it.
-function M.can_take(p, id)
-	local def = quests[id]
-	if def == nil then
-		return false, W.unknown
-	end
-	local state, left = M.state(p, id)
+-- Whether the player itself may take the quest: true, or false, why, and which of its terms
+-- says so (true for one who has it).
+local function able(p, def)
+	local state = M.state(p, def.id)
 	if state == "taken" or state == "ready" then
-		return false, W.already
+		return false, W.already, true
 	elseif state == "done" then
 		return false, W.done_once
-	elseif state == "wait" then
-		return false, say("wait", M.time_words(left))
+	end
+	local ok, why, term = terms.check(p, timer_name(def.id), def)
+	if not ok then
+		return false, why, term
 	end
 	for _, c in def.need or {} do
-		local ok, why = c(p)
+		ok, why = c(p)
 		if not ok then
 			return false, why or W.need
 		end
 	end
 	return true
+end
+
+-- Who takes the quest as the player does (`terms.gather`).
+local function gather(p, def)
+	return terms.gather(p, def, function(m)
+		local ok, why, term = able(m, def)
+		return ok, why, term == true
+	end)
+end
+
+-- Whether the player may take the quest now, with its party if it is a party's: true, or
+-- false, why, and which term says so. Reads only, so a topic's gate may ask it.
+function M.can_take(p, id)
+	local def = quests[id]
+	if def == nil then
+		return false, W.unknown
+	end
+	local ok, why, term = able(p, def)
+	if not ok then
+		return false, why, term
+	end
+	local list, no = gather(p, def)
+	if list == nil then
+		return false, no, "group"
+	end
+	return true
+end
+
+-- `can_take` for the topic that offers the quest. One that is not listed for want of a
+-- party or a faction, or because others took it, would leave the player guessing: it is
+-- told, once in a while. (A gate may only answer: the word goes after it.)
+local TOLD = { group = true, faction = true, shared = true }
+local TOLD_AGAIN = 120
+local told = {}
+function M.offered(p, id)
+	local ok, why, term = M.can_take(p, id)
+	if not ok and TOLD[term] then
+		local key, now = p.character_id .. "/" .. id, nvf.time.uptime()
+		if told[key] == nil or now - told[key] >= TOLD_AGAIN then
+			told[key] = now
+			nvf.after(0, function()
+				p:notify(say("cannot", quests[id].name, why))
+			end)
+		end
+	end
+	return ok
 end
 
 function M.start(p, id)
@@ -407,26 +478,37 @@ function M.start(p, id)
 		return false, why
 	end
 	local def = quests[id]
-	local v = p:vars()
-	v[stage_key(id)] = "taken"
-	v[count_key(id)] = nil
+	local list, _, behind = gather(p, def)
+	for _, b in behind do
+		p:tell(say("left_behind", b[1].name, b[2]))
+		b[1]:notify(say("cannot", def.name, b[2]))
+	end
+	terms.begin(list, timer_name(id), def)
+	for _, m in list do
+		local v = m:vars()
+		v[stage_key(id)] = "taken"
+		v[count_key(id)] = nil
+		if seen[m.character_id] then
+			seen[m.character_id][id] = nil
+		end
+	end
+	-- A party's parcel is one: its taker has it.
 	if def.kind == "deliver" then
 		p:give(def.item, def.count, "quest " .. id)
 	end
-	if seen[p.character_id] then
-		seen[p.character_id][id] = nil
+	for _, m in list do
+		m:notify(say("taken", def.name))
+		if def.text and def.text.taken then
+			m:tell(def.text.taken)
+		end
+		if def.own then
+			def.own.begin(m, def)
+		end
+		if def.on_start then
+			def.on_start(m)
+		end
+		nvf.log(m.name .. " took the quest " .. id)
 	end
-	p:notify(say("taken", def.name))
-	if def.text and def.text.taken then
-		p:tell(def.text.taken)
-	end
-	if def.own then
-		def.own.begin(p, def)
-	end
-	if def.on_start then
-		def.on_start(p)
-	end
-	nvf.log(p.name .. " took the quest " .. id)
 	return true
 end
 
@@ -439,10 +521,19 @@ function M.finish(p, id)
 	if state ~= "ready" then
 		return false, if state == "taken" then W.not_ready else W.not_taken
 	end
-	if def.kind == "fetch" or def.kind == "deliver" then
-		p:take(def.item, def.count, "quest " .. id)
+	-- Those of its company who are done too, before the items go.
+	local done = {}
+	for i, m in M.company(p, def) do
+		if i == 1 or M.state(m, id) == "ready" then
+			table.insert(done, m)
+		end
 	end
-	M.complete(p, def, reward_of(def, p))
+	if def.kind == "fetch" or def.kind == "deliver" then
+		M.take_held(p, def, def.item, def.count)
+	end
+	for _, m in done do
+		M.complete(m, def, reward_of(def, m))
+	end
 	return true
 end
 
@@ -453,7 +544,7 @@ function M.complete(p, def, r)
 	v[count_key(id)] = nil
 	if def.cooldown and def.cooldown > 0 then
 		v[stage_key(id)] = nil
-		p:timer(timer_name(id), def.cooldown)
+		terms.finish(p, timer_name(id), def)
 	else
 		v[stage_key(id)] = "done"
 	end
@@ -488,7 +579,7 @@ function M.drop(p, id)
 		return false, W.not_taken
 	end
 	if def.kind == "deliver" then
-		local have = math.min(p:count(def.item), def.count)
+		local have = math.min(p:count(def.item) or 0, def.count)
 		if have > 0 then
 			p:take(def.item, have, "quest " .. id .. " dropped")
 		end
@@ -498,6 +589,7 @@ function M.drop(p, id)
 	end
 	v[stage_key(id)] = nil
 	v[count_key(id)] = nil
+	terms.drop(p, timer_name(id))
 	p:notify(say("dropped", def.name))
 	return true
 end
@@ -507,7 +599,7 @@ function M.reset(p, id)
 	local v = p:vars()
 	v[stage_key(id)] = nil
 	v[count_key(id)] = nil
-	p:timer(timer_name(id), nil)
+	terms.forget(p, timer_name(id))
 end
 
 -- Whether a quest of this id is defined.
@@ -606,7 +698,7 @@ local function watch()
 			for _, id in order do
 				local def = quests[id]
 				if def.kind == "fetch" and v[stage_key(id)] == "taken" then
-					local n = math.min(p:count(def.item) or 0, def.count)
+					local n = math.min(M.held(p, def, def.item), def.count)
 					local was = mine[id]
 					mine[id] = n
 					if was ~= nil and n > was then
@@ -632,7 +724,13 @@ nvf.on("kill", function(killer, victim)
 		local def = quests[id]
 		if def.kind == "kill" and matches(def, victim) then
 			credit(killer, def)
-			if def.party and killer.party ~= nil then
+			if def.group then
+				for i, m in terms.company(killer) do
+					if i > 1 then
+						credit(m, def)
+					end
+				end
+			elseif def.party and killer.party ~= nil then
 				for _, m in killer:party_members() do
 					if m.character_id ~= killer.character_id and m.cell == killer.cell then
 						credit(m, def)
@@ -669,7 +767,7 @@ function M.define(def)
 	local id = def.id
 	if def.offer then
 		nvf.dialogue.gate(def.offer, function(p, _npc)
-			return (M.can_take(p, id))
+			return M.offered(p, id)
 		end)
 		nvf.dialogue.on(def.offer, function(p, _npc)
 			local ok, why = M.start(p, id)
@@ -687,10 +785,16 @@ function M.define(def)
 			if v[stage_key(id)] ~= "taken" then
 				return
 			end
-			v[count_key(id)] = 1
-			if def.done then
-				p:notify(ready_words(def))
-			else
+			for _, m in M.company(p, def) do
+				local w = m:vars()
+				if w[count_key(id)] == nil then
+					w[count_key(id)] = 1
+					if def.done then
+						m:notify(ready_words(def))
+					end
+				end
+			end
+			if not def.done then
 				M.finish(p, id)
 			end
 		end)
@@ -715,7 +819,9 @@ function M.lines(p)
 	for _, id in order do
 		local def = quests[id]
 		local state, a, b = M.state(p, id)
-		if state == "taken" and def.own then
+		if state == "wait" and b then
+			-- Others have it: no quest of this player's.
+		elseif state == "taken" and def.own then
 			table.insert(out, say("row_step", def.name, def.own.words(p, def)))
 		elseif state == "taken" then
 			table.insert(out, say("row_taken", def.name, a, b))
@@ -956,8 +1062,14 @@ function M.pipboy(p)
 		local def = quests[id]
 		local state, a, b = M.state(p, id)
 		local text = if def.place then say("pip_where", def.place) else ""
-		if state == "taken" and def.own then
-			table.insert(out, { id = id, name = def.name, text = "", state = "running", objectives = def.own.objectives(p, def) })
+		local group = if def.group then W.pip_group else ""
+		if def.group then
+			text = if text == "" then group else group .. " " .. text
+		end
+		if state == "wait" and b then
+			-- Others have it: no quest of this player's.
+		elseif state == "taken" and def.own then
+			table.insert(out, { id = id, name = def.name, text = group, state = "running", objectives = def.own.objectives(p, def) })
 		elseif state == "taken" or state == "ready" then
 			local objectives = { { text = say("pip_goal", goal_words(def), a, b), done = state == "ready", at = def.goal_at } }
 			if state == "ready" then
@@ -1061,6 +1173,7 @@ function M.commands()
 			ok, why = M.drop(on, id)
 		elseif verb == "reset" then
 			M.reset(on, id)
+			terms.free(timer_name(id))
 		else
 			ok, why = false, W.admin_help
 		end
