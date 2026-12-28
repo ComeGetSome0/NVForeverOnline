@@ -424,7 +424,7 @@ impl App {
 
     pub fn pay(&mut self, ui: &mut egui::Ui, q: &mut Quest) {
         if q.dungeon.is_some() {
-            head(ui, self.t("Items on top of any difficulty's reward", "Предметы к награде за любую сложность"));
+            head(ui, self.t("Items and perks on top of any difficulty's reward", "Предметы и перки к награде за любую сложность"));
         } else {
             head(ui, self.t("Reward", "Награда"));
             row(ui, self.t("Caps", "Крышки"), |ui| {

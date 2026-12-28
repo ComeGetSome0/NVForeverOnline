@@ -1833,6 +1833,7 @@ fn a_party_clears_a_closed_dungeon() {
     assert!(h.gate(done, &ann, &sunny) && !h.gate(done, &bob, &sunny) && !h.gate(offer, &ann, &sunny));
     let a = step(&mut h, &v, 0.5, say(&ann, done));
     assert!(a.contains(&Action::Reward { session: 7, xp: 450, caps: 300 }) && a.iter().any(|x| matches!(x, Action::Give { session: 7, item, count: 2, .. } if item == "Stimpak")), "{a:?}");
+    assert!(a.contains(&Action::Perk { session: 7, perk: "Toughness".into() }), "{a:?}");
     assert!(!h.gate(done, &ann, &sunny) && !h.gate(offer, &ann, &sunny) && !h.gate(offer, &bob, &sunny) && h.gate(offer, &cid, &sunny));
     // It rests, then Cid takes it, alone, and the place is taken off the server under his feet.
     let a = step(&mut h, &v, 0.5, say(&cid, offer));

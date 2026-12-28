@@ -186,10 +186,10 @@ local function owed(p, def)
 	return if type(v) == "table" then v else nil
 end
 
--- What a run pays one of its takers: the difficulty's caps and XP, the dungeon's things.
+-- What a run pays one of its takers: the difficulty's caps and XP, the dungeon's things and perks.
 local function pay(p, def)
 	local due = owed(p, def) or {}
-	return { caps = due.caps, xp = due.xp, items = def.dungeon.items }
+	return { caps = due.caps, xp = due.xp, items = def.dungeon.items, perks = def.dungeon.perks }
 end
 
 -- One of its takers has cleared it: paid now, or owed at its giver.
@@ -200,6 +200,9 @@ function D.cleared(p, run)
 		p:reward(run.tier.xp, run.tier.caps)
 		for _, it in run.items or {} do
 			p:give(it[1] or it.item, it[2] or it.count or 1, "dungeon " .. tostring(run.by))
+		end
+		for _, perk in run.perks or {} do
+			p:perk(perk)
 		end
 		return
 	end
@@ -249,7 +252,7 @@ function K.define(def)
 	assert(type(d) == "table", "quest.define: " .. def.id .. " has its [dungeon]")
 	assert(type(d.places) == "table" and #d.places > 0, "quest.define: " .. def.id .. " names its places")
 	assert(type(d.tiers) == "table" and #d.tiers > 0, "quest.define: " .. def.id .. " has a difficulty")
-	d.items = def.items
+	d.items, d.perks = def.items, def.perks
 	d.party = math.max(1, d.party or 4)
 	for _, t in d.tiers do
 		t.level = t.level or 1
@@ -350,7 +353,7 @@ function K.take(p, def, list, opts)
 	local ok, no = farm.take(p, FARM .. id, {
 		group = group,
 		preset = tier.loot,
-		rule = { by = def.id, name = def.name, tier = tier, limit = d.limit, offline = d.offline, items = d.items, board = opts.board },
+		rule = { by = def.id, name = def.name, tier = tier, limit = d.limit, offline = d.offline, items = d.items, perks = d.perks, board = opts.board },
 	})
 	if not ok then
 		return nil, no

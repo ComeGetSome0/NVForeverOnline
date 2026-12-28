@@ -50,7 +50,7 @@
 --
 -- A place of the editor's (dungeon.luau, online-server.md §26.289) says only where it is
 -- (`site = true`: no tiers, no pay); what goes on in it comes with each taking, `opts.rule`:
--- `{ by, name, tier, limit, offline, items, board }`, and `opts.group`, who goes in. Its
+-- `{ by, name, tier, limit, offline, items, perks, board }`, and `opts.group`, who goes in. Its
 -- `enter`, `spawns` and `exit` may be spots as well as markers, and:
 --   `leave = spot`      inside: who comes back to it is asked whether to leave;
 --   `chests = true`     every container of the cell is filled (or those `loot` names);
@@ -450,7 +450,7 @@ function M.take(p, id, opts)
 	run.cell = def.cell or def.world
 	run.exit = def.exit
 	run.boot = started_at()
-	run.by, run.name, run.items, run.board = rule.by, rule.name, rule.items, rule.board
+	run.by, run.name, run.items, run.perks, run.board = rule.by, rule.name, rule.items, rule.perks, rule.board
 	run.offline = rule.offline
 	run.tier = { level = tier.level, caps = tier.caps or 0, xp = tier.xp or 0 }
 	run.animals = n

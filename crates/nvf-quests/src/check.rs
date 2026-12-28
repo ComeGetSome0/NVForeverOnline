@@ -242,6 +242,7 @@ fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
         }
         dungeon(out, q, d, book, lang, game);
         things(out, &q.items, game, "Reward", "Награда");
+        perks(out, &q.perks, q.terms.cooldown > 0, game);
         after(out, q, &q.terms.after, book);
         lines(out, q, lang);
         return;
@@ -812,7 +813,7 @@ mod tests {
         let perk = |edid: &str| Entry { what: What::Perk, sig: *b"PERK", edid: edid.into(), name: String::new(), plugin: "FalloutNV.esm".into(), form: 3, placed: false };
         let game = Game { entries: vec![perk("Tough"), perk("Trained")], stage_perks: ["trained".to_string()].into(), ..Default::default() };
         let told = |list: &[&str], again: bool| {
-            let mut out = Out { quest: None, node: None, npc: None, row: None, list: Vec::new(), unsure: false };
+            let mut out = Out { quest: None, node: None, npc: None, row: None, site: None, list: Vec::new(), unsure: false };
             perks(&mut out, &list.iter().map(|p| p.to_string()).collect::<Vec<_>>(), again, Some(&game));
             out.list.into_iter().map(|p| p.error).collect::<Vec<bool>>()
         };

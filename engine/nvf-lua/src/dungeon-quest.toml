@@ -5,6 +5,7 @@ group = true
 group_min = 1
 cooldown = 7200
 items = [["Stimpak", 2]]
+perks = ["Toughness"]
 offer = "MPE_cellar_job_Offer"
 done = "MPE_cellar_job_Done"
 form = 8000
