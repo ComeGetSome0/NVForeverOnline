@@ -14,6 +14,9 @@
 --               for every player whatever its level; the harder the creature, the better paid.
 --   Rare item   the same, for one item an hour.
 --
+-- The closed dungeons of the quest editor that say so (lib/dungeon.luau) are a line of it
+-- too: each has its own difficulties, pay and wait, and holds the board like the rest.
+--
 -- Difficulties open with the character's level. A quest taken keeps what it asked and pays
 -- when the hour turns. Everything is in the files of board/; nothing here names
 -- a form. State: the character's variable `board` (the courier's or the bringer's quest) and
@@ -21,6 +24,7 @@
 
 local quest = require("lib/quest")
 local farm = require("lib/farm")
+local dungeon = require("lib/dungeon")
 
 local M = {}
 
@@ -44,6 +48,7 @@ local WORDS = {
 		none = "You have no job",
 		not_here = "Not enough yet: %s",
 		in_ware = "You are clearing a warehouse: its door takes you out",
+		in_dungeon = "You are clearing a closed place",
 		courier = "Courier: a parcel, by a time",
 		courier_title = "Courier",
 		courier_text = "The parcel falls with your things if you die. Farther is better paid.",
@@ -101,6 +106,7 @@ local WORDS = {
 		none = "У тебя нет задания",
 		not_here = "Пока не хватает: %s",
 		in_ware = "Ты зачищаешь склад: выход через его дверь",
+		in_dungeon = "Ты зачищаешь закрытое место",
 		courier = "Курьер: доставить посылку к сроку",
 		courier_title = "Курьер",
 		courier_text = "Если погибнешь, посылка выпадет вместе с вещами. Дальше - дороже.",
@@ -229,6 +235,12 @@ function M.can_take(p)
 		return false, say("wait", time_words(left))
 	end
 	return true
+end
+
+-- What a player who is in a closed place now is told; nil: it is in none.
+local function inside_words(p)
+	local run = farm.run(p)
+	return if run == nil then nil elseif run.by ~= nil then W.in_dungeon else W.in_ware
 end
 
 local function hold(p)
@@ -406,7 +418,7 @@ end
 function M.finish(p)
 	local job = job_of(p)
 	if job == nil then
-		return false, if farm.running(p) ~= nil then W.in_ware else W.nothing
+		return false, inside_words(p) or W.nothing
 	end
 	if p.dead then
 		return false, W.dead
@@ -426,7 +438,7 @@ end
 function M.drop(p)
 	local job = job_of(p)
 	if job == nil then
-		return false, if farm.running(p) ~= nil then W.in_ware else W.none
+		return false, inside_words(p) or W.none
 	end
 	if job.kind == "courier" then
 		take_back(p, job)
@@ -576,6 +588,18 @@ function M.ware_window(p)
 	})
 end
 
+local function dungeons_window(p)
+	dungeon.window(p, {
+		board = true,
+		also = M.can_take,
+		took = function(list)
+			for _, m in list do
+				hold(m)
+			end
+		end,
+	}, M.open)
+end
+
 -- The board's lines: what choosing each does, and its words.
 local function lines(p)
 	local out = {
@@ -595,6 +619,9 @@ local function lines(p)
 			})
 		end
 	end
+	if #dungeon.listed() > 0 then
+		table.insert(out, { words = dungeon.title, open = dungeons_window })
+	end
 	return out
 end
 
@@ -605,7 +632,7 @@ function M.open(p)
 		table.insert(list, r.words)
 	end
 	local left = p:timer_left(HOLD)
-	local goal = M.goal(p) or (if farm.running(p) ~= nil then W.in_ware else nil)
+	local goal = M.goal(p) or inside_words(p)
 	local text = if goal ~= nil then say("text_active", goal) elseif left ~= nil then say("text_wait", time_words(left)) else say("text_free", time_words(cfg.cooldown))
 	local buttons = { { id = "take", label = W.take }, { id = "finish", label = W.turn_in }, { id = "drop", label = W.drop } }
 	local farms = farm.listed(cfg.terminal)
@@ -776,6 +803,9 @@ function M.start(config)
 		end
 	end)
 	farm.share(cfg.terminal)
+	table.insert(dungeon.on_free, function(p)
+		p:timer(HOLD, nil)
+	end)
 	quest.pipboy_part(M.pipboy)
 	nvf.every(1, look)
 	nvf.after(10, check)

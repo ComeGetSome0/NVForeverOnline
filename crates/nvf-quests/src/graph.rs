@@ -369,7 +369,8 @@ impl Quest {
     /// The simple quest drawn: the same topics do the same.
     pub fn to_graph(&mut self) {
         use crate::model::Kind;
-        if self.kind == Kind::Graph {
+        // A dungeon is no node of a diagram yet.
+        if matches!(self.kind, Kind::Graph | Kind::Dungeon) {
             return;
         }
         let taker = if self.receiver.is_empty() { self.giver.clone() } else { self.receiver.clone() };
@@ -414,7 +415,7 @@ impl Quest {
                     nodes.push(talk("n3", 640, &self.giver, &self.done, &self.done_say, &self.done_answer, "n4"));
                 }
             }
-            Kind::Graph => {}
+            Kind::Graph | Kind::Dungeon => {}
         }
         nodes.push(end);
         self.nodes = nodes;
@@ -527,7 +528,7 @@ mod tests {
 
     #[test]
     fn a_simple_quest_is_drawn_with_its_topics() {
-        for kind in Kind::ALL {
+        for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::Dungeon) {
             let mut q = Quest { kind, receiver: "pete".into(), item: "GeckoHide".into(), count: 3, caps: 10, ..Quest::new("hides", "sunny") };
             if matches!(kind, Kind::Fetch | Kind::Kill) {
                 q.receiver.clear();

@@ -1,8 +1,8 @@
 --!nonstrict
 -- Quests, farms and the notice board kept by the server (tools/online/server/scripts/
 -- README.md, online-server.md §26.205, §26.255). This file only reads what there is and
--- hands it to the modules in lib/: each quest, NPC and farm is a file of its own in
--- quests/, npcs/ and farms/, the notice board's are in board/. Rows of the older layout,
+-- hands it to the modules in lib/: each quest, NPC, farm and closed place is a file of its
+-- own in quests/, npcs/, farms/ and places/, the notice board's are in board/. Rows of the older layout,
 -- all in package.toml, still work beside them.
 
 local quest = require("lib/quest")
@@ -10,6 +10,7 @@ local farm = require("lib/farm")
 local board = require("lib/board")
 local graph = require("lib/graph")
 local crowd = require("lib/people")
+local dungeon = require("lib/dungeon")
 local terms = require("lib/terms")
 local cfg = nvf.config
 local lang = cfg.lang or "en"
@@ -80,6 +81,14 @@ for key, row in own do
 end
 crowd.run()
 
+-- The closed places the dungeons are in (lib/dungeon.luau, §26.289).
+local places = {}
+for _, f in files("places") do
+	f.row.name = words(f.row, "name")
+	places[f.row.id or string.match(f.path, "[^/]+$")] = f.row
+end
+dungeon.set(places, points)
+
 -- The quests' rows: the files, then those of package.toml that no file has.
 local rows, from = {}, {}
 for _, f in files("quests") do
@@ -131,6 +140,17 @@ local function define(row)
 		end
 		def.nodes = nodes
 	end
+	-- A closed dungeon's difficulties, named in the server's language.
+	if def.dungeon ~= nil then
+		local d = table.clone(def.dungeon)
+		d.tiers = {}
+		for i, row_tier in def.dungeon.tiers or {} do
+			local tier = table.clone(row_tier)
+			tier.name = words(row_tier, "name")
+			d.tiers[i] = tier
+		end
+		def.dungeon = d
+	end
 	-- Who may take it is in its fields (lib/terms.luau).
 	if def.caps or def.xp or def.items then
 		def.reward = { caps = def.caps, xp = def.xp, items = def.items }
@@ -164,6 +184,7 @@ for _, name in nvf.files("quests", "luau") do
 end
 
 graph.run()
+dungeon.run()
 
 -- A giver's topic on how its quests stand, for a giver that names one.
 for key, who in people do

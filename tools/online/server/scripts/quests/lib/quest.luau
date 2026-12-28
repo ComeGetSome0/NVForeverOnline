@@ -41,9 +41,16 @@ local M = {}
 local quests = {}
 local order = {}
 
--- Kinds of other modules (lib/graph.luau), by name: `define(def)`, `begin(p, def)`,
--- `left(p, def)` as it is dropped, `progress(p, def)` (how far: have, of) and
--- `objectives(p, def)` for the Pip-Boy.
+-- Kinds of other modules (lib/graph.luau, lib/dungeon.luau), by name: `define(def)`,
+-- `begin(p, def)`, `left(p, def)` as it is dropped, `progress(p, def)` (how far: have, of),
+-- `words(p, def)` for a line and `objectives(p, def)` for the Pip-Boy. A kind may have too:
+--   `able(p, def)`      a condition of its own: true, or false and why
+--   `take(p, def, list, opts)`  the taking itself, before the quest is `list`'s: who of them
+--                       has taken it, or nil and why nobody has
+--   `ask(p, def)`       the offer's topic was chosen: a window of its own instead of the taking
+--   `met(p, def)`       whether the goal is met and it is to be turned in
+--   `alone = true`      a party's member who has it already is at one of its own: it does not
+--                       count among those the party needs
 M.kinds = {}
 
 local WORDS = {
@@ -67,6 +74,7 @@ local WORDS = {
 		finished = "Quest done: %s",
 		reward = "Reward: %s",
 		dropped = "Quest dropped: %s",
+		failed = "Quest failed: %s",
 		journal = "Quests",
 		nothing = "You have no quests",
 		row_taken = "%s (%d of %d)",
@@ -123,6 +131,7 @@ local WORDS = {
 		finished = "Квест выполнен: %s",
 		reward = "Награда: %s",
 		dropped = "Квест брошен: %s",
+		failed = "Квест провален: %s",
 		journal = "Квесты",
 		nothing = "У тебя нет квестов",
 		row_taken = "%s (%d из %d)",
@@ -324,10 +333,12 @@ local seen = {}
 local function ready_words(def)
 	if def.place then
 		-- "You have it all" is for things; a kill or a talk is done.
-		return say(if def.kind == "kill" or def.kind == "talk" then "ready_done" else "ready_at", def.name, def.place)
+		return say(if def.kind == "kill" or def.kind == "talk" or def.own then "ready_done" else "ready_at", def.name, def.place)
 	end
 	return say("ready", def.name)
 end
+
+M.ready_words = ready_words
 
 -- Those who do the quest with the player: itself, first, and for a quest of a party's the
 -- members near it who have it too.
@@ -370,7 +381,7 @@ end
 -- Whether the goal of a taken quest is met, and how far it is: have, of.
 local function goal(p, def)
 	if def.own then
-		return false, def.own.progress(p, def)
+		return def.own.met ~= nil and def.own.met(p, def), def.own.progress(p, def)
 	end
 	if def.kind == "fetch" or def.kind == "deliver" then
 		local have = math.min(M.held(p, def, def.item), def.count)
@@ -423,14 +434,21 @@ local function able(p, def)
 			return false, why or W.need
 		end
 	end
+	if def.own and def.own.able then
+		return def.own.able(p, def)
+	end
 	return true
 end
 
--- Who takes the quest as the player does (`terms.gather`).
-local function gather(p, def)
+-- Who takes the quest as the player does (`terms.gather`); `also(m)`: what else is asked of
+-- the others (the notice board's own wait).
+local function gather(p, def, also)
 	return terms.gather(p, def, function(m)
 		local ok, why, term = able(m, def)
-		return ok, why, term == true
+		if ok and also ~= nil then
+			ok, why = also(m)
+		end
+		return ok, why, term == true and not (def.own and def.own.alone)
 	end)
 end
 
@@ -472,13 +490,25 @@ function M.offered(p, id)
 	return ok
 end
 
-function M.start(p, id)
+-- `opts` (all optional): `also(m)`, a condition more for each who takes it; the rest is for
+-- a kind's own `take`.
+function M.start(p, id, opts)
+	opts = opts or {}
 	local ok, why = M.can_take(p, id)
+	if ok and opts.also ~= nil then
+		ok, why = opts.also(p)
+	end
 	if not ok then
 		return false, why
 	end
 	local def = quests[id]
-	local list, _, behind = gather(p, def)
+	local list, no, behind = gather(p, def, opts.also)
+	if list ~= nil and def.own and def.own.take then
+		list, no = def.own.take(p, def, list, opts)
+	end
+	if list == nil then
+		return false, no
+	end
 	for _, b in behind do
 		p:tell(say("left_behind", b[1].name, b[2]))
 		b[1]:notify(say("cannot", def.name, b[2]))
@@ -569,7 +599,8 @@ function M.complete(p, def, r)
 end
 
 -- Give a taken quest up (what `deliver` gave is taken back, as far as it is still held).
-function M.drop(p, id)
+-- `word`: what is said of it (`failed`), when it was not given up.
+function M.drop(p, id, word)
 	local def = quests[id]
 	if def == nil then
 		return false, W.unknown
@@ -590,7 +621,7 @@ function M.drop(p, id)
 	v[stage_key(id)] = nil
 	v[count_key(id)] = nil
 	terms.drop(p, timer_name(id))
-	p:notify(say("dropped", def.name))
+	p:notify(say(word or "dropped", def.name))
 	return true
 end
 
@@ -757,7 +788,7 @@ function M.define(def)
 	elseif def.kind == "talk" then
 		assert(type(def.to) == "string", "quest.define: " .. def.id .. " names the topic `to`")
 	else
-		error("quest.define: " .. def.id .. " is of no kind: fetch, deliver, kill, talk or graph")
+		error("quest.define: " .. def.id .. " is of no kind: fetch, deliver, kill, talk, graph or dungeon")
 	end
 	if def.own then
 		def.own.define(def)
@@ -770,6 +801,10 @@ function M.define(def)
 			return M.offered(p, id)
 		end)
 		nvf.dialogue.on(def.offer, function(p, _npc)
+			if def.own and def.own.ask then
+				def.own.ask(p, def)
+				return
+			end
 			local ok, why = M.start(p, id)
 			if not ok then
 				p:notify(why)
@@ -1071,7 +1106,7 @@ function M.pipboy(p)
 		elseif state == "taken" and def.own then
 			table.insert(out, { id = id, name = def.name, text = group, state = "running", objectives = def.own.objectives(p, def) })
 		elseif state == "taken" or state == "ready" then
-			local objectives = { { text = say("pip_goal", goal_words(def), a, b), done = state == "ready", at = def.goal_at } }
+			local objectives = if def.own then def.own.objectives(p, def) else { { text = say("pip_goal", goal_words(def), a, b), done = state == "ready", at = def.goal_at } }
 			if state == "ready" then
 				table.insert(objectives, { text = if def.place then say("pip_back_at", def.place) else W.pip_back, done = false, at = def.place_at })
 			end

@@ -959,7 +959,10 @@ impl Board {
         let dir = quests_package(test);
         std::fs::write(dir.join("quests/package.toml"), NOTICE).unwrap();
         std::fs::remove_dir_all(dir.join("quests/farms")).unwrap();
-        let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+        Board::with(&dir)
+    }
+    fn with(dir: &Path) -> Board {
+        let mut h = Host::new(dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
         assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
         assert_eq!(h.terminals(), vec![("MPBoard".to_string(), "quests".to_string()), ("MPWare01Exit01".to_string(), "quests".to_string())]);
         let mut v = one_player();
@@ -1121,7 +1124,7 @@ fn a_warehouse_is_cleared_for_its_loot() {
     let Some(Action::Window { window, .. }) = a.first() else { panic!("{a:?}") };
     assert_eq!((window.title.as_str(), window.list.clone()), ("Medicine", vec!["Easy: 4-4 enemies, 100 caps, 150 XP".to_string(), "Hard: 6-6 enemies, 300 caps, 450 XP".to_string()]));
     let a = b.press(&ann, "board_ware_tier", "take", Some(1));
-    assert!(a.contains(&Action::Fill { containers: "MPWare01Loot".into(), preset: "ware-meds-2".into() }), "{a:?}");
+    assert!(a.contains(&Action::Fill { containers: "MPWare01Loot".into(), preset: "ware-meds-2".into(), cell: None }), "{a:?}");
     assert!(a.contains(&Action::Teleport { session: 7, to: Target::Reference("MPWare01Enter".into()) }));
     let tags: Vec<String> = a.iter().filter_map(|x| match x { Action::Spawn { form, tag: Some(t), .. } if form == "RaiderA" => Some(t.clone()), _ => None }).collect();
     assert_eq!(tags.len(), 6, "{a:?}");
@@ -1723,5 +1726,187 @@ fn a_party_goes_through_the_nodes_together() {
         assert!(a.contains(&Action::Reward { session, xp: 0, caps: 10 }) && a.contains(&Action::Reward { session, xp: 50, caps: 100 }), "{a:?}");
     }
     let log = h.take_log();
+    assert!(!log.iter().any(|l| l.warn), "{log:?}");
+}
+
+/// The closed dungeon of the quest editor's own files (`dungeon-quest.toml`, its place and
+/// its points), in the package `dir`.
+fn put_dungeon(dir: &Path, quest: &str, place: &str) {
+    let p = dir.join("quests");
+    let point = |id: &str, cell: &str, x: f32| std::fs::write(p.join(format!("points/{id}.toml")), format!("id = '{id}'\nname = '{id}'\ncell = '{cell}'\nx = {x:?}\ny = 0.0\nz = 0.0\nyaw = 90.0\n")).unwrap();
+    for d in ["points", "places", "quests"] {
+        std::fs::create_dir_all(p.join(d)).unwrap();
+    }
+    point("cellar_in", "FakeCellar", 0.0);
+    point("cellar_1", "FakeCellar", 2000.0);
+    point("cellar_yard", "WastelandNV", -500.0);
+    std::fs::write(p.join("places/cellar.toml"), place).unwrap();
+    std::fs::write(p.join("quests/cellar_job.toml"), quest).unwrap();
+}
+
+fn windows(a: &[Action]) -> Vec<(u64, String, Vec<String>)> {
+    a.iter().filter_map(|a| if let Action::Window { session, window } = a { Some((*session, window.id.clone(), window.list.clone())) } else { None }).collect()
+}
+
+/// A closed dungeon a party takes from an NPC (26.289): moved in together, nobody else
+/// comes in, the package loaded again in the middle ends nothing, who falls has lost it, and
+/// the one who cleared it goes out by the entrance and is paid at the giver.
+#[test]
+fn a_party_clears_a_closed_dungeon() {
+    let dir = shipped_quests("dungeon");
+    put_dungeon(&dir, include_str!("dungeon-quest.toml"), include_str!("dungeon-place.toml"));
+    let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+    assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+    let (ann, bob, cid) = (who(7, "Ann"), who(8, "Bob"), who(9, "Cid"));
+    let sunny = Victim { reference: 0x0A00_0001, base: 0x0A00_0002, edid: "GSSunnySmiles".into(), name: "Sunny".into() };
+    let mut v = a_party();
+    v.players[1].level = 9;
+    let mut now = 1.0;
+    let mut step = |h: &mut Host, v: &View, secs: f64, events: Vec<Event>| -> Vec<Action> {
+        h.set_view(v.clone());
+        for e in events {
+            h.emit(e);
+        }
+        now += secs;
+        h.tick(clock(now), 8.0);
+        acts(h)
+    };
+    let say = |w: &Who, topic: &str| vec![Event::Dialogue { who: w.clone(), topic: topic.into(), speaker: sunny.clone() }];
+    let (offer, done) = ("MPE_cellar_job_Offer", "MPE_cellar_job_Done");
+    step(&mut h, &v, 0.5, vec![]);
+    assert!(h.gate(offer, &ann, &sunny) && !h.gate(done, &ann, &sunny), "{:?}", h.take_log());
+    let a = step(&mut h, &v, 0.5, say(&ann, offer));
+    // By the best of them it is the hard one, in a cell as authored, every container filled.
+    let spot = |cell: &str, x: f32| Target::Spot { cell: cell.into(), pos: [x, 0.0, 0.0], yaw: 90f32.to_radians() };
+    let spawned: Vec<(&Target, &str)> = a.iter().filter_map(|x| if let Action::Spawn { form, at, tag: Some(t), .. } = x { (form == "FakeRaider").then_some((at, t.as_str())) } else { None }).collect();
+    assert_eq!(spawned.len(), 5, "{a:?} {:?}", h.take_log());
+    assert_eq!((spawned[0].0, spawned[1].0, spawned[2].0), (&spot("FakeCellar", 2000.0), &Target::Reference("FakeCellarSpawn02".into()), &spot("FakeCellar", 2000.0)));
+    let tag = spawned[0].1.to_string();
+    assert!(a.contains(&Action::ResetCell { cell: "FakeCellar".into() }) && a.contains(&Action::Fill { containers: String::new(), preset: "ware-ammo-2".into(), cell: Some("FakeCellar".into()) }), "{a:?}");
+    for s in [7, 8] {
+        assert!(a.contains(&Action::Teleport { session: s, to: spot("FakeCellar", 0.0) }), "{a:?}");
+    }
+    h.spawned("quests", &tag, &[1, 2, 3, 4, 5]);
+    v.tagged.insert(("quests".into(), tag.clone()), 5);
+    for p in &mut v.players[..2] {
+        (p.cell, p.place, p.pos) = ("FakeCellar".into(), "FakeCellar".into(), [0.0; 3]);
+    }
+    assert!(step(&mut h, &v, 3.0, vec![]).is_empty(), "coming in is not going out: {:?}", h.take_log());
+    // Another may ask for it, and is told; walked in, it is put out.
+    assert!(h.gate(offer, &cid, &sunny));
+    let a = step(&mut h, &v, 0.5, say(&cid, offer));
+    assert!(matches!(a.as_slice(), [Action::Notify { session: 9, text }] if text.starts_with("Others are inside: free in ")), "{a:?}");
+    let a = step(&mut h, &v, 0.5, vec![Event::CellEnter { who: cid.clone(), cell: "FakeCellar".into(), from: "WastelandNV 2,0".into() }]);
+    assert!(a.contains(&Action::Teleport { session: 9, to: spot("WastelandNV", -500.0) }), "{a:?}");
+    // Quests published meanwhile: the run goes on.
+    v.tagged.insert(("quests".into(), tag.clone()), 2);
+    step(&mut h, &v, 0.5, vec![]);
+    h.reload("quests").unwrap();
+    let a = step(&mut h, &v, 3.0, vec![]);
+    assert!(!a.iter().any(|x| matches!(x, Action::Despawn { .. } | Action::ResetCell { .. } | Action::Teleport { .. })), "{a:?}");
+    h.take_actions();
+    let a = step(&mut h, &v, 2.5, vec![Event::PlayerReady { who: ann.clone() }]);
+    assert!(notices(&a).is_empty(), "{a:?}");
+    // Bob falls: it is lost to him, and he waits as if it were done.
+    let a = step(&mut h, &v, 2.5, vec![Event::Death { who: bob.clone(), killer: None }]);
+    assert!(notices(&a).contains(&"Quest failed: The cellar".to_string()), "{a:?} {:?}", h.take_log());
+    (v.players[1].cell, v.players[1].place) = ("WastelandNV 1,0".into(), "WastelandNV".into());
+    // The last of them falls: Ann is to go back.
+    v.tagged.insert(("quests".into(), tag.clone()), 0);
+    let a = step(&mut h, &v, 2.5, vec![]);
+    assert_eq!(notices(&a), ["The cellar is cleared. Take the loot and leave.", "The cellar: done, turn it in (Sunny Smiles)"], "{:?}", h.take_log());
+    assert!(!a.iter().any(|x| matches!(x, Action::Reward { .. })));
+    // The way out is the way in, once she has been away from it.
+    v.players[0].pos = [900.0, 0.0, 0.0];
+    assert!(windows(&step(&mut h, &v, 2.5, vec![])).is_empty());
+    v.players[0].pos = [100.0, 0.0, 0.0];
+    assert_eq!(windows(&step(&mut h, &v, 2.5, vec![])), [(7, "farm_door".to_string(), vec![])]);
+    let a = step(&mut h, &v, 0.1, vec![Event::Ui { who: ann.clone(), package: "quests".into(), window: "farm_door".into(), button: "leave".into(), selected: None, input: None }]);
+    assert!(a.contains(&Action::Teleport { session: 7, to: spot("WastelandNV", -500.0) }), "{a:?}");
+    (v.players[0].cell, v.players[0].place) = ("WastelandNV 0,0".into(), "WastelandNV".into());
+    let a = step(&mut h, &v, 2.5, vec![]);
+    assert!(a.contains(&Action::Despawn { tag: tag.clone() }) && a.contains(&Action::ResetCell { cell: "FakeCellar".into() }), "{a:?}");
+    // Paid at Sunny's; neither of them can take it again yet.
+    assert!(h.gate(done, &ann, &sunny) && !h.gate(done, &bob, &sunny) && !h.gate(offer, &ann, &sunny));
+    let a = step(&mut h, &v, 0.5, say(&ann, done));
+    assert!(a.contains(&Action::Reward { session: 7, xp: 450, caps: 300 }) && a.iter().any(|x| matches!(x, Action::Give { session: 7, item, count: 2, .. } if item == "Stimpak")), "{a:?}");
+    assert!(!h.gate(done, &ann, &sunny) && !h.gate(offer, &ann, &sunny) && !h.gate(offer, &bob, &sunny) && h.gate(offer, &cid, &sunny));
+    // It rests, then Cid takes it, alone, and the place is taken off the server under his feet.
+    let a = step(&mut h, &v, 0.5, say(&cid, offer));
+    assert!(notices(&a)[0].starts_with("Others are inside"), "{a:?}");
+    let a = step(&mut h, &v, 70.0, say(&cid, offer));
+    let a: Vec<Action> = a.into_iter().chain(step(&mut h, &v, 0.5, say(&cid, offer))).collect();
+    let Some(Action::Spawn { tag: Some(second), form, .. }) = a.iter().find(|x| matches!(x, Action::Spawn { .. })) else { panic!("{a:?} {:?}", h.take_log()) };
+    assert_eq!(form, "FakeGanger", "by his own level the easy one");
+    v.players[2].cell = "FakeCellar".into();
+    h.set_view(v.clone());
+    std::fs::remove_file(dir.join("quests/quests/cellar_job.toml")).unwrap();
+    h.reload("quests").unwrap();
+    let a = step(&mut h, &v, 0.1, vec![]);
+    assert!(a.contains(&Action::Despawn { tag: second.clone() }) && a.contains(&Action::Teleport { session: 9, to: spot("WastelandNV", -500.0) }), "{a:?}");
+    let log = h.take_log();
+    assert!(!log.iter().any(|l| l.warn), "{log:?}");
+}
+
+/// The same dungeon at the notice board, nobody's else to give: a line of the board, its
+/// difficulties to pick from, paid as it is cleared; the board's hour holds it and is held by
+/// it, but not when it was called off by the server's fault.
+#[test]
+fn a_closed_dungeon_is_taken_at_the_notice_board() {
+    let text = include_str!("dungeon-quest.toml").replace("giver = \"sunny\"", "giver = \"\"").replace("offer = \"MPE_cellar_job_Offer\"\ndone = \"MPE_cellar_job_Done\"\n", "").replace("party = 2\n", "party = 2\nboard = true\nchoose = true\n");
+    let place = include_str!("dungeon-place.toml").replace("exit = \"cellar_yard\"\n", "");
+    let dir = quests_package("dungeon-board");
+    std::fs::write(dir.join("quests/package.toml"), NOTICE).unwrap();
+    std::fs::remove_dir_all(dir.join("quests/farms")).unwrap();
+    put_dungeon(&dir, &text, &place);
+    let mut b = Board::with(&dir);
+    let ann = who(7, "Ann");
+    b.v.players[0].level = 9;
+    let (_, lines) = b.open(&ann);
+    assert_eq!(lines.last().unwrap(), "Closed dungeons");
+    let line = Some(lines.len() as u32 - 1);
+    let a = b.press(&ann, "board", "take", line);
+    assert_eq!(windows(&a), [(7, "dungeons".to_string(), vec!["The cellar: from 100 caps, 150 XP".to_string()])], "{:?}", b.h.take_log());
+    let a = b.press(&ann, "dungeons", "take", Some(0));
+    assert_eq!(windows(&a), [(7, "dungeon_tier".to_string(), vec!["Easy: 3-3 enemies, 100 caps, 150 XP".to_string(), "Hard: 5-5 enemies, 300 caps, 450 XP".to_string()])]);
+    let tag_of = |a: &[Action]| a.iter().find_map(|x| if let Action::Spawn { tag: Some(t), .. } = x { Some(t.clone()) } else { None }).unwrap_or_else(|| panic!("{a:?}"));
+    // None of its enemies appear: called off, and nothing is waited for.
+    let tag = tag_of(&b.press(&ann, "dungeon_tier", "take", Some(1)));
+    b.v.players[0].cell = "FakeCellar".into();
+    b.v.tagged.insert(("quests".into(), tag.clone()), 0);
+    b.step(3.0);
+    let a = b.step(20.0);
+    assert!(notices(&a).contains(&"The cellar: nobody was inside, called off".to_string()), "{a:?}");
+    let back = Action::Teleport { session: 7, to: Target::Spot { cell: "Mojave".into(), pos: [10.0, 20.0, 30.0], yaw: 0.0 } };
+    assert_eq!(a.iter().filter(|x| **x == back).count(), 1, "out once, where she stood: {a:?}");
+    b.v.players[0].cell = "Mojave -17,0".into();
+    assert!(b.h.take_log().iter().any(|l| l.warn && l.text.contains("none of its animals appeared")));
+    // Rested, it is taken anew, cleared and paid at once.
+    b.step(61.0);
+    b.step(1.0);
+    assert!(b.open(&ann).0.starts_with("One job at a time"));
+    b.press(&ann, "board", "take", line);
+    b.press(&ann, "dungeons", "take", Some(0));
+    let a = b.press(&ann, "dungeon_tier", "take", Some(1));
+    assert!(a.iter().any(|x| matches!(x, Action::Spawn { form, .. } if form == "FakeRaider")), "{a:?} {:?}", b.h.take_log());
+    let tag = tag_of(&a);
+    b.h.spawned("quests", &tag, &[1, 2, 3, 4, 5]);
+    b.v.tagged.insert(("quests".into(), tag.clone()), 5);
+    b.v.players[0].cell = "FakeCellar".into();
+    b.step(3.0);
+    assert!(b.open(&ann).0.contains("You are clearing a closed place"));
+    b.v.tagged.insert(("quests".into(), tag.clone()), 0);
+    let a = b.step(3.0);
+    assert!(a.contains(&Action::Reward { session: 7, xp: 450, caps: 300 }), "{a:?} {:?}", b.h.take_log());
+    // The board holds her for its hour, and the dungeon for its two.
+    b.v.players[0].cell = "Mojave -17,0".into();
+    b.step(12.0);
+    b.step(12.0);
+    assert!(notices(&b.press(&ann, "board", "take", line))[0].starts_with("The board has work for you again in "));
+    b.step(3700.0);
+    b.step(1.0);
+    let a = b.press(&ann, "board", "take", line);
+    assert!(matches!(windows(&a).as_slice(), [(7, w, l)] if w == "dungeons" && l[0].starts_with("[again in ")), "{a:?}");
+    let log = b.h.take_log();
     assert!(!log.iter().any(|l| l.warn), "{log:?}");
 }

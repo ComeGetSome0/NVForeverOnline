@@ -1159,13 +1159,18 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     world.set(
         "fill",
-        lua.create_function(|lua, (containers, preset): (String, String)| {
+        lua.create_function(|lua, (containers, preset, cell): (String, String, Option<String>)| {
             let (containers, preset) = (containers.trim().to_string(), preset.trim().to_string());
-            // A short beginning would name half the world's containers.
-            if !(6..=64).contains(&containers.len()) || preset.is_empty() || preset.len() > 64 {
-                return Err(mlua::Error::runtime("nvf.world.fill: the beginning of the containers' Editor IDs (6 letters at least) and a loot preset's name"));
+            let cell = cell.map(|c| c.trim().to_string());
+            if cell.as_ref().is_some_and(|c| c.is_empty() || c.len() > 64) {
+                return Err(mlua::Error::runtime("nvf.world.fill: a cell's or a worldspace's Editor ID"));
             }
-            act(lua, Action::Fill { containers, preset })
+            // A short beginning would name half the world's containers; in one cell any does.
+            let least = if cell.is_some() { 0 } else { 6 };
+            if !(least..=64).contains(&containers.len()) || preset.is_empty() || preset.len() > 64 {
+                return Err(mlua::Error::runtime("nvf.world.fill: the beginning of the containers' Editor IDs (6 letters at least, or a cell) and a loot preset's name"));
+            }
+            act(lua, Action::Fill { containers, preset, cell })
         })?,
     )?;
     world.set(

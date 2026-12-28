@@ -8,9 +8,11 @@
 //! ([`Book::free_form`]), and stay in its file, so taking a quest out moves no other's, and
 //! two people who write quests apart seldom pick the same ones.
 
+use crate::dungeon::Dungeon;
 use crate::graph::{Node, Step};
 use crate::points::Point;
 use crate::rows::{self, Row, Sort};
+use crate::sites::Site;
 use crate::terms::Terms;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,13 +87,15 @@ pub enum Kind {
     Deliver,
     Kill,
     Talk,
+    /// A closed place to clear (`dungeon`).
+    Dungeon,
     /// Drawn as a diagram (`graph`).
     Graph,
 }
 
 impl Kind {
     /// Those a form tells whole.
-    pub const ALL: [Kind; 4] = [Kind::Fetch, Kind::Deliver, Kind::Kill, Kind::Talk];
+    pub const ALL: [Kind; 5] = [Kind::Fetch, Kind::Deliver, Kind::Kill, Kind::Talk, Kind::Dungeon];
 }
 
 fn is_zero(n: &i64) -> bool {
@@ -326,6 +330,9 @@ pub struct Quest {
     pub start: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<Node>,
+    /// A closed dungeon's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dungeon: Option<Dungeon>,
 }
 
 /// A topic of a quest, by what choosing it does.
@@ -432,12 +439,26 @@ impl Quest {
         }
         self.start.clear();
         self.nodes.clear();
+        if self.kind == Kind::Dungeon {
+            self.dungeon.get_or_insert_with(Dungeon::new).settle();
+            // Its difficulties pay.
+            (self.caps, self.xp) = (0, 0);
+            self.receiver.clear();
+        } else {
+            self.dungeon = None;
+        }
         for part in [Part::Offer, Part::To, Part::Done] {
             let has = match part {
-                Part::Offer => true,
+                // The notice board alone may give a dungeon.
+                Part::Offer => self.kind != Kind::Dungeon || !self.giver.is_empty(),
                 Part::To => self.kind == Kind::Talk,
-                // A talk ends at the talk, unless its giver is to hear of it (`done` set).
-                _ => self.kind != Kind::Talk || !self.done.is_empty(),
+                // A talk ends at the talk, and a dungeon as it is cleared, unless the giver is
+                // to hear of it (`done` set).
+                _ => match self.kind {
+                    Kind::Talk => !self.done.is_empty(),
+                    Kind::Dungeon => !self.done.is_empty() && !self.giver.is_empty(),
+                    _ => true,
+                },
             };
             let made = format!("MPE_{}_{}", self.id, match part { Part::Offer => "Offer", Part::To => "To", _ => "Done" });
             let topic = match part {
@@ -461,7 +482,7 @@ impl Quest {
             self.names.clear();
             self.party = false;
         }
-        if self.kind == Kind::Talk {
+        if matches!(self.kind, Kind::Talk | Kind::Dungeon) {
             self.count = 0;
         } else {
             self.count = self.count.max(1);
@@ -483,12 +504,13 @@ impl Quest {
         ]
         .into_iter()
         .chain(self.nodes.iter_mut().flat_map(Node::texts_mut))
+        .chain(self.dungeon.iter_mut().flat_map(Dungeon::texts_mut))
         {
             w.trim();
         }
     }
 
-    /// For a talk: whether its giver hears of it at the end.
+    /// For a talk and a dungeon: whether its giver hears of it at the end.
     pub fn set_back(&mut self, back: bool) {
         self.done = if back { format!("MPE_{}_Done", self.id) } else { String::new() };
     }
@@ -549,7 +571,7 @@ impl Quest {
 
     /// Be the quest `id`, not in any file yet: with topics and numbers of its own.
     pub fn become_new(&mut self, id: &str) {
-        let back = self.kind == Kind::Talk && !self.done.is_empty();
+        let back = matches!(self.kind, Kind::Talk | Kind::Dungeon) && !self.done.is_empty();
         self.drop_forms();
         self.id = id.into();
         (self.offer, self.to, self.done) = Default::default();
@@ -607,12 +629,23 @@ fn free_form(taken: &BTreeSet<u32>, what: &str) -> u32 {
     (0..places).map(|i| FORMS.start + (first + i) % places * STEP).find(|f| !taken.contains(f)).unwrap_or(FORMS.start)
 }
 
+/// `id`, or `or` when it can name nothing, with a number when that is `taken`.
+fn free_name(id: &str, or: &str, taken: impl Fn(&str) -> bool) -> String {
+    let base = if good_id(id) { id } else { or };
+    if !taken(base) {
+        return base.into();
+    }
+    let short: String = base.chars().take(ID_MAX - 4).collect();
+    (2..).map(|n| format!("{short}_{n}")).find(|i| !taken(i)).expect("a number is free")
+}
+
 /// Who goes by a point ([`Book::by_point`]).
 #[derive(Debug, Clone, Copy)]
 pub enum By<'a> {
     Quest(&'a Quest),
     Npc(&'a Npc),
     Row(&'a rows::Id),
+    Site(&'a Site),
 }
 
 /// All the quests, NPCs and points of a package.
@@ -622,6 +655,8 @@ pub struct Book {
     pub quests: BTreeMap<String, Quest>,
     /// Places of the world (`points`).
     pub points: BTreeMap<String, Point>,
+    /// The closed dungeons' places (`sites`).
+    pub sites: BTreeMap<String, Site>,
     /// The folder of `quests/` each quest is in; one that is in none is not named.
     pub folders: BTreeMap<String, String>,
     /// Ids of quests taken out: characters may still have them, so none is given again.
@@ -681,22 +716,38 @@ impl Book {
     }
 
     /// Who goes by the point `id`: the quests with a node there, then the own NPCs who
-    /// stand there, then the server's rules.
+    /// stand there, then the server's rules and the dungeons' places.
     pub fn by_point<'a>(&'a self, id: &'a str) -> impl Iterator<Item = By<'a>> {
         let quests = self.quests.values().filter(move |q| q.nodes.iter().any(|n| n.point == id)).map(By::Quest);
         let npcs = self.npcs.values().filter(move |n| n.body.as_ref().is_some_and(|b| b.points().any(|p| p == id))).map(By::Npc);
-        quests.chain(npcs).chain(self.rows.iter().filter(move |(_, r)| r.text("point") == id).map(|(i, _)| By::Row(i)))
+        quests.chain(npcs).chain(self.rows.iter().filter(move |(_, r)| r.text("point") == id).map(|(i, _)| By::Row(i))).chain(self.sites.values().filter(move |s| s.points().any(|p| p == id)).map(By::Site))
+    }
+
+    /// The dungeons in the place `id`.
+    pub fn by_site<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Quest> {
+        self.quests.values().filter(move |q| q.dungeon.as_ref().is_some_and(|d| d.places.iter().any(|p| p == id)))
+    }
+
+    /// A free id for a place called `name`.
+    pub fn free_site(&self, name: &str) -> String {
+        free_name(&id_of(name), "place", |i| self.sites.contains_key(i))
+    }
+
+    /// Give the place `from` an id like `to`, for its dungeons too; its new id.
+    pub fn rename_site(&mut self, from: &str, to: &str) -> String {
+        let Some(mut s) = self.sites.remove(from) else { return from.into() };
+        let id = self.free_site(to);
+        for p in self.quests.values_mut().filter_map(|q| q.dungeon.as_mut()).flat_map(|d| &mut d.places).filter(|p| *p == from) {
+            p.clone_from(&id);
+        }
+        s.id.clone_from(&id);
+        self.sites.insert(id.clone(), s);
+        id
     }
 
     /// A free id for a point called `name`.
     pub fn free_point(&self, name: &str) -> String {
-        let id = id_of(name);
-        let base = if good_id(&id) { id } else { "point".into() };
-        if !self.points.contains_key(&base) {
-            return base;
-        }
-        let short: String = base.chars().take(ID_MAX - 4).collect();
-        (2..).map(|n| format!("{short}_{n}")).find(|i| !self.points.contains_key(i)).expect("a number is free")
+        free_name(&id_of(name), "point", |i| self.points.contains_key(i))
     }
 
     /// Give the point `from` an id like `to`, for all who go by it too; its new id.
@@ -709,6 +760,9 @@ impl Book {
         }
         for r in self.rows.values_mut().filter(|r| r.text("point") == from) {
             r.set("point", &id);
+        }
+        for s in self.sites.values_mut().flat_map(Site::spots_mut).filter(|s| *s == from) {
+            s.clone_from(&id);
         }
         p.id.clone_from(&id);
         self.points.insert(id.clone(), p);
@@ -747,6 +801,9 @@ impl Book {
                         let new = r.list("loot").iter().map(|l| l.rsplit_once(':').filter(|(_, p)| is(p)).map_or_else(|| l.clone(), |(c, _)| format!("{c}: {name}"))).collect();
                         r.set_list("loot", new);
                     }
+                }
+                for t in self.quests.values_mut().filter_map(|q| q.dungeon.as_mut()).flat_map(|d| &mut d.tiers).filter(|t| is(&t.loot)) {
+                    t.loot.clone_from(&name);
                 }
             }
             Sort::Event => {
@@ -799,12 +856,7 @@ impl Book {
 
     /// A free key like `id`: itself, or with a number.
     pub fn free_key(&self, id: &str) -> String {
-        let base = if good_id(id) { id } else { "npc" };
-        if !self.npcs.contains_key(base) {
-            return base.into();
-        }
-        let short: String = base.chars().take(ID_MAX - 4).collect();
-        (2..).map(|n| format!("{short}_{n}")).find(|k| !self.npcs.contains_key(k)).expect("a number is free")
+        free_name(id, "npc", |k| self.npcs.contains_key(k))
     }
 
     fn add_npc(&mut self, key: String, npc: Npc) -> String {
@@ -864,11 +916,13 @@ pub struct Bundle {
     pub npcs: Vec<Npc>,
     pub quests: Vec<Quest>,
     pub points: Vec<Point>,
+    pub sites: Vec<Site>,
 }
 
 /// 2: diagrams (`graph`), which an editor of 1 cannot read. 3: NPCs of the editor's own.
 /// 4: their level, health and route. 5: a quest's terms (`terms`).
-pub const BUNDLE_VERSION: u32 = 5;
+/// 6: closed dungeons and their places (`dungeon`, `sites`).
+pub const BUNDLE_VERSION: u32 = 6;
 
 /// What putting in a quest of a bundle would do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -887,13 +941,17 @@ impl Bundle {
         let quests: Vec<Quest> = ids.into_iter().filter_map(|id| book.quests.get(id).cloned()).collect();
         let people: BTreeSet<&str> = quests.iter().flat_map(Quest::people).collect();
         let npcs: Vec<Npc> = people.iter().filter_map(|k| book.npcs.get(*k).cloned()).collect();
-        let points: BTreeSet<&String> = quests.iter().flat_map(|q| &q.nodes).map(|n| &n.point).chain(npcs.iter().filter_map(|n| n.body.as_ref()).flat_map(Body::points)).collect();
+        let places: BTreeSet<&String> = quests.iter().filter_map(|q| q.dungeon.as_ref()).flat_map(|d| &d.places).collect();
+        let sites: Vec<Site> = places.into_iter().filter_map(|s| book.sites.get(s).cloned()).collect();
+        let stands = npcs.iter().filter_map(|n| n.body.as_ref()).flat_map(Body::points).map(String::as_str);
+        let points: BTreeSet<&str> = quests.iter().flat_map(|q| &q.nodes).map(|n| n.point.as_str()).chain(stands).chain(sites.iter().flat_map(Site::points)).collect();
         Bundle {
             nvf_quests: BUNDLE_VERSION,
             points: points.into_iter().filter_map(|p| book.points.get(p).cloned()).collect(),
             folders: quests.iter().filter_map(|q| Some((q.id.clone(), book.folders.get(&q.id)?.clone()))).collect(),
             npcs,
             quests,
+            sites,
         }
     }
 
@@ -902,7 +960,7 @@ impl Bundle {
         match b.nvf_quests {
             0 => Err("not a file of quests saved by this editor".into()),
             v if v > BUNDLE_VERSION => Err(format!("made by a newer editor (its form is {v}, this one reads {BUNDLE_VERSION})")),
-            _ => match b.quests.iter().map(|q| &q.id).chain(b.npcs.iter().map(|n| &n.key)).chain(b.points.iter().map(|p| &p.id)).find(|i| !good_id(i)) {
+            _ => match b.quests.iter().map(|q| &q.id).chain(b.npcs.iter().map(|n| &n.key)).chain(b.points.iter().map(|p| &p.id)).chain(b.sites.iter().map(|s| &s.id)).find(|i| !good_id(i)) {
                 Some(bad) => Err(format!("a name in it cannot be a file's: {bad:?}")),
                 None => Ok(b),
             },
@@ -961,12 +1019,14 @@ impl Bundle {
             book.folders.insert(id.into(), f.clone());
         }
         book.retired.remove(id);
-        // The points it goes by, where this book has none of that name.
+        // Its places and the points it goes by, where this book has none of that name.
+        let places: Vec<Site> = q.dungeon.iter().flat_map(|d| &d.places).filter(|s| !book.sites.contains_key(*s)).filter_map(|s| self.sites.iter().find(|t| t.id == *s)).cloned().collect();
         let stands = q.people().filter_map(|k| book.npcs.get(k)?.body.as_ref()).flat_map(Body::points);
-        let wanted: BTreeSet<String> = q.nodes.iter().map(|n| &n.point).chain(stands).cloned().collect();
+        let wanted: BTreeSet<String> = q.nodes.iter().map(|n| &n.point).chain(stands).cloned().chain(places.iter().flat_map(Site::points).map(str::to_string)).collect();
         for p in self.points.iter().filter(|p| p.fits() && wanted.contains(&p.id)) {
             book.points.entry(p.id.clone()).or_insert_with(|| p.clone());
         }
+        book.sites.extend(places.into_iter().map(|s| (s.id.clone(), s)));
         book.quests.insert(id.into(), q);
         book.settle_forms();
     }

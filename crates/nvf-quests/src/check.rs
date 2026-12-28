@@ -2,10 +2,12 @@
 //! saved, a warning does not.
 
 use crate::data::{Game, What};
+use crate::dungeon::{Dungeon, FOES_MAX, LIMIT, PACKS_MAX, PLACES_MAX, TIERS_MAX};
 use crate::folder::Folder;
 use crate::graph::{Node, Step, ANSWERS_MAX, NODES_MAX, SKILLS};
 use crate::model::{Body, Book, Kind, Lang, Npc, Part, Quest, Words, CARRIED_MAX, HEALTH_MAX, LEVEL_MAX, ROUTE_MAX};
 use crate::rows::{self, Row, Sort};
+use crate::sites::{spot, Site, Spot, SPAWNS_MAX};
 use crate::terms::{Terms, GROUP_MAX};
 use crate::{plugin, talk};
 use std::collections::BTreeSet;
@@ -31,6 +33,8 @@ pub struct Problem {
     pub npc: Option<String>,
     /// The server's rule it is of.
     pub row: Option<rows::Id>,
+    /// The closed dungeons' place it is of.
+    pub site: Option<String>,
     pub error: bool,
     /// In English and in Russian.
     pub text: Words,
@@ -41,6 +45,7 @@ struct Out {
     node: Option<String>,
     npc: Option<String>,
     row: Option<rows::Id>,
+    site: Option<String>,
     list: Vec<Problem>,
     /// This computer lacks a plugin the server has: a record not found may be in it.
     unsure: bool,
@@ -48,7 +53,7 @@ struct Out {
 
 impl Out {
     fn add(&mut self, error: bool, en: String, ru: String) {
-        self.list.push(Problem { quest: self.quest.clone(), node: self.node.clone(), npc: self.npc.clone(), row: self.row.clone(), error, text: Words { en, ru } });
+        self.list.push(Problem { quest: self.quest.clone(), node: self.node.clone(), npc: self.npc.clone(), row: self.row.clone(), site: self.site.clone(), error, text: Words { en, ru } });
     }
     fn error(&mut self, en: impl Into<String>, ru: impl Into<String>) {
         self.add(true, en.into(), ru.into());
@@ -85,7 +90,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
         (Some(_), Some(named), Some(g)) => named.iter().filter(ours).filter(|n| !g.order.iter().any(|o| o.eq_ignore_ascii_case(n))).collect(),
         _ => Vec::new(),
     };
-    let mut out = Out { quest: None, node: None, npc: None, row: None, list: Vec::new(), unsure: !lacks.is_empty() };
+    let mut out = Out { quest: None, node: None, npc: None, row: None, site: None, list: Vec::new(), unsure: !lacks.is_empty() };
     if !lacks.is_empty() {
         let l = lacks.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ");
         out.warn(format!("The server has plugins that are not on this computer, so their NPCs and items cannot be picked or checked here: {l}. The game fetches them when it joins the server"), format!("На сервере есть плагины, которых нет на этом компьютере, их NPC и предметы здесь не выбрать и не проверить: {l}. Игра скачает их, когда зайдёт на сервер"));
@@ -127,6 +132,18 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
     }
     out.npc = None;
     rules(&mut out, book, game);
+    for s in book.sites.values() {
+        out.site = Some(s.id.clone());
+        let first = out.list.len();
+        site(&mut out, s, book);
+        // No dungeon in it is on: it is nobody's yet.
+        if !book.by_site(&s.id).any(|q| !q.off) {
+            for p in &mut out.list[first..] {
+                p.error = false;
+            }
+        }
+    }
+    out.site = None;
     let rows: usize = folder.package.rows.iter().filter(|(id, _)| !book.quests.contains_key(*id)).map(|(_, n)| n).sum();
     let topics = rows + book.live().map(|q| q.topics().len()).sum::<usize>() + book.npcs.values().filter(|n| !n.status.is_empty()).count();
     if topics > TOPICS_MAX {
@@ -217,6 +234,18 @@ fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
         return;
     }
     let person = |k: &str| book.npcs.contains_key(k);
+    if let Some(d) = &q.dungeon {
+        if q.giver.is_empty() && !d.board {
+            out.error("Nobody gives the dungeon: choose an NPC, or list it at the notice board", "Данж неоткуда взять: выбери NPC или включи доску объявлений");
+        } else if !q.giver.is_empty() && !person(&q.giver) {
+            out.error("Who gives it is not among the NPCs", "Того, кто даёт данж, нет среди NPC");
+        }
+        dungeon(out, q, d, book, lang, game);
+        things(out, &q.items, game, "Reward", "Награда");
+        after(out, q, &q.terms.after, book);
+        lines(out, q, lang);
+        return;
+    }
     if !person(&q.giver) {
         out.error("Nobody gives the quest", "Не выбрано, кто даёт квест");
     }
@@ -240,7 +269,7 @@ fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
                 out.warn("No words for the goal: the Pip-Boy shows an Editor ID", "Нет слов для цели: в Pip-Boy будет Editor ID");
             }
         }
-        Kind::Talk | Kind::Graph => {}
+        Kind::Talk | Kind::Graph | Kind::Dungeon => {}
     }
     for (item, n) in &q.items {
         if !known(item) || item.is_empty() {
@@ -255,6 +284,97 @@ fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
     }
     after(out, q, &q.terms.after, book);
     lines(out, q, lang);
+}
+
+/// What a closed dungeon has besides the rest of a quest.
+fn dungeon(out: &mut Out, q: &Quest, d: &Dungeon, book: &Book, lang: Lang, game: Option<&Game>) {
+    if d.places.is_empty() {
+        out.error("No place chosen: make one on the World tab", "Не выбрано место: создай его на вкладке «Мир»");
+    } else if d.places.len() > PLACES_MAX {
+        out.error(format!("{} places: {PLACES_MAX} at most", d.places.len()), format!("Мест {}, а можно не больше {PLACES_MAX}", d.places.len()));
+    }
+    for p in d.places.iter().filter(|p| !book.sites.contains_key(*p)) {
+        out.error(format!("There is no place {p}"), format!("Нет места {p}"));
+    }
+    if !LIMIT.contains(&d.limit) || !LIMIT.contains(&d.offline) {
+        out.error("The time to clear it in, and the time it waits for those who left the game, are a minute to a day", "Время на зачистку и ожидание вышедших из игры: от минуты до суток");
+    }
+    if q.terms.group && !(1..=GROUP_MAX).contains(&d.party) {
+        out.error(format!("A party of 1 to {GROUP_MAX} goes in"), format!("Внутрь идёт группа от 1 до {GROUP_MAX} игроков"));
+    } else if q.terms.group && q.terms.group_min > d.party {
+        out.error(format!("The party needs {} players and only {} go in", q.terms.group_min, d.party), format!("Группе нужно игроков не меньше {}, а внутрь пустят только {}", q.terms.group_min, d.party));
+    }
+    if d.tiers.is_empty() {
+        out.error("No difficulty", "Нет ни одной сложности");
+    } else if d.tiers.len() > TIERS_MAX {
+        out.error(format!("{} difficulties: {TIERS_MAX} at most", d.tiers.len()), format!("Сложностей {}, а можно не больше {TIERS_MAX}", d.tiers.len()));
+    }
+    // A server that keeps its loot file to itself sends no presets.
+    let presets = book.rows.keys().any(|k| k.0 == Sort::Loot);
+    for (i, t) in d.tiers.iter().enumerate() {
+        let (en, ru) = match t.name.shown(lang) {
+            "" => (format!("Difficulty {}", i + 1), format!("Сложность {}", i + 1)),
+            n => (format!("Difficulty \"{n}\""), format!("Сложность «{n}»")),
+        };
+        if d.choose && d.tiers.len() > 1 {
+            out.text(&t.name, lang, &format!("{en}, name"), &format!("{ru}, название"));
+        }
+        if t.packs.is_empty() || t.packs.iter().any(Vec::is_empty) {
+            out.error(format!("{en}: a group of enemies with nobody in it"), format!("{ru}: есть пустая группа врагов"));
+        } else if t.packs.len() > PACKS_MAX {
+            out.error(format!("{en}: {PACKS_MAX} groups of enemies at most"), format!("{ru}: групп врагов не больше {PACKS_MAX}"));
+        }
+        for who in t.packs.iter().flatten() {
+            if game.is_some_and(|g| g.find(who).is_none_or(|e| !matches!(e.what, What::Npc | What::Creature))) {
+                out.unknown(format!("{en}: nobody called {who} in the game"), format!("{ru}: в игре нет никого с Editor ID {who}"));
+            }
+        }
+        if t.min < 1 || t.max < t.min || t.max > FOES_MAX {
+            out.error(format!("{en}: 1 to {FOES_MAX} enemies, no fewer at most than at least"), format!("{ru}: врагов от 1 до {FOES_MAX}, и «до» не меньше «от»"));
+        }
+        if !t.loot.is_empty() && presets && !rows::of(&book.rows, Sort::Loot).any(|(n, _)| n.eq_ignore_ascii_case(t.loot.trim())) {
+            out.error(format!("{en}: there is no loot preset {}", t.loot), format!("{ru}: нет пресета лута {}", t.loot));
+        }
+        if t.caps == 0 && t.xp == 0 && q.items.is_empty() {
+            out.warn(format!("{en}: no reward"), format!("{ru}: нет награды"));
+        }
+    }
+}
+
+/// A place of the closed dungeons.
+fn site(out: &mut Out, s: &Site, book: &Book) {
+    let who = if s.name.is_empty() { &s.id } else { &s.name };
+    if s.cell.is_empty() {
+        out.error(format!("{who}: no cell"), format!("{who}: не указана ячейка"));
+    }
+    let mut at = |text: &str, inside: bool, en: &str, ru: &str| {
+        let Some(Spot::Point(p)) = spot(text) else { return };
+        match book.points.get(p) {
+            None => out.error(format!("{who}: {en}: there is no point {p}"), format!("{who}: {ru}: нет точки {p}")),
+            Some(p) if p.cell.eq_ignore_ascii_case(&s.cell) != inside => {
+                if inside {
+                    out.error(format!("{who}: {en} is in another cell"), format!("{who}: {ru} в другой ячейке"));
+                } else {
+                    out.error(format!("{who}: {en} is inside the place"), format!("{who}: {ru} внутри самого места"));
+                }
+            }
+            Some(_) => {}
+        }
+    };
+    at(&s.enter, true, "the entrance", "вход");
+    at(&s.leave, true, "the way out", "выход изнутри");
+    at(&s.exit, false, "the spot outside", "точка снаружи");
+    for p in &s.spawns {
+        at(p, true, "a spot of enemies", "точка врагов");
+    }
+    if s.enter.is_empty() {
+        out.error(format!("{who}: no entrance"), format!("{who}: нет входа"));
+    }
+    if s.spawns.is_empty() {
+        out.error(format!("{who}: no spot for enemies to appear at"), format!("{who}: нет ни одной точки врагов"));
+    } else if s.spawns.len() > SPAWNS_MAX {
+        out.error(format!("{who}: {SPAWNS_MAX} spots of enemies at most"), format!("{who}: точек врагов не больше {SPAWNS_MAX}"));
+    }
 }
 
 /// The terms that are its own to get wrong (`after` is told of with the other quests).
