@@ -961,7 +961,10 @@ impl App {
     /// The list of the book's points alone.
     pub fn point_list(&self, ui: &mut egui::Ui, salt: impl egui::AsIdSalt, point: &mut String) {
         egui::ComboBox::from_id_salt(salt).width(230.0).selected_text(self.point_name(point)).show_ui(ui, |ui| {
-            for p in self.book.points.values() {
+            // The spots of the dungeons' places are theirs.
+            let sites: std::collections::BTreeSet<&str> = self.book.sites.values().flat_map(|s| s.points()).collect();
+            let now = point.clone();
+            for p in self.book.points.values().filter(|p| p.id == now || !sites.contains(p.id.as_str())) {
                 let place = if p.place.is_empty() { &p.cell } else { &p.place };
                 ui.selectable_value(point, p.id.clone(), format!("{} ({place})", p.name)).on_hover_text(format!("{} {} UTC\n{} {:.0}, {:.0}, {:.0}", p.author, p.made, p.cell, p.x, p.y, p.z));
             }

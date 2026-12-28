@@ -346,6 +346,8 @@ fn site(out: &mut Out, s: &Site, book: &Book) {
     let who = if s.name.is_empty() { &s.id } else { &s.name };
     if s.cell.is_empty() {
         out.error(format!("{who}: no cell"), format!("{who}: не указана ячейка"));
+    } else if s.cell.eq_ignore_ascii_case(crate::sites::MOJAVE) {
+        out.error(format!("{who}: the whole Mojave cannot be closed"), format!("{who}: всю Пустошь закрыть нельзя"));
     }
     let mut at = |text: &str, inside: bool, en: &str, ru: &str| {
         let Some(Spot::Point(p)) = spot(text) else { return };

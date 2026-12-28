@@ -154,7 +154,9 @@ the other, or to the load door that starts the way there; `false` when no way le
 256 names a package.
 
 **Loot** `nvf.world.fill("MPWare01Loot", "ware-ammo-1")`: every placed container whose Editor ID
-begins so is emptied and given a roll of that preset of the loot file, now.
+begins so is emptied and given a roll of that preset of the loot file, now. A third argument,
+a cell's or a worldspace's Editor ID, keeps it to the containers there; with it the first may be
+`""`, for every container of that place.
 
 **Quests** `nvf.quests.rule(edid, {cooldown = seconds, per = "player"|"server",
 min_players = n, message = "... {time}"})`: the server's game holds a start of that quest to
@@ -223,7 +225,8 @@ the server.
 | `quests\farms\` | a file a farm |
 | `quests\board\` | the notice board: `board.toml`, `courier.toml`, `bring.toml`, `warehouses.toml` |
 | `quests\points\` | places an admin marked in the game, a file each: `/point` writes them ("Points", below) |
-| `quests\lib\` | the code: `quest.luau`, `terms.luau`, `graph.luau`, `people.luau`, `farm.luau`, `board.luau` |
+| `quests\places\` | the places of closed dungeons, a file each: the editor's ("A closed dungeon", below) |
+| `quests\lib\` | the code: `quest.luau`, `terms.luau`, `graph.luau`, `people.luau`, `farm.luau`, `dungeon.luau`, `board.luau` |
 
 A file whose name begins with `_` is not read. `retired.toml` lists the quests taken out: what
 a character still has of one is forgotten. Rows of the older layout still work in
@@ -411,6 +414,7 @@ player for `cooldown` seconds (an hour), finished, lost or given up alike.
 | Warehouse | a kind (`kinds`) and a difficulty (`tiers`): the taker and its party beside it are moved into a free one of `places`, among the tier's enemies, its containers filled from the kind's loot preset of that tier; paid as the last enemy dies |
 | Meat, Hide | `count` of a creature's `item`; one row an hour (`rotate`), the same for every player |
 | Rare item | the same, of `rare` |
+| Closed dungeons | the quests of the kind `dungeon` that are `board = true` (below); the line is there while there are any. Taken here, one holds the board like the rest, on top of its own cooldown; taken from an NPC it does not |
 
 What a taken job asks and pays stays as it was when the hour turns. `/board free <player>`
 (admins) ends a player's wait, `/board show <player>` reads it. A warehouse needs a place in a
@@ -462,7 +466,8 @@ With no animal alive each taker is owed the tier's caps and XP, paid at the boar
 limit, the animals' bodies go, the cell's containers and items are reset and the farm rests.
 It is lost, with nothing owed, when the limit comes first, when every taker has died, or
 when none has been inside for `offline` seconds; a farm lost has no `cooldown`, only the
-farm's own `rest`. A restart closes a run under way. `/farm`
+farm's own `rest`. A restart closes a run under way; reading the package again (a Publish of the
+editor, `lua reload quests`) does not: the run goes on, with its time and its enemies. `/farm`
 shows the farms; admins have `/farm take <id>` and `/farm reset <id>`.
 
 In the plugin a farm needs: an interior cell with no way in but the script's (a door out is
@@ -473,6 +478,50 @@ animals' markers, a navmesh (animals do not walk without one), and no door in fr
 world. A farm whose `board` is a job board's terminal is behind the Farms button of that
 board's window. Empty containers named alike are filled by a loot preset
 (`economy/loot.toml`'s `[farm]`, `containers = ['MPFarm02Loot']`).
+
+**A closed dungeon** is a quest of the kind `dungeon`, made in the editor (its kind "Closed
+dungeon"; the place on the tab World): who takes it, or its party, is moved into a place that is
+free, nobody else may come in, and it is done as the last enemy falls. It is taken in a talk
+with its `giver` (the topic `offer`), at the notice board (`board = true`), or both. The terms
+are any quest's; the cooldown runs from the taking, for a dungeon lost too, and one to be done
+once that was lost can be tried again after 15 minutes. With `done` the reward is at the
+giver's; without it is paid at once.
+
+```toml
+# quests\cellar_job.toml, besides what every quest has
+kind = "dungeon"
+[dungeon]
+places = ["cellar"]   # files of places\; a free one is taken
+board = true
+choose = true         # the taker picks the difficulty; else it is by the level
+limit = 1800          # seconds to clear it
+offline = 300         # with none of them inside: lost
+party = 4             # so many go in at most, when `group = true`
+[[dungeon.tiers]]
+name = { en = "Easy", ru = "Лёгкая" }
+level = 1
+min = 6
+max = 8
+packs = [["NVCrGecko"], ["CrCoyote"]]   # one of these groups a run
+loot = "ware-ammo-1"                    # a preset of the loot file; left out: as the place has it
+caps = 200
+xp = 300
+
+# places\cellar.toml
+id = "cellar"
+name = "The old cellar"
+cell = "MyCellar"            # an interior, or a worldspace: all of it is closed meanwhile
+enter = "cellar_in"          # a file of points\, or "ref:<a marker's Editor ID>"
+exit = "cellar_yard"         # outside; left out: where each took it
+leave = "cellar_back"        # inside, what one comes up to to leave; left out, with no doors: the entrance
+spawns = ["cellar_1", "ref:MyCellarSpawn02"]
+doors = ["MyCellarExit01"]   # terminals with a door's model: used, they lead out
+loot = "MyCellarLoot"        # how the containers' Editor IDs begin; left out: all of the cell's
+rest = 300
+```
+
+A place needs a navmesh, as a farm does, and is better a cell no door leads to: a stranger who
+is in it is put out at `exit`, and without one stays (the log says so).
 
 ## The examples
 

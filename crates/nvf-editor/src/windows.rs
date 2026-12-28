@@ -19,6 +19,8 @@ pub enum For {
     Reward,
     KillName,
     KillId,
+    /// An enemy of a dungeon: of which difficulty, and of which of its groups.
+    Foe(usize, usize),
     /// A diagram's: its picked node's NPC, who appears, and the things of an answer.
     Talk,
     Spawn,
@@ -284,7 +286,7 @@ impl App {
             For::Merchant => self.t("A merchant", "Торговец"),
             For::LootItem | For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) | For::Carry => self.t("An item", "Предмет"),
             For::KillName | For::KillId => self.t("Whom to kill", "Кого убить"),
-            For::Spawn => self.t("Who appears", "Кто появится"),
+            For::Spawn | For::Foe(..) => self.t("Who appears", "Кто появится"),
             For::NewNpc | For::Like => self.t("Whom it looks like", "На кого похож"),
             For::Wear => self.t("Clothes and armour", "Одежда и броня"),
             For::Arm => self.t("A weapon", "Оружие"),
@@ -508,6 +510,10 @@ impl App {
                     }
                     Thing::Npc(k) => (format!("NPC {k}"), self.book.npcs.contains_key(k), there.npcs.contains_key(k), false),
                     Thing::Point(id) => (self.point_called(id, &there), self.book.points.contains_key(id), there.points.contains_key(id), false),
+                    Thing::Site(id) => {
+                        let name = self.book.sites.get(id).or_else(|| there.sites.get(id)).map_or(id, |s| &s.name);
+                        (format!("{} {name}", self.t("place", "место")), self.book.sites.contains_key(id), there.sites.contains_key(id), false)
+                    }
                     Thing::Row(id) => (self.rule_called(id), self.book.rows.contains_key(id), there.rows.contains_key(id), false),
                     Thing::Retired => continue,
                 };
@@ -594,6 +600,7 @@ impl App {
                         Thing::Quest(id) => self.quest_name(id, None),
                         Thing::Npc(key) => format!("NPC {key}"),
                         Thing::Point(id) => self.point_called(id, &self.folder.kept),
+                        Thing::Site(id) => format!("{} {}", self.t("place", "место"), self.site_called(id)),
                         Thing::Row(id) => self.rule_called(id),
                         Thing::Retired => "retired.toml".into(),
                     };

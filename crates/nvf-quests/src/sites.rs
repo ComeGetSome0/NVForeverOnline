@@ -14,6 +14,9 @@ pub const MOST: usize = 100;
 pub const SPAWNS_MAX: usize = 64;
 pub const DOORS_MAX: usize = 16;
 
+/// The world everybody is in: it cannot be closed for a party.
+pub const MOJAVE: &str = "WastelandNV";
+
 /// A spot that is a plugin's marker begins so.
 pub const REF: &str = "ref:";
 

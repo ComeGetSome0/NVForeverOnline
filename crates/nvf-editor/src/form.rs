@@ -115,7 +115,10 @@ impl App {
             // A field keeps its place in the text by its id: each quest has its own.
             ui.push_id(&id, |ui| {
                 rename = self.what(ui, &mut q, &mut folder);
-                self.goal(ui, &mut q);
+                match &mut q.dungeon {
+                    Some(d) => self.dungeon_form(ui, &id, d, q.terms.group),
+                    None => self.goal(ui, &mut q),
+                }
                 self.terms(ui, &id, &mut q.terms);
                 self.pay(ui, &mut q);
                 self.talk(ui, &q.clone(), &mut q);
@@ -128,6 +131,16 @@ impl App {
                 self.book.quests.insert(id.clone(), q);
                 self.book.settle_forms();
                 return;
+            }
+            if q.kind != was.kind {
+                // A click by mistake loses no dungeon.
+                if let Some(d) = q.dungeon.take() {
+                    self.dungeon_was = Some((id.clone(), d));
+                }
+                if q.kind == Kind::Dungeon {
+                    let back = self.dungeon_was.take_if(|(i, _)| *i == id).map(|(_, d)| d);
+                    crate::dungeon::begin(&mut q, back);
+                }
             }
             if q.kind == Kind::Talk && was.kind != Kind::Talk {
                 q.set_back(false);
@@ -209,15 +222,21 @@ impl App {
                     Kind::Deliver => self.t("Deliver to another", "Доставить другому"),
                     Kind::Kill => self.t("Kill", "Убить"),
                     Kind::Talk => self.t("Talk to another", "Поговорить с другим"),
+                    Kind::Dungeon => self.t("Closed dungeon", "Закрытый данж"),
                     Kind::Graph => continue,
                 };
                 ui.selectable_value(&mut q.kind, k, name);
             }
             let about = self.t("Several steps, answers to choose from, branches. There is no way back to the form but Undo all", "Несколько шагов, выбор ответов, ветки. Обратно в форму вернуть можно только кнопкой «Отменить всё»");
-            if ui.button(self.t("Turn into nodes", "Разобрать на ноды")).on_hover_text(about).clicked() {
+            let whole = self.t("A dungeon has no nodes yet", "Данж пока нельзя разобрать на ноды");
+            if ui.add_enabled(q.kind != Kind::Dungeon, egui::Button::new(self.t("Turn into nodes", "Разобрать на ноды"))).on_hover_text(about).on_disabled_hover_text(whole).clicked() {
                 q.to_graph();
             }
         });
+        if q.dungeon.is_some() {
+            self.dungeon_ways(ui, q);
+            return rename;
+        }
         self.who(ui, self.t("Who gives it", "Кто даёт"), &mut q.giver, For::Giver);
         match q.kind {
             Kind::Deliver => self.who(ui, self.t("Deliver to", "Кому доставить"), &mut q.receiver, For::Receiver),
@@ -230,7 +249,7 @@ impl App {
                     }
                 });
             }
-            Kind::Fetch | Kind::Kill | Kind::Graph => {}
+            Kind::Fetch | Kind::Kill | Kind::Graph | Kind::Dungeon => {}
         }
         rename
     }
@@ -364,6 +383,10 @@ impl App {
                 ui.label(RichText::new(self.t("once for a character", "один раз на персонажа")).weak());
             }
         });
+        let dungeon = self.book.quests.get(id).is_some_and(|q| q.dungeon.is_some());
+        if t.cooldown > 0 && dungeon {
+            row(ui, "", |ui| ui.label(RichText::new(self.t("The time runs from the taking, for a dungeon lost too", "Время идёт с момента взятия, даже если данж проигран")).weak()));
+        }
         if t.cooldown > 0 {
             row(ui, self.t("The wait is", "Ожидание"), |ui| {
                 ui.radio_value(&mut t.cooldown_shared, false, self.t("each player's own", "личное")).on_hover_text(self.t("It runs for who did the quest, from its end", "Идёт у того, кто выполнил квест, с момента сдачи"));
@@ -400,12 +423,16 @@ impl App {
     }
 
     pub fn pay(&mut self, ui: &mut egui::Ui, q: &mut Quest) {
-        head(ui, self.t("Reward", "Награда"));
-        row(ui, self.t("Caps", "Крышки"), |ui| {
-            ui.add(egui::DragValue::new(&mut q.caps).range(0..=1_000_000));
-            ui.label("XP");
-            ui.add(egui::DragValue::new(&mut q.xp).range(0..=1_000_000));
-        });
+        if q.dungeon.is_some() {
+            head(ui, self.t("Items on top of any difficulty's reward", "Предметы к награде за любую сложность"));
+        } else {
+            head(ui, self.t("Reward", "Награда"));
+            row(ui, self.t("Caps", "Крышки"), |ui| {
+                ui.add(egui::DragValue::new(&mut q.caps).range(0..=1_000_000));
+                ui.label("XP");
+                ui.add(egui::DragValue::new(&mut q.xp).range(0..=1_000_000));
+            });
+        }
         let mut out = None;
         for (i, (item, n)) in q.items.iter_mut().enumerate() {
             row(ui, if i == 0 { self.t("Items", "Предметы") } else { "" }, |ui| {
@@ -434,6 +461,9 @@ impl App {
 
     fn talk(&mut self, ui: &mut egui::Ui, now: &Quest, q: &mut Quest) {
         let lang = self.text_lang;
+        if now.topics().is_empty() {
+            return;
+        }
         head(ui, self.t("Dialogue", "Диалог"));
         ui.label(RichText::new(self.t("Each line of an answer is a subtitle of its own.", "Каждая строка ответа станет отдельным субтитром.")).weak());
         let mut people: Vec<&str> = Vec::new();
@@ -531,6 +561,13 @@ impl App {
                 q.item_name = words;
             }
             For::Reward => q.items.push((e.edid.clone(), 1)),
+            For::Foe(tier, pack) => {
+                let pack = q.dungeon.as_mut().and_then(|d| d.tiers.get_mut(tier)).and_then(|t| t.packs.get_mut(pack));
+                if let Some(pack) = pack.filter(|p| !p.contains(&e.edid)) {
+                    pack.retain(|w| !w.is_empty());
+                    pack.push(e.edid.clone());
+                }
+            }
             For::KillName | For::KillId => {
                 let (list, text) = if to == For::KillName { (&mut q.names, &e.name) } else { (&mut q.target, &e.edid) };
                 if !list.contains(text) {
@@ -565,6 +602,10 @@ impl App {
             None => {
                 *whole = q;
                 whole.id = one;
+                // A dungeon has a talk once somebody gives it.
+                if whole.dungeon.is_some() {
+                    whole.settle();
+                }
             }
         }
     }
@@ -603,7 +644,7 @@ impl For {
         match self {
             For::Giver | For::Receiver | For::Talk | For::NewNpc | For::Like => &[What::Npc],
             For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) | For::Wear | For::Arm | For::Carry => &[What::Item],
-            For::KillName | For::KillId | For::Spawn => &[What::Creature, What::Npc],
+            For::KillName | For::KillId | For::Spawn | For::Foe(..) => &[What::Creature, What::Npc],
             For::LootItem => &[What::Item],
             For::LootList => &[What::List],
             For::LootBox | For::EventBox => &[What::Container],
