@@ -642,7 +642,9 @@ mod tests {
     #[test]
     fn a_catalogue_refuses_what_cannot_run() {
         assert!(parse("[bed]\nprice = 5\n").unwrap_err().contains("no base"));
-        assert!(parse("[remove]\nbase = 'X'\n").unwrap_err().contains("one word"));
+        assert!(parse("['a bed']\nbase = 'X'\n").unwrap_err().contains("one word"));
+        // No chat command names a thing any more (§26.287), so its words are names like others.
+        assert!(parse("[remove]\nbase = 'X'\n").is_ok());
         assert!(parse("[bed]\nbase = 'X'\n[BED]\nbase = 'Y'\n").unwrap_err().contains("name of its own"));
         assert!(parse("[building]\nturn-step = 0\n").unwrap_err().contains("turn-step"));
         assert!(parse("[bed]\nbase = 'X'\ncolour = 'red'\n").unwrap_err().contains("unknown key"));

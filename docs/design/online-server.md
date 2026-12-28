@@ -15679,7 +15679,7 @@ a house for sale without Buy: the server's `house give <name> <player>`. The ser
 [design], the owner may say otherwise: a house's own account beside the player's (not taken from the player's balance: a withdrawal can't lose a house); nothing is taken back out of it but by the sale;
 caps carried, no fee.
 
-**Checked**: clippy (`-D warnings`, all targets, release) of `nvforever`, `nvf-play` and `nvf-net`. New unit tests: the account's charge, how a house stands, the pages and their lines in both languages. **Not checked**: a running game.
+**Checked**: clippy (`-D warnings`, all targets, release) of `nvforever`, `nvf-play` and `nvf-net`. Unit tests of the houses, building, bank, terminals and languages, and of the door's panel: pass (new: the account's charge, how a house stands, the pages and their lines in both languages). **Not checked**: a running game.
 
 **For the batch's live check**: a server with `housing`, `building` and a bank terminal or banker. `/house` and `/build` do nothing for a player. Buy at the door; at the bank Property > the house > put in
 caps: the page's days grow by a period for each upkeep, no more than `prepay-periods`. `house paid <name> -1`: within a second a period is taken and the owner told; with an empty account it is unpaid, and
