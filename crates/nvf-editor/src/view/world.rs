@@ -421,7 +421,7 @@ impl Reader<'_> {
                 self.look_far();
             }
             Ask::Thing(edid) => {
-                let base = self.morgue.forms.edids.get(&edid.to_ascii_lowercase()).map(|f| f.0);
+                let base = self.morgue.forms.by_edid(&edid).map(|f| f.0).or_else(|| self.still(&edid));
                 if let Some((base, path)) = base.and_then(|b| Some((b, base_object(self.lo, self.schema, b)?.world_model_path()?))) {
                     self.hold_model(&own_thing(&edid), Make::Nif { path, base });
                 }
@@ -880,7 +880,13 @@ impl Reader<'_> {
         Some((cell, self.placement(r)?.position))
     }
 
-    /// The Editor ID of the reference: it comes first in its record.
+    /// The static of the Editor ID: the forms know those of the things a player can use alone.
+    fn still(&self, edid: &str) -> Option<u32> {
+        let stat = |f: &u32| fnv_world::fields::winner(self.lo, *f).is_some_and(|(_, r)| r.header.sig == *b"STAT");
+        self.lo.index.keys().copied().find(|f| stat(f) && self.edid(*f).is_some_and(|e| e.eq_ignore_ascii_case(edid)))
+    }
+
+    /// The Editor ID of the record: it comes first in it.
     fn edid(&self, r: u32) -> Option<String> {
         let (_, record) = fnv_world::fields::winner(self.lo, r)?;
         let p = record.payload().ok()?;

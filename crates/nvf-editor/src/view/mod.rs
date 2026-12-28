@@ -854,7 +854,8 @@ mod tests {
         let v = views(hear(vec![Ask::Thing("FAKEBARREL".into()), Ask::Thing("Nothing".into()), go]));
         assert_eq!(v.model(&world::own_thing("FakeBarrel")).unwrap().high.z, 80.0);
         assert!(v.model("thing:nothing").is_none());
-        let t = v.thing_at(Vec3::new(-180.0, 160.0, 300.0), -Vec3::Z, 1000.0).unwrap();
+        // From within the room: its ceiling is at 240.
+        let t = v.thing_at(Vec3::new(-180.0, 160.0, 200.0), -Vec3::Z, 1000.0).unwrap();
         assert_eq!((t.what.as_str(), &t.sig, t.reference, t.name.as_ref()), ("FakeBarrel", b"STAT", 0xA92, None));
     }
 
