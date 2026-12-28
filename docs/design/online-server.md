@@ -15701,3 +15701,41 @@ with a party: `the_terms_of_a_quest`, `a_party_goes_through_the_nodes_together`.
 **For the batch's live check**, two players in a party and a third in none: a party's quest (the third is told it needs a party; one of the two takes it, both have it in the Pip-Boy; kills of either count
 for both; one turns it in, both are paid); a shared cooldown of 5 minutes (the third is told how long, over a Publish too; given up by both it is free); a quest for a faction by name, taken by a member
 and refused to another; a quest published before this, unchanged.
+
+### 26.289 Closed dungeons in the editor (2026-12-28, claude/project-thread-djqj2j, on top of 26.288)
+
+**Asked by the owner**: farms and warehouses easy to add in the editor; the thing is called a **closed dungeon**, and it is taken not from the board alone. For now one gets there by a talk with an NPC
+or by the notice board.
+
+**Two things** instead of a farm's one file. A **place** (`scripts/quests/places/<id>.toml`, `nvf_quests::sites`): its cell or worldspace, the entrance, the enemies' spots, the way out inside, the spot
+outside, its doors, how its containers' Editor IDs begin, its rest. A **dungeon** (`kind = "dungeon"` of a quest, `nvf_quests::dungeon`): which places, how it is taken, the times, the difficulties (level, enemies in
+groups of which one comes, loot preset, caps, XP). So one place serves several dungeons and one dungeon has several places, of which a free one is taken. A spot is a point of the book, put by the mouse, or
+`ref:<Editor ID>`, a marker a plugin has. Level, faction, party and cooldown are the terms of 26.288.
+
+**In the editor.** Quests: the kind "Closed dungeon", with its own form in place of the goal. World: the tool "+ Dungeon place" (a click is the entrance), then the place's card on the right with "+ Enemy spot" and the
+rest; the spots have their names in the view and move like any point, and are not in the list of plain points. "Take the plugin's markers" finds `<cell>Enter`, `<cell>Exit`, `<cell>Spawn01…`,
+`<cell>Exit01…` (doors) and `<cell>Loot01…`, as the warehouses' and the ranch's plugins have them. Undo takes places too. The whole Mojave cannot be a place; another world is warned of.
+
+**On the server**, `lib/dungeon.luau` is a kind of quest over `lib/farm.luau`, whose code moves the party, keeps the others out and clears up. The kinds of `lib/quest.luau` may now say who is able, how one is taken, and
+when it is met. The board has a line "Closed dungeons" while there are any: one taken
+there holds the board for its hour like any of its work, on top of its own cooldown; one taken from an NPC does not.
+
+- The **cooldown runs from the taking** [design], as the warehouses' does, for a dungeon lost too. One to be done once that was lost can be tried again after 15 minutes.
+- **A run outlives a Publish.** Before, any `lua reload quests`, so every Publish of any author, closed the farms and warehouses under way with no reward (found by reading the code). A run is now kept whole in the
+  package's store and goes on after the reload, with its time and its enemies; a restart of the server still closes it, for the enemies are gone.
+- `nvf.world.fill(containers, preset, cell?)`: with a cell only the containers there, and all of them for `""`.
+- A stranger in a place with no spot outside is not put out: the log says so.
+
+**Protocol** of the game and schema: unchanged. The editor and the server speak version **7**, a quests' file is of form 6: the server, its `scripts\quests` and every author's editor go together. A server whose scripts have
+no `lib/dungeon.luau` says so to who publishes one.
+
+**Not in this step**: an entrance by a spot in the world, a dungeon as a node of a diagram, a copy of a cell made by the editor (cells stay GECK's or `make_warehouse.py`'s), and turning the ranch and the
+warehouses into places: they work as before and are moved once this is seen live.
+
+**Checked**: clippy (`-D warnings`, all targets, release) of `nvf-quests`, `nvf-editor`, `nvf-lua` and `nvforever`; the tests of `nvf-quests`, `nvf-editor` and `nvf-lua`, with new ones that run the shipped Lua:
+`a_party_clears_a_closed_dungeon` (over a reload too), `a_closed_dungeon_is_taken_at_the_notice_board`; the form and the place's card looked at on screenshots over the tests' made-up game. **Not checked**: the real
+game's data, a running server.
+
+**For the batch's live check**, two players in a party and a third in none: make a place in `MPWare01` with "Take the plugin's markers" and a dungeon there with an NPC and the board, Publish; take it in the talk (both are
+inside, the containers are filled), Publish anything while inside (it goes on), kill all, leave by the door, the reward at the NPC; again from the board after the cooldown; the third at the board meanwhile is told
+others are inside; one run left to its time is lost with no reward; a warehouse and the ranch as before.

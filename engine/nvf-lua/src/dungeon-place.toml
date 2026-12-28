@@ -1,0 +1,9 @@
+id = "cellar"
+name = "The old cellar"
+cell = "FakeCellar"
+enter = "cellar_in"
+exit = "cellar_yard"
+spawns = ["cellar_1", "ref:FakeCellarSpawn02"]
+rest = 60
+author = "Anna"
+made = "2026-12-28 12:00"

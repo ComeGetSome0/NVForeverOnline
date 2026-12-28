@@ -8,11 +8,13 @@ use crate::windows::{For, Picker, Window};
 use eframe::egui::{self, Color32, RichText};
 use nvf_quests::check::{check, Problem};
 use nvf_quests::data::{self, Game};
+use nvf_quests::dungeon::Dungeon;
 use nvf_quests::folder::{Clash, Folder, Package, Place, Saved, Thing};
 use nvf_quests::graph::{Node, Step};
 use nvf_quests::merge;
 use nvf_quests::points::Point;
 use nvf_quests::model::{id_of, now, Book, Bundle, Kind, Lang, Quest, Words};
+use nvf_quests::sites::Site;
 use nvf_quests::wire::{Done, Put, There};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -114,10 +116,13 @@ pub struct App {
     pub taken: BTreeMap<String, Quest>,
     /// The points taken in with them, the same way.
     pub taken_points: BTreeMap<String, Point>,
+    pub taken_sites: BTreeMap<String, Site>,
     pub world: World,
     pub rules: Rules,
     /// How a kill's goal is told, while it is empty: by quest.
     pub goal_by: Option<(String, usize)>,
+    /// What a quest had as a dungeon before it was made another kind.
+    pub dungeon_was: Option<(String, Dungeon)>,
     /// The diagram on the screen.
     pub view: View,
     /// The window was asked to close with work not saved.
@@ -165,9 +170,11 @@ impl App {
             unsent: 0,
             taken: BTreeMap::new(),
             taken_points: BTreeMap::new(),
+            taken_sites: BTreeMap::new(),
             world: World::default(),
             rules: Rules::default(),
             goal_by: None,
+            dungeon_was: None,
             view: View::default(),
             closing: false,
             leave: false,
@@ -226,6 +233,7 @@ impl App {
         self.clashes.clear();
         self.taken.clear();
         self.taken_points.clear();
+        self.taken_sites.clear();
         self.read_game();
     }
 
@@ -311,8 +319,7 @@ impl App {
     fn name_points(&mut self) {
         let new: Vec<(String, String)> = self.book.points.values().filter(|p| !self.folder.kept.points.contains_key(&p.id) && !self.taken_points.contains_key(&p.id)).map(|p| (p.id.clone(), p.name.clone())).collect();
         for (id, name) in new {
-            let to = id_of(&name);
-            if id == to || id.strip_prefix(&to).and_then(|n| n.strip_prefix('_')).is_some_and(|n| n.bytes().all(|c| c.is_ascii_digit())) {
+            if named_so(&id, &id_of(&name)) {
                 continue;
             }
             let made = self.book.rename_point(&id, &name);
@@ -320,10 +327,28 @@ impl App {
         }
     }
 
+    /// The same for the places of the dungeons.
+    fn name_sites(&mut self) {
+        for s in self.book.sites.values_mut() {
+            s.name = s.name.trim().to_string();
+            s.loot = s.loot.trim().to_string();
+            s.doors.iter_mut().for_each(|d| *d = d.trim().to_string());
+            s.doors.retain(|d| !d.is_empty());
+        }
+        let new: Vec<(String, String)> = self.book.sites.values().filter(|s| !self.folder.kept.sites.contains_key(&s.id) && !self.taken_sites.contains_key(&s.id)).map(|s| (s.id.clone(), s.name.clone())).collect();
+        for (id, name) in new {
+            if !named_so(&id, &id_of(&name)) {
+                let made = self.book.rename_site(&id, &name);
+                self.world.site_renamed(&id, &made);
+            }
+        }
+    }
+
     pub fn save(&mut self) {
         self.name_ids();
         self.name_npcs();
         self.name_points();
+        self.name_sites();
         self.world.settle();
         self.look();
         // A copy of a server's may be kept unfinished: it is checked before it is published.
@@ -348,6 +373,13 @@ impl App {
             if before.is_none_or(|b| !b.same_as(p)) {
                 p.author = self.settings.author.trim().to_string();
                 p.made = when.clone();
+            }
+        }
+        for (id, s) in &mut self.book.sites {
+            let before = self.folder.kept.sites.get(id).or_else(|| self.taken_sites.get(id));
+            if before.is_none_or(|b| !b.same_as(s)) {
+                s.author = self.settings.author.trim().to_string();
+                s.made = when.clone();
             }
         }
         let order = self.game.as_ref().map(|g| g.order.clone()).unwrap_or_default();
@@ -491,6 +523,7 @@ impl App {
         self.checked = None;
         self.taken.clear();
         self.taken_points.clear();
+        self.taken_sites.clear();
         if self.folder.place.plugins != order {
             self.read_game();
         }
@@ -625,10 +658,12 @@ impl App {
     /// Take the quests `ids` of `b` in: they are written with the next save.
     pub fn put_in(&mut self, b: &Bundle, ids: &[String]) {
         let had: Vec<String> = self.book.points.keys().cloned().collect();
+        let had_sites: Vec<String> = self.book.sites.keys().cloned().collect();
         for id in ids {
             b.put(&mut self.book, id);
         }
         self.taken_points.extend(self.book.points.iter().filter(|(k, _)| !had.contains(k)).map(|(k, p)| (k.clone(), p.clone())));
+        self.taken_sites.extend(self.book.sites.iter().filter(|(k, _)| !had_sites.contains(k)).map(|(k, s)| (k.clone(), s.clone())));
         // Their numbers may have moved for the others'.
         self.taken.extend(ids.iter().filter_map(|i| Some((i.clone(), self.book.quests.get(i)?.clone()))));
         self.selected = ids.first().cloned();
@@ -662,6 +697,7 @@ impl App {
                 ("open", "pick") => self.window = Some(Window::Pick(Picker::item())),
                 ("add", "quest") => self.add_diagram(true),
                 ("add", "dialogue") => self.add_diagram(false),
+                ("add", "dungeon") => self.add_dungeon(None),
                 ("add", _) => self.add_quest(None),
                 ("node", id) => {
                     if let Some(q) = self.selected.clone() {
@@ -669,6 +705,7 @@ impl App {
                     }
                 }
                 ("world", place) => self.show_world(place),
+                ("site", id) => self.show_site(id),
                 ("rule", id) => {
                     let (w, name) = id.split_once(' ').unwrap_or((id, ""));
                     if let Some(s) = nvf_quests::rows::Sort::of_word(w) {
@@ -768,7 +805,8 @@ impl App {
             let mut list: Vec<&Problem> = self.problems.iter().collect();
             let npc = self.shown_npc();
             let rule = self.rules.picked().filter(|_| self.rules.on);
-            let shown = |p: &Problem| if self.rules.on { p.row == rule && rule.is_some() } else if npc.is_some() { p.npc == npc } else { p.quest == self.selected };
+            let site = self.world.site.as_ref().filter(|_| self.world.on);
+            let shown = |p: &Problem| if self.world.on && p.site.is_some() { p.site.as_ref() == site } else if self.rules.on { p.row == rule && rule.is_some() } else if npc.is_some() { p.npc == npc } else { p.quest == self.selected };
             list.sort_by_key(|p| (!shown(p), !p.error));
             for p in list {
                 if !p.error && (p.quest.is_some() || p.npc.is_some() || p.row.is_some()) && !shown(p) {
@@ -778,15 +816,17 @@ impl App {
                 let who = p.quest.as_ref().map(|q| format!("{q}{node}: ")).or_else(|| p.row.as_ref().map(|r| format!("{}. ", self.rule_called(r)))).unwrap_or_default();
                 let text = RichText::new(format!("{who}{}", p.text.of(words))).color(if p.error { RED } else { AMBER });
                 if ui.add(egui::Label::new(text).sense(egui::Sense::click())).clicked() {
-                    go = Some((p.quest.clone(), p.node.clone(), p.npc.clone(), p.row.clone()));
+                    go = Some((p.quest.clone(), p.node.clone(), p.npc.clone(), p.row.clone(), p.site.clone()));
                 }
             }
             if self.problems.is_empty() && self.said.is_none() && !self.stale {
                 ui.label(RichText::new(self.t("Nothing is wrong", "Ошибок нет")).weak());
             }
         });
-        if let Some((quest, node, npc, row)) = go {
-            if let Some(row) = row {
+        if let Some((quest, node, npc, row, site)) = go {
+            if let Some(site) = site {
+                self.show_site(&site);
+            } else if let Some(row) = row {
                 self.show_rule(&row);
             } else {
                 self.rules.on = false;
@@ -817,6 +857,9 @@ impl App {
                 }
                 if ui.button(self.t("Simple quest (a form)", "Простой квест (форма)")).clicked() {
                     self.add_quest(None);
+                }
+                if ui.button(self.t("Closed dungeon", "Закрытый данж")).clicked() {
+                    self.add_dungeon(None);
                 }
                 ui.separator();
                 let hint = self.t("The game's data is not read: set its folder in the settings", "Данные игры не прочитаны: укажи папку в настройках");
@@ -888,6 +931,11 @@ impl App {
             self.npc = pick_npc;
         }
     }
+}
+
+/// Whether the id is the one a name makes, or the next one like it.
+fn named_so(id: &str, to: &str) -> bool {
+    id == to || id.strip_prefix(to).and_then(|n| n.strip_prefix('_')).is_some_and(|n| n.bytes().all(|c| c.is_ascii_digit()))
 }
 
 impl eframe::App for App {

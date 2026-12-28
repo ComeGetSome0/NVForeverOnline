@@ -150,8 +150,9 @@ declare nvf: {
 		-- way there: nil until looked up, false when no way leads there.
 		way: (from: string, to: string) -> (number | boolean)?,
 		-- Every placed container whose Editor ID begins so is emptied and given a roll of
-		-- the loot file's preset.
-		fill: (containers: string, preset: string) -> number,
+		-- the loot file's preset. With a cell (or a worldspace): those in it alone, and ""
+		-- is every container there.
+		fill: (containers: string, preset: string, cell: string?) -> number,
 		lock: (reference: string, level: number?) -> number,
 		unlock: (reference: string) -> number,
 		respawn: (reference: string) -> number,

@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const FOLDER: &str = "points";
-pub const MOST: usize = 500;
+/// The places of closed dungeons have a dozen each (`sites`).
+pub const MOST: usize = 2000;
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]

@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 /// Everything with a file of its own in any of `books`.
 fn things(books: &[&Book]) -> BTreeSet<Thing> {
-    books.iter().flat_map(|b| b.npcs.keys().cloned().map(Thing::Npc).chain(b.quests.keys().cloned().map(Thing::Quest)).chain(b.points.keys().cloned().map(Thing::Point)).chain(b.rows.keys().cloned().map(Thing::Row))).collect()
+    books.iter().flat_map(|b| b.npcs.keys().cloned().map(Thing::Npc).chain(b.quests.keys().cloned().map(Thing::Quest)).chain(b.points.keys().cloned().map(Thing::Point)).chain(b.sites.keys().cloned().map(Thing::Site)).chain(b.rows.keys().cloned().map(Thing::Row))).collect()
 }
 
 /// `thing` is the same in both, but for who changed it, when, and its numbers.
@@ -23,6 +23,10 @@ pub fn same(a: &Book, b: &Book, thing: &Thing) -> bool {
             (x, y) => x.is_none() && y.is_none(),
         },
         Thing::Point(k) => match (a.points.get(k), b.points.get(k)) {
+            (Some(x), Some(y)) => x.same_as(y),
+            (x, y) => x.is_none() && y.is_none(),
+        },
+        Thing::Site(k) => match (a.sites.get(k), b.sites.get(k)) {
             (Some(x), Some(y)) => x.same_as(y),
             (x, y) => x.is_none() && y.is_none(),
         },
@@ -77,6 +81,16 @@ pub fn take(book: &mut Book, from: &Book, thing: &Thing) {
                 book.points.remove(k);
             }
         },
+        Thing::Site(k) => match from.sites.get(k) {
+            Some(s) => {
+                book.sites.insert(k.clone(), s.clone());
+            }
+            // Someone's dungeon may still be in it.
+            None if book.by_site(k).next().is_some() => {}
+            None => {
+                book.sites.remove(k);
+            }
+        },
         Thing::Row(k) => match from.rows.get(k) {
             Some(r) => {
                 book.rows.insert(k.clone(), r.clone());
@@ -93,7 +107,7 @@ pub fn take(book: &mut Book, from: &Book, thing: &Thing) {
 pub fn last(t: &Thing) -> u8 {
     match t {
         Thing::Quest(_) => 0,
-        Thing::Npc(_) | Thing::Row(_) => 1,
+        Thing::Npc(_) | Thing::Row(_) | Thing::Site(_) => 1,
         Thing::Point(_) | Thing::Retired => 2,
     }
 }
@@ -118,6 +132,7 @@ pub fn merge(base: &Book, mine: &Book, theirs: &Book) -> (Book, Vec<Clash>) {
             Thing::Quest(k) => theirs.quests.get(k).map(|q| q.author.clone()),
             Thing::Npc(k) => theirs.npcs.get(k).map(|_| String::new()),
             Thing::Point(k) => theirs.points.get(k).map(|p| p.author.clone()),
+            Thing::Site(k) => theirs.sites.get(k).map(|s| s.author.clone()),
             Thing::Row(k) => theirs.rows.get(k).map(|_| String::new()),
             Thing::Retired => None,
         };

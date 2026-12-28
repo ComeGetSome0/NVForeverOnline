@@ -978,6 +978,17 @@ fn spot_of(online_state: &OnlineState, rt: &nvf_play::script::Runtime, t: &Targe
     }
 }
 
+/// The cells `cell` names: a cell, or a worldspace's, every one of its grid (§26.209; a farm
+/// under the sky).
+fn cells_of(game: &fnv_game::Game, cell: &str) -> Result<std::collections::BTreeSet<FormId>, String> {
+    let c = form(game, cell).ok_or_else(|| format!("no cell {cell:?}"))?;
+    match game.data.sig(c) {
+        Some(s) if s == *b"CELL" => Ok(std::iter::once(c).collect()),
+        Some(s) if s == *b"WRLD" => Ok(game.world.placed.world_grid.get(&c).map(|g| g.values().copied().collect()).unwrap_or_default()),
+        _ => Err(format!("{cell:?} is no cell and no worldspace")),
+    }
+}
+
 /// The kind of a script's operations (`script:<package>`), made once a package.
 fn op_kind(package: &str) -> &'static str {
     static KINDS: Mutex<BTreeMap<String, &'static str>> = Mutex::new(BTreeMap::new());
@@ -1133,13 +1144,7 @@ fn act(
         // The host's own rows are taken in `scripts_server`, before this.
         Action::Despawn { .. } | Action::Manner { .. } => return Err("it is made with the host's tags".into()),
         Action::ResetCell { cell } => {
-            // A cell, or a worldspace: every cell of its grid (§26.209; a farm under the sky).
-            let c = form(&rt.game, cell).ok_or_else(|| format!("no cell {cell:?}"))?;
-            let cells: std::collections::BTreeSet<FormId> = match rt.game.data.sig(c) {
-                Some(s) if s == *b"CELL" => std::iter::once(c).collect(),
-                Some(s) if s == *b"WRLD" => sim.world.placed.world_grid.get(&c).map(|g| g.values().copied().collect()).unwrap_or_default(),
-                _ => return Err(format!("{cell:?} is no cell and no worldspace")),
-            };
+            let cells = cells_of(&rt.game, cell)?;
             let players: std::collections::BTreeSet<FormId> = online_state.peers.stand_ins(sessions).into_values().filter_map(|(a, _)| a).collect();
             let (n, gone) = nvf_play::script::with_world(rt, sim, |rt| {
                 // The litter first: a body that has a clock is not reset only to go.
@@ -1148,13 +1153,15 @@ fn act(
             });
             info!("lua[{package}]: {cell} reset ({} cells): {n} objects back as authored, {gone} left lying taken away", cells.len());
         }
-        Action::Fill { containers, preset } => {
+        Action::Fill { containers, preset, cell } => {
             let p = super::loot::preset(preset).ok_or_else(|| format!("no loot preset {preset:?} (server.toml's loot file)"))?;
-            let n = super::world_loot::fill_now(online_state, chars, persist, sim, rt, containers, p, package);
+            let cells = cell.as_deref().map(|c| cells_of(&rt.game, c)).transpose()?;
+            let n = super::world_loot::fill_now(online_state, chars, persist, sim, rt, containers, cells.as_ref(), p, package);
+            let place = cell.as_deref().map(|c| format!(" in {c}")).unwrap_or_default();
             if n == 0 {
-                return Err(format!("no placed container's Editor ID begins with {containers:?}"));
+                return Err(format!("no placed container's Editor ID begins with {containers:?}{place}"));
             }
-            info!("lua[{package}]: {n} containers {containers}... filled from [{preset}]");
+            info!("lua[{package}]: {n} containers {containers}...{place} filled from [{preset}]");
         }
         Action::Reward { session, xp, caps } => {
             let s = live(*session)?;

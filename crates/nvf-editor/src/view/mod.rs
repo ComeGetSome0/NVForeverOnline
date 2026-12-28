@@ -9,6 +9,7 @@ mod far;
 mod fake;
 mod gl;
 mod model;
+mod sites;
 mod tab;
 mod tree;
 mod world;

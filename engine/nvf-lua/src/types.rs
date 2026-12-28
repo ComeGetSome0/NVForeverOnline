@@ -361,8 +361,9 @@ pub enum Action {
     /// authored now: emptied containers, taken items, the dead placed there.
     ResetCell { cell: String },
     /// Every placed container whose Editor ID begins with `containers` is emptied and given
-    /// a roll of the loot file's `preset` now.
-    Fill { containers: String, preset: String },
+    /// a roll of the loot file's `preset` now. With `cell` (a cell's or a worldspace's Editor
+    /// ID) those in it alone, and an empty `containers` is every one there.
+    Fill { containers: String, preset: String, cell: Option<String> },
     /// XP and caps for a player, as an event's reward is given (the `xp_reward` hook asked).
     Reward { session: u64, xp: u32, caps: u32 },
     /// A reference locked (at `level`, 0 to 100) or unlocked.

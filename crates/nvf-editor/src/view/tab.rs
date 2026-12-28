@@ -16,11 +16,13 @@ use nvf_quests::model::{now, By, Npc, ROUTE_MAX};
 use nvf_quests::folder::Thing;
 use nvf_quests::points::{Point, MOST};
 use nvf_quests::rows::{self, Id, Row, Sort};
+use nvf_quests::sites::Site;
+use super::sites::At;
 use std::collections::BTreeMap;
 
 /// What a click in the view does.
 #[derive(Debug, Clone, PartialEq, Default)]
-enum Tool {
+pub(super) enum Tool {
     #[default]
     Pick,
     Point,
@@ -31,6 +33,10 @@ enum Tool {
     Put(String),
     /// One more point of an NPC's route.
     Stop(String),
+    /// A new place for closed dungeons: where one comes in.
+    Site,
+    /// A spot of the place.
+    Spot(String, At),
 }
 
 /// What the held button does.
@@ -50,14 +56,14 @@ enum Hold {
 /// the safe zone or respawn point that is there. One of those on a reference of the game
 /// has no point.
 #[derive(Debug, Clone, PartialEq, Default)]
-struct Picked {
-    point: String,
-    npc: Option<String>,
-    row: Option<Id>,
+pub(super) struct Picked {
+    pub point: String,
+    pub npc: Option<String>,
+    pub row: Option<Id>,
 }
 
 impl Picked {
-    fn point(id: impl Into<String>) -> Picked {
+    pub fn point(id: impl Into<String>) -> Picked {
         Picked { point: id.into(), ..Default::default() }
     }
 
@@ -73,7 +79,7 @@ const ROUTE: Color32 = Color32::from_rgb(150, 205, 255);
 /// The rules that have a spot in the world, with what they are called here.
 const SPOTS: [Sort; 2] = [Sort::Zone, Sort::Respawn];
 
-type State = (BTreeMap<String, Point>, BTreeMap<String, Npc>, BTreeMap<Id, Row>);
+type State = (BTreeMap<String, Point>, BTreeMap<String, Npc>, BTreeMap<Id, Row>, BTreeMap<String, Site>);
 
 pub struct World {
     pub on: bool,
@@ -81,15 +87,23 @@ pub struct World {
     /// The game's folders are looked at anew: they may have changed.
     pub anew: bool,
     /// The camera has had its first place.
-    begun: bool,
-    tool: Tool,
-    picked: Option<Picked>,
+    pub(super) begun: bool,
+    pub(super) tool: Tool,
+    pub(super) picked: Option<Picked>,
+    /// The place of dungeons whose card is on the right while no point is picked.
+    pub site: Option<String>,
+    /// The dungeon the next new place is for.
+    pub(super) site_for: Option<String>,
+    /// The place whose cell is looked through for a plugin's markers.
+    pub(super) seeks: Option<String>,
+    /// The marker the camera goes to once it is found.
+    pub(super) marker: Option<String>,
     hold: Option<Hold>,
     find: String,
     /// The spot a new NPC is chosen for.
     spot: Option<(Vec3, f32)>,
     /// What was clicked that is not the author's.
-    about: Option<String>,
+    pub(super) about: Option<String>,
     /// The game's own speed of flight, times this.
     speed: f32,
     /// Where the camera goes once its place is known.
@@ -111,6 +125,10 @@ impl Default for World {
             begun: false,
             tool: Tool::Pick,
             picked: None,
+            site: None,
+            site_for: None,
+            seeks: None,
+            marker: None,
             hold: None,
             find: String::new(),
             spot: None,
@@ -139,6 +157,13 @@ impl World {
             p.point = to.to_string();
         }
     }
+
+    /// The place `from` has another id.
+    pub fn site_renamed(&mut self, from: &str, to: &str) {
+        if let Some(s) = self.site.as_mut().filter(|s| *s == from) {
+            *s = to.to_string();
+        }
+    }
 }
 
 fn round(v: f32) -> f32 {
@@ -150,7 +175,7 @@ fn turn(yaw: f32) -> f32 {
     round(yaw.rem_euclid(360.0)) % 360.0
 }
 
-fn spot(p: &Point) -> Vec3 {
+pub(super) fn spot(p: &Point) -> Vec3 {
     Vec3::new(p.x, p.y, p.z)
 }
 
@@ -188,6 +213,7 @@ impl App {
         if was != self.world.on {
             self.world.settle();
             self.world.tool = Tool::Pick;
+            self.world.site_for = None;
             if was {
                 self.keep_place();
             }
@@ -241,7 +267,7 @@ impl App {
         self.go_to(Picked::point(id));
     }
 
-    fn go_to(&mut self, p: Picked) {
+    pub(super) fn go_to(&mut self, p: Picked) {
         match self.place_of(&p) {
             Some(Some((cell, at))) => self.world.view.look_at(&cell, at),
             // The reader is still looking for it.
@@ -332,6 +358,7 @@ impl App {
             let gone = matches!(row, Some(None)) || (p.row.is_none() && !self.book.points.contains_key(&p.point));
             self.world.picked = (!gone).then_some(p);
         }
+        self.sites_still_there();
         if let Some(p) = self.world.later.take() {
             if self.world.picked.as_ref() == Some(&p) {
                 self.go_to(p);
@@ -341,7 +368,7 @@ impl App {
 
     /// Note what was done, once it is done, and go back or on by the keys.
     fn steps(&mut self, ui: &egui::Ui) {
-        let now = (self.book.points.clone(), self.book.npcs.clone(), self.spots());
+        let now = (self.book.points.clone(), self.book.npcs.clone(), self.spots(), self.book.sites.clone());
         let writes = ui.ctx().text_edit_focused();
         let busy = writes || self.world.hold.is_some() || ui.input(|i| i.pointer.any_down());
         let w = &mut self.world;
@@ -370,7 +397,7 @@ impl App {
         let Some(to) = (if back { &mut w.past } else { &mut w.again }).pop() else { return };
         let from = w.calm.replace(to.clone());
         (if back { &mut w.again } else { &mut w.past }).extend(from);
-        (self.book.points, self.book.npcs) = (to.0, to.1);
+        (self.book.points, self.book.npcs, self.book.sites) = (to.0, to.1, to.3);
         self.book.rows.retain(|(s, _), _| !SPOTS.contains(s));
         self.book.rows.extend(to.2);
     }
@@ -406,6 +433,10 @@ impl App {
                 let r = r.on_disabled_hover_text(self.t("Pick an NPC of yours first", "Сначала выбери своего NPC"));
                 if r.on_hover_text(self.t("Click where the NPC goes next; with Shift several points one after another", "Кликни, куда NPC идёт дальше; с Shift несколько точек подряд")).clicked() {
                     self.world.tool = who.map_or(Tool::Pick, Tool::Stop);
+                }
+                let about = self.t("A place for closed dungeons: open its cell and click where one comes in", "Место для закрытого данжа: открой его cell и кликни, где вход");
+                if ui.selectable_label(tool == Tool::Site, self.t("+ Dungeon place", "+ Место данжа")).on_hover_text(about).clicked() {
+                    self.world.tool = Tool::Site;
                 }
             });
             ui.separator();
@@ -469,7 +500,7 @@ impl App {
         }
     }
 
-    fn sort_colour(sort: Sort) -> Color32 {
+    pub(super) fn sort_colour(sort: Sort) -> Color32 {
         if sort == Sort::Zone { Color32::from_rgb(90, 215, 235) } else { Color32::from_rgb(225, 140, 255) }
     }
 
@@ -486,6 +517,7 @@ impl App {
         };
         let mut go = None;
         let mut place_it = None;
+        let mut site = None;
         let picked = self.world.picked.clone();
         let half = ui.available_height() * 0.45;
         egui::ScrollArea::vertical().id_salt("own places").max_height(half).auto_shrink([false, true]).show(ui, |ui| {
@@ -541,11 +573,13 @@ impl App {
                 }
             }
             ui.add_space(4.0);
+            site = self.site_list(ui, &fits);
+            ui.add_space(4.0);
             ui.label(RichText::new(self.t("Points", "Точки")).small().strong());
             let mut any = false;
             // Where one of those above stands is told by them.
             let theirs = self.book.npcs.values().filter_map(|n| n.body.as_ref()).flat_map(|b| b.points()).map(String::as_str);
-            let theirs: Vec<&str> = theirs.chain(self.book.rows.iter().filter(|((s, _), _)| SPOTS.contains(s)).map(|(_, r)| r.text("point"))).collect();
+            let theirs: Vec<&str> = theirs.chain(self.book.rows.iter().filter(|((s, _), _)| SPOTS.contains(s)).map(|(_, r)| r.text("point"))).chain(self.book.sites.values().flat_map(Site::points)).collect();
             for p in self.book.points.values().filter(|p| !theirs.contains(&p.id.as_str()) && fits(&format!("{} {} {}", p.name, p.place, p.cell))) {
                 any = true;
                 let on = picked.as_ref().is_some_and(|s| s.point == p.id && s.npc.is_none() && s.row.is_none());
@@ -594,6 +628,9 @@ impl App {
                 self.world.view.open(&p);
             }
         }
+        if let Some(id) = site {
+            self.show_site(&id);
+        }
         if let Some(key) = place_it {
             self.world.tool = Tool::Put(key);
         }
@@ -603,6 +640,9 @@ impl App {
     fn picked_form(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         let Some(picked) = self.world.picked.clone() else {
+            if let Some(id) = self.world.site.clone() {
+                return self.site_form(ui, &id);
+            }
             ui.label(RichText::new(self.t("Nothing is picked", "Ничего не выбрано")).weak());
             ui.add_space(6.0);
             ui.label(RichText::new(self.t("Choose a place on the left. Hold the right button to look around, fly with W A S D. The buttons with a plus above put one where you click; then drag it, turn it by its ring, lift it by its arrow. A safe zone is made wider by its edge.", "Выбери место слева. С зажатой правой кнопкой смотри вокруг, летай на W A S D. Кнопки с плюсом сверху ставят туда, куда кликнешь; потом переноси мышью, крути за кольцо, поднимай за стрелку. Safe zone растягивается за край.")).weak());
@@ -638,6 +678,7 @@ impl App {
                 }
                 ui.add_space(4.0);
             }
+            self.site_of_point(ui, &p.id);
             head(ui, self.t("Point", "Точка"));
             // Where only the rule goes by the point, its name is the rule's.
             if picked.row.is_none() || self.book.by_point(&p.id).nth(1).is_some() {
@@ -673,6 +714,7 @@ impl App {
                     By::Quest(q) => (Thing::Quest(q.id.clone()), self.quest_name(&q.id, None)),
                     By::Npc(n) => (Thing::Npc(n.key.clone()), format!("NPC {}", self.called(&n.key))),
                     By::Row(id) => (Thing::Row(id.clone()), self.rule_called(id)),
+                    By::Site(s) => (Thing::Site(s.id.clone()), format!("{} {}", self.t("place", "место"), self.site_called(&s.id))),
                 })
                 .collect();
             if picked.row.is_none() || !users.is_empty() {
@@ -683,6 +725,11 @@ impl App {
             }
             for (what, name) in users {
                 if ui.link(name).clicked() {
+                    if let Thing::Site(id) = &what {
+                        self.world.site = Some(id.clone());
+                        self.world.picked = None;
+                        continue;
+                    }
                     match what {
                         Thing::Quest(id) => (self.selected, self.npc) = (Some(id), None),
                         Thing::Npc(key) => self.npc = Some(key),
@@ -769,7 +816,7 @@ impl App {
 
     /// Take away what is picked: a point nobody goes by, or an NPC from its place (and the
     /// place with it when no one else needs it); a rule goes with its point likewise.
-    fn take_away(&mut self) {
+    pub(super) fn take_away(&mut self) {
         let Some(p) = self.world.picked.clone() else { return };
         if let Some(b) = p.npc.as_ref().and_then(|k| self.book.npcs.get_mut(k)).and_then(|n| n.body.as_mut()) {
             // One point of its route goes, and what comes after it is next; without a route
@@ -782,6 +829,10 @@ impl App {
         if let Some(id) = &p.row {
             self.book.rows.remove(id);
         }
+        // A spot of a place alone goes from it too.
+        if p.npc.is_none() && p.row.is_none() && self.book.by_point(&p.point).all(|by| matches!(by, By::Site(_))) {
+            self.book.sites.values_mut().for_each(|s| s.forget(&p.point));
+        }
         let used = self.book.by_point(&p.point).next().is_some();
         if !used {
             self.book.points.remove(&p.point);
@@ -793,7 +844,7 @@ impl App {
     }
 
     /// A new point there; `None`: there are too many.
-    fn add_point(&mut self, name: &str, at: Vec3, yaw: f32) -> Option<String> {
+    pub(super) fn add_point(&mut self, name: &str, at: Vec3, yaw: f32) -> Option<String> {
         if self.book.points.len() >= MOST {
             self.said = Some((false, format!("{MOST} {}", self.t("points at most", "точек самое большее"))));
             return None;
@@ -864,7 +915,7 @@ impl App {
         for p in self.book.points.values().filter(|p| p.cell.eq_ignore_ascii_case(&self.world.view.cell)).cloned().collect::<Vec<_>>() {
             let who: Vec<&String> = npcs.iter().filter(|(_, at)| *at == p.id).map(|(k, _)| k).collect();
             let rules: Vec<(&Id, &Row)> = self.book.rows.iter().filter(|((s, _), r)| SPOTS.contains(s) && r.text("point") == p.id).collect();
-            let flag = Own { point: p.id.clone(), npc: None, row: None, wide: None, name: p.name.clone(), at: spot(&p), yaw: p.yaw, model: FLAG.into(), tall: 132.0, under: 0 };
+            let flag = Own { point: p.id.clone(), npc: None, row: None, wide: None, name: p.name.clone(), at: spot(&p), yaw: p.yaw, model: FLAG.into(), tall: 132.0, under: 0, tint: None };
             for (id, r) in &rules {
                 out.push(Own { row: Some(Id::clone(id)), wide: radius(id, r), name: id.1.clone(), ..flag.clone() });
             }
@@ -874,7 +925,11 @@ impl App {
                 let at: Vec<String> = b.points().enumerate().filter(|(_, r)| **r == p.id).map(|(i, _)| (i + 1).to_string()).collect();
                 (!at.is_empty()).then(|| (n.key.clone(), at.join(", ")))
             }).collect();
-            if who.is_empty() && rules.is_empty() && stops.is_empty() {
+            let spots = self.site_spots(&p.id);
+            if who.is_empty() && rules.is_empty() && stops.is_empty() && !spots.is_empty() {
+                let tint = spots.first().map(|(at, _)| at.colour());
+                out.push(Own { name: spots.into_iter().map(|(_, name)| name).collect::<Vec<_>>().join(", "), tint, ..flag.clone() });
+            } else if who.is_empty() && rules.is_empty() && stops.is_empty() {
                 out.push(flag.clone());
             }
             for (key, at) in stops {
@@ -884,7 +939,7 @@ impl App {
                 let (edid, wear) = self.seen_as(key);
                 let body = self.world.view.body(&edid, &wear);
                 let (model, tall) = self.world.view.model(&body).map_or((FLAG.to_string(), 132.0), |m| (body, m.high.z.max(20.0) + 6.0));
-                out.push(Own { point: p.id.clone(), npc: Some(key.clone()), row: None, wide: None, name: self.called(key), at: spot(&p), yaw: p.yaw, model, tall, under: 0 });
+                out.push(Own { point: p.id.clone(), npc: Some(key.clone()), row: None, wide: None, name: self.called(key), at: spot(&p), yaw: p.yaw, model, tall, under: 0, tint: None });
             }
         }
         // Those at a reference of the game: seen, but not moved here.
@@ -892,7 +947,10 @@ impl App {
             let here = self.world.view.cell.clone();
             let Some(Some((_, at))) = self.world.view.stands(r.text("place").trim()).map(|s| s.filter(|(cell, _)| cell.eq_ignore_ascii_case(&here))) else { continue };
             let at = Vec3::from(*at);
-            out.push(Own { point: String::new(), npc: None, wide: radius(&id, &r), name: id.1.clone(), row: Some(id), at, yaw: 0.0, model: FLAG.into(), tall: 132.0, under: 0 });
+            out.push(Own { point: String::new(), npc: None, wide: radius(&id, &r), name: id.1.clone(), row: Some(id), at, yaw: 0.0, model: FLAG.into(), tall: 132.0, under: 0, tint: None });
+        }
+        for (name, at, tint) in self.site_markers() {
+            out.push(Own { point: String::new(), npc: None, row: None, wide: None, name, at, yaw: 0.0, model: FLAG.into(), tall: 132.0, under: 0, tint: Some(tint) });
         }
         // Names of several at one spot are one over another.
         for i in 1..out.len() {
@@ -917,7 +975,7 @@ impl App {
                 let over = match (o.model == FLAG, is_picked(o)) {
                     (true, true) => [0.45, 1.0, 0.45, 1.0],
                     (true, false) if o.npc.is_some() => ROUTE.to_normalized_gamma_f32(),
-                    (true, false) => o.row.as_ref().map_or([1.0, 0.72, 0.2, 1.0], |r| Self::sort_colour(r.0).to_normalized_gamma_f32()),
+                    (true, false) => o.tint.or(o.row.as_ref().map(|r| Self::sort_colour(r.0))).map_or([1.0, 0.72, 0.2, 1.0], |c| c.to_normalized_gamma_f32()),
                     (false, true) => [0.45, 1.0, 0.45, 0.25],
                     _ => [0.0; 4],
                 };
@@ -996,7 +1054,7 @@ impl App {
             return;
         }
         let Some(at) = c.seen(rect, o.at + Vec3::Z * (o.tall + 14.0)).map(|p| p - vec2(0.0, o.under as f32 * 19.0)).filter(|p| rect.contains(*p)) else { return };
-        let colour = if picked { GREEN } else if o.npc.is_some() { ROUTE } else { o.row.as_ref().map_or(AMBER, |r| Self::sort_colour(r.0)) };
+        let colour = if picked { GREEN } else if o.npc.is_some() { ROUTE } else { o.tint.or(o.row.as_ref().map(|r| Self::sort_colour(r.0))).unwrap_or(AMBER) };
         let text = paint.layout_no_wrap(o.name.clone(), FontId::proportional(13.0), colour);
         let place = Align2::CENTER_BOTTOM.anchor_size(at, text.size());
         paint.rect_filled(place.expand2(vec2(4.0, 1.0)), 3.0, Color32::from_black_alpha(150));
@@ -1042,6 +1100,8 @@ impl App {
             Tool::Rule(Sort::Zone) => Some(self.t("Click the middle of the safe zone. Esc: never mind", "Кликни, где середина safe zone. Esc: отмена").to_string()),
             Tool::Rule(_) => Some(self.t("Click where a killed player comes back. Esc: never mind", "Кликни, где появится убитый игрок. Esc: отмена").to_string()),
             Tool::Stop(k) => Some(format!("{}: {}", self.called(k), self.t("click where they go next, with Shift several. Esc: never mind", "кликни, куда он идёт дальше, с Shift несколько. Esc: отмена"))),
+            Tool::Site => Some(self.t("Click where one comes into the dungeon. Esc: never mind", "Кликни, где вход в данж. Esc: отмена").to_string()),
+            Tool::Spot(id, at) => Some(format!("{}: {}", self.site_called(id), self.site_hint(*at))),
             Tool::Put(k) => Some(format!("{}: {}", self.called(k), self.t("click where they stand. Esc: never mind", "кликни, где он стоит. Esc: отмена"))),
         };
         if let Some(t) = below {
@@ -1285,6 +1345,8 @@ impl App {
             }
             Tool::Put(key) => self.stand_at(key, at, yaw),
             Tool::Stop(key) => self.add_stop(key, at, yaw),
+            Tool::Site => self.add_site(at, yaw),
+            Tool::Spot(id, what) => self.add_site_spot(id, *what, at, yaw),
             Tool::Rule(sort) => self.add_spot(*sort, at, yaw),
             _ => {
                 let word = self.t("Point", "Точка");
@@ -1295,7 +1357,7 @@ impl App {
             }
         }
         // With Shift one puts several.
-        if !(more && matches!(tool, Tool::Point | Tool::Rule(_) | Tool::Stop(_))) {
+        if !(more && matches!(tool, Tool::Point | Tool::Rule(_) | Tool::Stop(_) | Tool::Spot(_, At::Foe))) {
             self.world.tool = Tool::Pick;
         }
     }
@@ -1365,6 +1427,8 @@ struct Own {
     tall: f32,
     /// How many names of others at the same spot are under its own.
     under: usize,
+    /// The colour of a dungeon's spot.
+    tint: Option<Color32>,
 }
 
 impl Own {

@@ -19,14 +19,15 @@
 //! own NPCs without a window (exit code 1: what is wrong is told).
 //!
 //! Test aid: `NVF_EDITOR_TEST="<seconds>:<what>;…"`, each at its time after the window
-//! opens: `shot <file.png>`, `quest <id>`, `open settings|export|import|pick`, `add [quest|dialogue]`,
-//! `npc <key>`, `npc new`, `node <id>`, `world [place]`, `play`, `save`, `take`,
+//! opens: `shot <file.png>`, `quest <id>`, `open settings|export|import|pick`, `add [quest|dialogue|dungeon]`,
+//! `npc <key>`, `npc new`, `node <id>`, `world [place]`, `site <id>`, `play`, `save`, `take`,
 //! `publish`, `send [restart]`, `close`.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
 mod canvas;
+mod dungeon;
 mod form;
 mod npc;
 mod remote;

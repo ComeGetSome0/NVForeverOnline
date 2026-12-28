@@ -134,11 +134,12 @@ pub(in crate::online) fn world_loot_server(time: Res<Time>, mut online_state: Re
 }
 
 /// Every placed container whose Editor ID begins with `start` is emptied and given a roll of
-/// `preset` now (a script's `nvf.world.fill`, package `who`); how many there are.
+/// `preset` now (a script's `nvf.world.fill`, package `who`); how many there are. With
+/// `cells` those in them alone, where an empty `start` is all of them, named or not.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn fill_now(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, start: &str, preset: &super::loot::Preset, who: &str) -> usize {
+pub(super) fn fill_now(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, start: &str, cells: Option<&std::collections::BTreeSet<FormId>>, preset: &super::loot::Preset, who: &str) -> usize {
     let starts = [start.to_string()];
-    let due: Vec<(FormId, &super::loot::Preset)> = sim.world.placed.refs.iter().filter(|(_, p)| &p.sig == b"REFR" && p.edid.as_deref().is_some_and(|e| named(&starts, e)) && sim.forms.sig(p.base).as_ref() == Some(b"CONT")).map(|(r, _)| (*r, preset)).collect();
+    let due: Vec<(FormId, &super::loot::Preset)> = sim.world.placed.refs.iter().filter(|(_, p)| &p.sig == b"REFR" && cells.is_none_or(|c| p.cell.is_some_and(|at| c.contains(&at))) && ((start.is_empty() && cells.is_some()) || p.edid.as_deref().is_some_and(|e| named(&starts, e))) && sim.forms.sig(p.base).as_ref() == Some(b"CONT")).map(|(r, _)| (*r, preset)).collect();
     if !due.is_empty() {
         fill(online_state, chars, persist, sim, rt, &due, &mut super::loot::Rng::new(), &format!("lua[{who}]"));
     }

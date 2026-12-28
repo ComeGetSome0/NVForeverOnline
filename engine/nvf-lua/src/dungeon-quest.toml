@@ -1,0 +1,64 @@
+id = "cellar_job"
+kind = "dungeon"
+giver = "sunny"
+group = true
+group_min = 1
+cooldown = 7200
+items = [["Stimpak", 2]]
+offer = "MPE_cellar_job_Offer"
+done = "MPE_cellar_job_Done"
+form = 8000
+author = "Anna"
+edited = "2026-12-28 12:00"
+
+[name]
+en = "The cellar"
+ru = "Подвал"
+
+[offer_say]
+en = "What is in the cellar?"
+ru = "Что в подвале?"
+
+[offer_answer]
+en = "Go and see."
+ru = "Сходи и посмотри."
+
+[done_say]
+en = "The cellar is empty now."
+ru = "В подвале теперь пусто."
+
+[done_answer]
+en = "Here, for your trouble."
+ru = "Вот, за труды."
+
+[dungeon]
+places = ["cellar"]
+limit = 1800
+offline = 300
+party = 2
+
+[[dungeon.tiers]]
+level = 1
+min = 3
+max = 3
+caps = 100
+xp = 150
+loot = "ware-ammo-1"
+packs = [["FakeGanger"]]
+
+[dungeon.tiers.name]
+en = "Easy"
+ru = "Лёгкая"
+
+[[dungeon.tiers]]
+level = 8
+min = 5
+max = 5
+caps = 300
+xp = 450
+loot = "ware-ammo-2"
+packs = [["FakeRaider"], ["FakeRaider"]]
+
+[dungeon.tiers.name]
+en = "Hard"
+ru = "Сложная"

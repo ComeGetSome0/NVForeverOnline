@@ -22,6 +22,7 @@ use crate::folder::{Folder, Place, Saved, Thing};
 use crate::graph::{Node, ANSWERS_MAX, NODES_MAX};
 use crate::model::{good_folder, good_id, now, Book, Carried, Kind, Lang, Npc, Quest, Words, CARRIED_MAX, HEALTH_MAX, LEVEL_MAX, ROUTE_MAX};
 use crate::points::{self, Point};
+use crate::sites::{self, Site};
 use crate::rows::{self, Named, Sort};
 use crate::wire::{self, Done, Put, Refused, There, VERSION};
 use crate::{check, plugin};
@@ -249,6 +250,7 @@ impl Host {
             npcs: book.npcs.values().cloned().collect(),
             quests: book.quests.values().cloned().collect(),
             points: book.points.values().cloned().collect(),
+            sites: book.sites.values().cloned().collect(),
             rows: book.rows.iter().map(|(id, r)| Named::of(id, r)).collect(),
         }
     }
@@ -314,7 +316,7 @@ impl Host {
         let names = |l: Vec<String>| if l.is_empty() { "nothing".to_string() } else { l.join(", ") };
         let line = format!(
             "{who} publishes {}{}; {files} files written; {}",
-            names(put.quests.iter().map(|q| q.id.clone()).chain(put.npcs.iter().map(|n| format!("npc {}", n.key))).chain(put.points.iter().map(|p| format!("point {}", p.id))).chain(put.rows.iter().map(|r| format!("{} {}", r.sort.word(), r.name))).collect()),
+            names(put.quests.iter().map(|q| q.id.clone()).chain(put.npcs.iter().map(|n| format!("npc {}", n.key))).chain(put.points.iter().map(|p| format!("point {}", p.id))).chain(put.sites.iter().map(|s| format!("place {}", s.id))).chain(put.rows.iter().map(|r| format!("{} {}", r.sort.word(), r.name))).collect()),
             if put.gone.is_empty() { String::new() } else { format!(", takes out {}", put.gone.join(", ")) },
             match (&then.restart, waits) {
                 (Some(_), _) => "the server restarts for the authors' own NPCs",
@@ -345,6 +347,12 @@ impl Host {
             out.push(Words::new(
                 "The server's scripts are older than quests of nodes: its owner copies scripts\\quests\\main.luau and lib of the new build and restarts it",
                 "Скрипты сервера старее квестов на нодах: владелец сервера копирует scripts\\quests\\main.luau и lib из новой сборки и перезапускает сервер",
+            ));
+        }
+        if main.as_ref().is_ok_and(|m| !m.contains("lib/dungeon")) && book.live().any(|q| q.kind == Kind::Dungeon) {
+            out.push(Words::new(
+                "The server's scripts are older than closed dungeons: its owner copies scripts\\quests\\main.luau and lib of the new build and restarts it",
+                "Скрипты сервера старее закрытых данжей: владелец сервера копирует scripts\\quests\\main.luau и lib из новой сборки и перезапускает сервер",
             ));
         }
         if main.is_ok_and(|m| !m.contains("lib/people")) && book.npcs.values().any(|n| n.own()) {
@@ -380,6 +388,9 @@ fn changed(kept: &Book, put: &Put, name: &str) -> Book {
     let when = now();
     for p in &put.points {
         book.points.insert(p.id.clone(), Point { author: name.into(), made: when.clone(), ..p.clone() });
+    }
+    for s in &put.sites {
+        book.sites.insert(s.id.clone(), Site { author: name.into(), made: when.clone(), ..s.clone() });
     }
     for r in &put.rows {
         book.rows.insert(r.id(), r.row());
@@ -446,7 +457,7 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
     let edid = |s: &str| s.len() <= MOST_NAME && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let short = |s: &str| s.chars().count() <= MOST_NAME && !s.chars().any(char::is_control);
     let text = |w: &Words| [&w.en, &w.ru].iter().all(|t| t.chars().count() <= MOST_TEXT);
-    let ids = put.npcs.iter().map(|n| &n.key).chain(put.quests.iter().map(|q| &q.id)).chain(put.points.iter().map(|p| &p.id)).cloned();
+    let ids = put.npcs.iter().map(|n| &n.key).chain(put.quests.iter().map(|q| &q.id)).chain(put.points.iter().map(|p| &p.id)).chain(put.sites.iter().map(|s| &s.id)).cloned();
     let mut seen = BTreeSet::new();
     for (id, name) in ids.map(|i| (i.clone(), i)).chain(put.gone.iter().filter(|n| !matches!(wire::thing_of(n), Some(Thing::Row(_)))).map(|n| (n.split_once(':').map_or("", |x| x.1).to_string(), n.clone()))) {
         if !good_id(&id) {
@@ -499,7 +510,18 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
     if kept.points.keys().chain(put.points.iter().map(|p| &p.id)).collect::<BTreeSet<_>>().len() > points::MOST {
         bad("points", "too many for one server", "слишком много для одного сервера");
     }
+    for s in &put.sites {
+        if !s.fits(&short, &edid) {
+            bad(&s.id, "this place is not as it should be", "неверное описание места");
+        }
+    }
+    if kept.sites.keys().chain(put.sites.iter().map(|s| &s.id)).collect::<BTreeSet<_>>().len() > sites::MOST {
+        bad("places", "too many for one server", "слишком много для одного сервера");
+    }
     for q in &put.quests {
+        if q.dungeon.as_ref().is_some_and(|d| !d.fits(&short) || !d.tiers.iter().all(|t| text(&t.name))) {
+            bad(&q.id, "its dungeon is not as it should be", "неверное описание данжа");
+        }
         let ids = topics(q);
         let things = |l: &'_ [(String, i64)]| l.iter().map(|i| i.0.clone()).collect::<Vec<_>>();
         let names = [&q.giver, &q.receiver, &q.item, &q.terms.after, &q.terms.faction].into_iter().chain(&q.target).chain(&q.part).chain(&q.names).cloned().chain(things(&q.items));
@@ -646,6 +668,43 @@ mod tests {
             let p = Put { version: VERSION, rows: vec![Named::of(&id(Sort::Loot, name), &row)], ..Default::default() };
             assert_eq!(put(&h, &bob, &p).0, 422);
         }
+    }
+
+    #[test]
+    fn a_dungeon_is_put_with_its_place() {
+        let h = host("places");
+        let anna = key(&h, "Anna");
+        let there = all(&h, &anna);
+        let mut b = with_quest(&there, "cellar");
+        let q = b.quests.get_mut("cellar").unwrap();
+        (q.kind, q.item) = (Kind::Dungeon, String::new());
+        q.settle();
+        let d = q.dungeon.as_mut().unwrap();
+        (d.places, d.tiers[0].packs) = (vec!["hole".into()], vec![vec!["FakeGanger".into()]]);
+        for id in ["in", "foe"] {
+            b.points.insert(id.into(), Point { id: id.into(), name: id.into(), cell: "FakeCellar".into(), ..Default::default() });
+        }
+        b.sites.insert("hole".into(), Site { id: "hole".into(), name: "Hole".into(), cell: "FakeCellar".into(), enter: "in".into(), spawns: vec!["foe".into()], ..Default::default() });
+        // Scripts that know no dungeons would leave it out without a word.
+        std::fs::write(h.place.package.join("main.luau"), "nvf.files lib/graph lib/people").unwrap();
+        let (code, text, _) = put(&h, &anna, &Put::of(&there, &b));
+        assert!(code == 422 && text.contains("older than closed dungeons"), "{text}");
+        std::fs::write(h.place.package.join("main.luau"), "nvf.files lib/graph lib/people lib/dungeon").unwrap();
+        let (code, text, then) = put(&h, &anna, &Put::of(&there, &b));
+        assert!(code == 200 && then.reload, "{text}");
+        let one = toml::from_str::<Done>(&text).unwrap().there;
+        assert_eq!((one.sites[0].author.as_str(), one.sites[0].enter.as_str()), ("Anna", "in"));
+        assert!(h.place.package.join("places/hole.toml").is_file());
+        // A place that is none is not taken; with its dungeon gone it goes too.
+        let mut bad = one.book();
+        bad.sites.get_mut("hole").unwrap().enter = "ref:a b".into();
+        assert_eq!(put(&h, &anna, &Put::of(&one, &bad)).0, 422);
+        let mut b = one.book();
+        b.remove("cellar");
+        b.sites.clear();
+        b.points.clear();
+        assert_eq!(put(&h, &anna, &Put::of(&one, &b)).0, 200);
+        assert!(!h.place.package.join("places/hole.toml").exists() && all(&h, &anna).points.is_empty());
     }
 
     #[test]
