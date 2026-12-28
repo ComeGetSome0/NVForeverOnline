@@ -323,7 +323,7 @@ impl App {
         self.drop_unused(&gone);
     }
 
-    fn drop_unused(&mut self, point: &str) {
+    pub(super) fn drop_unused(&mut self, point: &str) {
         if self.book.by_point(point).next().is_none() {
             self.book.points.remove(point);
         }

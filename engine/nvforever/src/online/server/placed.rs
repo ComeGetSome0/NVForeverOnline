@@ -204,9 +204,10 @@ pub(in crate::online) struct Live<'w, 'a> {
 
 /// Whether run-time reference `r` of base `base` is kept: a container (or a terminal,
 /// module notes), or a thing a player built in its house (`building`, §26.130: a row
-/// with no contents unless it is a container).
+/// with no contents unless it is a container), or one of a capture point (`captures`,
+/// §26.294: its table).
 fn container(world: &fnv_sim::World<'_>, r: FormId, base: FormId) -> bool {
-    matches!(world.forms.sig(base).as_ref(), Some(b"CONT" | b"TERM")) || super::building::is_built(r.0)
+    matches!(world.forms.sig(base).as_ref(), Some(b"CONT" | b"TERM")) || super::building::is_built(r.0) || super::captures::is_made(r.0)
 }
 
 /// Run-time reference `r` as a placed container's row, if it is one standing.

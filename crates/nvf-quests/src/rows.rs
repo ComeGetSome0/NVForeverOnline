@@ -1,10 +1,11 @@
 //! The server's rules an author may change with the quests (docs/design/online-server.md
-//! §26.278): loot presets, merchants, events, safe zones and respawn points. Each kind is a
+//! §26.278): loot presets, merchants, events, safe zones, respawn points and the points
+//! factions capture (§26.294). Each kind is a
 //! file of the server's own, named by a key of its server.toml ([`Sort::key`]), and that file
 //! stays the one place they are kept in: the server reads nothing else, and its owner may go
 //! on writing it by hand.
 //!
-//! - A **row** ([`Row`]) is one `[name]` table of the file (loot, merchants, events), or one
+//! - A **row** ([`Row`]) is one `[name]` table of the file (all but the two lists), or one
 //!   entry of its list (`zones`, `points`): its keys with their values as text, in the file's
 //!   order. What a value may be is the server's own reading's to say.
 //! - **Written** ([`write`]): only the values that changed. Comments, the order, and everything
@@ -29,9 +30,18 @@ pub enum Sort {
     Event,
     Zone,
     Respawn,
+    Capture,
 }
 
-pub const SORTS: [Sort; 5] = [Sort::Loot, Sort::Vendor, Sort::Event, Sort::Zone, Sort::Respawn];
+/// How many kinds there are.
+pub const KINDS: usize = 6;
+pub const SORTS: [Sort; KINDS] = [Sort::Loot, Sort::Vendor, Sort::Event, Sort::Zone, Sort::Respawn, Sort::Capture];
+
+/// What stands before a point's id where a value may be a reference of the game too, or a
+/// point of the editor: `point:<id>` (the server's rules.rs, `point_named`).
+pub const POINT: &str = "point:";
+/// The keys of a capture whose values are such places.
+pub const PLACES: [&str; 4] = ["terminal", "chest", "zone", "map"];
 
 impl Sort {
     /// The key of server.toml with its file.
@@ -42,6 +52,7 @@ impl Sort {
             Sort::Event => "events",
             Sort::Zone => "safe-zones",
             Sort::Respawn => "spawn-points",
+            Sort::Capture => "captures",
         }
     }
 
@@ -53,6 +64,7 @@ impl Sort {
             Sort::Event => "event",
             Sort::Zone => "zone",
             Sort::Respawn => "respawn",
+            Sort::Capture => "capture",
         }
     }
 
@@ -68,6 +80,7 @@ impl Sort {
             Sort::Event => "world/events.toml",
             Sort::Zone => "world/safe-zones.toml",
             Sort::Respawn => "players/spawn-points.toml",
+            Sort::Capture => "world/captures.toml",
         }
     }
 
@@ -90,6 +103,7 @@ impl Sort {
             ],
             Sort::Zone => &["cell", "place", "point", "radius", "name"],
             Sort::Respawn => &["place", "point", "name"],
+            Sort::Capture => &["title", "terminal", "table", "zone", "chest", "loot", "loot-minutes", "stack", "players", "minutes", "map"],
         }
     }
 
@@ -105,7 +119,7 @@ impl Sort {
 
     /// The keys whose values are written as numbers when they are.
     fn number(self, key: &str) -> bool {
-        matches!(key, "picks" | "caps" | "restock" | "buy" | "sell" | "times" | "every" | "first" | "open" | "warn" | "close-warn" | "radius")
+        matches!(key, "picks" | "caps" | "restock" | "buy" | "sell" | "times" | "every" | "first" | "open" | "warn" | "close-warn" | "radius" | "loot-minutes" | "stack" | "players" | "minutes")
     }
 
     /// A name of one word: the file's own rule, and commands take it.
@@ -191,6 +205,32 @@ impl Row {
             self.drop_key(key);
         } else {
             self.put(key, values);
+        }
+    }
+
+    /// The point of the editor that `key` names, and what follows it (a zone's radius);
+    /// `None`: it names none.
+    pub fn point_in(&self, key: &str) -> Option<(&str, &str)> {
+        let rest = self.text(key).trim().strip_prefix(POINT)?;
+        Some(rest.split_once(char::is_whitespace).map_or((rest, ""), |(id, r)| (id, r.trim())))
+    }
+
+    /// Every point of the editor it goes by: the one it stands on, or those of a capture.
+    pub fn points(&self) -> impl Iterator<Item = &str> {
+        let own = Some(self.text("point")).filter(|p| !p.is_empty());
+        own.into_iter().chain(PLACES.into_iter().filter_map(|k| Some(self.point_in(k)?.0)))
+    }
+
+    /// The point `from` is called `to` now.
+    pub fn rename_point(&mut self, from: &str, to: &str) {
+        if self.text("point") == from {
+            self.set("point", to);
+        }
+        for k in PLACES {
+            if let Some((_, rest)) = self.point_in(k).filter(|(p, _)| *p == from) {
+                let new = format!("{POINT}{to} {rest}");
+                self.set(k, &new);
+            }
         }
     }
 
@@ -645,6 +685,11 @@ mod tests {
         let loot = Row::with(&[("items", &["A", "B"])]);
         assert!(loot.fits(Sort::Loot) && !loot.fits(Sort::Vendor));
         assert!(!Row::with(&[("picks", &["1", "2"])]).fits(Sort::Loot) && !Row::with(&[("items", &["a\nb"])]).fits(Sort::Loot));
+        let mut c = Row::with(&[("terminal", &["point:gate"]), ("zone", &["point:gate 900"]), ("chest", &["HooverTrunkREF"])]);
+        assert!(c.fits(Sort::Capture));
+        assert_eq!((c.points().collect::<Vec<_>>(), c.point_in("zone")), (vec!["gate", "gate"], Some(("gate", "900"))));
+        c.rename_point("gate", "yard");
+        assert_eq!((c.text("terminal"), c.text("zone"), c.text("chest")), ("point:yard", "point:yard 900", "HooverTrunkREF"));
         assert!(good_name(Sort::Zone, "Camp North") && !good_name(Sort::Loot, "Camp North") && !good_name(Sort::Zone, " ") && !good_name(Sort::Zone, "a "));
     }
 }

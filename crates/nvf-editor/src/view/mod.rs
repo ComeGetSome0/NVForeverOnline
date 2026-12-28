@@ -4,6 +4,7 @@
 //! what the pointer is on. The page around it is [`tab`].
 
 mod body;
+pub mod captures;
 mod far;
 #[cfg(test)]
 mod fake;
@@ -150,6 +151,8 @@ pub struct Viewport {
     stale: bool,
     /// The bodies of the author's NPCs asked for, and what is wrong with them.
     bodies: HashMap<String, Option<String>>,
+    /// The bases whose models were asked for.
+    asked: std::collections::HashSet<String>,
     renderer: Option<Renderer>,
     picture: Option<(glow::Texture, egui::TextureId)>,
 }
@@ -183,6 +186,7 @@ impl Default for Viewport {
             groups: HashMap::new(),
             stale: true,
             bodies: HashMap::new(),
+            asked: Default::default(),
             renderer: None,
             picture: None,
         }
@@ -276,6 +280,15 @@ impl Viewport {
         if !self.bodies.contains_key(&name) && self.ready() {
             self.bodies.insert(name.clone(), None);
             self.ask(Ask::Body { edid: edid.to_string(), wear: wear.to_vec() });
+        }
+        name
+    }
+
+    /// The model of the base `edid`, asked for once.
+    pub fn thing(&mut self, edid: &str) -> String {
+        let name = world::own_thing(edid);
+        if self.ready() && self.asked.insert(name.clone()) {
+            self.ask(Ask::Thing(edid.to_string()));
         }
         name
     }
@@ -537,20 +550,29 @@ impl Viewport {
 
     /// The nearest solid thing on the way `ahead` from `from`, no further than `far`.
     pub fn hit(&self, from: Vec3, ahead: Vec3, far: f32) -> Option<Hit> {
-        let mut best: Option<Hit> = None;
+        self.nearest(from, ahead, far).map(|(d, normal, t)| Hit { at: from + ahead * d, normal, what: t.map(|t| t.what.clone()) })
+    }
+
+    /// The game's reference there, if the ground is not before it.
+    pub fn thing_at(&self, from: Vec3, ahead: Vec3, far: f32) -> Option<&Thing> {
+        self.nearest(from, ahead, far)?.2
+    }
+
+    fn nearest(&self, from: Vec3, ahead: Vec3, far: f32) -> Option<(f32, Vec3, Option<&Thing>)> {
+        let mut best = None;
         let mut near = far;
         for seen in self.squares.values() {
             if let Some((at, m)) = &seen.ground {
                 if let Some((d, n)) = meet(m, &Affine3A::from_translation(*at), from, ahead, near) {
                     near = d;
-                    best = Some(Hit { at: from + ahead * d, normal: n, what: None });
+                    best = Some((d, n, None));
                 }
             }
             for t in seen.things.iter().filter(|t| !t.alive) {
                 let Some(m) = self.models.get(&t.model) else { continue };
                 if let Some((d, n)) = meet(m, &t.at, from, ahead, near) {
                     near = d;
-                    best = Some(Hit { at: from + ahead * d, normal: n, what: Some(t.what.clone()) });
+                    best = Some((d, n, Some(t)));
                 }
             }
         }
@@ -811,6 +833,18 @@ mod tests {
         // It has only what it was given, and that is no clothes.
         assert!(has("own:fakeguard:fakepistol", "skin.dds") && !has("own:fakeguard:fakepistol", "coat.dds"));
         assert!(v.body_problem("own:nobody:").is_some());
+    }
+
+    /// §26.294: what the server puts at a point is seen there, and a thing of the game's is
+    /// known by its reference.
+    #[test]
+    fn a_base_is_shown_by_its_editor_id() {
+        let go = Ask::Go { cell: "FakeHouseInterior".into(), at: [0.0; 2], reach: 1, grass: false, far: false };
+        let v = views(hear(vec![Ask::Thing("FAKEBARREL".into()), Ask::Thing("Nothing".into()), go]));
+        assert_eq!(v.model(&world::own_thing("FakeBarrel")).unwrap().high.z, 80.0);
+        assert!(v.model("thing:nothing").is_none());
+        let t = v.thing_at(Vec3::new(-180.0, 160.0, 300.0), -Vec3::Z, 1000.0).unwrap();
+        assert_eq!((t.what.as_str(), &t.sig, t.reference, t.name.as_ref()), ("FakeBarrel", b"STAT", 0xA92, None));
     }
 
     /// Not a check: the fake game in the folder `NVF_EDITOR_FAKE`, to look at the window with.

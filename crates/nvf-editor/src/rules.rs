@@ -1,5 +1,5 @@
 //! The server's rules (docs/design/online-server.md §26.278): the page with a form for each
-//! loot preset, merchant, event, safe zone and respawn point. They are rows of the server's own
+//! loot preset, merchant, event, safe zone, respawn point and capture point. They are rows of the server's own
 //! files (`nvf_quests::rows`): a key that is not in a form's row is the server's default, which
 //! the form shows, and a form writes only the keys its author touched.
 
@@ -10,13 +10,13 @@ use eframe::egui::{self, RichText};
 use nvf_quests::check::span;
 use nvf_quests::data::{Entry, What};
 use nvf_quests::model::Lang;
-use nvf_quests::rows::{self, Id, Row, Sort, SORTS};
+use nvf_quests::rows::{self, Id, Row, Sort, KINDS, PLACES, SORTS};
 
 /// The page's state.
 pub struct Rules {
     pub on: bool,
     pub sort: Sort,
-    picked: [Option<String>; 5],
+    picked: [Option<String>; KINDS],
     find: String,
     /// The name as it is being typed: it is given when the field is left.
     name: Option<(Id, String)>,
@@ -93,7 +93,7 @@ fn count(ui: &mut egui::Ui, c: &mut (u32, u32), least: u32, to: &str) -> bool {
 }
 
 /// A yes or no of the files.
-fn yes(row: &Row, key: &str, or: bool) -> bool {
+pub fn yes(row: &Row, key: &str, or: bool) -> bool {
     match row.text(key).to_ascii_lowercase().as_str() {
         "yes" | "on" | "true" | "1" => true,
         "no" | "off" | "false" | "0" => false,
@@ -127,6 +127,7 @@ impl App {
             Sort::Event => ("Events", "События"),
             Sort::Zone => ("Safe zones", "Safe zones"),
             Sort::Respawn => ("Respawn points", "Точки respawn"),
+            Sort::Capture => ("Capture points", "Точки захвата"),
         };
         if self.words() == Lang::Ru { ru } else { en }
     }
@@ -216,6 +217,7 @@ impl App {
             Sort::Event => ("event", "event"),
             Sort::Zone => ("Safe zone", "Безопасная зона"),
             Sort::Respawn => ("Respawn point", "Точка respawn"),
+            Sort::Capture => ("point", "point"),
         };
         // What players read is in their language.
         self.book.free_row(sort, if self.lang() == Lang::Ru { ru } else { en })
@@ -232,6 +234,7 @@ impl App {
                 }
             }
             Sort::Zone => r.set("radius", "1000"),
+            Sort::Capture => r = self.new_capture(&name),
             Sort::Loot | Sort::Respawn => {}
         }
         self.add_rule((sort, name), r);
@@ -247,8 +250,12 @@ impl App {
 
     fn copy_rule(&mut self) {
         let Some(id) = self.rules.picked() else { return };
-        let Some(r) = self.book.rows.get(&id).cloned() else { return };
+        let Some(mut r) = self.book.rows.get(&id).cloned() else { return };
         let name = self.book.free_row(id.0, &id.1);
+        if id.0 == Sort::Capture {
+            // Two cannot be at one terminal.
+            PLACES.into_iter().for_each(|k| r.drop_key(k));
+        }
         self.add_rule((id.0, name), r);
     }
 
@@ -265,7 +272,11 @@ impl App {
         }
         ui.horizontal(|ui| {
             if ui.button(RichText::new(self.t("Delete", "Удалить")).color(RED)).clicked() {
-                self.book.rows.remove(id);
+                if id.0 == Sort::Capture {
+                    self.drop_capture(id);
+                } else {
+                    self.book.rows.remove(id);
+                }
                 self.rules.picked[id.0 as usize] = None;
                 open = false;
             }
@@ -282,6 +293,7 @@ impl App {
         let uses = |s: Sort, r: &Row| match (id.0, s) {
             (Sort::Loot, Sort::Vendor) => r.list("goods").iter().any(|g| is(g)),
             (Sort::Loot, Sort::Event) => r.list("loot").iter().any(|l| is(&pair(l).1)),
+            (Sort::Loot, Sort::Capture) => is(r.text("loot")),
             (Sort::Event, Sort::Event) => r.list("needs").iter().any(|l| is(&pair(l).0)),
             _ => false,
         };
@@ -308,7 +320,7 @@ impl App {
         };
         let was = self.book.rows[&id].clone();
         let mut r = was.clone();
-        let mut to = None;
+        let (mut to, mut act) = (None, None);
         egui::ScrollArea::vertical().id_salt(("rule", sort as usize, &id.1)).auto_shrink([false, false]).show(ui, |ui| {
             ui.push_id((sort as usize, &id.1), |ui| {
                 ui.add_space(4.0);
@@ -318,6 +330,7 @@ impl App {
                     Sort::Vendor => self.vendor_form(ui, &id, &mut r),
                     Sort::Event => self.event_form(ui, &id, &mut r),
                     Sort::Zone | Sort::Respawn => self.spot_form(ui, sort, &mut r),
+                    Sort::Capture => self.capture_fields(ui, &mut r, &mut act),
                 }
                 self.users(ui, &id);
             });
@@ -326,6 +339,9 @@ impl App {
         // A pick from the game's data goes into the book itself.
         if r != was && self.book.rows.get(&id) == Some(&was) {
             self.book.rows.insert(id.clone(), r);
+        }
+        if let Some(act) = act {
+            self.capture_act(&id, act);
         }
         if let Some(to) = to {
             let name = self.book.rename_row(&id, &to);
@@ -343,6 +359,7 @@ impl App {
             Sort::Event => self.t("One word, for the command `event open <name>` and the scripts", "Одно слово, для команды `event open <имя>` и скриптов"),
             Sort::Zone => self.t("Players see it as they enter", "Игроки видят его, когда входят"),
             Sort::Respawn => self.t("Players see it while they wait to come back", "Игроки видят его, пока ждут возвращения"),
+            Sort::Capture => self.capture_about(),
         };
         let about = RichText::new(about).weak().small();
         if ui.available_width() < 400.0 {
@@ -385,7 +402,7 @@ impl App {
 
     /// A field for what the search does not find (a placed reference, a plugin's number);
     /// what was typed once it is added.
-    fn type_in(&mut self, ui: &mut egui::Ui, list: &'static str, hint: &str) -> Option<String> {
+    pub fn type_in(&mut self, ui: &mut egui::Ui, list: &'static str, hint: &str) -> Option<String> {
         let text = self.rules.typed.entry(list).or_default();
         let r = ui.add(egui::TextEdit::singleline(text).id_salt(list).hint_text(hint).desired_width(230.0));
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -506,7 +523,7 @@ impl App {
     }
 
     /// A preset to choose.
-    fn preset(&self, ui: &mut egui::Ui, salt: &str, now: &str) -> Option<String> {
+    pub fn preset(&self, ui: &mut egui::Ui, salt: &str, now: &str) -> Option<String> {
         let mut pick = None;
         egui::ComboBox::from_id_salt(salt).width(200.0).selected_text(now).show_ui(ui, |ui| {
             for (n, _) in rows::of(&self.book.rows, Sort::Loot) {
@@ -662,7 +679,7 @@ impl App {
         }
     }
 
-    fn minutes(&self, ui: &mut egui::Ui, r: &mut Row, key: &str, (before, after): (&str, &str), or: f64, least: f64) {
+    pub fn minutes(&self, ui: &mut egui::Ui, r: &mut Row, key: &str, (before, after): (&str, &str), or: f64, least: f64) {
         row(ui, before, |ui| {
             let mut m: f64 = r.text(key).parse().unwrap_or(or);
             if ui.add(egui::DragValue::new(&mut m).range(least..=43200.0).suffix(self.t(" min", " мин")).max_decimals(1)).changed() {

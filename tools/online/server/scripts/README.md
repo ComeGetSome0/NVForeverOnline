@@ -255,11 +255,13 @@ keeps the quests beside the editor and sends them with Export; whoever has the s
 them in with Import. Two who save in the same folder keep each other's work: a file another
 changed meanwhile is written only after the choice between the two.
 
-**The Server tab: loot, merchants, events, safe zones, respawn points.** A form for each row of
-the files server.toml names (`loot`, `vendors`, `events`, `safe-zones`, `spawn-points`); a kind
-it names no file for is grey, with the line to add. The comments and the order of a file stay,
+**The Server tab: loot, merchants, events, safe zones, respawn and capture points.** A form for each row of
+the files server.toml names (`loot`, `vendors`, `events`, `safe-zones`, `spawn-points`,
+`captures`); a kind it names no file for is grey, with the line to add. The comments and the order of a file stay,
 and only what was changed in the form is written. A safe zone or a respawn point may stand on a
-point of the World tab. Publish sends the rules with the quests, and they work at once. After a
+point of the World tab. A capture point is put there whole, "+ Capture point": a click for its
+terminal, a click for its chest, then the zone's edge dragged; the server makes both itself, with
+no plugin and no restart. Publish sends the rules with the quests, and they work at once. After a
 save beside the server, or a change by hand, type `rules reload` in the server's window: a file
 with a mistake is not taken, the rules before it go on. A list that server.toml leaves empty
 (`loot = ''`) is nobody's to change from the editor: that is how to keep one for yourself.

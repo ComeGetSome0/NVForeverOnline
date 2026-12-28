@@ -267,9 +267,9 @@ fn by_point(package: &Path, id: &str, drafts: bool) -> Option<String> {
 /// The rules of the server's files that stand on the point `id`: each with its kind.
 fn rules_by_point(id: &str) -> Vec<(Sort, String)> {
     let mut out = Vec::new();
-    for (sort, what) in [(Sort::Zone, "the safe zone"), (Sort::Respawn, "the respawn point")] {
+    for (sort, what) in [(Sort::Zone, "the safe zone"), (Sort::Respawn, "the respawn point"), (Sort::Capture, "the capture point")] {
         let rows = super::rules::files().get(&sort).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| rows::read(sort, &t).ok()).unwrap_or_default();
-        out.extend(rows.into_iter().filter(|(_, r)| r.text("point") == id).map(|(n, _)| (sort, format!("{what} {n}"))));
+        out.extend(rows.into_iter().filter(|(_, r)| r.points().any(|p| p == id)).map(|(n, _)| (sort, format!("{what} {n}"))));
     }
     out
 }

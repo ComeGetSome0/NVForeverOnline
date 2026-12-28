@@ -664,9 +664,51 @@ fn rules(out: &mut Out, book: &Book, game: Option<&Game>) {
                     out.error("A name that begins with a number needs a radius", "Если название начинается с числа, нужен радиус");
                 }
             }
+            Sort::Capture => capture(out, r, book, &has),
         }
     }
     out.row = None;
+}
+
+/// A point factions capture (§26.294): the server leaves out one that is not whole.
+fn capture(out: &mut Out, r: &Row, book: &Book, has: &dyn Fn(Sort, &str) -> bool) {
+    for (key, en, ru) in [("terminal", "the terminal", "терминал"), ("chest", "the chest", "ящик"), ("zone", "the zone", "зона")] {
+        if r.text(key).is_empty() {
+            out.error(format!("{en} has no place"), format!("Не выбрано место: {ru}"));
+        }
+    }
+    for key in rows::PLACES {
+        let Some((p, rest)) = r.point_in(key) else {
+            // `cell:<Editor ID>` and `<reference> <radius>` are a zone's, `x y` the map's.
+            if matches!(key, "terminal" | "chest") && r.text(key).contains(char::is_whitespace) {
+                out.error("An Editor ID is one word", "Editor ID пишется одним словом");
+            }
+            continue;
+        };
+        if !book.points.contains_key(p) {
+            out.error(format!("There is no point {p}: put it on the World tab"), format!("Нет точки {p}: поставь её на вкладке «Мир»"));
+        }
+        if key == "zone" && rest.parse::<f32>().map_or(true, |n| !(1.0..=100_000.0).contains(&n)) {
+            out.error("The zone's radius is a number above 0", "Радиус зоны: число больше 0");
+        }
+    }
+    let l = r.text("loot");
+    if l.is_empty() {
+        out.error("No loot preset is chosen", "Не выбран пресет лута");
+    } else if !has(Sort::Loot, l) {
+        out.error(format!("There is no loot preset {l}"), format!("Нет пресета лута {l}"));
+    }
+    for (key, or, most, en, ru) in [("players", 5.0, 64.0, "The players needed are 1 to 64", "Сколько нужно игроков: от 1 до 64"), ("stack", 3.0, 1000.0, "The rounds of loot that wait are 1 to 1000", "Сколько порций лута копится: от 1 до 1000")] {
+        let n: f64 = if r.has(key) { r.text(key).parse().unwrap_or(0.0) } else { or };
+        if n.fract() != 0.0 || !(1.0..=most).contains(&n) {
+            out.error(en, ru);
+        }
+    }
+    for key in ["minutes", "loot-minutes"] {
+        if r.has(key) && r.text(key).parse::<f64>().map_or(true, |n| !(0.1..=43200.0).contains(&n)) {
+            out.error("The times are minutes, 0.1 at least", "Время пишется в минутах, не меньше 0,1");
+        }
+    }
 }
 
 fn loot(out: &mut Out, r: &Row, known: Option<&BTreeSet<String>>) {
@@ -764,6 +806,7 @@ mod tests {
             (Sort::Event, Row::with(&[("needs", &["none: passed"])])),
             (Sort::Zone, Row::with(&[("point", &["none"])])),
             (Sort::Respawn, Row::with(&[("name", &["A"])])),
+            (Sort::Capture, Row::with(&[("terminal", &["T"]), ("chest", &["C"]), ("zone", &["Z"]), ("loot", &["none"])])),
         ] {
             b.rows = [((s, "x".to_string()), r)].into();
             let p = check(&b, &Folder::default(), Lang::En, None);

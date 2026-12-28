@@ -15885,6 +15885,39 @@ points; the terminal's window; a start with one player refused; with two the pan
 holder's members open the trunk and take, a stranger is refused. Both languages. Restart the server: the point is held still. Look at the three places themselves: the terminal stands on its table and can be used, the trunk is on
 the floor, no NPC of the game is hostile there. Tabs by mouse and keys, the squares on the right spots of the map. A player of another faction killed counts once in Statistics.
 
+### 26.294 Capture points made in the quest editor (2026-12-28, claude/project-thread-468u3v-editor)
+
+The owner, of 26.293: "can this be thought up in our editor somehow?", and of the ways offered: all of it in the editor, a point put whole with the mouse. On top of 26.293.
+
+**On the tab "World"**: "+ Capture point": a click where the terminal stands, a click where the chest stands, and the point is whole. It is named after the place, has 5 players, 15 minutes, loot every 60 and the first preset
+whose name begins with `capture`. The zone is a ring round the terminal (800 units inside, 1500 outside) [design]; its edge is dragged as a safe zone's, and it goes with the terminal when that is moved. The terminal, its
+table and the chest are seen as the game has them, and are moved, turned and lifted as any point; Ctrl+Z takes back each step. On the card: each part put elsewhere or taken from the game ("take the game's", then a click on a
+terminal or a container that is there already), the zone with a middle of its own, as a whole cell or as a plugin's trigger box, the place on the factions' map (needed when the terminal is inside: a click in
+the Mojave, or a map marker's Editor ID), and all the numbers. Delete on the terminal takes the whole point away, on another part that part.
+
+**On the page "Server"**: "Capture points", the same card as a form, with the loot preset a click away. A copy has no places: two points cannot be at one terminal.
+
+**The rules** are rows of the server's `captures` file (`nvf_quests::rows::Sort::Capture`), written as 26.278 writes the others: only what changed, the owner's own lines and comments stay. New in the file:
+
+- `point:<id>` as a `terminal`, `chest`, `zone` (`point:<id> <radius>`) or `map`: a point of the editor's. An Editor ID or a FormID is as before, so the three points of 26.293 are seen and changed there too.
+- `table = 'on'`: a table under a terminal at such a point.
+
+The server refuses a Publish whose captures it cannot read, and reads them again at once after one; a point that moved is read again too. `rules reload` reads them with the others.
+
+**What stands there** (`captures.rs`, `stand`) the server makes itself at run time, as it does a bank's terminal (26.59): `DefaultDeskTerminalUnlocked`, `militarytable01` and `LootSafeEmpty` of the game's own, found by Editor ID.
+So **no plugin and no restart are needed**: they are there for every player as soon as it is published. The database keeps them (`placed`, and the meta `captures_made`: which is whose), so a restart finds the same
+ones. A part whose point was moved is made anew there, the chest with what is in it. A point taken out of the file takes them away, **with what is in the chest**; one that has another name (`[name]`, not `title`) is
+another point: nobody holds it. `OnlineCaptures.esp` stays as good as it was and is not needed for points made this way.
+
+**Versions**: the editor's and the server's **8** (an older editor is told to update), quest form 6, protocol 215 and schema 17 as in 26.293. To use it: `captures = 'world/captures.toml'` in the server's `server.toml`,
+once, with a start; then every author with a key.
+
+**Checked**: clippy with `-D warnings` of nvforever, nvf-quests and nvf-editor, all targets (Rust 1.101, four lints new in it allowed on the command line). The tests of nvf-quests ran once while it was written (49 of 49); those of nvf-editor and nvforever added here are compiled and not run: by the owner's rule of 2026-12-28 unit tests run in the batch. No window was opened and no server started.
+
+**For the batch's live check**, after 26.293's: in the editor a fourth point outside and one inside, published with the server running; the terminal, its table and the safe stand there on both screens as the editor showed them
+(which way the screen and the safe's door look) and can be walked into; the terminal opens the point's window; the ring's edge is where the panel comes and goes. The chest moved and published while there is loot in it: the loot is in
+the new one. The server started again: one of each, no second. The point deleted and published: all gone, the terminal opens nothing. A terminal and a container of the game taken with the mouse.
+
 ### 26.296 A door that leads within its own place: the Strip's gates, Hoover Dam's ladders (2026-12-28, claude/project-thread-cczfub)
 
 The owner, 2026-12-28: at some doors the server throws the player back, mostly the ladders on Hoover Dam and the way from one part of the Strip to the next. The number is provisional (a batch may renumber it).
