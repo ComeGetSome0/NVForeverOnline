@@ -426,8 +426,8 @@ pub struct Housing {
     last: f32,
     /// The houses asked to buy at their doors, by who asks.
     buys: Vec<(SessionId, u16)>,
-    /// The doors each player was told it passes.
-    told: BTreeMap<SessionId, Vec<u32>>,
+    /// The doors each player passes, told by `grants`.
+    passes: BTreeMap<SessionId, Vec<u32>>,
     /// The players inside a house rightly, as last seen.
     welcome: BTreeSet<SessionId>,
     /// Those of them who may no longer be there: since when.
@@ -446,10 +446,13 @@ pub struct Housing {
 }
 
 impl Housing {
-    /// A stream started again (`server::retell`): the doors `s` passes and the houses'
-    /// cards are told again.
+    /// The doors player `s` passes (`grants` tells them).
+    pub(super) fn passes(&self, s: SessionId) -> &[u32] {
+        self.passes.get(&s).map_or(&[], Vec::as_slice)
+    }
+
+    /// A stream started again (`server::retell`): the houses' cards are told again.
     pub(super) fn tell_again(&mut self, s: SessionId) {
-        self.told.remove(&s);
         self.cards.retain(|(o, _), _| *o != s);
     }
 
@@ -1158,7 +1161,7 @@ pub(in crate::online) fn housing_server(
         h.houses = Some(list);
     }
     let buys = std::mem::take(&mut h.buys);
-    let Housing { houses, told, welcome, leaving, put_out, near, greeted, lost, cards, .. } = h;
+    let Housing { houses, passes, welcome, leaving, put_out, near, greeted, lost, cards, .. } = h;
     let Some(houses) = houses.as_mut() else { return };
     // The players in the world.
     let players: Vec<Seen> = sessions
@@ -1345,14 +1348,11 @@ pub(in crate::online) fn housing_server(
     // A house with an owner never resets (module notes).
     round.world.set_kept_cells(shared.cells.keys().copied());
 
-    // The doors each player passes, told when they change (and once to a new session).
-    told.retain(|s, _| sessions.live(*s));
+    // The doors each player passes (`grants` tells them).
+    passes.retain(|s, _| sessions.live(*s));
     for p in &players {
         let doors: Vec<u32> = houses.iter().enumerate().filter(|(i, _)| shared.enter.get(i).is_some_and(|e| e.contains(&p.s))).filter_map(|(_, h)| h.found.as_ref()).flat_map(|f| f.doors.iter().map(|d| d.0)).take(repl::HOUSE_DOORS_MAX).collect();
-        if told.get(&p.s) != Some(&doors) {
-            link.send_to(p.s, repl::pack_house(&repl::House::Doors { doors: doors.clone() }));
-            told.insert(p.s, doors);
-        }
+        passes.insert(p.s, doors);
     }
 
     // Each house as each player reads it at its door, told when it changes.

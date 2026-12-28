@@ -879,7 +879,8 @@ pub(crate) struct OnlineState {
     /// `UNLOCK_KEY_DOORS`; an online server's `--unlock`, the host's rules on a guest).
     pub(crate) unlocked: u8,
     /// A player's game: the doors the server lets this player through though their locks
-    /// are shut (`nvf_net::repl::House::Doors`: a house it may come into, §26.104).
+    /// are shut (`nvf_net::repl::House::Doors`: a house it may come into, §26.104; a capture
+    /// point's chest open to its faction, §26.298).
     pub(crate) house_doors: Vec<u32>,
     /// References whose every body in the world is taken away on the next frame ([`draw`]:
     /// players who left), and when the bodies were last checked for strays.

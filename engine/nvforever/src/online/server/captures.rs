@@ -18,9 +18,12 @@
 //!   `point:<id> <radius>`. The server puts the terminal (`table`: with a table under it) and
 //!   the chest there itself ([`stand`]), so such a point needs no plugin and no restart.
 //! - `players` (5): how many of one faction it needs; `minutes` (15): how long it lasts.
-//! - `loot`: the preset of the loot file (§26.33) rolled into the chest every `loot-minutes`
-//!   (60) while a faction holds the point, beside what is there; `stack` (3): the rounds that
-//!   gather with nobody coming for them, at most.
+//! - `loot`: the preset of the loot file (§26.33) rolled into the chest once, as the point is
+//!   captured, beside what is there; `hold-minutes` (60): how long the point is then the
+//!   faction's, after which it is nobody's (§26.298; the owner, 2026-12-29: "the reward is
+//!   given once, and after some time the capture lapses too"). `loot-minutes` and `stack`,
+//!   the rounds of loot before that, are still read and do nothing.
+//! - `open-seconds` (60): how long the chest stands open once a member opens it.
 //! - `title`: the name shown; `map`: where it is on the World Map, a reference (a map marker)
 //!   or `x y`.
 //!
@@ -33,13 +36,17 @@
 //! there), and every player hears in the chat that it began, broke off or was done.
 //!
 //! **A point held** ([`Hold`]) is kept in the database (`nvf_store`, schema 17:
-//! `capture_point`) by the real clock, so its loot falls due though the server was down (one
-//! round, however long). A capture under way is not kept: a restart ends it. A faction that
-//! is no more holds nothing.
+//! `capture_point`, whose `loot_at` is the time it lapses) by the real clock, so it lapses
+//! though the server was down. A capture under way is not kept: a restart ends it. A faction
+//! that is no more holds nothing.
 //!
-//! **The chest** ([`chest`], asked by `stash`): only the holding faction's members take out of
-//! it or put in; with no holder nobody does. What is in it when the point changes hands is the
-//! new holder's.
+//! **The chest** is locked for good (§26.298; the owner, 2026-12-29: "the safe is opened at
+//! the same capture terminal, say for a minute, but only for the players who control the
+//! point"): a lock only a key opens, with no key. A member of the faction that holds the
+//! point opens it at the terminal's window; for `open-seconds` that faction's members use it
+//! ([`open_to`], asked by `stash`), and their games are told that they pass its lock
+//! (`grants`), which stays shut in the world for everyone else. What is in it when the point
+//! lapses or changes hands is the next holder's.
 //!
 //! **What the server puts there itself** ([`Part`], [`MADE`]) is made at run time as a bank's
 //! terminal is (§26.59): the players' games have it as any thing the server places. Its
@@ -61,6 +68,7 @@ use super::rules::Live;
 use crate::online::zones::{stands_at, Shape};
 use crate::online::{lang, OnlineState};
 use bevy::prelude::*;
+use fnv_sim::world::KEY_ONLY_LEVEL;
 use fnv_sim::FormId;
 use nvf_net::repl::{self, chat_channel, Chat};
 use nvf_net::sessions::{Phase, SessionId};
@@ -92,8 +100,8 @@ pub struct Rule {
     pub map: String,
     pub players: u8,
     pub minutes: f64,
-    pub loot_minutes: f64,
-    pub stack: u32,
+    pub hold_minutes: f64,
+    pub open_seconds: u32,
 }
 
 /// The file read; an error names its point and key.
@@ -107,7 +115,7 @@ pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
         if name.contains(char::is_whitespace) || out.iter().any(|r| r.name == name) {
             return Err(format!("a point needs a name of its own, one word: [{name}]"));
         }
-        let mut r = Rule { title: name.clone(), name: name.clone(), terminal: String::new(), table: false, zone: String::new(), chest: String::new(), loot: String::new(), map: String::new(), players: 5, minutes: 15.0, loot_minutes: 60.0, stack: 3 };
+        let mut r = Rule { title: name.clone(), name: name.clone(), terminal: String::new(), table: false, zone: String::new(), chest: String::new(), loot: String::new(), map: String::new(), players: 5, minutes: 15.0, hold_minutes: 60.0, open_seconds: 60 };
         for (key, val) in &s.keys {
             let key = key.replace('_', "-");
             let at = |e: String| format!("[{name}] {key}: {e}");
@@ -130,9 +138,11 @@ pub fn parse(text: &str) -> Result<Vec<Rule>, String> {
                 "players" => r.players = v.parse().ok().filter(|n| (1..=64).contains(n)).ok_or_else(|| at(format!("a whole number from 1 to 64, not {v:?}")))?,
                 // The time left goes to a player's screen in seconds, as 16 bits.
                 "minutes" => r.minutes = minutes(v)?.min(1000.0),
-                "loot-minutes" => r.loot_minutes = minutes(v)?,
-                "stack" => r.stack = v.parse().ok().filter(|n| (1..=1000).contains(n)).ok_or_else(|| at(format!("a whole number from 1 to 1000, not {v:?}")))?,
-                _ => return Err(at("unknown key (title, terminal, table, zone, chest, loot, map, players, minutes, loot-minutes and stack are)".into())),
+                "hold-minutes" => r.hold_minutes = minutes(v)?,
+                "open-seconds" => r.open_seconds = v.parse().ok().filter(|n| (5..=3600).contains(n)).ok_or_else(|| at(format!("whole seconds from 5 to 3600, not {v:?}")))?,
+                // The rounds of loot of §26.293, in files written before §26.298.
+                "loot-minutes" | "stack" => {}
+                _ => return Err(at("unknown key (title, terminal, table, zone, chest, loot, map, players, minutes, hold-minutes and open-seconds are)".into())),
             }
         }
         for (key, v) in [("terminal", &r.terminal), ("zone", &r.zone), ("chest", &r.chest), ("loot", &r.loot)] {
@@ -292,8 +302,8 @@ fn clear(world: &mut fnv_sim::World<'_>, made: &mut Made, wanted: &BTreeSet<(Str
 
 static TERMINALS: RwLock<Vec<u32>> = RwLock::new(Vec::new());
 static CHESTS: RwLock<Chests> = RwLock::new(BTreeMap::new());
-/// The chests a member took something out of since the last round.
-static TAKEN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// The chests open now, each to whom (module notes).
+static OPEN: RwLock<BTreeMap<u32, BTreeSet<SessionId>>> = RwLock::new(BTreeMap::new());
 /// The operator's `capture ...` lines, taken by the next frame.
 static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Each point in words, for `captures`.
@@ -309,12 +319,23 @@ pub(super) fn chest(c: u32) -> Option<(Option<u32>, String)> {
     CHESTS.read().unwrap_or_else(|e| e.into_inner()).get(&c).cloned()
 }
 
-/// Something was taken out of container `c`: the rounds waiting in a point's chest were
-/// come for.
-pub(super) fn taken(c: u32) {
-    if CHESTS.read().unwrap_or_else(|e| e.into_inner()).contains_key(&c) {
-        TAKEN.lock().unwrap_or_else(|e| e.into_inner()).push(c);
+/// Whether container `c` is a point's chest that is open to player `s` now.
+pub(super) fn open_to(c: u32, s: SessionId) -> bool {
+    OPEN.read().unwrap_or_else(|e| e.into_inner()).get(&c).is_some_and(|who| who.contains(&s))
+}
+
+/// The chests open to player `s` now (`grants`).
+pub(super) fn opened(s: SessionId) -> Vec<u32> {
+    OPEN.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|(_, who)| who.contains(&s)).map(|(c, _)| *c).collect()
+}
+
+/// Lock chest `c` for good (module notes), if it is not; whether it was not.
+fn lock_up(world: &mut fnv_sim::World<'_>, c: FormId) -> bool {
+    if world.lock_of(c).is_some_and(|l| l.locked && l.level == KEY_ONLY_LEVEL && l.key.is_none()) {
+        return false;
     }
+    // `seal` takes the lock's key away; the level is the one a player reads as such.
+    world.seal(c).and_then(|()| world.lock(c, Some(KEY_ONLY_LEVEL))).is_ok()
 }
 
 /// The operator's usage.
@@ -351,9 +372,8 @@ struct Point {
 pub struct Hold {
     pub faction: u32,
     pub since: i64,
-    pub loot_at: i64,
-    /// Rounds of loot in the chest nobody came for.
-    pub waiting: u32,
+    /// When it lapses.
+    pub until: i64,
 }
 
 /// A capture under way: whose, and the real seconds of this run it began and ends at.
@@ -385,10 +405,18 @@ fn step(ends: f64, now: f64, here: usize, need: u8) -> Step {
     }
 }
 
-/// Whether a round of loot is due for `h` at `wall`, and the next round's time; the chest is
-/// left alone (`false`) with `stack` rounds in it.
-fn loot_due(h: &Hold, wall: i64, every: f64, stack: u32) -> Option<(bool, i64)> {
-    (wall >= h.loot_at).then_some((h.waiting < stack, wall + ((every * 60.0) as i64).max(1)))
+/// What a point is from `wall` on, when `faction` gets it for `minutes`.
+fn held_from(faction: u32, wall: i64, minutes: f64) -> Hold {
+    Hold { faction, since: wall, until: wall + ((minutes * 60.0) as i64).max(1) }
+}
+
+/// Why a player of `faction` cannot open the chest, if it cannot (its text's key).
+fn shut_for(faction: Option<u32>, holder: Option<u32>) -> Option<&'static str> {
+    match (faction, holder) {
+        (_, None) => Some("capture.chest-nobodys"),
+        (f, h) if f != h => Some("capture.chest-theirs"),
+        _ => None,
+    }
 }
 
 /// Why a player of `faction` cannot start a capture, if it cannot (its text's key).
@@ -417,6 +445,8 @@ pub struct Captures {
     /// Whether the database's rows were taken.
     kept: bool,
     runs: BTreeMap<String, Run>,
+    /// The points whose chest is open, and the real second of this run it shuts at.
+    opened: BTreeMap<String, f64>,
     /// The point whose window each player has up.
     views: BTreeMap<SessionId, String>,
     /// What each player's screen shows of a capture, and when it was told.
@@ -502,7 +532,7 @@ fn find(rt: &nvf_play::script::Runtime, play: Option<&nvf_play::PlayData>, sim: 
         if map.is_none() {
             warn!("captures: [{}]: its place on the map is not known (map = {:?}): it is listed without a mark", rule.name, rule.map);
         }
-        info!("captures: [{}] {:?}: terminal {terminal}, chest {chest}, {} of one faction for {} min, [{}] every {} min; zone {zone:?}", rule.name, rule.title, rule.players, rule.minutes, rule.loot, rule.loot_minutes);
+        info!("captures: [{}] {:?}: terminal {terminal}, chest {chest}, {} of one faction for {} min, [{}] once, held for {} min; zone {zone:?}", rule.name, rule.title, rule.players, rule.minutes, rule.loot, rule.hold_minutes);
         out.push(Point { rule, terminal: terminal.0, chest, zone, map });
     }
     clear(&mut sim.world, made, &wanted);
@@ -530,26 +560,34 @@ fn announce(link: &nvf_net::net::Link, players: &[Seen], key: &str, with: &[(&st
 }
 
 /// The window of a point (module notes) for a player with language `l`, `status` at its top.
+/// `holder`: who holds it and the real minutes left; `safe`: to a member of that faction, the
+/// seconds its chest stays open (0: it is shut).
 #[allow(clippy::too_many_arguments)]
-fn window(l: &str, rule: &Rule, holder: Option<&str>, run: Option<(&Run, f64)>, faction: Option<&str>, here: usize, may: bool, status: &str) -> repl::WindowView {
+fn window(l: &str, rule: &Rule, holder: Option<(&str, i64)>, safe: Option<i64>, run: Option<(&Run, f64)>, faction: Option<&str>, here: usize, may: bool, status: &str) -> repl::WindowView {
     let t = |key: &str, with: &[(&str, &dyn std::fmt::Display)]| lang::text(l, key, with);
     let mut text = String::new();
     if !status.is_empty() {
         text += &format!("{status}\n\n");
     }
     text += &match holder {
-        Some(h) => t("capture.held-by", &[("faction", &h)]),
+        Some((h, left)) => t("capture.held-by", &[("faction", &h), ("minutes", &left)]),
         None => t("capture.held-nobody", &[]),
     };
     text += "\n";
+    if let Some(left) = safe {
+        text += &format!("{}\n", if left > 0 { t("capture.safe-open", &[("seconds", &left)]) } else { t("capture.safe-shut", &[]) });
+    }
     if let Some((r, now)) = run {
         text += &format!("{}\n", t("capture.running", &[("faction", &r.by), ("minutes", &minutes_left(r.ends - now))]));
     }
-    text += &format!("\n{}\n", t("capture.how", &[("need", &rule.players), ("minutes", &rule.minutes)]));
+    text += &format!("\n{}\n", t("capture.how", &[("need", &rule.players), ("minutes", &rule.minutes), ("hold", &rule.hold_minutes)]));
     if faction.is_some() {
         text += &format!("{}\n", t("capture.here", &[("here", &here), ("need", &rule.players)]));
     }
     let mut buttons = Vec::new();
+    if safe.is_some() {
+        buttons.push(("open".to_string(), t("capture.open", &[("seconds", &rule.open_seconds)])));
+    }
     if may {
         buttons.push(("start".to_string(), t("capture.start", &[])));
     }
@@ -595,7 +633,7 @@ pub(in crate::online) fn captures_server(
     if !st.kept {
         st.kept = true;
         for r in factions.kept_points() {
-            st.holds.insert(r.point.to_ascii_lowercase(), Hold { faction: r.faction, since: r.since, loot_at: r.loot_at, waiting: r.waiting });
+            st.holds.insert(r.point.to_ascii_lowercase(), Hold { faction: r.faction, since: r.since, until: r.loot_at });
         }
     }
     // Not before what the database keeps is on the world: it has what was made here before,
@@ -618,17 +656,30 @@ pub(in crate::online) fn captures_server(
         *TERMINALS.write().unwrap_or_else(|e| e.into_inner()) = points.iter().map(|p| p.terminal).collect();
         info!("captures: {} of the file's {} points are in the world, {} held", points.len(), RULES.get().len(), st.holds.len());
         st.runs.retain(|n, _| points.iter().any(|p| p.rule.name == *n));
+        st.opened.retain(|n, _| points.iter().any(|p| p.rule.name == *n));
+        // One of the game's that is no point's chest any more is anyone's.
+        for p in st.points.iter().flatten().filter(|p| !points.iter().any(|q| q.chest == p.chest)) {
+            if sim.world.peek(p.chest).is_some_and(|s| !s.deleted()) {
+                let _ = sim.world.unlock(p.chest);
+                info!("captures: {} is no point's chest any more: unlocked", p.chest);
+            }
+        }
         st.points = Some(points);
         // What the chests' rule is follows this very round.
         st.last = f64::NEG_INFINITY;
     }
-    let Captures { points, holds, runs, views, told, last, rng, .. } = st;
+    let Captures { points, holds, runs, opened, views, told, last, rng, .. } = st;
     let points = points.as_deref().unwrap_or_default();
     let asked = std::mem::take(&mut *ASKED.lock().unwrap_or_else(|e| e.into_inner()));
     if now - *last < EVERY && used.is_empty() && presses.is_empty() && asked.is_empty() {
         return;
     }
     *last = now;
+    for p in points {
+        if lock_up(&mut sim.world, p.chest) {
+            info!("captures: {}'s chest {} is locked", p.rule.name, p.chest);
+        }
+    }
     let players: Vec<Seen> = sessions
         .iter()
         .filter(|e| e.closing.is_none() && sessions.phase(e.id) == Some(Phase::Playing))
@@ -648,11 +699,9 @@ pub(in crate::online) fn captures_server(
     let within = |p: &Point, who: &Seen| who.alive && who.at.is_some_and(|(cell, pos)| p.zone.holds(placed, cell, pos));
     let count = |p: &Point, faction: u32| players.iter().filter(|w| w.faction == Some(faction) && within(p, w)).count();
     let mut store: Vec<FactionOp> = Vec::new();
-    // The points whose loot is put in now.
+    // The points whose reward is put in now.
     let mut give: Vec<usize> = Vec::new();
-    let row = |point: &str, h: &Hold| FactionOp::Point(PointRow { point: point.to_string(), faction: h.faction, since: h.since, loot_at: h.loot_at, waiting: h.waiting });
-    // What a point is from the moment `faction` holds it.
-    let held_from = |p: &Point, faction: u32, waiting: u32| Hold { faction, since: wall, loot_at: wall + ((p.rule.loot_minutes * 60.0) as i64).max(1), waiting };
+    let row = |point: &str, h: &Hold| FactionOp::Point(PointRow { point: point.to_string(), faction: h.faction, since: h.since, loot_at: h.until, waiting: 0 });
     let link = online_state.link.as_ref().expect("hosting");
 
     // The operator's.
@@ -675,12 +724,13 @@ pub(in crate::online) fn captures_server(
         match verb.as_str() {
             "give" => match factions.id_named(rest) {
                 Some(f) => {
-                    let h = held_from(p, f, holds.get(&name).map_or(0, |h| h.waiting));
+                    let h = held_from(f, wall, p.rule.hold_minutes);
                     store.push(row(&name, &h));
                     holds.insert(name.clone(), h);
                     runs.remove(&name);
+                    opened.remove(&name);
                     info!("captures: the operator gives {name} to faction #{f}");
-                    super::admin::reply(format!("{name} is {rest}'s"));
+                    super::admin::reply(format!("{name} is {rest}'s for {} min (its reward: capture loot {name})", p.rule.hold_minutes));
                 }
                 None => super::admin::reply(format!("no faction {rest:?} (factions lists them)")),
             },
@@ -691,28 +741,26 @@ pub(in crate::online) fn captures_server(
                 info!("captures: the operator frees {name}");
                 super::admin::reply(format!("{name} is nobody's"));
             }
-            "loot" => match holds.get_mut(&name) {
-                Some(h) => {
-                    h.loot_at = wall;
-                    h.waiting = 0;
-                    super::admin::reply(format!("{name}: its loot comes now"));
-                }
-                None => super::admin::reply(format!("{name} is nobody's: no loot comes")),
-            },
+            "loot" => {
+                give.push(i);
+                super::admin::reply(format!("{name}: a reward is put into its chest"));
+            }
             _ => super::admin::reply(USAGE),
         }
     }
 
     // A terminal used: its window, within reach of it.
     let name_of = |factions: &Factions, id: u32| factions.name_by_id(id).unwrap_or("?").to_string();
-    let show = |factions: &Factions, views: &mut BTreeMap<SessionId, String>, holds: &BTreeMap<String, Hold>, runs: &BTreeMap<String, Run>, p: &Point, who: &Seen, status: &str| {
-        let (holder, run) = (holds.get(&p.rule.name).map(|h| h.faction), runs.get(&p.rule.name));
+    let show = |factions: &Factions, views: &mut BTreeMap<SessionId, String>, holds: &BTreeMap<String, Hold>, (runs, opened): (&BTreeMap<String, Run>, &BTreeMap<String, f64>), p: &Point, who: &Seen, status: &str| {
+        let (hold, run) = (holds.get(&p.rule.name), runs.get(&p.rule.name));
+        let holder = hold.map(|h| h.faction);
         let here = who.faction.map_or(0, |f| count(p, f));
         // With too few there it may still be pressed: it says so then, and counts again.
         let may = refusal(who.faction, holder, run.is_some(), usize::MAX, 0).is_none();
         let own = who.faction.map(|f| name_of(factions, f));
-        let holder = holder.map(|h| name_of(factions, h));
-        let view = window(&who.lang, p.rule, holder.as_deref(), run.map(|r| (r, now)), own.as_deref(), here, may, status);
+        let safe = shut_for(who.faction, holder).is_none().then(|| opened.get(&p.rule.name).map_or(0, |t| (t - now).ceil().max(0.0) as i64));
+        let holder = hold.map(|h| (name_of(factions, h.faction), minutes_left((h.until - wall) as f64)));
+        let view = window(&who.lang, p.rule, holder.as_ref().map(|(n, left)| (n.as_str(), *left)), safe, run.map(|r| (r, now)), own.as_deref(), here, may, status);
         views.insert(who.s, p.rule.name.clone());
         super::scripting::send_window(link, who.s, &repl::Window::Show(view));
     };
@@ -724,22 +772,35 @@ pub(in crate::online) fn captures_server(
             continue;
         }
         info!("captures: {} uses {}'s terminal", who.name, p.rule.name);
-        show(&factions, views, holds, runs, p, who, "");
+        show(&factions, views, holds, (runs, opened), p, who, "");
     }
     for (s, button) in presses {
         let view = views.remove(&s);
-        let (Some(p), Some(who), "start") = (view.and_then(|v| points.iter().find(|p| p.rule.name == v)), players.iter().find(|w| w.s == s), button.as_str()) else { continue };
+        let (Some(p), Some(who), "start" | "open") = (view.and_then(|v| points.iter().find(|p| p.rule.name == v)), players.iter().find(|w| w.s == s), button.as_str()) else { continue };
         if !who.alive || far(p, s) {
             link.send_to(s, repl::pack_notice(&lang::text(&who.lang, "capture.too-far", &[])));
             continue;
         }
-        let here = who.faction.map_or(0, |f| count(p, f));
         let holder = holds.get(&p.rule.name).map(|h| h.faction);
+        if button == "open" {
+            if let Some(why) = shut_for(who.faction, holder) {
+                info!("captures: {} cannot open {}'s chest: {why}", who.name, p.rule.name);
+                show(&factions, views, holds, (runs, opened), p, who, &lang::text(&who.lang, why, &[("name", &p.rule.title)]));
+                continue;
+            }
+            info!("captures: {} opens {}'s chest for {} s", who.name, p.rule.name, p.rule.open_seconds);
+            opened.insert(p.rule.name.clone(), now + f64::from(p.rule.open_seconds));
+            for w in players.iter().filter(|w| w.s == s || (w.faction == holder && within(p, w))) {
+                link.send_to(w.s, repl::pack_notice(&lang::text(&w.lang, "capture.opened", &[("name", &p.rule.title), ("seconds", &p.rule.open_seconds)])));
+            }
+            continue;
+        }
+        let here = who.faction.map_or(0, |f| count(p, f));
         let why = refusal(who.faction, holder, runs.contains_key(&p.rule.name), here, p.rule.players);
         let (None, Some(f)) = (why, who.faction) else {
             let why = why.unwrap_or("capture.no-faction");
             info!("captures: {} cannot start {}: {why} ({here} of {} there)", who.name, p.rule.name, p.rule.players);
-            show(&factions, views, holds, runs, p, who, &lang::text(&who.lang, why, &[("here", &here), ("need", &p.rule.players)]));
+            show(&factions, views, holds, (runs, opened), p, who, &lang::text(&who.lang, why, &[("here", &here), ("need", &p.rule.players)]));
             continue;
         };
         let by = name_of(&factions, f);
@@ -764,7 +825,10 @@ pub(in crate::online) fn captures_server(
                 Step::Done => {
                     info!("captures: {} captured {name} ({here} there)", r.by);
                     announce(link, &players, "capture.done", &[("faction", &r.by), ("name", &p.rule.title)]);
-                    let h = held_from(p, r.faction, holds.get(name).map_or(0, |h| h.waiting));
+                    let h = held_from(r.faction, wall, p.rule.hold_minutes);
+                    give.push(i);
+                    // Whoever had it open has it no more.
+                    opened.remove(name);
                     store.push(row(name, &h));
                     store.push(FactionOp::Log { faction: r.faction, character: 0, action: "capture".into(), detail: name.clone() });
                     factions.captured(r.faction);
@@ -773,30 +837,38 @@ pub(in crate::online) fn captures_server(
                 }
             }
         }
-        let Some(h) = holds.get_mut(name) else { continue };
+        let Some(h) = holds.get(name) else { continue };
         // Its faction is no more (its rows went with it).
         if factions.name_by_id(h.faction).is_none() {
             info!("captures: {name} is nobody's: its faction is no more");
             holds.remove(name);
             continue;
         }
-        if let Some((put, next)) = loot_due(h, wall, p.rule.loot_minutes, p.rule.stack) {
-            h.loot_at = next;
-            if put {
-                h.waiting += 1;
-                give.push(i);
-            } else {
-                info!("captures: {name}: {} rounds of loot wait in its chest: no more until some is taken", h.waiting);
-            }
-            store.push(row(name, h));
+        if wall >= h.until {
+            let by = name_of(&factions, h.faction);
+            info!("captures: {name} is nobody's: {by} held it for {} min", (h.until - h.since) / 60);
+            announce(link, &players, "capture.lapsed", &[("faction", &by), ("name", &p.rule.title)]);
+            holds.remove(name);
+            store.push(FactionOp::PointFree { point: name.clone() });
         }
     }
-    for c in std::mem::take(&mut *TAKEN.lock().unwrap_or_else(|e| e.into_inner())) {
-        if let Some((name, h)) = points.iter().find(|p| p.chest.0 == c).and_then(|p| Some((&p.rule.name, holds.get_mut(&p.rule.name)?))).filter(|(_, h)| h.waiting > 0) {
-            h.waiting = 0;
-            store.push(row(name, h));
+    // The chests open to the members of who holds them, until their time is up.
+    let mut open: BTreeMap<u32, BTreeSet<SessionId>> = BTreeMap::new();
+    for p in points {
+        let holder = holds.get(&p.rule.name).map(|h| h.faction);
+        let members = || players.iter().filter(|w| holder.is_some() && w.faction == holder);
+        let Some(shuts) = opened.get(&p.rule.name) else { continue };
+        if holder.is_some() && now < *shuts {
+            open.insert(p.chest.0, members().map(|w| w.s).collect());
+            continue;
+        }
+        opened.remove(&p.rule.name);
+        info!("captures: {}'s chest is shut", p.rule.name);
+        for w in members().filter(|w| within(p, w)) {
+            link.send_to(w.s, repl::pack_notice(&lang::text(&w.lang, "capture.shut", &[("name", &p.rule.title)])));
         }
     }
+    *OPEN.write().unwrap_or_else(|e| e.into_inner()) = open;
     *CHESTS.write().unwrap_or_else(|e| e.into_inner()) = points.iter().map(|p| (p.chest.0, (holds.get(&p.rule.name).map(|h| h.faction), p.rule.title.clone()))).collect();
     if let Some(s) = chars.characters.store() {
         for op in store {
@@ -836,7 +908,7 @@ pub(in crate::online) fn captures_server(
                 title: p.rule.title.clone(),
                 map: p.map,
                 owner: h.map(|h| (h.faction, h.since)),
-                loot: h.map(|h| (minutes_left((h.loot_at - wall) as f64), h.waiting)),
+                left: h.map(|h| minutes_left((h.until - wall) as f64)),
                 run: runs.get(&p.rule.name).map(|r| (r.faction, minutes_left(r.ends - now))),
             }
         })
@@ -846,9 +918,12 @@ pub(in crate::online) fn captures_server(
         .map(|p| {
             let mut l = format!("{} ({}): ", p.rule.name, p.rule.title);
             l += &match holds.get(&p.rule.name) {
-                Some(h) => format!("held by {} for {} min, loot [{}] in {} min, {} rounds waiting", name_of(&factions, h.faction), (wall - h.since) / 60, p.rule.loot, minutes_left((h.loot_at - wall) as f64), h.waiting),
+                Some(h) => format!("held by {} for {} min, {} min left", name_of(&factions, h.faction), (wall - h.since) / 60, minutes_left((h.until - wall) as f64)),
                 None => "nobody's".to_string(),
             };
+            if let Some(shuts) = opened.get(&p.rule.name) {
+                l += &format!("; its chest is open for {:.0} s", shuts - now);
+            }
             if let Some(r) = runs.get(&p.rule.name) {
                 l += &format!("; {} captures it: {} of {} there, {:.0} s left", r.by, r.here, p.rule.players, r.ends - now);
             }
@@ -859,7 +934,7 @@ pub(in crate::online) fn captures_server(
         *s = lines;
     }
 
-    // The loot due.
+    // The rewards.
     let give: Vec<(FormId, &'static Rule)> = give.into_iter().map(|i| (points[i].chest, points[i].rule)).collect();
     if give.is_empty() {
         return;
@@ -886,8 +961,11 @@ mod tests {
     fn a_file_reads_its_points_with_the_owners_defaults() {
         let r = parse(DAM).unwrap();
         assert_eq!((r[0].name.as_str(), r[0].title.as_str(), r[0].players, r[0].minutes), ("hoover-dam", "Hoover Dam", 5, 15.0));
-        let r = parse(&format!("{DAM}players = 3\nloot_minutes = 30\nstack = 1\n")).unwrap();
-        assert_eq!((r[0].players, r[0].loot_minutes, r[0].stack), (3, 30.0, 1));
+        assert_eq!((r[0].hold_minutes, r[0].open_seconds), (60.0, 60));
+        let r = parse(&format!("{DAM}players = 3\nhold_minutes = 30\nopen-seconds = 90\n")).unwrap();
+        assert_eq!((r[0].players, r[0].hold_minutes, r[0].open_seconds), (3, 30.0, 90));
+        assert!(parse(&format!("{DAM}loot-minutes = 60\nstack = 3\n")).is_ok(), "a file of before 26.298");
+        assert!(parse(&format!("{DAM}open-seconds = 1\n")).is_err());
         assert!(parse("[a]\nterminal = 'T'\nzone = 'Z'\nchest = 'C'\n").unwrap_err().contains("no loot"));
         assert!(parse(&format!("{DAM}players = 0\n")).is_err());
         assert!(parse(&format!("{DAM}minutes = 0\n")).is_err());
@@ -944,24 +1022,28 @@ mod tests {
     }
 
     #[test]
-    fn loot_comes_by_the_real_clock_and_gathers_to_a_limit() {
-        let h = Hold { faction: 1, since: 0, loot_at: 3600, waiting: 0 };
-        assert_eq!(loot_due(&h, 3599, 60.0, 3), None);
-        assert_eq!(loot_due(&h, 3600, 60.0, 3), Some((true, 7200)));
-        // The server was down for a day: one round, the next an hour from now.
-        assert_eq!(loot_due(&h, 90_000, 60.0, 3), Some((true, 93_600)));
-        assert_eq!(loot_due(&Hold { waiting: 3, ..h }, 3600, 60.0, 3), Some((false, 7200)), "nobody came for it");
+    fn a_point_is_held_for_its_time_and_its_chest_is_its_holders() {
+        assert_eq!(held_from(1, 1000, 60.0), Hold { faction: 1, since: 1000, until: 4600 });
+        assert_eq!(shut_for(Some(1), Some(1)), None);
+        assert_eq!(shut_for(Some(2), Some(1)), Some("capture.chest-theirs"));
+        assert_eq!(shut_for(None, Some(1)), Some("capture.chest-theirs"));
+        assert_eq!(shut_for(None, None), Some("capture.chest-nobodys"));
+        assert_eq!(shut_for(Some(1), None), Some("capture.chest-nobodys"));
     }
 
     #[test]
     fn the_window_offers_the_start_to_one_who_may() {
         let rule = &parse(DAM).unwrap()[0];
         let ids = |w: &repl::WindowView| w.buttons.iter().map(|b| b.0.clone()).collect::<Vec<_>>().join(" ");
-        let w = window("en", rule, Some("Khans"), None, Some("Rangers"), 2, true, "Too few.");
+        let w = window("en", rule, Some(("Khans", 42)), None, None, Some("Rangers"), 2, true, "Too few.");
         assert_eq!((w.id.as_str(), w.title.as_str(), ids(&w).as_str()), (WINDOW, "Hoover Dam", "start close"));
-        assert!(w.text.starts_with("Too few.\n\n") && w.text.contains("Khans") && w.text.contains("2 of 5"), "{}", w.text);
+        assert!(w.text.starts_with("Too few.\n\n") && w.text.contains("Khans") && w.text.contains("42 min") && w.text.contains("2 of 5"), "{}", w.text);
+        // A member of the holder's opens the chest there.
+        let w = window("en", rule, Some(("Khans", 42)), Some(0), None, Some("Khans"), 2, false, "");
+        assert_eq!(ids(&w), "open close");
+        assert!(window("en", rule, Some(("Khans", 42)), Some(17), None, Some("Khans"), 2, false, "").text.contains("17 s"));
         let run = Run { faction: 2, by: "Khans".into(), ends: 100.0, here: 5 };
-        let w = window("en", rule, None, Some((&run, 0.0)), None, 0, false, "");
+        let w = window("en", rule, None, None, Some((&run, 0.0)), None, 0, false, "");
         assert_eq!(ids(&w), "close");
         assert!(w.text.contains("2 min"), "{}", w.text);
     }

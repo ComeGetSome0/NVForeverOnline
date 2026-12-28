@@ -16002,3 +16002,34 @@ server and two clients, one with the owner's Russian data and one with the Engli
 
 **Open**: the factions' window, its new tabs too, is English in a Russian game (it was never translated); a point placed outdoors is called "Mojave Wasteland" until its author names it; a stranger may open a point's chest and look,
 only the taking is refused; around HELIOS One's terminal the plant's rubble is near. Not tried: a capture with the default 5 players for 15 minutes, a second author at the same point.
+
+### 26.298 Capture points: one reward, held for a time, the safe opened at the terminal (2026-12-29, claude/project-thread-468u3v)
+
+The owner, after batch 45: the safe should be opened through the same capture terminal, for about a minute, and only for the players who control the point; and the reward is given once, and after some time the
+capture lapses too. This takes the place of the loot by the hour of 26.293.
+
+**The safe** (`online/server/captures.rs`): a point's chest is locked for good, by a lock only a key opens, with no key. A member of the faction that holds the point has "Open the safe" in the terminal's window. For
+`open-seconds` (60) every member of that faction may use it; opened again, the time starts anew. Its members in the zone read that it opened and that it shut.
+
+- The lock itself stays shut in the world. The members' games are told that they pass it, by the message that lets an owner into a house (`repl::House::Doors`, 26.104), so for everyone else the safe is simply
+  locked, and nobody else sees what is in it. This also closes what 26.297 left open (a stranger could look into a chest). That list has one sender now, `online/server/grants.rs`: the houses' doors and the open safes.
+- The server refuses each move with a safe that is shut, with a line that says where it is opened. A menu left open over the end of the minute shows nothing new and takes nothing.
+- A container of the game taken as a point's chest is locked too, and unlocked when it is no point's chest any more. One taken out of the file while the server was down stays locked.
+
+**The reward**: the loot preset goes into the safe once, as the point is captured. The point is the faction's for `hold-minutes` (60) [design]; then it is nobody's, every player reads so, and it can be captured again, by the
+same faction too. Another faction may still take it before that, and has a reward of its own. What was not taken stays in the safe for whoever holds the point next. The time runs by the real clock, a server that is down
+included. The factions' map shows to everyone how long a point is held yet.
+
+**The operator**: `capture loot <point>` puts a reward in now; `capture give` gives the point for its time, without one.
+
+**The editor**: the card has "Held for" and "Chest open for" in place of "Every" and "Gathers up to".
+
+**Versions**: the editor and the server **10**; protocol 215 and schema 17 are unchanged (`capture_point.loot_at` is now the time the point lapses). `loot-minutes` and `stack` in a file made before are read and do
+nothing. A point held as the server is updated lapses when its next loot was due. Only the server and the editors need the build; the words are in `server/lang/*.toml`, which go with it.
+
+**Checked**: clippy with `-D warnings` of `nvforever`, `nvf-quests` and `nvf-editor`, all targets (Rust 1.101, four lints new in it allowed on the command line). The unit tests, a build and a running game are the batch's: nothing was run.
+
+**For the batch's live check**: with `players = 1`, `minutes = 1`, `hold-minutes = 3` and `capture reload`: the safe is locked before and after the capture for both players; captured, the reward is in it once; "Open the safe"
+at the terminal, a member opens it (by its menu and by Quick Loot) and takes, a player of no faction finds it locked at the same moment; after the minute it is locked for the member too, and a menu left open takes
+nothing. After three minutes the chat says the point is nobody's and the safe does not open. A house's owner still comes in while a safe is open and after. A restart in the middle of the hold: still held, then lapses.
+In the editor: a point of batch 45 opened, "Held for" changed, published.

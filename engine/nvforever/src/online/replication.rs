@@ -1549,7 +1549,7 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                 } else if let Some(m) = repl::unpack_party(&item) {
                     r.party_in.push((SessionId::SERVER, m));
                 } else if let Some(repl::House::Doors { doors }) = repl::unpack_house(&item) {
-                    info!("replication: the server lets this player through {} houses' doors", doors.len());
+                    info!("replication: the server lets this player through {} locks (houses' doors, a capture point's chest)", doors.len());
                     online_state.house_doors = doors;
                 } else if let Some(m @ (repl::House::Card(_) | repl::House::Catalog { .. } | repl::House::Mine { .. })) = repl::unpack_house(&item) {
                     r.house_in.push((SessionId::SERVER, m));
