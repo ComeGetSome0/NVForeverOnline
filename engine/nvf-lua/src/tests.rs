@@ -1539,6 +1539,9 @@ fn a_quest_of_nodes_goes_from_step_to_step() {
     assert!(a.contains(&Action::Take { session: 7, item: "GeckoHide".into(), count: 3, why: "quest drawn".into() }), "{a:?}");
     assert!(a.contains(&Action::Reward { session: 7, xp: 0, caps: 10 }), "{a:?}");
     assert!(a.contains(&Action::Reward { session: 7, xp: 50, caps: 100 }), "{a:?}");
+    // The ending's perk, which its words leave to the server.
+    assert!(a.contains(&Action::Perk { session: 7, perk: "Toughness".into() }), "{a:?}");
+    assert!(a.contains(&Action::Tell { session: 7, text: "Reward: 100 caps, 50 XP".into() }), "{a:?}");
     // Done for good; the bodies go some minutes later.
     assert_eq!(listed(&mut h, &pete), Vec::<&str>::new());
     assert_eq!(listed(&mut h, &sunny), Vec::<&str>::new());

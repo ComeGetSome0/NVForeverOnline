@@ -57,7 +57,7 @@ warns.
 |---|---|
 | (none) | listen, read players and the world, tell or notify one player, show windows, keep its store, make commands, set timers |
 | `chat` | `nvf.chat.broadcast`, `nvf.chat.notify_all` |
-| `players.write` | `kick`, `teleport`, `heal`, `kill`, `set_av` |
+| `players.write` | `kick`, `teleport`, `heal`, `kill`, `set_av`, `perk` |
 | `items` | `give`, `take`, `equip`, `reward` |
 | `world.write` | `nvf.world.spawn`, `despawn`, `reset_cell`, `fill`, `lock`, `unlock`, `respawn`, `nvf.events.open`, `close` |
 | `world.console` | `nvf.world.run`: any console line on the server's game |
@@ -99,7 +99,8 @@ number, nil in none), `party_leader`, `faction` (its players' faction's name, ni
 game puts it on once it holds it; permission `items`), `p:teleport(place)` (a
 player, a reference's Editor ID, or a spot `{cell = "MPArena", x =, y =, z =, yaw =}`, yaw
 in degrees), `p:reward(xp, caps)` (XP and caps as an event's reward gives them; permission `items`),
-`p:heal(amount?)`, `p:kill()`, `p:set_av(name, value)`, `p:kick(why)`,
+`p:heal(amount?)`, `p:kill()`, `p:set_av(name, value)`, `p:kick(why)`, `p:perk(id)` (one rank
+more of a perk by its Editor ID, kept with the character; refused to who has every rank),
 `p:respawn_rule{at = place or {places}, wait = 3, keep = true}` (its next deaths: back at
 one of the places in turn after `wait` seconds, no kit; `keep`: no body, it keeps what it
 carries; `p:respawn_rule(nil)` gives it the server's own way again).
@@ -292,7 +293,7 @@ or a dialogue; "Turn into nodes" makes one of a simple quest. The diagram's node
 | Bring | have so many of an item (an answer later on takes them) |
 | Kill | so many of the world's creatures, or of those who appear at a point for this player alone |
 | Go to a point | come near a marked place |
-| Ending | the quest is done, with a reward of its own |
+| Ending | the quest is done, with a reward of its own (caps, XP, items, perks) |
 
 A wire is drawn with the mouse from an answer or a goal to the node it leads to; let go over an
 empty place it offers a new node. An answer may ask for a skill or an attribute, a level, a
@@ -322,7 +323,7 @@ quest.define({
   match = "gecko", count = 8, party = true,
   offer = "MPQGeckoHuntOffer", done = "MPQGeckoHuntDone",
   need = { quest.level(2), quest.done("gecko_hides") },
-  reward = { caps = 80, xp = 150, items = { { "Stimpak", 2 } } },
+  reward = { caps = 80, xp = 150, items = { { "Stimpak", 2 } }, perks = { "Toughness" } },
   cooldown = 1800,
 })
 ```

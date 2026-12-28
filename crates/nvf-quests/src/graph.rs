@@ -168,6 +168,8 @@ pub struct Node {
     pub xp: i64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<(String, i64)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub perks: Vec<String>,
 
     /// The Pip-Boy's words for this step; empty: made of its goal.
     #[serde(skip_serializing_if = "Words::is_empty")]
@@ -238,6 +240,7 @@ impl Node {
         if k != Step::End {
             (self.caps, self.xp) = (0, 0);
             self.items.clear();
+            self.perks.clear();
         }
     }
 
@@ -382,7 +385,7 @@ impl Quest {
             n
         };
         let mut nodes = vec![talk("n1", 0, &self.giver, &self.offer, &self.offer_say, &self.offer_answer, "n2")];
-        let end = Node { caps: self.caps, xp: self.xp, items: self.items.clone(), ..Node::new("n4", Step::End, 960, 0) };
+        let end = Node { caps: self.caps, xp: self.xp, items: self.items.clone(), perks: self.perks.clone(), ..Node::new("n4", Step::End, 960, 0) };
         match self.kind {
             Kind::Fetch | Kind::Kill | Kind::Deliver => {
                 let mut done = talk("n3", 640, &taker, &self.done, &self.done_say, &self.done_answer, "n4");
@@ -529,7 +532,7 @@ mod tests {
     #[test]
     fn a_simple_quest_is_drawn_with_its_topics() {
         for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::Dungeon) {
-            let mut q = Quest { kind, receiver: "pete".into(), item: "GeckoHide".into(), count: 3, caps: 10, ..Quest::new("hides", "sunny") };
+            let mut q = Quest { kind, receiver: "pete".into(), item: "GeckoHide".into(), count: 3, caps: 10, perks: vec!["Toughness".into()], ..Quest::new("hides", "sunny") };
             if matches!(kind, Kind::Fetch | Kind::Kill) {
                 q.receiver.clear();
             }
@@ -539,6 +542,7 @@ mod tests {
             assert_eq!(q.topics().iter().map(|t| t.edid.to_string()).collect::<BTreeSet<_>>(), was, "{kind:?}");
             let last = q.nodes.last().unwrap();
             assert_eq!((last.kind, last.caps, q.giver.as_str()), (Step::End, 10, "sunny"));
+            assert_eq!(last.perks, ["Toughness"], "{kind:?}");
             assert!(q.reached("n1").contains(last.id.as_str()), "{kind:?}");
         }
     }

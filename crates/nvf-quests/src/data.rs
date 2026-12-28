@@ -3,7 +3,7 @@
 //! which people stand in the world; nothing is kept).
 
 use fnv_esm::plugin::Plugin;
-use fnv_esm::raw::visit_records;
+use fnv_esm::raw::{visit_records, Record};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -16,6 +16,7 @@ pub enum What {
     /// A list the game rolls items from, for loot.
     List,
     Container,
+    Perk,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +38,9 @@ pub struct Game {
     /// The plugins read, in the order the server loads them.
     pub order: Vec<String>,
     pub entries: Vec<Entry>,
+    /// The perks (Editor IDs in small letters) that work through a stage of a game's quest
+    /// ([`runs_a_stage`]): the server's grant does not bring all of what that does.
+    pub stage_perks: BTreeSet<String>,
     /// What could not be read.
     pub problems: Vec<String>,
 }
@@ -73,6 +77,14 @@ pub fn plugins(data: &Path, mods: Option<&Path>, named: Option<&[String]>) -> Ve
     out
 }
 
+/// Whether a PERK record has a Quest + Stage effect: a PRKE whose type is 0 [documented:
+/// docs/spec-notes/aid-items.md, "PRKE holds the effect type"].
+fn runs_a_stage(r: &Record) -> bool {
+    let mut found = false;
+    let _ = r.visit_subrecords(|sig, data| found |= sig == b"PRKE" && data.first() == Some(&0));
+    found
+}
+
 /// Read `paths`. A record a later plugin changes is known by what the last one says.
 pub fn read(paths: &[PathBuf]) -> Game {
     let mut game = Game::default();
@@ -102,6 +114,7 @@ pub fn read(paths: &[PathBuf]) -> Game {
                 b"MISC" | b"ALCH" | b"AMMO" | b"WEAP" | b"ARMO" | b"BOOK" | b"KEYM" | b"IMOD" | b"NOTE" | b"CHIP" | b"CMNY" | b"CCRD" => What::Item,
                 b"LVLI" => What::List,
                 b"CONT" => What::Container,
+                b"PERK" => What::Perk,
                 b"ACHR" | b"ACRE" => {
                     let mut base = None;
                     let _ = r.visit_subrecords(|sig, data| {
@@ -115,6 +128,14 @@ pub fn read(paths: &[PathBuf]) -> Game {
                 _ => return,
             };
             let Ok((Some(edid), name)) = fnv_esm::inventory::names(r) else { return };
+            if what == What::Perk {
+                // A later plugin's change of it says anew.
+                if runs_a_stage(r) {
+                    game.stage_perks.insert(edid.to_lowercase());
+                } else {
+                    game.stage_perks.remove(&edid.to_lowercase());
+                }
+            }
             let key = owner(r.header.form_id);
             let plugin = p.header.masters.iter().map(|m| &m.name).chain([&p.name]).find(|n| n.to_lowercase() == key.0).cloned().unwrap_or_else(|| p.name.clone());
             let e = Entry { what, sig: r.header.sig, edid, name: name.unwrap_or_default(), plugin, form: key.1, placed: false };
@@ -150,6 +171,11 @@ impl Game {
     /// The record of an item, the same way.
     pub fn item(&self, plugin: &str, form: u32) -> Option<&Entry> {
         self.entries.iter().find(|e| e.what == What::Item && e.form == form && e.plugin.eq_ignore_ascii_case(plugin))
+    }
+
+    /// The perk of this Editor ID.
+    pub fn perk(&self, edid: &str) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.what == What::Perk && e.edid.eq_ignore_ascii_case(edid))
     }
 
     /// Those of `whats` with every word of `text` in their name or Editor ID.
@@ -205,6 +231,9 @@ pub mod tests {
         let mut out = record(b"TES4", 0, &head);
         for (sig, form, edid, name) in rows {
             let mut body = sub(b"EDID", format!("{edid}\0").as_bytes());
+            if *name == "Trained" {
+                body.extend(sub(b"PRKE", &[0, 0, 0]));
+            }
             if *sig == b"ACHR" {
                 body.extend(sub(b"NAME", &u32::from_str_radix(name, 16).unwrap().to_le_bytes()));
             } else if !name.is_empty() {
@@ -226,7 +255,7 @@ pub mod tests {
         let (data, mods) = (dir.join("Data"), dir.join("mods"));
         std::fs::create_dir_all(&data).unwrap();
         std::fs::create_dir_all(&mods).unwrap();
-        std::fs::write(data.join("FalloutNV.esm"), plugin(&[], &[(b"NPC_", 5, "Extra", "Aaron"), (b"NPC_", 1, "Sunny", "Sunny Smiles"), (b"ACHR", 2, "SunnyRef", "1"), (b"MISC", 3, "Hide", "Gecko Hide"), (b"CREA", 4, "VGeckoSmall", "Gecko")])).unwrap();
+        std::fs::write(data.join("FalloutNV.esm"), plugin(&[], &[(b"NPC_", 5, "Extra", "Aaron"), (b"NPC_", 1, "Sunny", "Sunny Smiles"), (b"ACHR", 2, "SunnyRef", "1"), (b"MISC", 3, "Hide", "Gecko Hide"), (b"CREA", 4, "VGeckoSmall", "Gecko"), (b"PERK", 6, "Tough", "Tough"), (b"PERK", 7, "Trained", "Trained")])).unwrap();
         std::fs::write(data.join("Other.esp"), b"not read").unwrap();
         std::fs::write(mods.join("Town.esp"), plugin(&["FalloutNV.esm"], &[(b"NPC_", 0x0100_0801, "Trader", "Trader"), (b"MISC", 3, "Hide", "Fine Hide")])).unwrap();
         std::fs::write(mods.join("Bad.esp"), b"nonsense").unwrap();
@@ -239,6 +268,8 @@ pub mod tests {
         assert_eq!(g.problems.len(), 1, "{:?}", g.problems);
         assert_eq!(g.search(&[What::Npc], "").iter().map(|e| e.edid.as_str()).collect::<Vec<_>>(), ["Sunny", "Extra", "Trader"], "who is in the world first");
         assert_eq!(g.find("hide").map(|e| (e.name.as_str(), e.plugin.as_str())), Some(("Fine Hide", "FalloutNV.esm")));
+        assert_eq!(g.perk("tough").map(|e| e.form), Some(6));
+        assert_eq!((g.perk("hide"), g.stage_perks.iter().map(String::as_str).collect::<Vec<_>>()), (None, vec!["trained"]));
         assert_eq!(g.npc("town.esp", 0x801).unwrap().edid, "Trader");
         assert_eq!(g.search(&[What::Npc, What::Creature], "smi sun").len(), 1);
         assert_eq!(g.targets(&[], &["gecko".into()], &[]).len(), 1);

@@ -11,7 +11,7 @@
 --     offer = "MPQGeckoHidesOffer",   -- a topic (DIAL Editor ID): listed while it can be taken
 --     done = "MPQGeckoHidesDone",     -- a topic: listed while the goal is met; choosing it pays
 --     need = { quest.level(2) },
---     reward = { caps = 30, xp = 50, items = { { "Stimpak", 1 } } },
+--     reward = { caps = 30, xp = 50, items = { { "Stimpak", 1 } }, perks = { "Toughness" } },
 --     cooldown = 3600,                -- seconds before it can be taken again (nil: once)
 --   })
 --
@@ -83,6 +83,7 @@ local WORDS = {
 		close = "Close",
 		caps = "%d caps",
 		xp = "%d XP",
+		perk = "perk %s",
 		help = "your quests",
 		admin_help = "quest start|finish|drop|reset <id> <player>",
 		board = "Jobs",
@@ -140,6 +141,7 @@ local WORDS = {
 		close = "Закрыть",
 		caps = "%d крышек",
 		xp = "%d XP",
+		perk = "перк %s",
 		help = "твои квесты",
 		admin_help = "quest start|finish|drop|reset <id> <игрок>",
 		board = "Задания",
@@ -311,7 +313,9 @@ local function reward_of(def, p)
 	return r or {}
 end
 
-local function reward_words(r)
+-- `offered`: as a board lists it before the quest is done. Of a perk given the server tells
+-- the player itself, by the name the game shows it.
+local function reward_words(r, offered)
 	local parts = {}
 	if (r.caps or 0) > 0 then
 		table.insert(parts, say("caps", r.caps))
@@ -322,6 +326,9 @@ local function reward_words(r)
 	for _, it in r.items or {} do
 		local n, what = it[2] or it.count or 1, it[1] or it.item
 		table.insert(parts, if n == 1 then what else string.format("%d x %s", n, what))
+	end
+	for _, perk in if offered then r.perks or {} else {} do
+		table.insert(parts, say("perk", perk))
 	end
 	return table.concat(parts, ", ")
 end
@@ -583,6 +590,9 @@ function M.complete(p, def, r)
 	end
 	for _, it in r.items or {} do
 		p:give(it[1] or it.item, it[2] or it.count or 1, "quest " .. id)
+	end
+	for _, perk in r.perks or {} do
+		p:perk(perk)
 	end
 	p:notify(say("finished", def.name))
 	local words = reward_words(r)
@@ -900,7 +910,7 @@ end
 -- A quest as a board's line, for this player.
 local function job_line(p, def)
 	local state, a, b = M.state(p, def.id)
-	local pay = reward_words(reward_of(def, p))
+	local pay = reward_words(reward_of(def, p), true)
 	if state == "taken" then
 		return say("job_taken", a, b, def.name, goal_words(def))
 	elseif state == "ready" then

@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// 2: diagrams and points (§26.266). 3: NPCs of the editor's own (§26.269) and points put in
 /// the editor (§26.270). 4: the server's rules (§26.278). 5: the level, health and route of the
 /// editor's own NPCs (§26.280). 6: a quest's terms: a party's, a shared cooldown, a faction
-/// (§26.288). 7: closed dungeons and their places (§26.289).
+/// (§26.288), and perks as a reward (§26.291). 7: closed dungeons and their places (§26.289).
 pub const VERSION: u32 = 7;
 pub const NONCE: &str = "/quests/nonce";
 pub const ALL: &str = "/quests/all";

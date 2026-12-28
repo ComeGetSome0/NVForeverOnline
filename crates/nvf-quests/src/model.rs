@@ -293,6 +293,9 @@ pub struct Quest {
     pub xp: i64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<(String, i64)>,
+    /// Perks given at the end, by Editor ID: one rank more of each.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub perks: Vec<String>,
     /// Its topics' Editor IDs.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub offer: String,
@@ -920,7 +923,7 @@ pub struct Bundle {
 }
 
 /// 2: diagrams (`graph`), which an editor of 1 cannot read. 3: NPCs of the editor's own.
-/// 4: their level, health and route. 5: a quest's terms (`terms`).
+/// 4: their level, health and route. 5: a quest's terms (`terms`) and perks as a reward.
 /// 6: closed dungeons and their places (`dungeon`, `sites`).
 pub const BUNDLE_VERSION: u32 = 6;
 
@@ -1049,6 +1052,7 @@ mod tests {
         q.item = "GeckoHide".into();
         q.name = Words::new("Hides", "Шкуры");
         q.items = vec![("Stimpak".into(), 2)];
+        q.perks = vec!["Toughness".into()];
         q.form = b.free_form("quest:hides");
         b.quests.insert("hides".into(), q);
         b
@@ -1078,7 +1082,7 @@ mod tests {
     fn a_quest_is_the_same_after_its_file() {
         let b = book();
         let text = toml::to_string(&b.quests["hides"]).unwrap();
-        assert!(text.contains("items = [[\"Stimpak\", 2]]"), "{text}");
+        assert!(text.contains("items = [[\"Stimpak\", 2]]") && text.contains("perks = [\"Toughness\"]"), "{text}");
         assert!(!text.contains("match") && !text.contains("offer_say"), "nothing empty is written: {text}");
         assert_eq!(toml::from_str::<Quest>(&text).unwrap(), b.quests["hides"]);
         // Its terms are fields of its own, each on a line of the file.

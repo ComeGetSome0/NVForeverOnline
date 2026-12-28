@@ -214,6 +214,10 @@ hidden-bank = "Hidden: {item}. A bank brings back what you hid."
 cannot-hide = "Build: {item} stays: it is part of the house."
 full-hidden = "Build: at most {max} of the house's own things are hidden."
 
+[perk]
+got = "New perk: {perk}."
+have = "You have every rank of the perk already: {perk}."
+
 [quick]
 no-ap = "Not used: not enough Action Points ({cost} needed, {had} left)."
 cooldown = "Not used: wait {seconds} s more before the next healing item."

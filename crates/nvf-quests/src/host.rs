@@ -438,7 +438,7 @@ fn nodes_fit(q: &Quest) -> bool {
             good_id(&n.id)
                 && ids.insert(&n.id)
                 && [&n.npc, &n.item, &n.next, &n.point].into_iter().all(short)
-                && [&n.target, &n.part, &n.names].into_iter().all(|l| list(l))
+                && [&n.target, &n.part, &n.names, &n.perks].into_iter().all(|l| list(l))
                 && [&n.spawn, &n.items].into_iter().all(|l| things(l))
                 && [n.count, n.radius, n.caps, n.xp].into_iter().all(number)
                 && n.answers.len() <= ANSWERS_MAX
@@ -524,8 +524,8 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
         }
         let ids = topics(q);
         let things = |l: &'_ [(String, i64)]| l.iter().map(|i| i.0.clone()).collect::<Vec<_>>();
-        let names = [&q.giver, &q.receiver, &q.item, &q.terms.after, &q.terms.faction].into_iter().chain(&q.target).chain(&q.part).chain(&q.names).cloned().chain(things(&q.items));
-        let lists = [q.target.len(), q.part.len(), q.names.len(), q.items.len()];
+        let names = [&q.giver, &q.receiver, &q.item, &q.terms.after, &q.terms.faction].into_iter().chain(&q.target).chain(&q.part).chain(&q.names).chain(&q.perks).cloned().chain(things(&q.items));
+        let lists = [q.target.len(), q.part.len(), q.names.len(), q.items.len(), q.perks.len()];
         if !nodes_fit(q) {
             bad(&q.id, "its diagram is not as it should be", "неверная схема квеста");
         }

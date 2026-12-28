@@ -327,10 +327,10 @@ pub(super) struct Last {
 }
 
 impl Kept {
-    /// The server: an admin's `grant` on player `id`'s character, by the game's rules on
-    /// the character the server holds (its stand-in `actor`'s while it is on it): kept in
-    /// the database soon (`save_soon`) and audited ("admin"), its whole character sent to
-    /// the player next frame. What it is now, for the admin.
+    /// The server: an admin's `grant` (or a script's perk, `p:perk`) on player `id`'s
+    /// character, by the game's rules on the character the server holds (its stand-in
+    /// `actor`'s while it is on it): kept in the database soon (`save_soon`) and audited
+    /// ("admin"), its whole character sent to the player next frame. What it is now, for the admin.
     pub(in crate::online) fn grant(&mut self, id: SessionId, actor: Option<FormId>, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState, grant: Grant, by: &str) -> Result<String, String> {
         let done = on_character(self, id, actor, rt, sim, |g| {
             let level = g.player_level() as i32;
@@ -377,7 +377,9 @@ impl Kept {
             }
         })?;
         self.save_soon(id);
-        self.resync.push(id);
+        if !self.resync.contains(&id) {
+            self.resync.push(id);
+        }
         let who = self.last.get(&id).map_or_else(|| format!("player {}", id.slot() + 1), |l| l.name.clone());
         info!("characters: {by} changed {who}'s character: {grant:?}: {done}");
         if let Some(store) = self.store.as_ref() {

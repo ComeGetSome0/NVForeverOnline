@@ -279,7 +279,8 @@ fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
             out.error("Reward: a count of 1 at least", "Награда: количество не меньше 1");
         }
     }
-    if q.caps == 0 && q.xp == 0 && q.items.is_empty() {
+    perks(out, &q.perks, q.terms.cooldown > 0, game);
+    if q.caps == 0 && q.xp == 0 && q.items.is_empty() && q.perks.is_empty() {
         out.warn("No reward", "Нет награды");
     }
     after(out, q, &q.terms.after, book);
@@ -465,6 +466,28 @@ fn things(out: &mut Out, list: &[(String, i64)], game: Option<&Game>, en: &str, 
     }
 }
 
+/// The perks of a reward; `again`: the quest can be taken again.
+fn perks(out: &mut Out, list: &[String], again: bool, game: Option<&Game>) {
+    for (i, p) in list.iter().enumerate() {
+        if p.trim().is_empty() {
+            out.error("Reward: no perk chosen", "Награда: не выбран перк");
+            continue;
+        }
+        if game.is_some_and(|g| g.perk(p).is_none()) {
+            out.unknown(format!("Reward: no perk {p} in the game"), format!("Награда: в игре нет перка {p}"));
+        }
+        if list[..i].iter().any(|o| o.eq_ignore_ascii_case(p)) {
+            out.warn(format!("Reward: the perk {p} is there twice: two ranks at once"), format!("Награда: перк {p} указан дважды, игрок получит сразу два ранга"));
+        }
+        if game.is_some_and(|g| g.stage_perks.contains(&p.to_lowercase())) {
+            out.warn(format!("Reward: the perk {p} works through a quest of the game: given here, it may be in the list and do nothing"), format!("Награда: перк {p} работает через квест самой игры: он появится в списке, но может не дать эффекта"));
+        }
+    }
+    if again && !list.is_empty() {
+        out.warn("The quest can be taken again: each time gives a rank more of its perk, up to the perk's most", "Квест повторяется: каждый раз он даёт ещё один ранг перка, пока ранги не кончатся");
+    }
+}
+
 fn graph(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>) {
     if q.nodes.len() > NODES_MAX {
         out.error(format!("{} nodes: {NODES_MAX} at most", q.nodes.len()), format!("Нод {}, а можно не больше {NODES_MAX}", q.nodes.len()));
@@ -570,7 +593,8 @@ fn node(out: &mut Out, q: &Quest, n: &Node, book: &Book, game: Option<&Game>) {
         Step::Go => point(out),
         Step::End => {
             things(out, &n.items, game, "Reward", "Награда");
-            if n.caps == 0 && n.xp == 0 && n.items.is_empty() {
+            perks(out, &n.perks, q.terms.cooldown > 0, game);
+            if n.caps == 0 && n.xp == 0 && n.items.is_empty() && n.perks.is_empty() {
                 out.warn("This ending has no reward", "У этого финала нет награды");
             }
         }
@@ -784,6 +808,17 @@ mod tests {
             assert!(e.iter().any(|t| t == want), "{want}: {e:#?}");
         }
         assert!(!e.iter().any(|t| t.starts_with("No item")), "{e:#?}");
+        // Perks: none chosen, one the game has not, one that repeats and works by a stage.
+        let perk = |edid: &str| Entry { what: What::Perk, sig: *b"PERK", edid: edid.into(), name: String::new(), plugin: "FalloutNV.esm".into(), form: 3, placed: false };
+        let game = Game { entries: vec![perk("Tough"), perk("Trained")], stage_perks: ["trained".to_string()].into(), ..Default::default() };
+        let told = |list: &[&str], again: bool| {
+            let mut out = Out { quest: None, node: None, npc: None, row: None, list: Vec::new(), unsure: false };
+            perks(&mut out, &list.iter().map(|p| p.to_string()).collect::<Vec<_>>(), again, Some(&game));
+            out.list.into_iter().map(|p| p.error).collect::<Vec<bool>>()
+        };
+        assert_eq!(told(&["Tough"], false), Vec::<bool>::new());
+        assert_eq!(told(&["", "Hide"], false), [true, true]);
+        assert_eq!(told(&["trained"], true), [false, false]);
         // A server that names its own load order has to name the plugin of the NPCs made here.
         let plain = b.clone();
         b.new_npc(crate::model::Record { edid: "Like".into(), plugin: "FalloutNV.esm".into(), form: 9 }, Words::new("Ivan", ""));

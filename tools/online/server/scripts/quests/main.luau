@@ -152,8 +152,8 @@ local function define(row)
 		def.dungeon = d
 	end
 	-- Who may take it is in its fields (lib/terms.luau).
-	if def.caps or def.xp or def.items then
-		def.reward = { caps = def.caps, xp = def.xp, items = def.items }
+	if def.caps or def.xp or def.items or def.perks then
+		def.reward = { caps = def.caps, xp = def.xp, items = def.items, perks = def.perks }
 	end
 	-- Where it is turned in, in words: who takes it, or its board. `talk` is told to its
 	-- receiver and turned in, when it is (`done`), at its giver.

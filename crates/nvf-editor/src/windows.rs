@@ -17,6 +17,7 @@ pub enum For {
     Receiver,
     Item,
     Reward,
+    Perk,
     KillName,
     KillId,
     /// An enemy of a dungeon: of which difficulty, and of which of its groups.
@@ -285,6 +286,7 @@ impl App {
             For::LootBox | For::EventBox => self.t("A kind of container", "Вид контейнера"),
             For::Merchant => self.t("A merchant", "Торговец"),
             For::LootItem | For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) | For::Carry => self.t("An item", "Предмет"),
+            For::Perk => self.t("A perk", "Перк"),
             For::KillName | For::KillId => self.t("Whom to kill", "Кого убить"),
             For::Spawn | For::Foe(..) => self.t("Who appears", "Кто появится"),
             For::NewNpc | For::Like => self.t("Whom it looks like", "На кого похож"),
