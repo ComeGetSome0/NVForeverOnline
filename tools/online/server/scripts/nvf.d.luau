@@ -86,8 +86,9 @@ export type JournalQuest = {
 -- `there`: in the world, enabled and not dead.
 export type Whereabouts = { name: string, cell: string, cell_name: string, interior: boolean, there: boolean, pos: Pos }
 
--- `cell`: a cell's Editor ID, or a worldspace's for a spot outdoors.
-export type Spot = { cell: string, x: number, y: number, z: number, yaw: number? }
+-- `cell`: a cell's Editor ID, or a worldspace's for a spot outdoors. Degrees; `lean_x`, `lean_y`: a spawned
+-- thing's turn about the world's x and y, not an actor's.
+export type Spot = { cell: string, x: number, y: number, z: number, yaw: number?, lean_x: number?, lean_y: number? }
 export type Place = Player | string | Spot
 -- What a tag's spawns are like; left out: as their record has it. `route`: two spots or more.
 export type Manner = { level: number?, health: number?, keeps: boolean?, route: { string | Spot }?, wait: number? }

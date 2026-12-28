@@ -352,7 +352,7 @@ fn a_respawn_rule_names_its_places() {
     h.emit(Event::PlayerReady { who: who(7, "Ann") });
     h.tick(clock(1.0), 8.0);
     let acts: Vec<Action> = h.take_actions().into_iter().map(|a| a.2).collect();
-    let spot = Target::Spot { cell: "Arena".into(), pos: [1.0, 2.0, 3.0], yaw: 90f32.to_radians() };
+    let spot = Target::Spot { cell: "Arena".into(), pos: [1.0, 2.0, 3.0], yaw: 90f32.to_radians(), lean: [0.0; 2] };
     assert_eq!(acts, vec![Action::RespawnRule { session: 7, rule: Some(RespawnRule { at: vec![Target::Reference("MarkerA".into()), spot], wait: 2.0, keep: true }) }, Action::RespawnRule { session: 7, rule: None }]);
 }
 
@@ -1154,7 +1154,7 @@ fn a_warehouse_is_cleared_for_its_loot() {
     assert!(a.contains(&Action::Reward { session: 7, xp: 450, caps: 300 }), "{a:?}");
     // Cleared: the door takes the player out at once.
     let a = door(&mut b);
-    assert!(a.contains(&Action::Teleport { session: 7, to: Target::Spot { cell: "Mojave".into(), pos: [10.0, 20.0, 30.0], yaw: 0.0 } }), "{a:?}");
+    assert!(a.contains(&Action::Teleport { session: 7, to: Target::Spot { cell: "Mojave".into(), pos: [10.0, 20.0, 30.0], yaw: 0.0, lean: [0.0; 2] } }), "{a:?}");
     b.v.players[0].cell = "Mojave -17,0".into();
     let a = b.step(3.0);
     assert!(a.contains(&Action::Despawn { tag: tags[0].clone() }) && a.contains(&Action::ResetCell { cell: "MPWare01".into() }), "{a:?}");
@@ -1360,7 +1360,7 @@ fn an_npc_of_the_editors_own_stands_at_its_point() {
     let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
     assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
     let tag = "npc:own_ivan".to_string();
-    let puts = |x: f32| vec![Action::Despawn { tag: tag.clone() }, Action::Spawn { form: "MPE_own_ivan".into(), count: 1, at: Target::Spot { cell: "WastelandNV".into(), pos: [x, 0.0, 5.0], yaw: 90f32.to_radians() }, tag: Some(tag.clone()) }, Action::Manner { tag: tag.clone(), manner: Manner { keeps: true, ..Default::default() } }];
+    let puts = |x: f32| vec![Action::Despawn { tag: tag.clone() }, Action::Spawn { form: "MPE_own_ivan".into(), count: 1, at: Target::Spot { cell: "WastelandNV".into(), pos: [x, 0.0, 5.0], yaw: 90f32.to_radians(), lean: [0.0; 2] }, tag: Some(tag.clone()) }, Action::Manner { tag: tag.clone(), manner: Manner { keeps: true, ..Default::default() } }];
     let mut v = one_player();
     let see = |h: &mut Host, v: &mut View, n: u32| {
         v.tagged.insert(("quests".into(), tag.clone()), n);
@@ -1407,7 +1407,7 @@ fn an_npc_of_the_editors_own_stands_at_its_point() {
     h.reload("quests").unwrap();
     h.tick(clock(82.5), 8.0);
     h.tick(clock(83.5), 8.0);
-    let spot = |x: f32, yaw: f32| Target::Spot { cell: "WastelandNV".into(), pos: [x, 0.0, 5.0], yaw: yaw.to_radians() };
+    let spot = |x: f32, yaw: f32| Target::Spot { cell: "WastelandNV".into(), pos: [x, 0.0, 5.0], yaw: yaw.to_radians(), lean: [0.0; 2] };
     let manner = Manner { level: Some(12), health: Some(400.0), keeps: false, route: vec![spot(1000.0, 90.0), spot(1500.0, 0.0)], wait: 20.0 };
     assert_eq!(serve(&mut h), vec![Action::Manner { tag: tag.clone(), manner }]);
     assert!(h.take_log().iter().any(|l| l.warn && l.text.contains("no point gone of its route")));
@@ -1456,7 +1456,7 @@ fn a_container_of_the_editor_s_stands_at_its_point_and_is_stocked() {
     let tag = "chest:crate".to_string();
     let stock = |loot: &str, minutes: u32, fresh: bool| Action::Stock { tag: tag.clone(), preset: loot.into(), minutes, fresh };
     let puts = |x: f32, loot: &str| {
-        let at = Target::Spot { cell: "WastelandNV".into(), pos: [x, 0.0, 5.0], yaw: 90f32.to_radians() };
+        let at = Target::Spot { cell: "WastelandNV".into(), pos: [x, 0.0, 5.0], yaw: 90f32.to_radians(), lean: [0.0; 2] };
         let mut a = vec![Action::Despawn { tag: tag.clone() }, Action::Spawn { form: "FakeCrate".into(), count: 1, at, tag: Some(tag.clone()) }];
         a.extend((!loot.is_empty()).then(|| stock(loot, 30, true)));
         a
@@ -1608,7 +1608,7 @@ fn a_quest_of_nodes_goes_from_step_to_step() {
     let a = acts(&mut h);
     let tag = a.iter().find_map(|a| if let Action::Despawn { tag } = a { Some(tag.clone()) } else { None }).expect("those of before go first");
     assert!(tag.starts_with("q:drawn:"));
-    assert!(a.contains(&Action::Spawn { form: "NVCrGecko".into(), count: 2, at: Target::Spot { cell: "WastelandNV".into(), pos: [1000.0, 0.0, 0.0], yaw: 0.0 }, tag: Some(tag.clone()) }), "{a:?}");
+    assert!(a.contains(&Action::Spawn { form: "NVCrGecko".into(), count: 2, at: Target::Spot { cell: "WastelandNV".into(), pos: [1000.0, 0.0, 0.0], yaw: 0.0, lean: [0.0; 2] }, tag: Some(tag.clone()) }), "{a:?}");
     h.spawned("quests", &tag, &[0xFF00_0001, 0xFF00_0002]);
     v.tagged.insert(("quests".into(), tag.clone()), 2);
     h.set_view(v.clone());
@@ -1626,7 +1626,7 @@ fn a_quest_of_nodes_goes_from_step_to_step() {
     let q = j.iter().find(|q| q.id == "drawn").unwrap();
     assert_eq!(q.objectives, vec![("go to: Camp".to_string(), true), ("Clear the camp (1 of 2)".to_string(), false)]);
     // Only the goal still to do is marked on the map.
-    assert_eq!(q.marks, vec![JournalAt::Place(Target::Spot { cell: "WastelandNV".into(), pos: [1000.0, 0.0, 0.0], yaw: 0.0 })]);
+    assert_eq!(q.marks, vec![JournalAt::Place(Target::Spot { cell: "WastelandNV".into(), pos: [1000.0, 0.0, 0.0], yaw: 0.0, lean: [0.0; 2] })]);
     h.emit(Event::Kill { killer: Some(ann.clone()), victim: gecko(0xFF00_0002) });
     h.tick(clock(at + 13.0), 8.0);
     h.tick(clock(at + 15.0), 8.0);
@@ -1887,7 +1887,7 @@ fn a_party_clears_a_closed_dungeon() {
     assert!(h.gate(offer, &ann, &sunny) && !h.gate(done, &ann, &sunny), "{:?}", h.take_log());
     let a = step(&mut h, &v, 0.5, say(&ann, offer));
     // By the best of them it is the hard one, in a cell as authored, every container filled.
-    let spot = |cell: &str, x: f32| Target::Spot { cell: cell.into(), pos: [x, 0.0, 0.0], yaw: 90f32.to_radians() };
+    let spot = |cell: &str, x: f32| Target::Spot { cell: cell.into(), pos: [x, 0.0, 0.0], yaw: 90f32.to_radians(), lean: [0.0; 2] };
     let spawned: Vec<(&Target, &str)> = a.iter().filter_map(|x| if let Action::Spawn { form, at, tag: Some(t), .. } = x { (form == "FakeRaider").then_some((at, t.as_str())) } else { None }).collect();
     assert_eq!(spawned.len(), 5, "{a:?} {:?}", h.take_log());
     assert_eq!((spawned[0].0, spawned[1].0, spawned[2].0), (&spot("FakeCellar", 2000.0), &Target::Reference("FakeCellarSpawn02".into()), &spot("FakeCellar", 2000.0)));
@@ -1988,7 +1988,7 @@ fn a_closed_dungeon_is_taken_at_the_notice_board() {
     b.step(3.0);
     let a = b.step(20.0);
     assert!(notices(&a).contains(&"The cellar: nobody was inside, called off".to_string()), "{a:?}");
-    let back = Action::Teleport { session: 7, to: Target::Spot { cell: "Mojave".into(), pos: [10.0, 20.0, 30.0], yaw: 0.0 } };
+    let back = Action::Teleport { session: 7, to: Target::Spot { cell: "Mojave".into(), pos: [10.0, 20.0, 30.0], yaw: 0.0, lean: [0.0; 2] } };
     assert_eq!(a.iter().filter(|x| **x == back).count(), 1, "out once, where she stood: {a:?}");
     b.v.players[0].cell = "Mojave -17,0".into();
     assert!(b.h.take_log().iter().any(|l| l.warn && l.text.contains("none of its animals appeared")));

@@ -130,7 +130,7 @@ fn it_is_made_as_it_was_told_and_keeps_to_its_place() {
         let base = data.by_edid(&book.npcs[key].npc).expect("the server knows it by its Editor ID");
         assert_eq!(base.0, 1 << 24 | book.npcs[key].npc_form);
         let from = game.world.next_created();
-        game.place_at_spot(base, 1, FormId(YARD), SPOT, 1.0).unwrap();
+        game.place_at_spot(base, 1, FormId(YARD), SPOT, [0.0, 0.0, 1.0]).unwrap();
         let made = game.world.created().map(|(id, _)| id).find(|id| id.0 >= from).unwrap();
         ai.add(game, made).unwrap();
         made

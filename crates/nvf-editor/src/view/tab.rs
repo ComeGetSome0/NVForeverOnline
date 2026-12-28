@@ -10,7 +10,8 @@ use crate::form::{head, row};
 use crate::remote;
 use crate::windows::{For, Picker, Window};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Modifiers, PointerButton, Pos2, Rect, RichText, Sense, Stroke};
-use glam::{Affine3A, Vec3};
+use fnv_world::transform::{ref_angles, ref_rotation};
+use glam::{Affine3A, Mat3, Vec3};
 use nvf_quests::data;
 use nvf_quests::model::{now, By, Npc, ROUTE_MAX};
 use nvf_quests::chests::Chest;
@@ -54,11 +55,41 @@ pub(super) enum Tool {
 enum Hold {
     /// Move what is picked over what the pointer is on; how far the pointer took it from.
     Move(egui::Vec2),
-    Turn,
-    /// Lift it: the height it had, and the pointer's then.
-    Lift(f32, f32),
+    /// Move it along an axis: where it was, and how far along the pointer took it.
+    Along(usize, Vec3, f32),
+    /// Turn it about an axis: its three turns before, and how the pointer tells the new one.
+    About(usize, [f32; 3], Grip),
     /// The edge of a safe zone, or a capture's.
     Edge,
+}
+
+impl Hold {
+    fn handle(self) -> Option<Handle> {
+        match self {
+            Hold::Move(_) => None,
+            Hold::Along(i, ..) => Some(Handle::Along(i)),
+            Hold::About(i, ..) => Some(Handle::About(i)),
+            Hold::Edge => Some(Handle::Edge),
+        }
+    }
+}
+
+/// What of the picked thing the pointer can take, by its axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Handle {
+    Along(usize),
+    About(usize),
+    Edge,
+}
+
+/// How a ring is held.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Grip {
+    /// By the pointer's place on the ring's level: the angle there when it was taken.
+    Round(f32),
+    /// The ring is seen from its edge: by the pointer's way along it, from where it was
+    /// taken; so many points of the picture are a radian.
+    Line(Pos2, egui::Vec2),
 }
 
 /// What is picked: a point, and the NPC standing there (or whose route goes there) when it
@@ -111,6 +142,8 @@ pub struct World {
     /// The marker the camera goes to once it is found.
     pub(super) marker: Option<String>,
     hold: Option<Hold>,
+    /// How far the held handle has gone: units, or degrees.
+    by: f32,
     find: String,
     /// The spot a new NPC or container is chosen for.
     pub(super) spot: Option<(Vec3, f32)>,
@@ -144,6 +177,7 @@ impl Default for World {
             seeks: None,
             marker: None,
             hold: None,
+            by: 0.0,
             find: String::new(),
             spot: None,
             loot: None,
@@ -210,14 +244,64 @@ fn put(p: &mut Point, at: Vec3) {
     (p.x, p.y, p.z) = (round(at.x), round(at.y), round(at.z));
 }
 
-/// Someone at `at` facing `yaw`.
-fn stood(at: Vec3, yaw: f32, over: [f32; 4]) -> Stood {
-    Stood { at: Affine3A::from_mat3_translation(glam::Mat3::from_rotation_z(-yaw.to_radians()), at), over, near: None }
+/// Something at `at` with a reference's three turns, in degrees; the last is the way it faces.
+fn stood(at: Vec3, turns: [f32; 3], over: [f32; 4]) -> Stood {
+    Stood { at: Affine3A::from_mat3_translation(turned(turns), at), over, near: None }
 }
 
-/// The ring's size close by; far off it grows, to stay big enough to take.
+/// The turn a reference with these angles (degrees) has.
+fn turned(turns: [f32; 3]) -> Mat3 {
+    Mat3::from_cols_array(&ref_rotation(turns.map(f32::to_radians))).transpose()
+}
+
+/// The angles of what had the turns `was` and is turned by `by` degrees about the world's
+/// axis `i`, clockwise as the game counts.
+fn turn_by(was: [f32; 3], i: usize, by: f32) -> [f32; 3] {
+    let m = Mat3::from_axis_angle(AXES[i], -by.to_radians()) * turned(was);
+    let [x, y, z] = ref_angles(&m.transpose().to_cols_array()).map(f32::to_degrees);
+    [lean(x), lean(y), turn(z)]
+}
+
+/// The same lean between -180 and 180 degrees.
+fn lean(v: f32) -> f32 {
+    let v = turn(v);
+    if v > 180.0 { round(v - 360.0) } else { v }
+}
+
+/// The world's axes: east, north, up.
+const AXES: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
+const NAMES: [&str; 3] = ["X", "Y", "Z"];
+const AXIS: [Color32; 3] = [Color32::from_rgb(240, 85, 80), Color32::from_rgb(110, 215, 85), Color32::from_rgb(95, 155, 255)];
+
+/// The two axes a ring about axis `i` goes through, right-handed.
+fn across(i: usize) -> [Vec3; 2] {
+    [AXES[(i + 1) % 3], AXES[(i + 2) % 3]]
+}
+
+/// How far along `axis` from `at` the way `ahead` from `eye` passes it nearest; `None`: they
+/// go the same way, or that is behind the eye.
+fn along(eye: Vec3, ahead: Vec3, at: Vec3, axis: Vec3) -> Option<f32> {
+    let (w, b) = (at - eye, axis.dot(ahead));
+    let t = (b * ahead.dot(w) - axis.dot(w)) / (1.0 - b * b);
+    (1.0 - b * b > 0.001 && ahead.dot(w) + t * b > 0.0).then_some(t)
+}
+
+/// The angle (radians, right-handed about axis `i`) at which the way `ahead` from `eye` meets
+/// the level of the ring round `at`.
+fn about(eye: Vec3, ahead: Vec3, at: Vec3, i: usize) -> Option<f32> {
+    let k = (at - eye).dot(AXES[i]) / ahead.dot(AXES[i]);
+    let ([x, y], to) = (across(i), eye + ahead * k - at);
+    (k.is_finite() && k > 0.0).then(|| to.dot(y).atan2(to.dot(x)))
+}
+
+/// The rings' size close by; far off they grow, to stay big enough to take. An arrow is so
+/// many times as long.
 const RING: f32 = 46.0;
-const RING_FAR: f32 = 0.05;
+const RING_FAR: f32 = 0.09;
+const LONG: f32 = 1.5;
+/// A ring whose level leans less than this to the way the pointer looks (the sine) is held
+/// along its line.
+const EDGE_ON: f32 = 0.25;
 /// How near the pointer has to be to a line to take it.
 const TOUCH: f32 = 7.0;
 
@@ -510,6 +594,8 @@ impl App {
                     ("Shift", self.t("faster", "быстрее")),
                     (self.t("wheel", "колесо"), self.t("nearer and further; with the right button held: the speed", "ближе и дальше; с зажатой правой кнопкой: скорость")),
                     (self.t("middle button", "средняя кнопка"), self.t("move the camera sideways", "двигать камеру вбок")),
+                    (self.t("arrows X, Y, Z", "стрелки X, Y, Z"), self.t("move what is picked along one axis: east, north, up", "двигать выбранное по одной оси: восток, север, вверх")),
+                    (self.t("rings", "кольца"), self.t("turn it about the axis of that colour; people and points only about Z", "крутить вокруг оси того же цвета; людей и точки только вокруг Z")),
                     ("F", self.t("the camera to what is picked", "камера к выбранному")),
                     ("End", self.t("put it on the floor", "поставить на пол")),
                     ("Delete", self.t("take it away", "удалить")),
@@ -720,7 +806,7 @@ impl App {
             }
             ui.label(RichText::new(self.t("Nothing is picked", "Ничего не выбрано")).weak());
             ui.add_space(6.0);
-            ui.label(RichText::new(self.t("Choose a place on the left. Hold the right button to look around, fly with W A S D. The buttons with a plus above put one where you click; then drag it, turn it by its ring, lift it by its arrow. A safe zone is made wider by its edge.", "Выбери место слева. С зажатой правой кнопкой смотри вокруг, летай на W A S D. Кнопки с плюсом сверху ставят туда, куда кликнешь; потом переноси мышью, крути за кольцо, поднимай за стрелку. Safe zone растягивается за край.")).weak());
+            ui.label(RichText::new(self.t("Choose a place on the left. Hold the right button to look around, fly with W A S D. The buttons with a plus above put one where you click; then drag it, or move it by its arrows X, Y, Z and turn it by its rings. A safe zone is made wider by its edge.", "Выбери место слева. С зажатой правой кнопкой смотри вокруг, летай на W A S D. Кнопки с плюсом сверху ставят туда, куда кликнешь; потом переноси мышью или двигай за стрелки X, Y, Z и крути за кольца. Safe zone растягивается за край.")).weak());
             if let Some(a) = &self.world.about {
                 ui.add_space(8.0);
                 ui.label(self.t("There is", "Там"));
@@ -766,7 +852,7 @@ impl App {
             if lone || self.book.by_point(&p.id).nth(1).is_some() {
                 row(ui, self.t("Name", "Имя"), |ui| ui.add(egui::TextEdit::singleline(&mut p.name).id_salt(&p.id).desired_width(170.0)));
             }
-            self.point_numbers(ui, &mut p, !picked.row.as_ref().is_some_and(|r| r.0 == Sort::Zone));
+            self.point_numbers(ui, &mut p, !picked.row.as_ref().is_some_and(|r| r.0 == Sort::Zone), picked.chest.is_some());
             ui.horizontal_wrapped(|ui| {
                 self.point_moves(ui, &mut p);
                 let away = if picked.npc.is_some() { self.t("Take away from here", "Убрать отсюда") } else { self.t("Delete", "Удалить") };
@@ -823,7 +909,7 @@ impl App {
         }
     }
 
-    fn point_numbers(&self, ui: &mut egui::Ui, p: &mut Point, faces: bool) {
+    fn point_numbers(&self, ui: &mut egui::Ui, p: &mut Point, faces: bool, leans: bool) {
         row(ui, self.t("Place", "Место"), |ui| ui.label(self.world.view.name_of(&p.cell)).on_hover_text(&p.cell));
         for (name, v) in [("X", &mut p.x), ("Y", &mut p.y), ("Z", &mut p.z)] {
             row(ui, name, |ui| ui.add(egui::DragValue::new(v).speed(1.0).max_decimals(1)));
@@ -832,6 +918,15 @@ impl App {
             row(ui, self.t("Faces", "Смотрит"), |ui| ui.add(egui::DragValue::new(&mut p.yaw).speed(1.0).suffix("°").max_decimals(1)));
         }
         p.yaw = turn(p.yaw);
+        if leans {
+            for (name, v) in [(self.t("Leans about X", "Наклон по X"), &mut p.lean_x), (self.t("Leans about Y", "Наклон по Y"), &mut p.lean_y)] {
+                row(ui, name, |ui| ui.add(egui::DragValue::new(v).speed(1.0).suffix("°").max_decimals(1)));
+                *v = lean(*v);
+            }
+            if (p.lean_x != 0.0 || p.lean_y != 0.0) && ui.button(self.t("Set upright", "Выпрямить")).clicked() {
+                (p.lean_x, p.lean_y) = (0.0, 0.0);
+            }
+        }
         ui.add_space(4.0);
     }
 
@@ -855,7 +950,7 @@ impl App {
                 to = self.rule_name(ui, id);
                 if let Some(p) = &mut p {
                     head(ui, &p.name);
-                    self.point_numbers(ui, p, true);
+                    self.point_numbers(ui, p, true, captures::chest_at(&r, &p.id));
                     ui.horizontal_wrapped(|ui| self.point_moves(ui, p));
                 }
                 ui.add_space(8.0);
@@ -1086,7 +1181,7 @@ impl App {
             for (id, edid) in chests {
                 let body = self.world.view.chest(&edid);
                 let (model, tall) = self.world.view.model(&body).map_or((FLAG.to_string(), 132.0), |m| (body, m.high.z.max(20.0) + 6.0));
-                out.push(Own { name: self.chest_called(&id), chest: Some(id), model, tall, tint: Some(CHEST), ..flag.clone() });
+                out.push(Own { name: self.chest_called(&id), chest: Some(id), model, tall, tint: Some(CHEST), leans: true, lean: [p.lean_x, p.lean_y], ..flag.clone() });
             }
             for (key, at) in stops {
                 out.push(Own { name: format!("{}: {at}", self.called(&key)), npc: Some(key), ..flag.clone() });
@@ -1136,7 +1231,7 @@ impl App {
                     (false, true) => [0.45, 1.0, 0.45, 0.25],
                     _ => [0.0; 4],
                 };
-                let table = o.under_it.as_ref().map(|(model, turned)| (model.clone(), stood(o.at, o.yaw + turned, over)));
+                let table = o.under_it.as_ref().map(|(model, turned)| (model.clone(), stood(o.at, [0.0, 0.0, o.yaw + turned], over)));
                 table.into_iter().chain([(o.model.clone(), o.stood(over))])
             })
             .collect();
@@ -1144,7 +1239,7 @@ impl App {
         let pointer = r.hover_pos().filter(|_| self.world.tool != Tool::Pick && !r.dragged());
         if let Some(at) = pointer.and_then(|p| self.under(rect, p)) {
             let (at, yaw) = (self.world.view.stand(&at), turn(self.world.view.camera.yaw + 180.0));
-            stand.push((FLAG.into(), stood(at, yaw, [1.0, 1.0, 1.0, 1.0])));
+            stand.push((FLAG.into(), stood(at, [0.0, 0.0, yaw], [1.0, 1.0, 1.0, 1.0])));
         }
         let paint = ui.painter_at(rect);
         let shown = if self.world.view.cell.is_empty() { Ok(None) } else { self.world.view.draw(frame, ui.ctx(), rect.size(), &stand).map(Some) };
@@ -1211,7 +1306,9 @@ impl App {
         if !picked && away > 9000.0 {
             return;
         }
-        let Some(at) = c.seen(rect, o.at + Vec3::Z * (o.tall + 14.0)).map(|p| p - vec2(0.0, o.under as f32 * 19.0)).filter(|p| rect.contains(*p)) else { return };
+        // Over the head of its own arrow.
+        let high = if picked && !o.point.is_empty() { (o.tall + 14.0).max(self.wide(o) * (LONG + 0.5)) } else { o.tall + 14.0 };
+        let Some(at) = c.seen(rect, o.at + Vec3::Z * high).map(|p| p - vec2(0.0, o.under as f32 * 19.0)).filter(|p| rect.contains(*p)) else { return };
         let colour = if picked { GREEN } else if o.npc.is_some() { ROUTE } else { o.tint.or(o.row.as_ref().map(|r| Self::sort_colour(r.0))).unwrap_or(AMBER) };
         let text = paint.layout_no_wrap(o.name.clone(), FontId::proportional(13.0), colour);
         let place = Align2::CENTER_BOTTOM.anchor_size(at, text.size());
@@ -1274,28 +1371,75 @@ impl App {
         }
     }
 
-    /// The ring that turns what is picked and the arrow that lifts it.
+    /// The handles of what is picked: an arrow along each axis, and a ring about each it can
+    /// be turned about.
     fn handles(&self, paint: &egui::Painter, rect: Rect, own: &[Own], pointer: Option<Pos2>) {
         // What is at a reference of the game stays there.
         let Some(o) = self.chosen(own).filter(|o| !o.point.is_empty()) else { return };
-        let on = self.world.hold.or_else(|| self.handle_at(rect, o, pointer?));
-        let colour = |mine: bool| if mine { Color32::WHITE } else { GREEN };
-        let turns = matches!(on, Some(Hold::Turn));
-        for pair in self.ring(rect, o).windows(2) {
-            if let [Some(a), Some(b)] = pair {
-                paint.line_segment([*a, *b], Stroke::new(if turns { 3.5 } else { 2.0 }, colour(turns)));
+        let held = self.world.hold.and_then(|h| h.handle());
+        let on = match self.world.hold {
+            Some(_) => held,
+            None => pointer.filter(|_| self.world.tool == Tool::Pick).and_then(|p| self.handle_at(rect, o, p)),
+        };
+        // While one is held the others step back.
+        let look = |h: Handle, i: usize| match (on == Some(h), held.is_some()) {
+            (true, _) => (Color32::WHITE, 4.0),
+            (false, true) => (AXIS[i].gamma_multiply(0.3), 2.0),
+            (false, false) => (AXIS[i], 2.5),
+        };
+        let eye = self.world.view.camera.eye - o.at;
+        for i in o.rings() {
+            let (colour, wide) = look(Handle::About(i), i);
+            for pair in self.ring(rect, o, i).windows(2) {
+                if let [(Some(a), from), (Some(b), _)] = pair {
+                    // The far half is fainter: which way the ring lies is seen so.
+                    let far = from.dot(eye) < 0.0;
+                    paint.line_segment([*a, *b], Stroke::new(wide, if far { colour.gamma_multiply(0.35) } else { colour }));
+                }
             }
         }
-        let c = self.world.view.camera;
-        let (s, k) = o.yaw.to_radians().sin_cos();
-        let r = self.wide(o);
-        let ends = (c.seen(rect, o.at + Vec3::new(s, k, 0.0) * r), c.seen(rect, o.at + Vec3::new(s, k, 0.0) * (r * 1.5)));
-        if let (Some(a), Some(b), true) = (ends.0, ends.1, o.turns()) {
-            paint.arrow(a, b - a, Stroke::new(2.5, colour(turns)));
+        if o.turns() {
+            self.front(paint, rect, o);
         }
-        if let Some([a, b]) = self.arrow(rect, o) {
-            let lifts = matches!(on, Some(Hold::Lift(..)));
-            paint.arrow(a, b - a, Stroke::new(if lifts { 4.0 } else { 2.5 }, if lifts { Color32::WHITE } else { Color32::from_rgb(110, 170, 255) }));
+        for (i, name) in NAMES.into_iter().enumerate() {
+            let Some([a, b]) = self.arrow(rect, o, i) else { continue };
+            let (colour, wide) = look(Handle::Along(i), i);
+            paint.line_segment([a, b], Stroke::new(wide, colour));
+            let to = (b - a).normalized();
+            if to.is_finite() {
+                let side = to.rot90() * 6.0;
+                paint.add(egui::Shape::convex_polygon(vec![b + to * 13.0, b + side, b - side], colour, Stroke::NONE));
+                paint.text(b + to * 22.0, Align2::CENTER_CENTER, name, FontId::proportional(14.0), colour);
+            }
+        }
+        if let (Some(h), Some(p)) = (on, pointer) {
+            self.handle_words(paint, h, held.is_some(), p);
+        }
+    }
+
+    /// What the handle under the pointer does, or how far it has gone.
+    fn handle_words(&self, paint: &egui::Painter, h: Handle, held: bool, p: Pos2) {
+        let by = self.world.by;
+        let text = match (h, held) {
+            (Handle::Along(i), true) => format!("{} {by:+.1}", NAMES[i]),
+            (Handle::Along(i), false) => format!("{} {}", self.t("Move along", "Двигать по"), NAMES[i]),
+            (Handle::About(i), true) => format!("{} {by:+.1}°", NAMES[i]),
+            (Handle::About(i), false) => format!("{} {}", self.t("Turn about", "Крутить вокруг"), NAMES[i]),
+            (Handle::Edge, _) => return,
+        };
+        let text = paint.layout_no_wrap(text, FontId::proportional(13.0), Color32::WHITE);
+        let place = Rect::from_min_size(p + vec2(18.0, 14.0), text.size());
+        paint.rect_filled(place.expand2(vec2(5.0, 2.0)), 3.0, Color32::from_black_alpha(190));
+        paint.galley(place.min, text, Color32::WHITE);
+    }
+
+    /// A wedge at the ring: the way it faces.
+    fn front(&self, paint: &egui::Painter, rect: Rect, o: &Own) {
+        let r = self.wide(o);
+        let as_it_stands = turned([o.lean[0], o.lean[1], o.yaw]);
+        let seen = |x: f32, y: f32| self.world.view.camera.seen(rect, o.at + as_it_stands * Vec3::new(x, y, 0.0) * r);
+        if let (Some(a), Some(b), Some(c)) = (seen(0.0, 1.28), seen(0.13, 1.03), seen(-0.13, 1.03)) {
+            paint.add(egui::Shape::convex_polygon(vec![a, b, c], Color32::from_rgb(255, 220, 90), Stroke::NONE));
         }
     }
 
@@ -1308,12 +1452,14 @@ impl App {
         RING.max(o.at.distance(self.world.view.camera.eye) * RING_FAR)
     }
 
-    fn ring(&self, rect: Rect, o: &Own) -> Vec<Option<Pos2>> {
-        if !o.turns() {
-            return Vec::new();
-        }
-        let r = self.wide(o);
-        self.round(rect, o.at + Vec3::Z * 2.0, Vec3::X * r, Vec3::Y * r)
+    /// The ring about axis `i`: where each spot of it is seen, and where it is from the middle.
+    fn ring(&self, rect: Rect, o: &Own, i: usize) -> Vec<(Option<Pos2>, Vec3)> {
+        let (r, [x, y]) = (self.wide(o), across(i));
+        (0..=64)
+            .map(|k| (k as f32 / 64.0 * std::f32::consts::TAU).sin_cos())
+            .map(|(s, c)| (x * c + y * s) * r)
+            .map(|v| (self.world.view.camera.seen(rect, o.at + v), v))
+            .collect()
     }
 
     /// The circle round `at` by two of its radii, as it is seen.
@@ -1324,7 +1470,7 @@ impl App {
     /// The edge of a safe zone: a ball, as the server has it.
     fn edge_shown(&self, paint: &egui::Painter, rect: Rect, o: &Own, picked: bool, pointer: Option<Pos2>) {
         let Some(r) = o.wide else { return };
-        let taken = picked && (self.world.hold == Some(Hold::Edge) || self.world.hold.is_none() && pointer.and_then(|p| self.handle_at(rect, o, p)) == Some(Hold::Edge));
+        let taken = picked && (self.world.hold == Some(Hold::Edge) || self.world.hold.is_none() && pointer.and_then(|p| self.handle_at(rect, o, p)) == Some(Handle::Edge));
         let colour = if taken { Color32::WHITE } else if picked { GREEN } else { Self::sort_colour(o.row.as_ref().map_or(Sort::Zone, |r| r.0)) };
         let line = |to: Vec<Option<Pos2>>, s: Stroke| {
             for pair in to.windows(2) {
@@ -1339,25 +1485,68 @@ impl App {
         line(self.round(rect, o.at, Vec3::X * r, Vec3::Y * r), Stroke::new(if taken { 4.0 } else if picked { 2.5 } else { 1.5 }, colour));
     }
 
-    fn arrow(&self, rect: Rect, o: &Own) -> Option<[Pos2; 2]> {
-        let c = self.world.view.camera;
-        // Above the name.
-        let over = vec2(0.0, 20.0 + o.under as f32 * 19.0);
-        let a = c.seen(rect, o.at + Vec3::Z * (o.tall + 14.0))? - over;
-        let b = c.seen(rect, o.at + Vec3::Z * (o.tall + 14.0 + self.wide(o)))? - over;
-        Some([a, if a.distance(b) < 26.0 { a - vec2(0.0, 26.0) } else { b }])
+    /// The arrow along axis `i`. It begins off the middle, where the thing itself is taken.
+    fn arrow(&self, rect: Rect, o: &Own, i: usize) -> Option<[Pos2; 2]> {
+        let (c, r) = (self.world.view.camera, self.wide(o));
+        Some([c.seen(rect, o.at + AXES[i] * r * 0.3)?, c.seen(rect, o.at + AXES[i] * r * LONG)?])
     }
 
-    fn handle_at(&self, rect: Rect, o: &Own, p: Pos2) -> Option<Hold> {
-        if !o.point.is_empty() && self.arrow(rect, o).is_some_and(|[a, b]| apart(p, a, b) < TOUCH) {
-            return Some(Hold::Lift(o.at.z, p.y));
+    /// The handle nearest to the pointer, of those it is on.
+    fn handle_at(&self, rect: Rect, o: &Own, p: Pos2) -> Option<Handle> {
+        let mut best: Option<(f32, Handle)> = None;
+        let mut near = |d: f32, h: Handle| {
+            if d < TOUCH && best.is_none_or(|(b, _)| d < b) {
+                best = Some((d, h));
+            }
+        };
+        if !o.point.is_empty() {
+            for i in 0..3 {
+                if let Some([a, b]) = self.arrow(rect, o, i) {
+                    // To the end of its head. Where a ring crosses it, the arrow is meant.
+                    let head = (b - a).normalized() * 13.0;
+                    near(apart(p, a, if head.is_finite() { b + head } else { b }) - 2.0, Handle::Along(i));
+                }
+            }
         }
-        let on = |line: Vec<Option<Pos2>>| line.windows(2).any(|w| matches!(w, [Some(a), Some(b)] if apart(p, *a, *b) < TOUCH));
-        if o.turns() && on(self.ring(rect, o)) {
-            return Some(Hold::Turn);
+        for i in o.rings() {
+            for pair in self.ring(rect, o, i).windows(2) {
+                if let [(Some(a), _), (Some(b), _)] = pair {
+                    near(apart(p, *a, *b), Handle::About(i));
+                }
+            }
         }
-        let r = o.wide?;
-        on(self.round(rect, o.at, Vec3::X * r, Vec3::Y * r)).then_some(Hold::Edge)
+        if let Some(r) = o.wide {
+            for pair in self.round(rect, o.at, Vec3::X * r, Vec3::Y * r).windows(2) {
+                if let [Some(a), Some(b)] = pair {
+                    near(apart(p, *a, *b), Handle::Edge);
+                }
+            }
+        }
+        best.map(|(_, h)| h)
+    }
+
+    /// Take the handle `h` of `o` at `p`.
+    fn grip(&self, rect: Rect, o: &Own, h: Handle, p: Pos2) -> Option<Hold> {
+        let c = self.world.view.camera;
+        let ahead = c.through(rect, p);
+        match h {
+            Handle::Edge => Some(Hold::Edge),
+            Handle::Along(i) => Some(Hold::Along(i, o.at, along(c.eye, ahead, o.at, AXES[i])?)),
+            Handle::About(i) => {
+                let was = if o.leans { [o.lean[0], o.lean[1], o.yaw] } else { [0.0, 0.0, o.yaw] };
+                let grip = if ahead.dot(AXES[i]).abs() > EDGE_ON {
+                    Grip::Round(about(c.eye, ahead, o.at, i)?)
+                } else {
+                    // Seen from its edge the ring is a line: along it, as at its nearest spot.
+                    let ([x, y], eye) = (across(i), c.eye - o.at);
+                    let (s, k) = eye.dot(y).atan2(eye.dot(x)).sin_cos();
+                    let spot = o.at + (x * k + y * s) * self.wide(o);
+                    let step = (y * k - x * s) * self.wide(o) * 0.05;
+                    Grip::Line(p, (c.seen(rect, spot + step)? - c.seen(rect, spot)?) / 0.05)
+                };
+                Some(Hold::About(i, was, grip))
+            }
+        }
     }
 
     /// What of the game is under the spot of the picture.
@@ -1402,10 +1591,11 @@ impl App {
             return;
         }
         if r.drag_started_by(PointerButton::Primary) && self.world.tool == Tool::Pick {
+            self.world.by = 0.0;
             // From where the button went down, not from where it was first seen to move.
             let from = ui.input(|i| i.pointer.press_origin()).or(pointer);
             self.world.hold = from.and_then(|p| {
-                let handle = self.chosen(own).and_then(|o| self.handle_at(rect, o, p));
+                let handle = self.chosen(own).and_then(|o| self.grip(rect, o, self.handle_at(rect, o, p)?, p));
                 handle.or_else(|| {
                     let mine = self.mine_at(rect, own, p)?;
                     let at = self.book.points.get(&mine.point).map(spot);
@@ -1446,7 +1636,7 @@ impl App {
         }
     }
 
-    /// Move, turn or lift what is picked by the held button.
+    /// Move or turn what is picked by the held button.
     fn held(&mut self, rect: Rect, hold: Hold, p: Pos2) {
         let Some(picked) = self.world.picked.clone() else { return };
         let c = self.world.view.camera;
@@ -1475,14 +1665,28 @@ impl App {
                 let Some(hit) = self.under(rect, p + from) else { return };
                 put(&mut point, self.world.view.stand(&hit));
             }
-            Hold::Turn => {
-                let Some(to) = level(spot(&point)) else { return };
-                point.yaw = turn(to.x.atan2(to.y).to_degrees());
+            Hold::Along(i, was, from) => {
+                let Some(to) = along(c.eye, c.through(rect, p), was, AXES[i]) else { return };
+                self.world.by = to - from;
+                // The other two stay as they were written.
+                *[&mut point.x, &mut point.y, &mut point.z][i] = round(was[i] + to - from);
             }
-            Hold::Lift(z, y) => {
-                let away = (spot(&point) - c.eye).dot(c.ahead()).max(1.0);
-                let dot = 2.0 * (super::SEES.to_radians() * 0.5).tan() * away / rect.height();
-                point.z = round(z + (y - p.y) * dot);
+            Hold::About(i, was, grip) => {
+                let by = match grip {
+                    Grip::Round(from) => match about(c.eye, c.through(rect, p), spot(&point), i) {
+                        Some(to) => to - from,
+                        None => return,
+                    },
+                    Grip::Line(from, way) => (p - from).dot(way) / way.length_sq().max(1.0),
+                };
+                // Clockwise, as the game counts.
+                let by = lean(-by.to_degrees());
+                self.world.by = by;
+                if i == 2 && was[0] == 0.0 && was[1] == 0.0 {
+                    point.yaw = turn(was[2] + by);
+                } else {
+                    [point.lean_x, point.lean_y, point.yaw] = turn_by(was, i, by);
+                }
             }
             Hold::Edge => {}
         }
@@ -1495,6 +1699,10 @@ impl App {
         let tool = self.world.tool.clone();
         let v = &self.world.view;
         if tool == Tool::Pick {
+            // On a handle: what it is of stays picked.
+            if self.chosen(own).is_some_and(|o| self.handle_at(rect, o, p).is_some()) {
+                return;
+            }
             self.world.picked = self.mine_at(rect, own, p);
             let hit = self.under(rect, p);
             let far = hit.as_ref().map_or(60_000.0, |h| h.at.distance(v.camera.eye));
@@ -1621,6 +1829,9 @@ pub(super) struct Own {
     pub tall: f32,
     /// Whether the way it faces means something.
     pub faces: bool,
+    /// Whether it may lean, and how it does (degrees about x and y): a thing, not a person.
+    pub leans: bool,
+    pub lean: [f32; 2],
     /// How far over the spot the model stands, and its turn from the way the spot faces.
     pub lift: f32,
     pub turned: f32,
@@ -1638,14 +1849,45 @@ impl Own {
         !self.point.is_empty() && self.faces
     }
 
+    /// The axes it can be turned about.
+    fn rings(&self) -> std::ops::Range<usize> {
+        match (self.turns(), self.leans) {
+            (false, _) => 0..0,
+            (true, false) => 2..3,
+            (true, true) => 0..3,
+        }
+    }
+
     fn stood(&self, over: [f32; 4]) -> Stood {
-        stood(self.at + Vec3::Z * self.lift, self.yaw + self.turned, over)
+        stood(self.at + Vec3::Z * self.lift, [self.lean[0], self.lean[1], self.yaw + self.turned], over)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// §26.298: along an axis by the pointer, and about each.
+    #[test]
+    fn the_handles_move_along_and_turn_about_their_axis() {
+        let eye = Vec3::new(300.0, -400.0, 200.0);
+        for (i, axis) in AXES.into_iter().enumerate() {
+            let to = Vec3::new(5.0, 6.0, 7.0) + axis * 40.0;
+            assert!((along(eye, (to - eye).normalize(), Vec3::new(5.0, 6.0, 7.0), axis).unwrap() - 40.0).abs() < 0.1);
+            assert_eq!(along(eye, axis, Vec3::ZERO, axis), None);
+            let [x, y] = across(i);
+            assert!((about(eye, (x + y - eye).normalize(), Vec3::ZERO, i).unwrap() - std::f32::consts::FRAC_PI_4).abs() < 0.01);
+            assert!((x.cross(y) - axis).length() < 1e-6);
+        }
+        // About one axis from upright it is that angle alone; there and back is as it was.
+        assert_eq!((turn_by([0.0; 3], 0, 30.0), turn_by([0.0; 3], 1, -30.0), turn_by([0.0, 0.0, 350.0], 2, 20.0)), ([30.0, 0.0, 0.0], [0.0, -30.0, 0.0], [0.0, 0.0, 10.0]));
+        let was = [20.0, -10.0, 45.0];
+        for (i, axis) in AXES.into_iter().enumerate() {
+            let there = turned(turn_by(was, i, 70.0));
+            assert!((Mat3::from_axis_angle(axis, -70f32.to_radians()) * turned(was) - there).to_cols_array().iter().all(|v| v.abs() < 0.01));
+        }
+        assert_eq!((lean(190.0), lean(-0.0), lean(-190.0)), (-170.0, 0.0, 170.0));
+    }
     use nvf_quests::model::{Record, Words};
 
     /// §26.280: an NPC's route by clicks: each point after the one before, one put between,

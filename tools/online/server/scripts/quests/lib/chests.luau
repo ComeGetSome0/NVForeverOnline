@@ -41,7 +41,7 @@ function C.define(id, row, points)
 	wanted[id] = {
 		base = base,
 		name = if (row.name or "") ~= "" then row.name else id,
-		where = { cell = at.cell, x = at.x, y = at.y, z = at.z, yaw = at.yaw or 0 },
+		where = { cell = at.cell, x = at.x, y = at.y, z = at.z, yaw = at.yaw or 0, lean_x = at.lean_x or 0, lean_y = at.lean_y or 0 },
 		loot = row.loot or "",
 		refill = row.refill or 60,
 	}
@@ -49,7 +49,12 @@ end
 
 local function sign_of(w)
 	local a = w.where
-	return string.format("%s %s %.0f %.0f %.0f %.0f", w.base, a.cell, a.x, a.y, a.z, a.yaw)
+	local sign = string.format("%s %s %.0f %.0f %.0f %.0f", w.base, a.cell, a.x, a.y, a.z, a.yaw)
+	-- One that stands upright has the sign it always had, and so stays with what is in it.
+	if a.lean_x == 0 and a.lean_y == 0 then
+		return sign
+	end
+	return string.format("%s %.0f %.0f", sign, a.lean_x, a.lean_y)
 end
 
 local function place(id, w)

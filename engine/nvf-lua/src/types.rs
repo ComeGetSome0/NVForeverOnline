@@ -293,8 +293,9 @@ pub enum Target {
     /// Beside another player.
     Player(u64),
     /// A place of a cell (its Editor ID): feet and heading (degrees), for a spot no
-    /// reference marks.
-    Spot { cell: String, pos: [f32; 3], yaw: f32 },
+    /// reference marks. `lean`: a thing's own turn about the world's x and y, as a
+    /// reference has it; only a spawn goes by it.
+    Spot { cell: String, pos: [f32; 3], yaw: f32, lean: [f32; 2] },
 }
 
 /// What a spawned actor is like (`nvf.world.manner`): all of it is set, what is `None` as

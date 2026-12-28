@@ -228,21 +228,24 @@ pub(in crate::online) fn renumber(old: u32, new: u32) -> bool {
     m.values_mut().find(|r| **r == old).map(|r| *r = new).is_some()
 }
 
-/// Where a part stands: its cell, its feet and its turn (radians).
+/// Where a point is: its cell, the feet and the turn (radians).
 type Spot = (FormId, [f32; 3], f32);
+/// Where a part stands: its cell, its feet and its three turns (radians).
+type Stood = (FormId, [f32; 3], [f32; 3]);
 
 /// Where the terminal, its table and the chest stand for a point facing `spot`'s way. A desk
 /// terminal's screen looks along its own +x, a quarter clockwise of its turn [observed: the
-/// chairs at the master's own], and the table lies across that.
-fn parts_at((cell, at, yaw): Spot, terminal: bool, table: bool) -> Vec<(Part, Spot)> {
+/// chairs at the master's own], and the table lies across that. Only a chest leans as its
+/// point does.
+fn parts_at((cell, at, yaw): Spot, [x, y]: [f32; 2], terminal: bool, table: bool) -> Vec<(Part, Stood)> {
     use std::f32::consts::{FRAC_PI_2, PI};
     if !terminal {
-        return vec![(Part::Chest, (cell, at, yaw))];
+        return vec![(Part::Chest, (cell, at, [x, y, yaw]))];
     }
     let up = if table { TABLE_TOP } else { 0.0 };
-    let mut out = vec![(Part::Terminal, (cell, [at[0], at[1], at[2] + up], yaw - FRAC_PI_2))];
+    let mut out = vec![(Part::Terminal, (cell, [at[0], at[1], at[2] + up], [0.0, 0.0, yaw - FRAC_PI_2]))];
     if table {
-        out.push((Part::Table, (cell, at, yaw - PI)));
+        out.push((Part::Table, (cell, at, [0.0, 0.0, yaw - PI])));
     }
     out
 }
@@ -255,13 +258,13 @@ fn same_turn(a: f32, b: f32) -> bool {
 
 /// The part `key` stands at `spot` (module notes): the one made before when it does, else a
 /// new one, with what the old one held.
-fn stand(world: &mut fnv_sim::World<'_>, made: &mut Made, key: (String, Part), base: FormId, (cell, pos, yaw): Spot) -> Option<FormId> {
+fn stand(world: &mut fnv_sim::World<'_>, made: &mut Made, key: (String, Part), base: FormId, (cell, pos, rot): Stood) -> Option<FormId> {
     let old = made.get(&key).map(|r| FormId(*r)).filter(|r| world.peek(*r).is_some_and(|s| !s.deleted() && s.base == base));
-    let stands = |s: &fnv_sim::world::RefState| s.cell == Some(cell) && (0..3).all(|i| (s.pos[i] - pos[i]).abs() < 0.5) && same_turn(s.rot[2], yaw);
+    let stands = |s: &fnv_sim::world::RefState| s.cell == Some(cell) && (0..3).all(|i| (s.pos[i] - pos[i]).abs() < 0.5) && (0..3).all(|i| same_turn(s.rot[i], rot[i]));
     if let Some(r) = old.filter(|r| world.peek(*r).is_some_and(stands)) {
         return Some(r);
     }
-    let new = world.place(base, Some(cell), pos, [0.0, 0.0, yaw.rem_euclid(std::f32::consts::TAU)], 1).map_err(|e| warn!("captures: [{}]: {base} cannot be put there: {e:?}", key.0)).ok()?;
+    let new = world.place(base, Some(cell), pos, rot.map(|r| r.rem_euclid(std::f32::consts::TAU)), 1).map_err(|e| warn!("captures: [{}]: {base} cannot be put there: {e:?}", key.0)).ok()?;
     if key.1 == Part::Chest {
         // The base's own things are not the point's.
         let held = old.and_then(|r| world.inventory_mut(r).ok().cloned()).unwrap_or_default();
@@ -452,7 +455,8 @@ fn find(rt: &nvf_play::script::Runtime, play: Option<&nvf_play::PlayData>, sim: 
         let mut own: BTreeMap<Part, FormId> = BTreeMap::new();
         for (what, is_terminal) in [(&rule.terminal, true), (&rule.chest, false)] {
             let Some(spot) = at_point(rule, what) else { continue };
-            for (part, at) in parts_at(spot.unwrap_or((FormId(0), [0.0; 3], 0.0)), is_terminal, rule.table) {
+            let lean = super::rules::lean(what);
+            for (part, at) in parts_at(spot.unwrap_or((FormId(0), [0.0; 3], 0.0)), lean, is_terminal, rule.table) {
                 let key = (rule.name.clone(), part);
                 wanted.insert(key.clone());
                 let base = match part {
@@ -915,9 +919,9 @@ mod tests {
         assert_eq!(super::super::zones::parse(&rule.zone), (false, "point:gate", Some(900.0), None));
         let spot = (FormId(7), [1.0, 2.0, 3.0], FRAC_PI_2);
         // The screen looks a quarter clockwise of the terminal's turn: the point's way.
-        assert_eq!(parts_at(spot, true, true), [(Part::Terminal, (FormId(7), [1.0, 2.0, 58.5], 0.0)), (Part::Table, (FormId(7), [1.0, 2.0, 3.0], -FRAC_PI_2))]);
-        assert_eq!(parts_at(spot, true, false).len(), 1);
-        assert_eq!(parts_at(spot, false, true), [(Part::Chest, spot)]);
+        assert_eq!(parts_at(spot, [0.2, 0.0], true, true), [(Part::Terminal, (FormId(7), [1.0, 2.0, 58.5], [0.0; 3])), (Part::Table, (FormId(7), [1.0, 2.0, 3.0], [0.0, 0.0, -FRAC_PI_2]))]);
+        assert_eq!(parts_at(spot, [0.0; 2], true, false).len(), 1);
+        assert_eq!(parts_at(spot, [0.2, 0.1], false, true), [(Part::Chest, (spot.0, spot.1, [0.2, 0.1, FRAC_PI_2]))]);
         assert!(same_turn(0.001, TAU - 0.001) && same_turn(-FRAC_PI_2, 3.0 * FRAC_PI_2) && !same_turn(0.0, 0.1));
         let made: Made = [(("gate".to_string(), Part::Terminal), 0xFF00_0010), (("gate".to_string(), Part::Chest), 0xFF00_0011)].into();
         assert_eq!(parse_meta(&meta_of(&made)), made);

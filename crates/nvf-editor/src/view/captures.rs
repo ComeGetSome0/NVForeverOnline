@@ -62,6 +62,11 @@ enum Stands<'a> {
     Numbers,
 }
 
+/// Whether the capture's chest stands at the point `id`.
+pub(super) fn chest_at(r: &Row, id: &str) -> bool {
+    matches!(stands(r, Part::Chest), Some((Stands::Point(p), _)) if p == id)
+}
+
 /// Where the part is, as the row says, and a zone's radius there.
 fn stands(r: &Row, part: Part) -> Option<(Stands<'_>, Option<f32>)> {
     let text = Some(r.text(part.key()).trim()).filter(|t| !t.is_empty())?;
@@ -278,13 +283,13 @@ impl App {
                 if part == Part::Zone && centre == on(&r, Part::Terminal) {
                     continue;
                 }
-                let (point, at, yaw) = match stands(&r, part) {
+                let (point, at, yaw, lean) = match stands(&r, part) {
                     Some((Stands::Point(p), _)) => match self.book.points.get(p).filter(|p| p.cell.eq_ignore_ascii_case(&here)) {
-                        Some(p) => (p.id.clone(), super::tab::spot(p), p.yaw),
+                        Some(p) => (p.id.clone(), super::tab::spot(p), p.yaw, [p.lean_x, p.lean_y]),
                         None => continue,
                     },
                     Some((Stands::Ref(n), _)) => match self.world.view.stands(n) {
-                        Some(Some((cell, at))) if cell.eq_ignore_ascii_case(&here) => (String::new(), Vec3::from(*at), 0.0),
+                        Some(Some((cell, at))) if cell.eq_ignore_ascii_case(&here) => (String::new(), Vec3::from(*at), 0.0, [0.0; 2]),
                         _ => continue,
                     },
                     _ => continue,
@@ -295,6 +300,9 @@ impl App {
                 if !o.point.is_empty() && o.faces {
                     let model = self.world.view.thing(if part == Part::Chest { CHEST } else { TERMINAL });
                     let table = (part == Part::Terminal && yes(&r, "table", false)).then(|| self.world.view.thing(TABLE));
+                    if part == Part::Chest {
+                        (o.leans, o.lean) = (true, lean);
+                    }
                     if let Some(high) = self.world.view.model(&model).map(|m| m.high.z) {
                         (o.lift, o.turned) = if part == Part::Chest { (0.0, 0.0) } else { (if table.is_some() { TABLE_TOP } else { 0.0 }, -90.0) };
                         (o.model, o.tall) = (model, high + o.lift + 6.0);

@@ -145,6 +145,12 @@ pub(super) fn spot(game: &fnv_game::Game<'_>, id: &str) -> Result<(FormId, [f32;
     Ok((cell, pos, p.yaw.to_radians()))
 }
 
+/// How far what a row puts at the point `what` names leans there (radians, about x and y).
+pub(super) fn lean(what: &str) -> [f32; 2] {
+    let p = what.split_whitespace().next().and_then(point_named).and_then(super::quests::point_of);
+    p.map_or([0.0; 2], |p| [p.lean_x.to_radians(), p.lean_y.to_radians()])
+}
+
 /// The id after `point:` of a line of a list (`server_lists`).
 pub(super) fn point_named(form: &str) -> Option<&str> {
     form.strip_prefix(nvf_quests::rows::POINT)

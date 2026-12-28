@@ -969,7 +969,7 @@ fn spot_of(online_state: &OnlineState, rt: &nvf_play::script::Runtime, t: &Targe
                 None => (0, p.cell.map_or(0, |c| c.0), p.pos, p.rot[2]),
             })
         }
-        Target::Spot { cell, pos, yaw } => {
+        Target::Spot { cell, pos, yaw, .. } => {
             let c = form(&rt.game, cell).filter(|c| rt.game.data.edid_of.contains_key(c)).ok_or_else(|| format!("no cell {cell:?}"))?;
             // A worldspace's own name: the spot is outdoors in it.
             if rt.game.data.sig(c) == Some(*b"WRLD") {
@@ -1147,10 +1147,10 @@ fn act(
                     let r = reference(rt, r)?.0;
                     run(rt, sim, &format!("{r:08X}.PlaceAtMe {base} {count}"))?;
                 }
-                Target::Spot { .. } => {
+                Target::Spot { lean, .. } => {
                     let (world, interior, pos, yaw) = spot_of(online_state, rt, at)?;
                     let place = FormId(if interior != 0 { interior } else { world });
-                    nvf_play::script::with_world(rt, sim, |rt| rt.game.place_at_spot(base, *count, place, pos, yaw))?;
+                    nvf_play::script::with_world(rt, sim, |rt| rt.game.place_at_spot(base, *count, place, pos, [lean[0], lean[1], yaw]))?;
                 }
             }
         }
