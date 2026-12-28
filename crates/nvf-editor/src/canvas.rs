@@ -244,6 +244,10 @@ impl App {
                 if !n.items.is_empty() {
                     pay.push(Self::things_of(&n.items));
                 }
+                for p in n.perks.iter().filter(|p| !p.is_empty()) {
+                    let name = self.game.as_ref().and_then(|g| g.perk(p)).map(|e| e.name.as_str()).filter(|s| !s.is_empty()).unwrap_or(p);
+                    pay.push(format!("{} {name}", self.t("perk", "перк")));
+                }
                 if pay.is_empty() { self.t("no reward", "без награды").into() } else { pay.join(", ") }
             }
         }

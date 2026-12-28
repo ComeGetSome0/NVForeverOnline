@@ -15642,3 +15642,23 @@ a release-quick server and two clients on the owner's data:
 space is taken back; `p:kill()` of a script was not tried again after the fix; a raven in the editor's world tab is drawn as white boxes.
 
 **Not checked**: a courier's mark, a mark inside a house, crates with `still-things = off`, a carried thing left behind by who leaves, an event changed in its form, Chet's trade beside a quest of his.
+
+### 26.287 A perk as a quest's reward (2026-12-28, claude/project-thread-v95qt7)
+
+The owner asked for a perk among what a quest made in the editor gives at its end, beside caps, XP and items.
+
+- **The editor**: "Reward" of a simple quest and of a diagram's ending has a list of perks, picked from the game's data (name or Editor ID) or written by hand. The files keep them as
+  `perks = ["Toughness"]`, in the quest or in the ending's node. An answer in the middle of a talk gives none: a perk is for an ending.
+- **What the check says**: no such perk in the data (an error), the same perk twice, a quest that can be taken again (each time a rank more, up to the perk's most), and a perk with a Quest + Stage
+  effect. That one works through a quest of the game (Intense Training, for one, opens its attribute page on the player's own screen at a level-up; a grant by the server opens none), so it may be on the list and do
+  nothing.
+- **The server** (`p:perk(id)` in Lua, permission `players.write`, which the quests' package has): one rank more on the character the server holds, the way of an admin's `perk` (§26.66,
+  `Kept::grant`): saved, audited, and the whole character sent to the player. The player reads "New perk: ..." by the perk's name in the data, in its own language (`[perk]` of
+  `server/lang/*.toml`). Who has every rank already is told so and gets the rest of the reward.
+- **Versions**: the editor and the server speak version 6, the quest files' form is 5: every author's editor is updated together with the server. The game's protocol and the database's schema are as they were.
+
+**Checked**: clippy (`-D warnings`, all targets) of `nvf-quests`, `nvf-editor`, `nvf-lua` and `nvforever`; the tests of the first three (a perk picked, kept in its file, carried into a diagram, checked, and given at a
+diagram's ending). **Not checked**: a build and a running game.
+
+**For the batch's live check**: a simple quest and a diagram with a perk each, published with no restart; the perk is in the Pip-Boy at once and after a new login; an ability perk (Life Giver)
+raises the health; the caps, XP and items of the same reward all come; the quest done by who has the perk already.

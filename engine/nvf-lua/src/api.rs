@@ -467,6 +467,14 @@ impl UserData for PlayerRef {
             let n = |v: Option<f64>| v.filter(|v| v.is_finite()).map_or(0, |v| v.clamp(0.0, 1.0e6).round() as u32);
             act(lua, Action::Reward { session: p.session, xp: n(xp), caps: n(caps) }).map(Some)
         });
+        // One rank more of a perk or a trait (its Editor ID), kept with the character; refused
+        // to who has every rank of it (`action_done`).
+        methods.add_method("perk", |lua, p, perk: String| {
+            if !p.live(lua, "perk")? {
+                return Ok(None);
+            }
+            act(lua, Action::Perk { session: p.session, perk }).map(Some)
+        });
         methods.add_method("heal", |lua, p, amount: Option<f32>| {
             if !p.live(lua, "heal")? {
                 return Ok(None);

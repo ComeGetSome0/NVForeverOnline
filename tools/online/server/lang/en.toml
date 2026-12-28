@@ -190,6 +190,10 @@ full-hidden = "Build: at most {max} of the house's own things are hidden."
 none-hidden = "Build: nothing of the house's own is hidden."
 restored = "Shown again: {count} of the house's own things."
 
+[perk]
+got = "New perk: {perk}."
+have = "You have every rank of the perk already: {perk}."
+
 [quick]
 no-ap = "Not used: not enough Action Points ({cost} needed, {had} left)."
 cooldown = "Not used: wait {seconds} s more before the next healing item."

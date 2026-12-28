@@ -363,6 +363,8 @@ pub enum Action {
     Fill { containers: String, preset: String },
     /// XP and caps for a player, as an event's reward is given (the `xp_reward` hook asked).
     Reward { session: u64, xp: u32, caps: u32 },
+    /// One rank more of a perk, on the player's character.
+    Perk { session: u64, perk: String },
     /// A reference locked (at `level`, 0 to 100) or unlocked.
     Lock { reference: String, level: u32 },
     Unlock { reference: String },
@@ -393,7 +395,7 @@ impl Action {
         Some(match self {
             Action::Tell { .. } | Action::Notify { .. } | Action::Window { .. } | Action::CloseWindow { .. } | Action::Journal { .. } | Action::AdminNotice { .. } => return None,
             Action::Broadcast { .. } | Action::NotifyAll { .. } => "chat",
-            Action::Kick { .. } | Action::Teleport { .. } | Action::RespawnRule { .. } | Action::Heal { .. } | Action::Kill { .. } | Action::SetAv { .. } => "players.write",
+            Action::Kick { .. } | Action::Teleport { .. } | Action::RespawnRule { .. } | Action::Heal { .. } | Action::Kill { .. } | Action::SetAv { .. } | Action::Perk { .. } => "players.write",
             Action::Give { .. } | Action::Take { .. } | Action::Equip { .. } | Action::Reward { .. } => "items",
             Action::Spawn { .. } | Action::Despawn { .. } | Action::Manner { .. } | Action::ResetCell { .. } | Action::Fill { .. } | Action::Lock { .. } | Action::Unlock { .. } | Action::Respawn { .. } | Action::EventOpen { .. } | Action::EventClose { .. } => "world.write",
             Action::Run { .. } => "world.console",

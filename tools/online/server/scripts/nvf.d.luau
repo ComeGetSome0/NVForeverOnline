@@ -60,6 +60,8 @@ export type Player = {
 	respawn_rule: (self: Player, rule: RespawnRule?) -> number?,
 	equip: (self: Player, item: string) -> number?,
 	reward: (self: Player, xp: number?, caps: number?) -> number?,
+	-- One rank more of a perk or a trait, by its Editor ID.
+	perk: (self: Player, perk: string) -> number?,
 	heal: (self: Player, amount: number?) -> number?,
 	kill: (self: Player) -> number?,
 	set_av: (self: Player, av: string, value: number) -> number?,

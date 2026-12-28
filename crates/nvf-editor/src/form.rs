@@ -373,6 +373,34 @@ impl App {
                 q.items.push((String::new(), 1));
             }
         });
+        self.perks(ui, &mut q.perks);
+    }
+
+    /// The perks of a reward.
+    fn perks(&mut self, ui: &mut egui::Ui, list: &mut Vec<String>) {
+        let mut out = None;
+        for (i, perk) in list.iter_mut().enumerate() {
+            row(ui, if i == 0 { self.t("Perks", "Перки") } else { "" }, |ui| {
+                ui.add(egui::TextEdit::singleline(perk).id_salt(("perk", i)).hint_text("Editor ID").desired_width(220.0));
+                if ui.button("x").clicked() {
+                    out = Some(i);
+                }
+                if let Some(e) = self.game.as_ref().and_then(|g| g.perk(perk)) {
+                    ui.label(RichText::new(&e.name).weak());
+                }
+            });
+        }
+        if let Some(i) = out {
+            list.remove(i);
+        }
+        row(ui, "", |ui| {
+            if ui.add_enabled(self.game.is_some(), egui::Button::new(self.t("+ Perk from the game…", "+ Перк из игры…"))).clicked() {
+                self.window = Some(Window::Pick(Picker::new(For::Perk)));
+            }
+            if ui.push_id("perk", |ui| ui.button(self.t("+ By hand", "+ Вручную"))).inner.clicked() {
+                list.push(String::new());
+            }
+        });
     }
 
     fn talk(&mut self, ui: &mut egui::Ui, now: &Quest, q: &mut Quest) {
@@ -474,6 +502,12 @@ impl App {
                 q.item_name = words;
             }
             For::Reward => q.items.push((e.edid.clone(), 1)),
+            For::Perk => {
+                q.perks.retain(|p| !p.is_empty());
+                if !q.perks.contains(&e.edid) {
+                    q.perks.push(e.edid.clone());
+                }
+            }
             For::KillName | For::KillId => {
                 let (list, text) = if to == For::KillName { (&mut q.names, &e.name) } else { (&mut q.target, &e.edid) };
                 if !list.contains(text) {
@@ -529,6 +563,7 @@ pub fn step(n: &Node) -> Quest {
         caps: n.caps,
         xp: n.xp,
         items: n.items,
+        perks: n.perks,
         ..Default::default()
     }
 }
@@ -538,7 +573,7 @@ pub fn unstep(q: Quest, n: &mut Node) {
     (n.item, n.item_name) = (q.item, q.item_name);
     (n.target, n.part, n.names, n.target_name) = (q.target, q.part, q.names, q.target_name);
     (n.count, n.party) = (q.count, q.party);
-    (n.caps, n.xp, n.items) = (q.caps, q.xp, q.items);
+    (n.caps, n.xp, n.items, n.perks) = (q.caps, q.xp, q.items, q.perks);
 }
 
 impl For {
@@ -546,6 +581,7 @@ impl For {
         match self {
             For::Giver | For::Receiver | For::Talk | For::NewNpc | For::Like => &[What::Npc],
             For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) | For::Wear | For::Arm | For::Carry => &[What::Item],
+            For::Perk => &[What::Perk],
             For::KillName | For::KillId | For::Spawn => &[What::Creature, What::Npc],
             For::LootItem => &[What::Item],
             For::LootList => &[What::List],
@@ -579,6 +615,11 @@ mod tests {
         a.picked(For::Giver, &e(What::Npc, "GSSunnySmiles", "Санни"));
         a.picked(For::Item, &e(What::Item, "GeckoHide", "Gecko Hide"));
         a.picked(For::Reward, &e(What::Item, "Stimpak", "Stimpak"));
+        // A perk once, however often it is picked.
+        for _ in 0..2 {
+            a.picked(For::Perk, &e(What::Perk, "Toughness", "Toughness"));
+        }
+        assert_eq!(a.book.quests["quest"].perks, ["Toughness"]);
         let q = &a.book.quests["quest"];
         assert_eq!((q.giver.as_str(), q.item.as_str(), &q.items), ("gssunnysmiles", "GeckoHide", &vec![("Stimpak".to_string(), 1)]));
         assert_eq!(q.item_name, Words::new("Gecko Hide", ""));

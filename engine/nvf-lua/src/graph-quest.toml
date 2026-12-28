@@ -67,3 +67,4 @@ id = "n6"
 kind = "end"
 caps = 100
 xp = 50
+perks = ["Toughness"]

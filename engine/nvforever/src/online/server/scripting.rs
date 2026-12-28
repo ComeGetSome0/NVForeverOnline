@@ -1162,6 +1162,26 @@ fn act(
             rt.game.online_rewards.push(fnv_game::online_fns::OnlineReward { player: actor, quest: FormId(0), xp: f64::from(*xp), caps: (*caps).min(i32::MAX as u32) as i32, item: None });
             info!("lua[{package}]: reward for {}: {xp} XP, {caps} caps", who(online_state, sessions, s).name);
         }
+        Action::Perk { session, perk } => {
+            let s = live(*session)?;
+            let p = form(&rt.game, perk).ok_or_else(|| format!("no perk {perk:?}"))?;
+            let (name, ranks) = rt.game.data.perks.get(&p).map(|d| (d.name.clone(), d.ranks.max(1))).ok_or_else(|| format!("{perk} is no perk"))?;
+            let has = chars.characters.progression_of(s).and_then(|c| c.perks.get(&p)).is_some_and(|r| *r >= ranks);
+            let name = if name.is_empty() { perk.clone() } else { name };
+            let tell = |key: &str| {
+                let l = online_state.langs.get(&s).map_or(super::lang::ENGLISH, String::as_str);
+                let words = super::lang::text(l, key, &[("perk", &name)]);
+                link.send_to(s, repl::pack_notice(&words));
+                link.send_to(s, repl::pack_chat(&Chat::Line { channel: chat_channel::GLOBAL, from: "Server".into(), text: words }));
+            };
+            if has {
+                tell("perk.have");
+                return Err(format!("the player has every rank of {perk} already"));
+            }
+            // As an admin's `perk` (§26.66): the server's character, kept and sent whole.
+            chars.characters.grant(s, online_state.peers.stand_in(s), rt, sim, super::characters::Grant::Perk(p), &format!("the script {package}"))?;
+            tell("perk.got");
+        }
         Action::Lock { reference, level } => {
             let r = self::reference(rt, reference)?;
             run(rt, sim, &format!("{:08X}.Lock {level}", r.0))?;

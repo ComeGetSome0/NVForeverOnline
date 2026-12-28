@@ -200,7 +200,7 @@ local function go(p, def, id)
 	end
 	if node.kind == "end" then
 		came[came_key(p, def)] = nil
-		quest.complete(p, def, { caps = node.caps, xp = node.xp, items = node.items })
+		quest.complete(p, def, { caps = node.caps, xp = node.xp, items = node.items, perks = node.perks })
 		return
 	end
 	local path = was.p or {}
