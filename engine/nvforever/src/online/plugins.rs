@@ -16,10 +16,11 @@
 //!   project does not hand out (CLAUDE.md's charter). A copy of the game in another
 //!   language plays; one of another patch, or an edited master, is told so (with the
 //!   record types that differ) and does not play there.
-//! - **Language plugins** (`<master>_lang.esp`, a localized install's text): one that
-//!   changes nothing of its master but shown text ([`Entry::text_only`]) is the player's own
-//!   business: a server loads none (main), and a player loads its own after the server's
-//!   list, where it moves no other plugin's number. One that changes more is left out.
+//! - **Language plugins** (`<master>_lang.esp`, a localized install's text) are the player's
+//!   own business and in no list: a server loads none (main), and a game joining one takes
+//!   only the shown text of its own, laid over the server's records (§26.287,
+//!   `client::plugins::take_own_text`). A list with some at its end that change nothing but
+//!   text ([`Entry::text_only`]) is still taken: a game of before did so.
 //! - **The client's plan** ([`plan`]): the same list, or a restart with the server's list
 //!   (its own extra plugins left out), after fetching what it lacks; or why it cannot.
 //! - **The server's check** ([`differs`]): the list the client sends before its log-in

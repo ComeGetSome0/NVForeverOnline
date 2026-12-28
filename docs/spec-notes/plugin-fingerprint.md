@@ -59,3 +59,21 @@ own master list) and the record, but for its shown text, is the same bytes as th
 bytes: a language plugin whose master list numbers plugins otherwise than its master's own
 does not pass, though it may change only text [design: on the safe side]. The owner's
 install's `FalloutNV_lang.esp` is 56 bytes with no records [observed].
+
+The Russian language of the Steam install (2026-12-27) [observed: read field by field, counts only]:
+
+- Its masters are the English ones with the same fingerprints; its text is in ten
+  `<master>_lang.esp`. Only three of them (Caravan, Classic and Tribal Pack) change text
+  alone. `FalloutNV_lang.esp` has 54 453 records: its 22 584 `INFO` have another `PNAM`, 3241
+  `NPC_` another `AIDT`, 1720 another `DNAM`; 1255 are string settings (`GMST`) of its own.
+- A translated record holds as many of each text field as the master's, in the same order,
+  but for 38 `DIAL` and one `NPC_` that have a `FULL` where the master's has none.
+- Fields outside the table above hold translated names too: `WEAP` `VANM`, `AMMO` `ONAM`,
+  `BPTD` `BPTN`, `PERK` `EPF2`.
+
+So an online server's player takes only the text of its language plugins
+(`fnv_esm::text_overlay`) [design]: a text field, one of the table's or of the last line's
+(and `AMMO` `QNAM`), is replaced in every loaded plugin's record where its bytes are the
+master's, by the translation of that field; the string settings of a language plugin's own
+that no plugin defines are added. The fingerprint's own table is not changed: both sides of
+a server hash by it. `fnvtool masters text --data <Data> [plugins]` counts it.

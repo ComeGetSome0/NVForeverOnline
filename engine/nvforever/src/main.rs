@@ -1951,8 +1951,18 @@ fn main() -> AppExit {
         eprintln!("server: language plugins left out ({}): each player loads its own after the server's list", lang.join(", "));
         args.plugins = rest;
     }
+    // A player of an online server loads none either: only their text, laid over the
+    // server's plugins below (online-server.md §26.287).
+    let online_player = args.join.is_some() && !args.server;
+    if online_player {
+        args.plugins.retain(|n| !online::plugins::is_language(n));
+    }
     // A server's list is put in its masters' order rather than losing a plugin (§26.19).
-    let opened = world::open_plugins(args.data(), &plugin_roots, &args.plugins, args.server);
+    let mut opened = world::open_plugins(args.data(), &plugin_roots, &args.plugins, args.server);
+    let own_languages = if online_player { online::own_languages(args.data(), &mods, &args.plugins) } else { Vec::new() };
+    if !own_languages.is_empty() {
+        online::take_own_text(&mut opened.plugins, &own_languages);
+    }
     heap_stats::mark("plugins opened");
     args.plugins = opened.plugins.iter().map(|p| p.name.clone()).collect();
     if args.server {
@@ -2125,9 +2135,12 @@ fn main() -> AppExit {
         nvf_play::script::set_quest_gate(gate);
     }
     // No setting names the code page: the plugins' own text says it (#1443).
+    // This game's own language plugins say it for an online player: the server's plugins
+    // may be in several languages.
     if !code_page_named {
-        setup::guess_code_page(&opened.plugins);
+        setup::guess_code_page(if own_languages.is_empty() { &opened.plugins } else { &own_languages });
     }
+    drop(own_languages);
     // NVForever's own words in the language of the game's text, when the code page names
     // one and a file of it was read (#1948); a `language=` in NVForever.ini still wins.
     setup::follow_text_language();
@@ -2242,7 +2255,6 @@ fn main() -> AppExit {
     let overs: Vec<PathBuf> = mount_pack.into_iter().chain(ground_pack).collect();
     // A player of an online server mounts the game's own archives and the server's files
     // only, and of its own loose files those no cheat comes from (online-server.md §26.24).
-    let online_player = args.join.is_some() && !args.server;
     if online_player {
         let server = args.plugin_dir.as_ref().map(|d| (d.clone(), online::plugins::view_at_start().iter().map(|(_, rel)| online::resources::key_of(rel)).collect()));
         let own = exe_dir.as_ref().map(|d| d.join(online::resources::ASSETS_DIR)).filter(|d| d.is_dir());

@@ -15642,3 +15642,30 @@ a release-quick server and two clients on the owner's data:
 space is taken back; `p:kill()` of a script was not tried again after the fix; a raven in the editor's world tab is drawn as white boxes.
 
 **Not checked**: a courier's mark, a mark inside a house, crates with `still-things = off`, a carried thing left behind by who leaves, an event changed in its form, Chet's trade beside a quest of his.
+
+### 26.287 A Russian game keeps its text on a server (2026-12-28, claude/project-thread-nu5zez)
+
+The owner's ask: how to play in Russian on the server. A player whose game is Russian saw it in English there. Three causes, all the client's [observed: his Data and the logs of his games on netcup]:
+
+- The plugins a game starts with on a server are the ones noted at its last visit (26.16), so a language installed since was never loaded.
+- A language plugin that changes more than text was left out (26.15), and seven of the ten of the Steam install do, `FalloutNV_lang.esp` among them (docs/spec-notes/plugin-fingerprint.md).
+- The fonts lie in `textures\fonts\`, and the folder a player may keep its own loose files in was named `fonts\` (26.24): the Cyrillic letters were left out.
+
+**Now** a game joining a server puts no language plugin in its list. After the server's plugins are opened, it looks for `<master>_lang.esp` of each of the game's masters in its Data and its own mods folder, at every start, and
+lays **only their shown text** over the server's records (`fnv_esm::text_overlay`, `client::plugins::take_own_text`):
+
+- A text is replaced where the record still has the master's words. So a mod's record that kept the master's name is translated, and a name the server's plugin gave stays as it was written.
+- Nothing else of a language plugin is taken: an NPC's data, a weapon's numbers, a line's place are the server's. The plugins' fingerprints and hashes are made from the files, so the server's check is as it was.
+- The menus' words (string settings the English masters lack) are added to the first plugin in memory, under free FormIDs from 0x00FF0000.
+- The code page is guessed from the language plugins alone, and NVForever's own words follow it unless `language=` is set in NVForever.ini.
+- A player keeps its own `textures\fonts\`; a server hands out none.
+
+No protocol change; the server's side changes only in the fonts it no longer hands out. A list ending in text-only language plugins (a client of before) is still taken.
+
+**Checked**: `fnvtool masters text` on the owner's files, seven of the ten masters with MPHouses.esp and MPFarm.esp: 82 884 fields of 64 862 records and 1255 settings in 0.48 s, 4 fields with a plugin's own words kept, windows-1251, and every
+record but for its text the same bytes as before. Unit tests of the overlay, of finding the language plugins and of the fonts. Clippy.
+
+**Not checked**: a game on a server (the batch's: names, a dialogue, the Pip-Boy, a terminal and the chat in Russian; the letters; an English player beside a Russian one).
+
+**Open**: words the server itself sends from its English records (a name in a notice or a quest's page) are English for a Russian player. A server run from a Data folder whose language is Russian hands its loose
+translated pictures (`textures\architecture` and the like, 26.24) to its players: run it from an English one. `NVForever.ini` of a player who has played keeps `language=en`: NVForever's own menus stay English till it is changed in Settings.

@@ -1,7 +1,7 @@
 //! `fnvtool masters fingerprint`: the game's masters' fingerprints, as text, for comparing
 //! two installs from their reports (docs/spec-notes/plugin-fingerprint.md; the online
-//! server compares masters by them). The report holds counts and hashes only, none of the
-//! game's data.
+//! server compares masters by them), and what a player takes of its language plugins
+//! (`fnvtool masters text`). The reports hold counts and hashes only, none of the game's data.
 
 use clap::Subcommand;
 use fnv_esm::fingerprint::{self, Fingerprint};
@@ -25,6 +25,17 @@ pub enum MastersCmd {
         /// The plugins (default: the game's masters in Data and their language plugins).
         names: Vec<String>,
     },
+    /// What an online server's player takes of this install's language plugins
+    /// (`<master>_lang.esp`): their shown text laid over the masters and the plugins named
+    /// (`fnv_esm::text_overlay`), counted, and whether anything but text changed. Counts
+    /// only, none of the game's data.
+    Text {
+        /// The game's folder or its Data folder.
+        #[arg(long)]
+        data: PathBuf,
+        /// Plugins loaded after the masters.
+        names: Vec<String>,
+    },
     /// The game's own archives' fingerprints (what their files hold, by path, leaving out
     /// voices, menus, fonts, interface pictures, music and videos: what a translation
     /// changes), by top folder. An online server compares them; a report to send and
@@ -39,32 +50,97 @@ pub enum MastersCmd {
 }
 
 pub fn main(cmd: MastersCmd) -> ExitCode {
-    match cmd {
-        MastersCmd::Fingerprint { data, fields, names } => match report(&data, fields, &names) {
-            Ok(lines) => {
-                for l in lines {
-                    println!("{l}");
-                }
-                ExitCode::SUCCESS
+    let lines = match cmd {
+        MastersCmd::Fingerprint { data, fields, names } => report(&data, fields, &names),
+        MastersCmd::Text { data, names } => text_report(&data, &names),
+        MastersCmd::Archives { data, names } => archives_report(&data, &names),
+    };
+    match lines {
+        Ok(lines) => {
+            for l in lines {
+                println!("{l}");
             }
-            Err(e) => {
-                eprintln!("error: {e}");
-                ExitCode::from(1)
-            }
-        },
-        MastersCmd::Archives { data, names } => match archives_report(&data, &names) {
-            Ok(lines) => {
-                for l in lines {
-                    println!("{l}");
-                }
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("error: {e}");
-                ExitCode::from(1)
-            }
-        },
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
     }
+}
+
+/// The Data folder of `data`, the game's folder or that folder itself.
+fn data_dir(data: &Path) -> PathBuf {
+    if data.join("Data").is_dir() && !data.join("FalloutNV.esm").is_file() {
+        data.join("Data")
+    } else {
+        data.to_path_buf()
+    }
+}
+
+/// `plugin`'s records' digests but for their shown text, one a record in file order.
+fn without_text(plugin: &Plugin) -> anyhow::Result<Vec<[u8; 32]>> {
+    use fnv_esm::{raw, text_overlay};
+    let mut out = Vec::new();
+    let mut failed = None;
+    raw::visit_records(&plugin.nodes, &mut |r, _| {
+        let mut h = fnv_util::sha256::Stream::new();
+        h.update(&r.header.sig);
+        h.update(&(r.header.flags & !raw::record_flags::COMPRESSED).to_le_bytes());
+        h.update(&r.header.form_id.to_le_bytes());
+        let mut edid: Vec<u8> = Vec::new();
+        let read = r.visit_subrecords(|sub, d| {
+            if sub == b"EDID" && edid.is_empty() {
+                edid = d.to_vec();
+            }
+            h.update(sub);
+            if !text_overlay::is_shown(&r.header.sig, sub, &edid) {
+                h.update(&(d.len() as u32).to_le_bytes());
+                h.update(d);
+            }
+        });
+        if let Err(e) = read {
+            failed = Some(e);
+        }
+        out.push(h.finish());
+    });
+    failed.map_or(Ok(out), |e| Err(e.into()))
+}
+
+fn text_report(data: &Path, names: &[String]) -> anyhow::Result<Vec<String>> {
+    let dir = data_dir(data);
+    let open = |name: &String| -> anyhow::Result<Option<Plugin>> {
+        let Some(path) = find(&dir, name) else { return Ok(None) };
+        let mut p = Plugin::open(path)?;
+        p.name = name.clone();
+        Ok(Some(p))
+    };
+    let (mut plugins, mut langs) = (Vec::new(), Vec::new());
+    for m in masters() {
+        if let Some(p) = open(&m)? {
+            plugins.push(p);
+            langs.extend(open(&lang_of(&m))?);
+        }
+    }
+    for n in names {
+        plugins.push(open(n)?.ok_or_else(|| anyhow::anyhow!("{n} is not in Data"))?);
+    }
+    let before = plugins.iter().map(without_text).collect::<anyhow::Result<Vec<_>>>()?;
+    let started = std::time::Instant::now();
+    let did = fnv_esm::text_overlay::overlay(&mut plugins, &langs);
+    let seconds = started.elapsed().as_secs_f64();
+    let after = plugins.iter().map(without_text).collect::<anyhow::Result<Vec<_>>>()?;
+    // The settings added stand after everything the first plugin had.
+    let same = before.iter().zip(&after).enumerate().all(|(i, (b, a))| a.starts_with(b) && a.len() == b.len() + if i == 0 { did.settings as usize } else { 0 });
+    let page = fnv_esm::text_guess::guess(&langs).code_page;
+    eprintln!("laid over in {seconds:.2} s");
+    Ok(vec![
+        format!("Text of {} over {} plugins", if did.languages.is_empty() { "no language plugin".into() } else { did.languages.join(", ") }, plugins.len()),
+        format!("  {} fields of {} records, {} string settings added", did.fields, did.records, did.settings),
+        format!("  {} fields with a plugin's own words kept, {} records not used", did.own_words, did.skipped),
+        format!("  code page {}", page.map_or("not told by the text".into(), |p| p.to_string())),
+        format!("  anything but text changed: {}", if same { "no" } else { "YES" }),
+    ])
 }
 
 /// Whether `name` is one of the game's own archives: `Fallout - <part>.bsa`, `Update.bsa`, or
@@ -77,7 +153,7 @@ fn official_archive(name: &str) -> bool {
 
 fn archives_report(data: &Path, names: &[String]) -> anyhow::Result<Vec<String>> {
     use fnv_bsa::fingerprint;
-    let dir = if data.join("Data").is_dir() && !data.join("FalloutNV.esm").is_file() { data.join("Data") } else { data.to_path_buf() };
+    let dir = data_dir(data);
     let mut out = vec![
         format!("NVForever archive fingerprints ({})", fingerprint::FORMAT),
         format!("Counts and hashes only, none of the game's data. Left out: {}.", fingerprint::OWN_FOLDERS.join(", ")),
@@ -156,7 +232,7 @@ fn fingerprint_lines(fp: &Fingerprint, fields: bool, out: &mut Vec<String>) {
 }
 
 fn report(data: &Path, fields: bool, names: &[String]) -> anyhow::Result<Vec<String>> {
-    let dir = if data.join("Data").is_dir() && !data.join("FalloutNV.esm").is_file() { data.join("Data") } else { data.to_path_buf() };
+    let dir = data_dir(data);
     let mut out = vec![
         format!("NVForever plugin fingerprints ({})", fingerprint::FORMAT),
         "Counts and hashes only, none of the game's data: two installs with the same fingerprints load the same records but for their text.".into(),

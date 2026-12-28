@@ -48,11 +48,21 @@ mod tests {
         for k in ["meshes\\characters\\_male\\locomotion\\mtrunforward.kf", "textures\\menus\\pool.dds", "sound\\fx\\x.wav", "sound\\voice\\mod.esp\\a.ogg", "menus\\minigames\\pool.xml"] {
             assert!(server_shares_loose(k), "{k}");
         }
-        for k in ["music\\loc\\a.mp3", "sound\\songs\\radio\\a.mp3", "video\\fnvintro.bik", "shaders\\shaderpackage002.sdp", "nvse\\plugins\\x.dll", "meshes"] {
+        for k in ["music\\loc\\a.mp3", "sound\\songs\\radio\\a.mp3", "video\\fnvintro.bik", "shaders\\shaderpackage002.sdp", "nvse\\plugins\\x.dll", "textures\\fonts\\monofonto_large.fnt", "meshes"] {
             assert!(!server_shares_loose(k), "{k}");
         }
         assert!(compared("Fallout - Meshes.bsa") && compared("DeadMoney - Main.bsa"));
         assert!(!compared("Fallout - Invalidation.bsa") && !compared("NewVegasAdditions - Main.bsa"));
+    }
+
+    #[test]
+    fn a_player_keeps_its_own_fonts_and_no_walls() {
+        for k in ["textures\\fonts\\monofonto_large_0_lod_a.tex", "textures\\interface\\hud\\x.dds", "sound\\voice\\falloutnv.esm\\a.ogg"] {
+            assert!(own_loose(k), "{k}");
+        }
+        for k in ["textures\\architecture\\wall.dds", "meshes\\architecture\\wall.nif", "textures\\fontsx\\a.dds"] {
+            assert!(!own_loose(k), "{k}");
+        }
     }
 
     #[test]

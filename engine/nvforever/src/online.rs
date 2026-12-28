@@ -177,6 +177,7 @@ pub(crate) use server::bank;
 pub(crate) use server::lang;
 use server::{areas, authority, checks, far_combat, hits, holdings, needs, ownership, passages, sessions};
 pub(crate) use areas::private_mb;
+pub use client::plugins::{own_languages, take_own_text};
 use client::revive;
 use client::world::*;
 use server::world::*;

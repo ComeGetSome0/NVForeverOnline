@@ -152,12 +152,6 @@ pub(super) fn restart(m: &Manifest, dir: &Path, at: &str, joins: &mut MessageWri
     info!("plugins: {} holds the server's {} files to load", dir.display(), wanted.len());
     let mut extra = vec!["--plugins".to_string()];
     extra.extend(m.plugins.iter().filter(|e| !plugins::is_language(&e.name)).map(|e| e.name.clone()));
-    // This game's own language plugins after the server's list (`plugins` module notes).
-    let (own, left_out) = plugins::own_text(plugins::local().unwrap_or_default());
-    if !left_out.is_empty() {
-        warn!("plugins: {} left out: changes more than text", left_out.join(", "));
-    }
-    extra.extend(own);
     extra.extend(["--plugin-dir".to_string(), dir.display().to_string()]);
     let env: Vec<(String, String)> = super::accounts::client_password().map(|p| ("NVF_ACCOUNT_PASSWORD".to_string(), p)).into_iter().collect();
     info!("plugins: starting again with the server's {} plugins (from {} and the game's)", m.plugins.len(), dir.display());
@@ -223,6 +217,9 @@ pub fn plugin_sync_client(
         match (plugins::manifest_from_bytes(&whole), dir.clone()) {
             (Some(m), Some(dir)) => {
                 info!("plugins: the server loads {} plugins: checking this game's", m.plugins.len());
+                if let Some(line) = plugins::own_text_line() {
+                    info!("plugins: {line}");
+                }
                 let (tx, rx) = std::sync::mpsc::channel();
                 let restarted = plugins::restarted();
                 let for_thread = (m.clone(), dir, blobs().unwrap_or_default());
