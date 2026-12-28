@@ -15878,7 +15878,7 @@ the server knows them by Editor ID.
 
 **Versions**: protocol **215** (a window's tabs and map, `Faction::Capture`), schema **17** (`faction_score`, `capture_point`). Server and clients are updated together.
 
-**Checked**: clippy (`-D warnings`, all targets, release) of `nvforever`, `nvf-play`, `nvf-net` and `nvf-store`; the plugin read back whole by `fnvtool esm verify`. **Not checked**: a build and a running game.
+**Checked**: clippy (`-D warnings`, all targets, release) of `nvforever`, `nvf-play`, `nvf-net` and `nvf-store`; the tests of `nvf-net` and `nvf-store`, and `nvforever`'s of the captures, factions, languages, settings, loot, zones, terminals, chests and scripts; the plugin read back whole by `fnvtool esm verify`. The new tests of `nvf-play` (the tabs, the map's marks, the time) were not run. **Not checked**: a build and a running game.
 
 **For the batch's live check**: `captures = 'world/captures.toml'` and `loot` set, `OnlineCaptures.esp` in the server's `mods`. With `players = 2` and `minutes = 1` in the file and `capture reload`: the log names three
 points; the terminal's window; a start with one player refused; with two the panel counts down on both screens, one leaves the box and it breaks off; done, the chat says so and the map shows it. `capture loot nellis`: the
