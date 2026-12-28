@@ -517,7 +517,7 @@ mod tests {
     #[test]
     fn a_missing_yo_is_drawn_as_ye() {
         let mut f = Font::parse(&file()).unwrap();
-        f.glyphs[0xe5].width = 12.0;
+        (f.glyphs[0xe5].width, f.glyphs[0xc5].width) = (12.0, 14.0);
         assert_eq!(f.instead_of_yo(0xb8), Some(&f.glyphs[0xe5]));
         assert_eq!(f.instead_of_yo(0xa8), Some(&f.glyphs[0xc5]));
         assert_eq!(f.instead_of_yo(0xb9), None, "only for the two letters");
