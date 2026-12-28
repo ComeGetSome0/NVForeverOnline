@@ -7,6 +7,7 @@
 //! - [`schema`]: record layouts loaded from JSON at runtime
 //! - [`decode`]: schema-driven decoding and coverage accounting
 //! - [`survey`]: observational statistics used to write and check schemas
+//! - [`text_overlay`]: a language plugin's text over other plugins' records
 //! - [`inventory`]: per-plugin record inventory (the Layer 1 parity scenario)
 
 pub mod decode;
@@ -20,6 +21,7 @@ pub mod raw;
 pub mod schema;
 pub mod survey;
 pub mod text_guess;
+pub mod text_overlay;
 
 pub use loadorder::LoadOrder;
 pub use plugin::{Plugin, PluginHeader};

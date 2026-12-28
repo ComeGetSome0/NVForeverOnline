@@ -15,11 +15,54 @@ pub fn manifest_from_bytes(b: &[u8]) -> Option<Manifest> {
     serde_json::from_slice::<Manifest>(b).ok().filter(|m| m.plugins.len() <= MOST && !m.plugins.is_empty() && m.assets.len() <= ASSETS_MOST)
 }
 
-/// A game's own text-only language plugins (put after the server's list when it starts
-/// again for it) and the language plugins it leaves out, changing more than text.
-pub fn own_text(list: &[Entry]) -> (Vec<String>, Vec<String>) {
-    let (keep, out): (Vec<&Entry>, Vec<&Entry>) = list.iter().filter(|e| is_language(&e.name)).partition(|e| e.text_only);
-    (keep.into_iter().map(|e| e.name.clone()).collect(), out.into_iter().map(|e| e.name.clone()).collect())
+/// What this run took of its game's language plugins, for the log (it is laid over the
+/// server's plugins before the log is up).
+static OWN_TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The line said of this game's own text ([`own_languages`]), if it had any.
+pub fn own_text_line() -> Option<&'static str> {
+    OWN_TEXT.get().map(String::as_str)
+}
+
+/// The language plugins of the game's masters in `list`, from the player's mods folders
+/// `mods` or its `data`: looked for at each start, so a game whose language was changed
+/// since it last played on the server is read in the new one (§26.287).
+pub fn own_languages(data: &Path, mods: &[PathBuf], list: &[String]) -> Vec<fnv_esm::Plugin> {
+    let mut out = Vec::new();
+    for master in list.iter().filter(|n| is_official(n)) {
+        let name = format!("{}_lang.esp", master.rsplit_once('.').map_or(master.as_str(), |(stem, _)| stem));
+        let path = fnv_install::plugins::plugin_path_in(data, mods, &name);
+        if !path.is_file() {
+            continue;
+        }
+        match fnv_esm::Plugin::open(&path) {
+            Ok(mut p) => {
+                p.name = name;
+                out.push(p);
+            }
+            Err(e) => eprintln!("warning: plugins: {name} cannot be read: {e}"),
+        }
+    }
+    out
+}
+
+/// Lay the text of `langs` over the plugins this run loads (`fnv_esm::text_overlay`), and say
+/// what it did.
+pub fn take_own_text(plugins: &mut [fnv_esm::Plugin], langs: &[fnv_esm::Plugin]) {
+    let started = std::time::Instant::now();
+    let did = fnv_esm::text_overlay::overlay(plugins, langs);
+    let line = format!(
+        "this game's own text from {} ({} fields of {} records, {} string settings; {} with a plugin's own words kept, {} records not used) in {:.2} s",
+        did.languages.join(", "),
+        did.fields,
+        did.records,
+        did.settings,
+        did.own_words,
+        did.skipped,
+        started.elapsed().as_secs_f64()
+    );
+    eprintln!("setup: {line}");
+    let _ = OWN_TEXT.set(line);
 }
 
 /// What a server's folder is to hold for manifest `m` (`(sha256, path)`, by path): each of
@@ -167,10 +210,33 @@ mod tests {
         let more = vec![server_list[0].clone(), server_list[1].clone(), lang("FalloutNV_lang.esp", false)];
         assert!(differs(&server_list, &more).unwrap().contains("turn off FalloutNV_lang.esp"));
         assert_eq!(plan(&m, &more, |_| false, false), Plan::Restart, "started again without it");
-        assert_eq!(own_text(&more), (vec![], vec!["FalloutNV_lang.esp".to_string()]));
-        assert_eq!(own_text(&after), (vec!["FalloutNV_lang.esp".to_string()], vec![]));
         let with_servers_own = Manifest { plugins: vec![server_list[0].clone(), lang("FalloutNV_lang.esp", true), server_list[1].clone()], share_max: 0, ..Default::default() };
         assert_eq!(plan(&with_servers_own, &server_list, |_| false, false), Plan::Same, "a server's own is not asked for");
+    }
+
+    #[test]
+    fn the_masters_language_plugins_are_found_at_each_start() {
+        let dir = std::env::temp_dir().join(format!("nvf-own-languages-{}", std::process::id()));
+        let (data, mods) = (dir.join("Data"), dir.join("mods"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&mods).unwrap();
+        // A plugin of a header alone.
+        let mut esp = b"TES4".to_vec();
+        for n in [18u32, 0, 0, 0, 15] {
+            esp.extend_from_slice(&n.to_le_bytes());
+        }
+        esp.extend_from_slice(b"HEDR\x0C\0");
+        esp.extend_from_slice(&[0; 12]);
+        let list: Vec<String> = ["FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "Mod.esp"].map(String::from).to_vec();
+        let names = |mods: &[PathBuf]| own_languages(&data, mods, &list).into_iter().map(|p| p.name).collect::<Vec<_>>();
+        assert!(names(&[]).is_empty(), "an English game");
+        std::fs::write(data.join("falloutnv_lang.esp"), &esp).unwrap();
+        std::fs::write(data.join("Mod_lang.esp"), &esp).unwrap();
+        std::fs::write(data.join("DeadMoney_lang.esp"), b"broken").unwrap();
+        std::fs::write(mods.join("HonestHearts_lang.esp"), &esp).unwrap();
+        assert_eq!(names(&[]), ["FalloutNV_lang.esp"], "the masters' own only, a broken one left out");
+        assert_eq!(names(std::slice::from_ref(&mods)), ["FalloutNV_lang.esp", "HonestHearts_lang.esp"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn masters() -> Vec<Entry> {

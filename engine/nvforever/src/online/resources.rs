@@ -12,14 +12,15 @@
 //!   before its log-in too ([`differs`]). Never handed out: they are the game's data.
 //! - **A player's mount is locked** ([`lock`]): on a run joining a server, the game mounts
 //!   the game's own archives from Data, the server's folder (only what its list names), and
-//!   of its own loose files only those in `fnv_bsa::fingerprint::OWN_FOLDERS`; NVForever's
+//!   of its own loose files only those in `fnv_bsa::fingerprint::OWN_FOLDERS` and the fonts
+//!   ([`own_loose`]: a localized install's letters, §26.287); NVForever's
 //!   own files beside the program add files, never replace one. Its own mods (Data's loose
 //!   meshes and textures, the home's mods folder, other archives) are left out there, said
 //!   in the log, and stay for its other games.
 //! - **The server hands out what it loads** ([`server_files`]): besides its packages
 //!   (§26.17), the archives it mounts that are not the game's, and the loose files of its
-//!   Data and its home's mods folder in [`SERVER_LOOSE`], but for those the game has the
-//!   same in its archives.
+//!   Data and its home's mods folder in [`SERVER_LOOSE`], but for the fonts (each player's own)
+//!   and those the game has the same in its archives.
 //! - **A fingerprint is kept** in the home (`server-content/archive-prints.json`, by file,
 //!   size and time), so the game's 5 GB are read once.
 //!
@@ -59,11 +60,22 @@ pub fn compared(name: &str) -> bool {
     super::plugins::is_official_archive(name) && !name.to_ascii_lowercase().contains("invalidation")
 }
 
+/// The folder the game's fonts lie in, their letters and pictures [observed: the Steam
+/// install, English (in `Fallout - Textures2.bsa`) and Russian (loose), 2026-12-27].
+const FONTS: &str = "textures\\fonts\\";
+
+/// Whether a player keeps its own loose file `key`: what a translation changes and no cheat
+/// comes from. The fonts are named here and not in `OWN_FOLDERS`, which the archives'
+/// fingerprint goes by on both sides.
+pub fn own_loose(key: &str) -> bool {
+    !fp::counted(key) || key.starts_with(FONTS)
+}
+
 /// Whether a loose file of normalised path `key` (`meshes\x.nif`) of the server's Data or
 /// mods folder goes to its players.
 pub fn server_shares_loose(key: &str) -> bool {
     let top = key.split('\\').next().unwrap_or("");
-    key.contains('\\') && SERVER_LOOSE.contains(&top) && !key.starts_with("sound\\songs\\")
+    key.contains('\\') && SERVER_LOOSE.contains(&top) && !key.starts_with("sound\\songs\\") && !key.starts_with(FONTS)
 }
 
 /// NVForever's own files of the online package (perk icons, voice sets), a folder beside
@@ -101,7 +113,7 @@ pub fn lock(m: Mount) {
                 if m.own.as_deref() == Some(root) {
                     return !replaces;
                 }
-                !fp::counted(key)
+                own_loose(key)
             }
         }
     };
