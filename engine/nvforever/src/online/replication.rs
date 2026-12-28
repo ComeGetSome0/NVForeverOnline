@@ -1553,7 +1553,7 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                     online_state.house_doors = doors;
                 } else if let Some(m @ (repl::House::Card(_) | repl::House::Catalog { .. } | repl::House::Mine { .. })) = repl::unpack_house(&item) {
                     r.house_in.push((SessionId::SERVER, m));
-                } else if let Some(m @ repl::Faction::Tag { .. }) = repl::unpack_faction(&item) {
+                } else if let Some(m @ (repl::Faction::Tag { .. } | repl::Faction::Capture { .. })) = repl::unpack_faction(&item) {
                     r.faction_in.push((SessionId::SERVER, m));
                 } else if let Some(m) = repl::unpack_life(&item) {
                     r.life_in.push((SessionId::SERVER, m));

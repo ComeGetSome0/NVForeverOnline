@@ -48,6 +48,9 @@ TABLE = "militarytable01"
 TABLE_TOP = 55.5
 # How far from the table's middle the chest is: half of each and a gap.
 BESIDE = 118.0
+# The chest is the player's own (the base game's Player): it would take its cell's owner after
+# (the hangar is the Boomers'), and its loot would be theft, with karma lost for each stack.
+PLAYER = 0x00000007
 TERMINAL_NAME = {"en": "Capture terminal", "ru": "Терминал захвата"}
 CHEST_NAME = {"en": "Faction chest", "ru": "Ящик фракции"}
 
@@ -124,7 +127,7 @@ def plugin(m: Master, lang: str):
         placed = [
             put("", table, (x, y, z), along % math.tau),
             put("Terminal", terminal, (x, y, z + TABLE_TOP), turn),
-            put("Chest", chest, spot, along % math.tau),
+            put("Chest", chest, spot, along % math.tau, [(b"XOWN", struct.pack("<I", PLAYER))]),
             put("Zone", zone, (x, y, z + half[2] - 40.0), 0.0, [box]),
         ]
         head = record(b"CELL", cell.fid, cell.subs, cell.flags & ~COMPRESSED, cell.tail)
