@@ -10,11 +10,17 @@
 //!   line `Word: value` with its word dim, a line ending in `:` a dim heading), the list
 //!   as rows (a row `a - b - c` with `a` at the left and the rest at the right), the line
 //!   typed in a field, the buttons as framed boxes in centred rows.
+//!   A window of several pages (§26.293: the factions') has them as a row of tabs under the
+//!   title, the one shown boxed; a map ([`Map`]) is the worldspace's own World Map picture
+//!   (WRLD `ICON`, `crate::pipboy::data`) at the panel's left with a square on each place
+//!   marked, numbered, and the places' names and lines at its right under those numbers:
+//!   green its reader's own side's, red another's, amber nobody's [design].
 //! - **Mouse**: the pointer is free while a window is up (`crate::player`); a click picks
 //!   a row of the list or presses a button, the wheel moves the pick, the cross in the
 //!   corner closes; what the pointer is over is lit.
 //! - **Keys**: Up and Down pick a line of the list (with no list, a row of buttons), Left
-//!   and Right (or Tab) a button, Enter presses it; what is typed goes to the input line
+//!   and Right (or Tab) a button, Enter presses it; Page Up and Page Down go to the page
+//!   before and after; what is typed goes to the input line
 //!   when the window has one. Escape closes the window (the server hears the button
 //!   `close`). While a window is up no game control reads a key
 //!   (`crate::bindings::KeyboardCapture`, set by `crate::pause`).
@@ -56,6 +62,13 @@ const BUTTON_ROOM: f32 = 26.0;
 const BUTTON_GAP: f32 = 14.0;
 /// The most buttons in a row; more go to the next row.
 const BUTTONS_ROW: usize = 4;
+/// A tab's height and the room beside its label.
+const TAB_H: f32 = 40.0;
+const TAB_ROOM: f32 = 22.0;
+/// The map picture's side, the room between it and the words beside it, a mark's side.
+const MAP_SIDE: f32 = 500.0;
+const MAP_GAP: f32 = 20.0;
+const MARK: f32 = 26.0;
 /// The most list lines shown at once (the list scrolls with the pick).
 const LIST_SHOWN: usize = 10;
 /// The longest line typed, characters.
@@ -74,6 +87,46 @@ pub struct Shown {
     pub buttons: Vec<(String, String)>,
     /// The input line's hint, when there is one.
     pub input: Option<String>,
+    /// The window's pages (id, label), and which is shown.
+    pub tabs: Vec<(String, String)>,
+    pub tab: usize,
+    pub map: Option<Map>,
+}
+
+/// A worldspace's map with places marked on it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Map {
+    pub world: u32,
+    pub marks: Vec<Mark>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mark {
+    pub name: String,
+    /// Lines about it, beside the map.
+    pub notes: Vec<String>,
+    /// Where it is in the worldspace.
+    pub at: [i32; 2],
+    pub tone: Tone,
+}
+
+/// Whose a marked place is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    #[default]
+    Free,
+    Own,
+    Other,
+}
+
+impl Tone {
+    fn color(self) -> Color {
+        match self {
+            Tone::Free => amber(255.0),
+            Tone::Own => Color::srgb(0.35, 0.9, 0.35),
+            Tone::Other => Color::srgb(0.95, 0.25, 0.18),
+        }
+    }
 }
 
 /// A button pressed: window, button, the list's line, the words typed.
@@ -155,6 +208,8 @@ enum Act {
     Press(usize),
     /// The cross: closes.
     Close,
+    /// Goes to that page.
+    Tab(usize),
 }
 
 /// A clickable piece's fill when the pointer is not over it.
@@ -230,6 +285,12 @@ fn input(
                 w.press("close".into());
                 return;
             }
+            Act::Tab(i) => {
+                if let Some(id) = page(&shown, i) {
+                    w.press(id);
+                    return;
+                }
+            }
         }
     }
     if turned > 0.0 {
@@ -248,6 +309,13 @@ fn input(
                 let b = shown.buttons.get(w.button).map_or_else(|| "ok".to_string(), |b| b.0.clone());
                 w.press(b);
                 return;
+            }
+            Key::PageUp | Key::PageDown => {
+                let to = if k.logical_key == Key::PageUp { shown.tab.checked_sub(1) } else { Some(shown.tab + 1) };
+                if let Some(id) = to.and_then(|i| page(&shown, i)) {
+                    w.press(id);
+                    return;
+                }
             }
             // With no list, Up and Down go a row of buttons up and down.
             Key::ArrowUp if lines == 0 => w.button = if w.button >= in_row { w.button - in_row } else { w.button },
@@ -272,6 +340,11 @@ fn input(
             }
         }
     }
+}
+
+/// The id page `i` is pressed by; none for the one shown, or one that is not there.
+fn page(w: &Shown, i: usize) -> Option<String> {
+    w.tabs.get(i).filter(|_| i != w.tab).map(|t| t.0.clone())
 }
 
 /// What the pointer is over is lit; left, it is as it was drawn.
@@ -365,6 +438,22 @@ fn row_lines(l: &str, room: f32, wide: &dyn Fn(&str) -> f32) -> Vec<(String, Str
     out
 }
 
+/// Where a mark at texture coordinates `uv` has its middle on the picture, kept whole inside
+/// its edges.
+fn mark_at(uv: [f32; 2]) -> [f32; 2] {
+    uv.map(|t| if t.is_finite() { (t * MAP_SIDE).clamp(MARK / 2.0, MAP_SIDE - MARK / 2.0) } else { MAP_SIDE / 2.0 })
+}
+
+/// The words beside a map `room` wide: each place's name under its number, then its lines.
+fn legend(map: &Map, room: f32, wide: &dyn Fn(&str) -> f32) -> Vec<(Tone, bool, String)> {
+    let mut out = Vec::new();
+    for (i, m) in map.marks.iter().enumerate() {
+        out.extend(wrapped(&format!("{}. {}", i + 1, m.name), room, wide).into_iter().map(|l| (m.tone, true, l)));
+        out.extend(m.notes.iter().flat_map(|n| wrapped(n, room, wide)).map(|l| (m.tone, false, l)));
+    }
+    out
+}
+
 /// The height of a row of so many lines.
 fn row_height(lines: usize) -> f32 {
     ROW_H + LINE_H * lines.saturating_sub(1) as f32
@@ -386,6 +475,9 @@ fn wide(f: &Face, t: &str) -> f32 {
 /// What is drawn: the window, the pick, the button, the typed line.
 type Drawn = (Shown, usize, usize, String);
 
+/// A worldspace's World Map, kept once read: its places' coordinates and its picture.
+type WorldPicture = (u32, Option<(crate::pipboy::data::model::WorldMap, Option<Handle<Image>>)>);
+
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
@@ -396,7 +488,8 @@ fn draw(
     formats: Option<Res<CompressedImageFormatSupport>>,
     roots: Query<Entity, With<WindowRoot>>,
     mut rows: ResMut<Rows>,
-    mut last: Local<Option<Option<Drawn>>>,
+    play: Option<Res<crate::PlayWorld>>,
+    (mut last, mut world): (Local<Option<Option<Drawn>>>, Local<Option<WorldPicture>>),
 ) {
     let key = w.shown.clone().map(|s| (s, w.picked, w.button, w.typed.clone()));
     if last.as_ref() == Some(&key) {
@@ -432,10 +525,28 @@ fn draw(
     let button_rows = labels.len().div_ceil(in_row);
     // The heights, top to bottom.
     let words_h: f32 = words.iter().map(|l| if *l == Line::Gap { GAP_H } else { LINE_H }).sum();
+    let tabs_h = if shown.tabs.is_empty() { 0.0 } else { TAB_H + GAP_H };
+    let beside = inner - MAP_SIDE - MAP_GAP;
+    let legend = shown.map.as_ref().map(|m| legend(m, beside, &small)).unwrap_or_default();
+    let map_h = if shown.map.is_some() { MAP_SIDE + GAP_H } else { 0.0 };
+    // The map's picture, read when a window first shows that worldspace.
+    if let Some(m) = &shown.map {
+        if world.as_ref().is_none_or(|w| w.0 != m.world) {
+            let read = play.as_deref().and_then(|p| crate::pipboy::data::read::world_map(p.0.lo, p.0.schema, m.world));
+            let picture = read.map(|w| {
+                let image = data.as_deref().and_then(|d| crate::interface::texture(&format!("textures\\{}", w.texture.trim_start_matches(['\\', '/']).to_ascii_lowercase()), d, &mut images, bc_supported(formats.as_deref())));
+                if image.is_none() {
+                    warn!("window: the map picture {:?} of the worldspace {:08X} cannot be read", w.texture, m.world);
+                }
+                (w, image.map(|i| i.0))
+            });
+            *world = Some((m.world, picture));
+        }
+    }
     let list_h = if list.is_empty() { 0.0 } else { GAP_H / 2.0 + rows_h };
     let field_h = if shown.input.is_some() { GAP_H + LINE_H + FIELD_H } else { 0.0 };
     let buttons_h = button_rows as f32 * BUTTON_H + (button_rows - 1) as f32 * BUTTON_GAP;
-    let height = PAD * 0.6 + TITLE_H + EDGE + GAP_H + words_h + list_h + field_h + GAP_H * 1.5 + buttons_h + PAD * 0.8;
+    let height = PAD * 0.6 + TITLE_H + EDGE + GAP_H + tabs_h + words_h + map_h + list_h + field_h + GAP_H * 1.5 + buttons_h + PAD * 0.8;
     let bright = amber(255.0);
     let soft = amber(255.0).with_alpha(0.62);
     let (edge, fill) = highlight_colors();
@@ -464,6 +575,20 @@ fn draw(
             y += TITLE_H;
             p.spawn((at(PAD, y, inner, EDGE), BackgroundColor(amber(200.0).with_alpha(0.7))));
             y += EDGE + GAP_H;
+            // The pages' tabs.
+            if !shown.tabs.is_empty() {
+                let mut x = PAD;
+                for (i, (_, label)) in shown.tabs.iter().enumerate() {
+                    let here = i == shown.tab;
+                    let rest = if here { fill } else { Color::NONE };
+                    let w = small(label) + 2.0 * TAB_ROOM;
+                    let node = Node { border: UiRect::all(u(EDGE)), ..at(x, y, w, TAB_H) };
+                    p.spawn((node, BorderColor::all(if here { edge } else { amber(90.0) }), BackgroundColor(rest), Rest(rest), Button, Act::Tab(i)))
+                        .with_children(|n| text(n, &f.small, label, TAB_ROOM - EDGE, base_in(&f.small, TAB_H - EDGE), if here { bright } else { soft }));
+                    x += w + 6.0;
+                }
+                y += tabs_h;
+            }
             // The words.
             for l in &words {
                 let base = base_in(&f.small, LINE_H);
@@ -486,6 +611,27 @@ fn draw(
                     }
                 }
                 y += LINE_H;
+            }
+            // The map: its picture, its marks by number, the words about them beside it.
+            if let Some(m) = &shown.map {
+                let known = world.as_ref().and_then(|w| w.1.as_ref());
+                p.spawn((Node { overflow: Overflow::clip(), ..at(PAD, y, MAP_SIDE, MAP_SIDE) }, BackgroundColor(amber(255.0).with_alpha(0.05)))).with_children(|n| {
+                    if let Some(image) = known.and_then(|k| k.1.clone()) {
+                        n.spawn((at(0.0, 0.0, MAP_SIDE, MAP_SIDE), ImageNode { image, color: amber(255.0), image_mode: NodeImageMode::Stretch, ..default() }));
+                    }
+                    for (i, k) in m.marks.iter().enumerate().filter(|_| known.is_some()) {
+                        let [x, my] = known.map_or([0.0; 2], |w| mark_at(w.0.uv(k.at[0] as f32, k.at[1] as f32)));
+                        let node = Node { border: UiRect::all(u(EDGE)), ..at(x - MARK / 2.0, my - MARK / 2.0, MARK, MARK) };
+                        let number = (i + 1).to_string();
+                        n.spawn((node, BorderColor::all(k.tone.color()), BackgroundColor(Color::BLACK.with_alpha(0.8)))).with_children(|n| text(n, &f.small, &number, (MARK - small(&number)) / 2.0 - EDGE, base_in(&f.small, MARK - EDGE), k.tone.color()));
+                    }
+                });
+                let mut ly = y;
+                for (tone, name, line) in legend.iter().take((MAP_SIDE / LINE_H) as usize) {
+                    p.spawn(at(PAD + MAP_SIDE + MAP_GAP, ly, beside, LINE_H)).with_children(|n| text(n, &f.small, line, 0.0, base_in(&f.small, LINE_H), if *name { tone.color() } else { soft }));
+                    ly += LINE_H;
+                }
+                y += map_h;
             }
             // The list: rows to click, the pick boxed.
             if !list.is_empty() {
@@ -576,6 +722,23 @@ mod tests {
         assert_eq!(lines_of("Players:", 20.0, &wide), [Line::Head("Players:".into())]);
         // A sentence with a colon in it is no label.
         assert_eq!(lines_of("Founding it, then: no.", 40.0, &wide), [Line::Plain("Founding it, then: no.".into())]);
+    }
+
+    #[test]
+    fn a_page_is_pressed_unless_it_is_the_one_shown() {
+        let w = Shown { tabs: vec![("tab-main".into(), "Faction".into()), ("tab-map".into(), "Map".into())], tab: 1, ..default() };
+        assert_eq!(page(&w, 0).as_deref(), Some("tab-main"));
+        assert_eq!((page(&w, 1), page(&w, 2)), (None, None));
+    }
+
+    #[test]
+    fn a_map_marks_its_places_inside_its_edges_and_names_them_beside_it() {
+        assert_eq!(mark_at([0.5, 0.25]), [MAP_SIDE / 2.0, MAP_SIDE / 4.0]);
+        assert_eq!(mark_at([-1.0, 2.0]), [MARK / 2.0, MAP_SIDE - MARK / 2.0]);
+        assert_eq!(mark_at([f32::NAN, 0.5]), [MAP_SIDE / 2.0, MAP_SIDE / 2.0]);
+        let map = Map { world: 1, marks: vec![Mark { name: "Hoover Dam".into(), notes: vec!["Held by Khans".into()], at: [1, 2], tone: Tone::Other }, Mark { name: "Nellis".into(), ..default() }] };
+        let wide = |t: &str| t.chars().count() as f32;
+        assert_eq!(legend(&map, 14.0, &wide), [(Tone::Other, true, "1. Hoover Dam".to_string()), (Tone::Other, false, "Held by Khans".to_string()), (Tone::Free, true, "2. Nellis".to_string())]);
     }
 
     #[test]

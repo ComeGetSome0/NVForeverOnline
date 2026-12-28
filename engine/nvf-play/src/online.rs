@@ -5,6 +5,7 @@
 
 pub mod audio;
 pub mod casings;
+pub mod capture;
 pub mod combat_lock;
 pub mod companions;
 pub mod dialogue;

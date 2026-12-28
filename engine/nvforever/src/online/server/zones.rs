@@ -51,7 +51,7 @@ fn volume_of(rt: &nvf_play::script::Runtime, play: Option<&nvf_play::PlayData>, 
 
 /// A zone round a placed reference: its volume when it has one and no radius was written,
 /// else a sphere.
-fn ref_zone(rt: &nvf_play::script::Runtime, play: Option<&nvf_play::PlayData>, r: FormId, radius: Option<f32>) -> Option<Shape> {
+pub(super) fn ref_zone(rt: &nvf_play::script::Runtime, play: Option<&nvf_play::PlayData>, r: FormId, radius: Option<f32>) -> Option<Shape> {
     if radius.is_none() {
         if let Some((cell, shape)) = volume_of(rt, play, r) {
             return Some(Shape::Volume { cell, shape });

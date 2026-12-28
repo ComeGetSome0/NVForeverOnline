@@ -264,6 +264,8 @@ pub struct Terminals {
     /// The trips between travel points asked (`server::travel_points`, §26.212): who, from
     /// which point, to which.
     pub(in crate::online) travels: Vec<(SessionId, u32, u32)>,
+    /// The uses of capture points' terminals heard, for `captures` (§26.293).
+    pub(in crate::online) captures: Vec<(SessionId, u32)>,
 }
 
 impl Terminals {
@@ -280,6 +282,7 @@ impl Terminals {
         self.pays.retain(|(o, _)| *o != s);
         self.asks.retain(|(o, _)| *o != s);
         self.travels.retain(|(o, _, _)| *o != s);
+        self.captures.retain(|(o, _)| *o != s);
     }
 
     /// The server's terminals now.

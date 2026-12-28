@@ -146,14 +146,30 @@ pub(super) fn fill_now(online_state: &mut OnlineState, chars: &mut crate::online
     due.len()
 }
 
+/// A roll of `preset` put into container `r` beside what it holds (a capture point's chest,
+/// `captures`), kept as one operation.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn add_to(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, r: FormId, preset: &super::loot::Preset, rng: &mut super::loot::Rng, who: &str) {
+    put(online_state, chars, persist, sim, rt, &[(r, preset)], rng, who, false);
+}
+
 /// Empty each container and give it a roll of its preset; each fill kept as one operation.
 #[allow(clippy::too_many_arguments)]
 fn fill(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, due: &[(FormId, &super::loot::Preset)], rng: &mut super::loot::Rng, who: &str) {
+    put(online_state, chars, persist, sim, rt, due, rng, who, true);
+}
+
+/// Give each container a roll of its preset, emptied first with `empty`; each kept as one
+/// operation.
+#[allow(clippy::too_many_arguments)]
+fn put(online_state: &mut OnlineState, chars: &mut crate::online::ServerCharacters, persist: &mut crate::online::PersistenceQueue, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, due: &[(FormId, &super::loot::Preset)], rng: &mut super::loot::Rng, who: &str, empty: bool) {
     let filled: Vec<FormId> = nvf_play::script::with_world(rt, sim, |rt| {
         let game = &mut rt.game;
         let mut filled = Vec::new();
         for &(r, preset) in due {
-            let _ = game.world.remove_all_items(r);
+            if empty {
+                let _ = game.world.remove_all_items(r);
+            }
             let got = super::loot::give(game, r, preset, rng, who);
             let base = game.world.placed.get(r).map_or(r, |p| p.base);
             info!("{who}: {} {r} ({}) from [{}]: {}", game.data.name(base), game.world.placed.get(r).and_then(|p| p.cell).map_or_else(|| "?".into(), |c| game.data.name(c)), preset.name, if got.is_empty() { "nothing this time".into() } else { got.join(", ") });

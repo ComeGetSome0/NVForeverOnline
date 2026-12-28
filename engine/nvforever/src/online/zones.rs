@@ -59,6 +59,23 @@ pub(crate) enum Shape {
     Volume { cell: FormId, shape: TriggerShape },
 }
 
+impl Shape {
+    /// Whether one standing at `pos` in `cell` is in it (module notes: its feet or its middle).
+    pub(crate) fn holds(&self, placed: &fnv_sim::RefTable, cell: FormId, pos: [f32; 3]) -> bool {
+        let space = |c: FormId| placed.world_of(c).unwrap_or(c);
+        match self {
+            Shape::Cell(c) => *c == cell,
+            Shape::Sphere { cell: zc, at, radius } => space(*zc) == space(cell) && (0..3).map(|i| (at[i] - pos[i]).powi(2)).sum::<f32>().sqrt() <= *radius,
+            Shape::Volume { cell: zc, shape } => space(*zc) == space(cell) && (shape.contains(pos) || shape.contains([pos[0], pos[1], pos[2] + BODY_MIDDLE])),
+        }
+    }
+}
+
+/// Where reference `r` stands in the world: its cell and its feet.
+pub(crate) fn stands_at(world: &fnv_sim::World<'_>, r: FormId) -> Option<(FormId, [f32; 3])> {
+    world.peek(r).and_then(|s| Some((s.cell?, s.pos))).or_else(|| world.placed.get(r).and_then(|p| Some((p.cell?, p.pos))))
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Zone {
     pub(crate) shape: Shape,
@@ -84,16 +101,8 @@ impl Zones {
     /// The zone a reference stands in, if any.
     pub(crate) fn zone_at(&self, world: &fnv_sim::World<'_>, r: FormId) -> Option<&str> {
         let zones = self.zones.as_ref()?;
-        let (cell, pos) = world.peek(r).and_then(|s| Some((s.cell?, s.pos))).or_else(|| world.placed.get(r).and_then(|p| Some((p.cell?, p.pos))))?;
-        let space = |c: FormId| world.placed.world_of(c).unwrap_or(c);
-        zones
-            .iter()
-            .find(|z| match &z.shape {
-                Shape::Cell(c) => *c == cell,
-                Shape::Sphere { cell: zc, at, radius } => space(*zc) == space(cell) && (0..3).map(|i| (at[i] - pos[i]).powi(2)).sum::<f32>().sqrt() <= *radius,
-                Shape::Volume { cell: zc, shape } => space(*zc) == space(cell) && (shape.contains(pos) || shape.contains([pos[0], pos[1], pos[2] + BODY_MIDDLE])),
-            })
-            .map(|z| z.name.as_str())
+        let (cell, pos) = stands_at(world, r)?;
+        zones.iter().find(|z| z.shape.holds(world.placed, cell, pos)).map(|z| z.name.as_str())
     }
 
     /// The zone that keeps a player's hit on another from landing: the attacker's or the

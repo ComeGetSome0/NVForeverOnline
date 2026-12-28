@@ -16,7 +16,7 @@
 //!
 //! [`Lives::again`]: crate::online::life::Lives
 
-use super::{building::Building, factions::Factions, housing::Housing, travel_points::TravelPoints};
+use super::{building::Building, captures::Captures, factions::Factions, housing::Housing, travel_points::TravelPoints};
 use crate::online::{gm::Gms, party::Parties, OnlineState};
 use bevy::prelude::*;
 
@@ -31,6 +31,7 @@ pub(super) fn tell_again(
     mut building: ResMut<Building>,
     mut factions: ResMut<Factions>,
     mut points: ResMut<TravelPoints>,
+    mut captures: ResMut<Captures>,
 ) {
     if online_state.restarted.is_empty() {
         return;
@@ -44,6 +45,7 @@ pub(super) fn tell_again(
         building.tell_again(s);
         factions.tell_again(s);
         points.tell_again(s);
+        captures.tell_again(s);
         chars.needs.tell_again(s);
         chars.life.tell_again(s);
     }

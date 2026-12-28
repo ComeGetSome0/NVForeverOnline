@@ -183,6 +183,9 @@ pub(in crate::online) fn terminals_server(
     let script_terms = super::scripting::terminals();
     let mut screens: Vec<u32> = t.refs.iter().copied().chain(t.bankers.keys().copied()).collect();
     screens.extend(script_terms.keys().copied().filter(|r| !t.refs.contains(r) && !t.bankers.contains_key(r)));
+    // The capture points' (`captures`, §26.293): their uses go to it.
+    let capture_terms = super::captures::terminals();
+    screens.extend(capture_terms.iter().copied().filter(|r| !screens.contains(r)).collect::<Vec<_>>());
     // With them the NPCs whose lines the server alone has (§26.276).
     let now_told = (screens, super::quests::talkers());
     for e in sessions.iter().filter(|e| e.closing.is_none() && e.account.is_some()) {
@@ -317,6 +320,14 @@ pub(in crate::online) fn terminals_server(
             continue;
         }
         let banker = t.bankers.get(&reference).cloned();
+        // A capture point's: its screen shuts, `captures` shows its window (§26.293).
+        if capture_terms.contains(&reference) && !t.refs.contains(&reference) && banker.is_none() {
+            send(closing(reference));
+            if matches!(asked, Asked::Open) {
+                t.captures.push((id, reference));
+            }
+            continue;
+        }
         // A script's terminal: its screen shuts, the script hears the use within reach.
         if let Some((name, package)) = script_terms.get(&reference).filter(|_| !t.refs.contains(&reference) && banker.is_none()) {
             send(closing(reference));

@@ -1001,6 +1001,11 @@ struct Args {
     /// made anew at each opening); the template is tools/online/server/world/events.toml.
     #[arg(long, requires = "server")]
     events: Option<std::path::PathBuf>,
+    /// Online server (online-server.md §26.293): the points the players' factions capture, a
+    /// `[name]` block each (its terminal, zone, chest and loot); the template is
+    /// tools/online/server/world/captures.toml.
+    #[arg(long, requires = "server")]
+    captures: Option<std::path::PathBuf>,
     /// Online server (online-server.md §26.104): the houses players buy, a `[name]` block
     /// each (its door, price and upkeep) and the rules in `[housing]`; the template is
     /// tools/online/server/housing/housing.toml.
@@ -2082,6 +2087,13 @@ fn main() -> AppExit {
             Ok(n) => eprintln!("server: {n} events"),
             Err(e) => {
                 error!("online server: events: {e}");
+                std::process::exit(2);
+            }
+        }
+        match online::captures::set_file(args.captures.as_deref()) {
+            Ok(n) => eprintln!("server: {n} points for the factions to capture"),
+            Err(e) => {
+                error!("online server: captures: {e}");
                 std::process::exit(2);
             }
         }

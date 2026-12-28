@@ -9,7 +9,7 @@
 # each list or rule set in a TOML file of its own beside it, by subject:
 #   quests\    keep-quests.toml, personal-quests.toml
 #   players\   spawn-points.toml, first-join.toml, start-kit.toml, party.toml, factions.toml
-#   world\     safe-zones.toml, events.toml
+#   world\     safe-zones.toml, events.toml, captures.toml
 #   economy\   loot.toml, vendors.toml, bank.toml
 #   housing\   housing.toml, building.toml
 #   lang\      the server's words in each language;  scripts\  the Lua packages
@@ -110,6 +110,9 @@ safe-zones = 'world/safe-zones.toml'
 # the dungeon made anew at each opening (online-server.md 26.32; the template is world/events.toml).
 # Empty: none.
 events = ''
+# The points the players' factions capture and hold for their loot (online-server.md 26.293;
+# the template is world/captures.toml, its presets are in economy/loot.toml). Empty: none.
+captures = ''
 # Houses the players buy: a door, a price and an upkeep each (online-server.md 26.104; the
 # template is housing/housing.toml). Empty: none.
 housing = ''
