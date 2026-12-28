@@ -1872,7 +1872,7 @@ fn a_closed_dungeon_is_taken_at_the_notice_board() {
     let a = b.press(&ann, "board", "take", line);
     assert_eq!(windows(&a), [(7, "dungeons".to_string(), vec!["The cellar: from 100 caps, 150 XP".to_string()])], "{:?}", b.h.take_log());
     let a = b.press(&ann, "dungeons", "take", Some(0));
-    assert_eq!(windows(&a), [(7, "dungeon_tier".to_string(), vec!["Easy: 3-3 enemies, 100 caps, 150 XP".to_string(), "Hard: 5-5 enemies, 300 caps, 450 XP".to_string()])]);
+    assert_eq!(windows(&a), [(7, "dungeon_tier".to_string(), vec!["Easy: 3 enemies, 100 caps, 150 XP".to_string(), "Hard: 5 enemies, 300 caps, 450 XP".to_string()])]);
     let tag_of = |a: &[Action]| a.iter().find_map(|x| if let Action::Spawn { tag: Some(t), .. } = x { Some(t.clone()) } else { None }).unwrap_or_else(|| panic!("{a:?}"));
     // None of its enemies appear: called off, and nothing is waited for.
     let tag = tag_of(&b.press(&ann, "dungeon_tier", "take", Some(1)));

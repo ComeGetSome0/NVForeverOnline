@@ -128,6 +128,10 @@ with `fnvtool` and looked at as pictures; one install, not a Steam download]:
   byte-identical to the English archive's: Latin and Western European letters only. The
   `.tex` holds Cyrillic letters, and they are where the `.fnt` glyph table says. So the
   letters to draw are in the `.tex`.
+- None of its eight fonts has a picture for ё (0xB8) or Ё (0xA8): their glyphs are 0 wide with
+  2 after them, so the letter was a gap in a text that has one [observed: the same install's
+  `.fnt` files, 2026-12-28]. NVForever draws е and Е there, as Russian print does [design]; a font
+  that has the letters keeps them.
 
 Still to check: whether file names in its archives use high bytes; which setting names
 the language.

@@ -17,7 +17,8 @@
 --
 -- It is taken by the offer's topic of its giver, or at the notice board. With a topic
 -- `done` it is turned in at the giver once cleared; without one it is paid as it is cleared.
--- The cooldown runs from the taking, so a dungeon lost is waited for like one done; one that
+-- The cooldown runs from the taking, so a dungeon lost is waited for like one done, and anew
+-- from the reward, as every quest's does; one that
 -- failed by the server's fault is forgiven.
 --
 -- State: `q.<id>` is `taken`; `q.<id>.n` is the reward owed, `{ caps, xp }`, once cleared.
@@ -35,7 +36,7 @@ local WORDS = {
 	en = {
 		tier_title = "How hard?",
 		tier_text = "You are taken there at once, your party near you too. Harder: stronger enemies, better loot, more pay.",
-		tier_line = "%s: %d-%d enemies, %d caps, %d XP",
+		tier_line = "%s: %s enemies, %d caps, %d XP",
 		tier_locked = "[level %d] %s",
 		need_level = "You need level %d",
 		take = "Take",
@@ -64,7 +65,7 @@ local WORDS = {
 	ru = {
 		tier_title = "Какая сложность?",
 		tier_text = "Тебя сразу перенесёт туда, и группу рядом тоже. Сложнее - сильнее враги, лучше лут, больше награда.",
-		tier_line = "%s: врагов %d-%d, %d крышек, %d XP",
+		tier_line = "%s: врагов %s, %d крышек, %d XP",
 		tier_locked = "[уровень %d] %s",
 		need_level = "Нужен уровень %d",
 		take = "Взять",
@@ -407,11 +408,16 @@ local function refused(p, ok, why)
 	return not ok
 end
 
+-- "3", or "3-5".
+local function count_words(n)
+	return if n.min == n.max then tostring(n.min) else string.format("%d-%d", n.min, n.max)
+end
+
 local function tiers_window(p, def, opts, back)
 	local list = {}
 	for _, t in def.dungeon.tiers do
 		local name = t.name or tostring(t.level)
-		table.insert(list, if p.level < t.level then say("tier_locked", t.level, name) else say("tier_line", name, t.animals.min, t.animals.max, t.caps, t.xp))
+		table.insert(list, if p.level < t.level then say("tier_locked", t.level, name) else say("tier_line", name, count_words(t.animals), t.caps, t.xp))
 	end
 	p:window({
 		id = "dungeon_tier",
@@ -444,6 +450,12 @@ function D.ask(p, def, opts, back)
 	local ok, why = quest.can_take(p, def.id)
 	if ok and opts.also ~= nil then
 		ok, why = opts.also(p)
+	end
+	if ok then
+		-- No difficulty is asked for while there is nowhere to go.
+		local id
+		id, why = free_place(def)
+		ok = id ~= nil
 	end
 	if refused(p, ok, why) then
 		return false

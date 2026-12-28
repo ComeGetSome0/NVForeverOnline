@@ -332,7 +332,22 @@ impl Font {
     }
 
     pub fn glyph(&self, code: u8) -> &Glyph {
-        &self.glyphs[code as usize]
+        let own = &self.glyphs[code as usize];
+        if own.width <= 0.0 && fnv_util::text::code_page() == fnv_util::text::CodePage::Windows1251 {
+            return self.instead_of_yo(code).unwrap_or(own);
+        }
+        own
+    }
+
+    /// The glyph drawn for the Russian letters ё and Ё where the font has no picture of
+    /// them, е and Е, as Russian print does (fonts.md §2.1).
+    fn instead_of_yo(&self, code: u8) -> Option<&Glyph> {
+        let plain = match code {
+            0xb8 => 0xe5,
+            0xa8 => 0xc5,
+            _ => return None,
+        };
+        Some(&self.glyphs[plain as usize]).filter(|g| g.width > 0.0)
     }
 
     fn native_glyph(&self, c: char) -> Option<&Glyph> {
@@ -497,6 +512,20 @@ mod tests {
         let line = &f.lines("Ж a", None)[0];
         assert_eq!((line.glyphs[1].x, line.text_spaced(&f)), (25.0, "Ж a".to_string()));
         assert_eq!(f.bitmap_glyph(&line.glyphs[0]), *f.glyph(b'?'));
+    }
+
+    #[test]
+    fn a_missing_yo_is_drawn_as_ye() {
+        let mut f = Font::parse(&file()).unwrap();
+        f.glyphs[0xe5].width = 12.0;
+        assert_eq!(f.instead_of_yo(0xb8), Some(&f.glyphs[0xe5]));
+        assert_eq!(f.instead_of_yo(0xa8), Some(&f.glyphs[0xc5]));
+        assert_eq!(f.instead_of_yo(0xb9), None, "only for the two letters");
+        f.glyphs[0xe5].width = 0.0;
+        assert_eq!(f.instead_of_yo(0xb8), None, "nothing to draw in its place");
+        // In another code page the slot is another character's: its glyph is left alone.
+        f.glyphs[0xb8].width = 0.0;
+        assert_eq!(f.glyph(0xb8), &f.glyphs[0xb8]);
     }
 
     #[test]

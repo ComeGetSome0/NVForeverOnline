@@ -45,6 +45,8 @@ const TITLE_H: f32 = 52.0;
 const LINE_H: f32 = 30.0;
 const GAP_H: f32 = 14.0;
 const ROW_H: f32 = 36.0;
+/// The room at a row's either end.
+const ROW_PAD: f32 = 12.0;
 /// The field typed into, and a button: heights; a button's least width, the room beside
 /// its label, the room between two.
 const FIELD_H: f32 = 44.0;
@@ -318,18 +320,25 @@ fn lines_of(t: &str, room: f32, wide: &dyn Fn(&str) -> f32) -> Vec<Line> {
             out.push(Line::Head(para.to_string()));
             continue;
         }
-        let mut line = String::new();
-        for word in para.split(' ') {
-            if !line.is_empty() && wide(&format!("{line} {word}")) > room {
-                out.push(Line::Plain(std::mem::take(&mut line)));
-            }
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            line.push_str(word);
-        }
-        out.push(Line::Plain(line));
+        out.extend(wrapped(para, room, wide).into_iter().map(Line::Plain));
     }
+    out
+}
+
+/// One paragraph cut at spaces into lines no wider than `room`.
+fn wrapped(para: &str, room: f32, wide: &dyn Fn(&str) -> f32) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut line = String::new();
+    for word in para.split(' ') {
+        if !line.is_empty() && wide(&format!("{line} {word}")) > room {
+            out.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    out.push(line);
     out
 }
 
@@ -339,6 +348,26 @@ fn row_parts(l: &str) -> (String, String) {
         Some((a, rest)) => (a.to_string(), rest.split(" - ").collect::<Vec<_>>().join("   ")),
         None => (l.to_string(), String::new()),
     }
+}
+
+/// A row's lines, each its left and its right part: one line where both fit in `room`,
+/// otherwise the left part cut into lines and the right part on lines of its own under it.
+fn row_lines(l: &str, room: f32, wide: &dyn Fn(&str) -> f32) -> Vec<(String, String)> {
+    let (a, b) = row_parts(l);
+    let gap = if b.is_empty() { 0.0 } else { ROW_PAD };
+    if wide(&a) + gap + wide(&b) <= room {
+        return vec![(a, b)];
+    }
+    let mut out: Vec<_> = wrapped(&a, room, wide).into_iter().map(|t| (t, String::new())).collect();
+    if !b.is_empty() {
+        out.extend(wrapped(&b, room, wide).into_iter().map(|t| (String::new(), t)));
+    }
+    out
+}
+
+/// The height of a row of so many lines.
+fn row_height(lines: usize) -> f32 {
+    ROW_H + LINE_H * lines.saturating_sub(1) as f32
 }
 
 /// The buttons' common width and how many stand in a row, for labels `widest` wide in a
@@ -391,14 +420,19 @@ fn draw(
     // The values of the `Word: value` lines stand in one column.
     let column = words.iter().filter_map(|l| if let Line::Pair(word, _) = l { Some(small(word)) } else { None }).fold(0.0, f32::max) + 18.0;
     let first = picked.saturating_sub(LIST_SHOWN - 1);
-    let list: Vec<(usize, &String)> = shown.list.iter().enumerate().skip(first).take(LIST_SHOWN).collect();
+    let more = shown.list.len() > LIST_SHOWN;
+    let row_w = if more { inner - 14.0 } else { inner };
+    let row_room = row_w - 2.0 * (EDGE + ROW_PAD);
+    let list: Vec<(usize, Vec<(String, String)>)> =
+        shown.list.iter().enumerate().skip(first).take(LIST_SHOWN).map(|(i, l)| (i, row_lines(l, row_room, &small))).collect();
+    let rows_h: f32 = list.iter().map(|(_, l)| row_height(l.len())).sum();
     let labels: Vec<&str> = if shown.buttons.is_empty() { vec!["OK"] } else { shown.buttons.iter().map(|b| b.1.as_str()).collect() };
     let (bw, in_row) = button_grid(labels.iter().map(|l| small(l)).fold(0.0, f32::max), labels.len(), inner);
     rows.0 = in_row;
     let button_rows = labels.len().div_ceil(in_row);
     // The heights, top to bottom.
     let words_h: f32 = words.iter().map(|l| if *l == Line::Gap { GAP_H } else { LINE_H }).sum();
-    let list_h = if list.is_empty() { 0.0 } else { GAP_H / 2.0 + ROW_H * list.len() as f32 };
+    let list_h = if list.is_empty() { 0.0 } else { GAP_H / 2.0 + rows_h };
     let field_h = if shown.input.is_some() { GAP_H + LINE_H + FIELD_H } else { 0.0 };
     let buttons_h = button_rows as f32 * BUTTON_H + (button_rows - 1) as f32 * BUTTON_GAP;
     let height = PAD * 0.6 + TITLE_H + EDGE + GAP_H + words_h + list_h + field_h + GAP_H * 1.5 + buttons_h + PAD * 0.8;
@@ -456,26 +490,28 @@ fn draw(
             // The list: rows to click, the pick boxed.
             if !list.is_empty() {
                 y += GAP_H / 2.0;
-                let more = shown.list.len() > LIST_SHOWN;
-                let row_w = if more { inner - 14.0 } else { inner };
-                for (i, l) in &list {
+                for (i, lines) in &list {
                     let chosen = *i == picked;
                     let rest = if chosen { fill } else { Color::NONE };
-                    let node = Node { border: UiRect::all(u(EDGE)), ..at(PAD, y, row_w, ROW_H - 2.0) };
-                    let (a, b) = row_parts(l);
+                    let node = Node { border: UiRect::all(u(EDGE)), ..at(PAD, y, row_w, row_height(lines.len()) - 2.0) };
                     p.spawn((node, BorderColor::all(if chosen { edge } else { Color::NONE }), BackgroundColor(rest), Rest(rest), Button, Act::Row(*i))).with_children(|n| {
                         let base = base_in(&f.small, ROW_H - 2.0 - EDGE);
-                        text(n, &f.small, &a, 12.0, base, bright);
-                        if !b.is_empty() {
-                            text(n, &f.small, &b, row_w - 2.0 * EDGE - 12.0 - small(&b), base, if chosen { bright } else { soft });
+                        for (k, (a, b)) in lines.iter().enumerate() {
+                            let base = base + LINE_H * k as f32;
+                            if !a.is_empty() {
+                                text(n, &f.small, a, ROW_PAD, base, bright);
+                            }
+                            if !b.is_empty() {
+                                text(n, &f.small, b, row_w - 2.0 * EDGE - ROW_PAD - small(b), base, if chosen { bright } else { soft });
+                            }
                         }
                     });
-                    y += ROW_H;
+                    y += row_height(lines.len());
                 }
                 if more {
                     // Where the rows shown stand in the whole list.
-                    let all = ROW_H * list.len() as f32 - 2.0;
-                    let top = y - ROW_H * list.len() as f32;
+                    let all = rows_h - 2.0;
+                    let top = y - rows_h;
                     let (part, from) = (list.len() as f32 / shown.list.len() as f32, first as f32 / shown.list.len() as f32);
                     p.spawn((at(WIDTH - PAD - 6.0, top, 6.0, all), BackgroundColor(amber(255.0).with_alpha(0.12))));
                     p.spawn((at(WIDTH - PAD - 6.0, top + all * from, 6.0, all * part), BackgroundColor(amber(220.0).with_alpha(0.8))));
@@ -546,6 +582,13 @@ mod tests {
     fn a_row_is_split_and_the_buttons_fit_their_rows() {
         assert_eq!(row_parts("Ann - Leader - here"), ("Ann".to_string(), "Leader   here".to_string()));
         assert_eq!(row_parts("Ann"), ("Ann".to_string(), String::new()));
+        // A row too long for its line takes more: the right part goes under the left one.
+        let wide = |t: &str| t.chars().count() as f32 * 10.0;
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(row_lines("Ann - Leader", 200.0, &wide), [pair("Ann", "Leader")]);
+        assert_eq!(row_lines("Ann of the Mojave - Leader", 200.0, &wide), [pair("Ann of the Mojave", ""), pair("", "Leader")]);
+        assert_eq!(row_lines("one two three", 80.0, &wide), [pair("one two", ""), pair("three", "")]);
+        assert_eq!(row_height(1), ROW_H);
         // Seven short buttons: four in a row; two long ones: two; one wider than half: one.
         assert_eq!(button_grid(100.0, 7, 820.0).1, 4);
         assert_eq!(button_grid(300.0, 3, 820.0).1, 2);

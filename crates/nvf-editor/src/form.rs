@@ -385,7 +385,7 @@ impl App {
         });
         let dungeon = self.book.quests.get(id).is_some_and(|q| q.dungeon.is_some());
         if t.cooldown > 0 && dungeon {
-            row(ui, "", |ui| ui.label(RichText::new(self.t("The time runs from the taking, for a dungeon lost too", "Время идёт с момента взятия, даже если данж проигран")).weak()));
+            row(ui, "", |ui| ui.label(RichText::new(self.t("The time runs from the taking (for a dungeon lost too) and anew from the reward", "Время идёт с момента взятия (даже если данж проигран) и заново с получения награды")).weak()));
         }
         if t.cooldown > 0 {
             row(ui, self.t("The wait is", "Ожидание"), |ui| {

@@ -484,7 +484,7 @@ board's window. Empty containers named alike are filled by a loot preset
 dungeon"; the place on the tab World): who takes it, or its party, is moved into a place that is
 free, nobody else may come in, and it is done as the last enemy falls. It is taken in a talk
 with its `giver` (the topic `offer`), at the notice board (`board = true`), or both. The terms
-are any quest's; the cooldown runs from the taking, for a dungeon lost too, and one to be done
+are any quest's; the cooldown runs from the taking, for a dungeon lost too, and anew from the reward, and one to be done
 once that was lost can be tried again after 15 minutes. With `done` the reward is at the
 giver's; without it is paid at once.
 

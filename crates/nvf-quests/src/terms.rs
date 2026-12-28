@@ -35,7 +35,7 @@ pub struct Terms {
     /// Seconds before it can be taken again; none: once.
     #[serde(skip_serializing_if = "is_zero")]
     pub cooldown: i64,
-    /// They run for everyone on the server, from the taking on: not only for who did it.
+    /// They run for everyone on the server, from the taking on and anew from the end: not only for who did it.
     #[serde(skip_serializing_if = "is_false")]
     pub cooldown_shared: bool,
     /// A party takes it together, and so many of them at least.

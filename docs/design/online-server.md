@@ -15724,7 +15724,7 @@ rest; the spots have their names in the view and move like any point, and are no
 when it is met. The board has a line "Closed dungeons" while there are any: one taken
 there holds the board for its hour like any of its work, on top of its own cooldown; one taken from an NPC does not.
 
-- The **cooldown runs from the taking** [design], as the warehouses' does, for a dungeon lost too. One to be done once that was lost can be tried again after 15 minutes.
+- The **cooldown runs from the taking** [design], as the warehouses' does, for a dungeon lost too, and anew from the reward, as every quest's does. One to be done once that was lost can be tried again after 15 minutes.
 - **A run outlives a Publish.** Before, any `lua reload quests`, so every Publish of any author, closed the farms and warehouses under way with no reward (found by reading the code). A run is now kept whole in the
   package's store and goes on after the reload, with its time and its enemies; a restart of the server still closes it, for the enemies are gone.
 - `nvf.world.fill(containers, preset, cell?)`: with a cell only the containers there, and all of them for `""`.
