@@ -1099,8 +1099,11 @@ pub(crate) fn activate(
     // In combat on an online server (hurt in the last 30 seconds): no door to another
     // place (`crate::online::combat_lock`, online-server.md §26.223). A load door that is
     // locked (its key carried, or one to be picked) is prompted as locked, not as a way
-    // there, so the reference's teleport is what is asked.
-    let load_door = matches!(t.action, Action::Travel { .. }) || sim.refs.get(FormId(t.form_id)).is_some_and(|p| p.teleport.is_some());
+    // there, so the reference's teleport is what is asked. Nor a lift, or a vault door's
+    // panel (`fnv_game::online::trips`, §26.304).
+    let load_door = matches!(t.action, Action::Travel { .. })
+        || sim.refs.get(FormId(t.form_id)).is_some_and(|p| p.teleport.is_some())
+        || script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.trip_elsewhere(FormId(t.form_id)));
     if let (true, Some(left)) = (load_door, crate::online::combat_lock::left()) {
         info!("activate 0x{:08X} {}: in combat for {left:.0} s more: no door to another place", t.form_id, t.name);
         hud.show(crate::online::combat_lock::door_line(left));

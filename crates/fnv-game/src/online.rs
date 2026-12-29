@@ -13,6 +13,7 @@ pub mod perks;
 pub mod rules;
 pub mod services;
 pub mod traders;
+pub mod trips;
 pub mod unpack;
 
 #[cfg(test)]
