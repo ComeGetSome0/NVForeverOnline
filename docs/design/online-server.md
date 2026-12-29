@@ -16144,3 +16144,33 @@ data and one with the English, the server restarted on the way:
 
 **Open**, all older than the batch: the smoke scenario `online-lua-scripts` fails on "the arena's damage hook" alone: the arena package lets players fight elsewhere since 26.158 (`pvp_elsewhere = true`), the scenario still
 expects a refusal. The words of a quest's reward and of the factions' window are the package's English in a Russian game. An admin's `/bounty clear` tells the giver that the bounty ran out. A point whose angle has more than one decimal counts as changed once it is picked in the editor.
+
+### 26.303 The crew: real clients with no window that follow a player and take orders (2026-12-29, claude/project-thread-pmenes)
+
+The owner's ask: five players' characters on the live server that obey them, for a video that looks played by people. They are real clients (`--play --headless --agent-bridge`), not netbots: they walk, collide, open doors, wear and shoot the
+player's own way, and the server needs no change (protocol **215** as before).
+
+**The bridge** (26.81) has more commands [design], each a tool of `nvf-mcp` too:
+
+- `follow {player, back?, side?}`: keeps by another player, that far behind and to the right of the way it goes. It walks while the player walks and runs else, sets off again only when the player is some way on, looks for the way again as the
+  player moves (over the navmesh, across cells and worldspaces), opens the doors on it and goes through the load doors as E does. Caught, it jumps, then steps aside and looks for another way.
+- `emote {emote | cancel}`: one of the emote wheel's. A walk ends it first and waits for the getting up.
+- `look {smooth}` turns at a person's rate; `walk_to {walk, doors}` walks, and opens the shut doors on its way; an open one is no longer a stop.
+- `observe`'s other players have their view, whether they crouch, have a weapon out or are down.
+
+**The program** (`tools/crew/crew.py`, Python alone, its settings in `crew.toml`) starts a game for each member, one after another, makes its account (a password of its own kept in the member's folder) and takes the new character through its
+menus (a face at random). Then each member keeps its place by the boss, crouches and draws its weapon after them a moment later, looks round while it stands, wears what it is given. The orders are the boss's chat lines in plain Russian, to
+everyone or to one by name, the console's lines, and the numpad while the game's window is in front. After a fast travel a member that is an admin asks `/goto` the boss.
+
+A member shoots what is hostile and near without an order (`observe` says `hostile`, the game's own rule), takes a stimpak when badly hurt, and goes back to its place after. The program takes a member for in only when the server has said "Logged in as" its
+name: before that the game may still be fetching plugins and start again.
+
+**Agents.** `tools/crew/play.py` gives an AI agent one member of the running crew: `listen` waits for chat, `order` is one of the crew's orders, `do` any bridge command; "сам" takes the crew's hands off, "за мной" gives them back. `AGENT.md` there is the
+agent's brief: it obeys the bosses in crew.toml only, only inside the game, and does not claim to be a person when sincerely asked.
+
+**Checked** on a local server with a boss and five members, one of them female: login and character making, following at a walk and a run and through a load door, a row, spreading, wandering, crouching and rising after the boss and by order, an emote,
+weapons drawn after the boss's, gear worn, two geckos beside the boss killed without an order and nobody down, coming back after a death, `/goto` after the boss's fast travel to Primm (all five in about 15 s). On the live server three accounts were
+made this way.
+
+**Open.** Near chat carries 3000 units, so a member farther off does not hear an order (the numpad and the console reach it). A walk ends as stuck when another player stands in a narrow gateway. A server registers three accounts an hour from one
+address, so five new members take two goes. Each member takes about 2 GB of memory.

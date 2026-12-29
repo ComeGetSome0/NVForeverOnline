@@ -1,0 +1,22 @@
+# The crew (crew.py): real game clients with no window that join a server and do what a
+# player says. About 2 GB of memory each.
+
+server = '127.0.0.1:47960'
+# The game's folder (nvforever.exe, schemas\); beside this file when left out.
+#game = 'C:\NVForever'
+fnv = 'C:\Program Files (x86)\Steam\steamapps\common\Fallout New Vegas'
+# The players it listens to; the first of them that is on the server is followed.
+bosses = ['YourName']
+# Short answers in the chat ("ок", "иду") to an order given there.
+answers = true
+# Orders on the numpad while the game's window is in front.
+numpad = true
+# They shoot what is hostile and near without an order.
+defend = true
+# Members that are admins on the server give themselves their `gives` (/give).
+ask-gear = false
+
+# `calls`: what else it is called in an order, any case.
+[[member]]
+name = 'Member1'
+calls = ['первый', '1']

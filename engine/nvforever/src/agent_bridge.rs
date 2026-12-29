@@ -28,6 +28,8 @@ use nvf_play::activate::{ActivateNext, Target};
 use nvf_play::control::PlayerControl;
 use nvf_play::corner_messages::CornerMessages;
 use nvf_play::dialogue::{DialogueScreen, Step};
+use nvf_play::doors::Doors;
+use nvf_play::emotes::{by_key, EmoteAsk, CATALOG};
 use nvf_play::menu::model::{Command, Mode, Side};
 use nvf_play::menu::{ActiveMenu, MenuInput, OpenInventory};
 use nvf_play::phys::PhysState;
@@ -57,6 +59,24 @@ const STUCK_UNITS: f32 = 32.0;
 const WALK_SECS: f64 = 120.0;
 /// Turning while walking, radians a second.
 const TURN_RATE: f32 = 6.0;
+/// Turning on the spot (`look` with `smooth`), radians a second.
+const LOOK_RATE: f32 = 3.0;
+/// A follower stands within this of its place, and sets off again beyond this.
+const FOLLOW_STAND: f32 = 40.0;
+const FOLLOW_START: f32 = 130.0;
+/// It walks while the player it follows does and it is no further behind than this.
+const FOLLOW_WALK: f32 = 260.0;
+/// The player it follows walks below this speed, and stands below [`LEAD_STANDS`], units a
+/// second (a walk is 77, a run 308: docs/spec-notes/physics.md).
+const LEAD_WALKS: f32 = 170.0;
+const LEAD_STANDS: f32 = 25.0;
+/// A new way is looked for this often, once the goal has moved this far.
+const REPLAN_SECS: f64 = 0.5;
+const REPLAN_UNITS: f32 = 48.0;
+/// A door is tried again after this long.
+const DOOR_SECS: f64 = 2.5;
+/// An emote that is left has this long for its getting up before the feet move.
+const EMOTE_EXIT_SECS: f64 = 1.7;
 /// A step that waits (a dialogue step, a screenshot) answers with an error after this long.
 const STEP_SECS: f64 = 10.0;
 
@@ -152,13 +172,15 @@ fn serve_connection(stream: TcpStream, token: Option<String>, qa: bool, tx: Send
 const HELP: &[&str] = &[
     "observe {radius?, max?}: the player, what is near, the crosshair's target, the menu, the conversation, messages, chat, other players, the task",
     "inventory: the player's items",
-    "look {heading_deg, pitch_deg?} | look_at {ref, hold_seconds?}",
+    "look {heading_deg, pitch_deg?, smooth?} | look_at {ref, hold_seconds?}",
     "move {forward, right?, walk?, seconds?} | stop",
-    "walk_to {ref | x, y, z, within?}: walks over the navmesh in this space; a door on the way stops it (activate the door)",
+    "walk_to {ref | x, y, z, within?, walk?, doors?}: runs (or walks) over the navmesh in this space; a shut door on the way stops it (activate the door) unless `doors`",
     "activate {ref?}: as E does, on the reference (default: the crosshair's target), within reach",
     "dialogue {choose: index or topic | skip | leave | tab | break}",
     "menu {op: take|store|move, side?, row, count?} | {op: take_all|store_all|accept|close} | {op: equip|drop, row, count?} | open_inventory",
     "use_item {item}",
+    "follow {player, back?, side?}: keeps by another player (that far behind and to the right of it, game units), through doors too, until stop, walk_to or move",
+    "emote {emote: a name of the emote wheel's (wave, sit, dance, laugh...) | cancel}",
     "control {sneak?, weapon_out?, aim?, fire_seconds?, at?, reload?, third_person?}: firing holds the view (on ref `at`, else where it looks) against the weapon's kick",
     "click {x, y, seconds?}: a click on the window at that point (logical pixels, as a screenshot's), given as a touch: the menus' rows and buttons take it",
     "key {key, seconds?}: presses a key (a-z, 0-9, enter, escape, tab, space, up, down, left, right, f1-f12, shift, ctrl, alt, backspace)",
@@ -198,6 +220,36 @@ struct Walk {
     seen: (f64, [f32; 3]),
     started: f64,
     note: String,
+    /// Walk, not run.
+    walk: bool,
+    /// Doors that open in place are opened on the way; the one tried, and when.
+    doors: bool,
+    door_tried: Option<(u32, f64)>,
+}
+
+/// Keeping by another player (`follow`).
+struct Follow {
+    who: String,
+    /// Its place: this far behind and to the right of the way the player goes.
+    back: f32,
+    side: f32,
+    follower: Option<Follower>,
+    /// The goal the way was looked for to, and when.
+    planned: (f64, Option<fnv_nav::Place>),
+    /// The player as measured a moment ago: when, where; its speed and the way it goes.
+    lead: Option<(f64, [f32; 3])>,
+    speed: f32,
+    heading: f32,
+    moving: bool,
+    /// Its place could not be reached (a wall): where the player stood then. It stays where
+    /// it got to until the player has gone from there.
+    settled: Option<[f32; 3]>,
+    /// Where it stood when it last got on, and how often it has been caught since.
+    seen: (f64, [f32; 3]),
+    caught: u32,
+    /// Stepping aside until then, to this side.
+    dodge: Option<(f64, f32)>,
+    door_tried: Option<(u32, f64)>,
 }
 
 /// What the last task (a walk) came to.
@@ -214,7 +266,14 @@ pub(crate) struct AgentBridge {
     waiting: Vec<Waiting>,
     held: Option<Held>,
     walk: Option<Walk>,
+    follow: Option<Follow>,
     task: TaskState,
+    /// An emote asked for and not ended since (whether a loop, to be got up from); the feet
+    /// wait until then for its end.
+    emoting: Option<bool>,
+    getting_up: f64,
+    /// A smooth turn: the heading and pitch wanted.
+    turn: Option<(f32, f32)>,
     aim: Option<bool>,
     fire_until: Option<f64>,
     /// The view held against a weapon's kick, until when (`look_at`'s `hold_seconds`,
@@ -320,6 +379,8 @@ struct Out<'w> {
     menu: MessageWriter<'w, MenuInput>,
     inventory: MessageWriter<'w, OpenInventory>,
     used: MessageWriter<'w, ItemUsed>,
+    emote: MessageWriter<'w, EmoteAsk>,
+    doors: Option<Res<'w, Doors>>,
 }
 
 /// Each frame: the steps that finished are answered, the new requests served, and what
@@ -336,7 +397,8 @@ fn serve(time: Res<Time<Real>>, mut bridge: ResMut<AgentBridge>, mut here: Here,
             Err(e) => answer(&r.reply, &r.id, Err(e)),
         }
     }
-    drive(now, dt, &mut bridge, &mut here);
+    drive(now, dt, &mut bridge, &mut here, &mut screens, &out);
+    keep_by(now, dt, &mut bridge, &mut here, &mut screens, &mut out);
 }
 
 fn finish_waiting(now: f64, bridge: &mut AgentBridge, screens: &mut Screens) {
@@ -431,6 +493,12 @@ fn run(r: &Incoming, now: f64, bridge: &mut AgentBridge, here: &mut Here, screen
         }
         "look" => {
             let h = f(a, "heading_deg").ok_or("heading_deg is needed")?;
+            if b(a, "smooth") == Some(true) {
+                let pitch = f(a, "pitch_deg").map_or(here.player.pitch, |p| p.to_radians().clamp(-1.5, 1.5));
+                bridge.turn = Some((h.to_radians().rem_euclid(std::f32::consts::TAU), pitch));
+                return ok(json!({ "turning": true }));
+            }
+            bridge.turn = None;
             here.player.heading = h.to_radians().rem_euclid(std::f32::consts::TAU);
             if let Some(p) = f(a, "pitch_deg") {
                 here.player.pitch = p.to_radians().clamp(-1.5, 1.5);
@@ -451,16 +519,17 @@ fn run(r: &Incoming, now: f64, bridge: &mut AgentBridge, here: &mut Here, screen
             let forward = f(a, "forward").unwrap_or(0.0).clamp(-1.0, 1.0);
             let right = f(a, "right").unwrap_or(0.0).clamp(-1.0, 1.0);
             let secs = f64::from(f(a, "seconds").unwrap_or(1.0).clamp(0.0, 30.0));
-            bridge.walk = None;
+            (bridge.walk, bridge.follow) = (None, None);
+            get_up(now, bridge, out);
             bridge.held = Some(Held { forward, right, walk: b(a, "walk").unwrap_or(false), until: now + secs });
             ok(json!({ "until_seconds": secs }))
         }
         "stop" => {
             bridge.held = None;
-            if bridge.walk.take().is_some() {
+            if bridge.walk.take().is_some() | bridge.follow.take().is_some() {
                 bridge.task.status = "stopped".into();
             }
-            (bridge.aim, bridge.fire_until, bridge.track) = (None, None, None);
+            (bridge.aim, bridge.fire_until, bridge.track, bridge.turn) = (None, None, None, None);
             ok(json!({ "stopped": true }))
         }
         "walk_to" => {
@@ -484,11 +553,50 @@ fn run(r: &Incoming, now: f64, bridge: &mut AgentBridge, here: &mut Here, screen
                     }
                 }
             };
-            bridge.held = None;
+            (bridge.held, bridge.follow, bridge.turn) = (None, None, None);
+            get_up(now, bridge, out);
             bridge.task = TaskState { kind: "walk_to".into(), status: "walking".into() };
             let d = hdist(feet, goal);
-            bridge.walk = Some(Walk { goal, within, follower, seen: (now, feet), started: now, note: note.clone() });
+            bridge.walk = Some(Walk { goal, within, follower, seen: (now, feet), started: now, note: note.clone(), walk: b(a, "walk").unwrap_or(false), doors: b(a, "doors").unwrap_or(false), door_tried: None });
             ok(json!({ "started": true, "goal": goal, "distance": d, "how": note }))
+        }
+        "follow" => {
+            let who = a.get("player").and_then(Value::as_str).ok_or("player is needed")?.to_string();
+            let seen = screens.online.as_ref().filter(|o| o.is_guest()).ok_or("this game is not on a server")?.agent_view().2;
+            if !seen.iter().any(|p| p.name.eq_ignore_ascii_case(&who)) {
+                return Err(format!("{who}: no such player here"));
+            }
+            (bridge.held, bridge.walk, bridge.turn) = (None, None, None);
+            bridge.task = TaskState { kind: "follow".into(), status: format!("following {who}") };
+            bridge.follow = Some(Follow {
+                who,
+                back: f(a, "back").unwrap_or(140.0),
+                side: f(a, "side").unwrap_or(0.0),
+                follower: None,
+                planned: (f64::NEG_INFINITY, None),
+                lead: None,
+                speed: 0.0,
+                heading: here.player.heading,
+                moving: true,
+                settled: None,
+                seen: (now, here.player.feet),
+                caught: 0,
+                dodge: None,
+                door_tried: None,
+            });
+            ok(json!({ "following": true }))
+        }
+        "emote" => {
+            let key = a.get("emote").and_then(Value::as_str).ok_or("emote is needed")?;
+            if key == "cancel" {
+                bridge.emoting = None;
+                out.emote.write(EmoteAsk::Cancel);
+                return ok(json!({ "cancelled": true }));
+            }
+            let e = by_key(key).ok_or_else(|| format!("{key}: no such emote ({})", CATALOG.iter().map(|e| e.key).collect::<Vec<_>>().join(", ")))?;
+            bridge.emoting = Some(CATALOG[e].is_loop());
+            out.emote.write(EmoteAsk::Play { emote: e, cancel_after: None, variant: None });
+            ok(json!({ "emote": CATALOG[e].key, "loop": CATALOG[e].is_loop() }))
         }
         "activate" => {
             let id = match a.get("ref") {
@@ -725,13 +833,20 @@ fn qa(a: &Value, here: &mut Here, screens: &mut Screens) -> Result<Value, String
 }
 
 /// What is held, given to the controls; the walk followed.
-fn drive(now: f64, dt: f32, bridge: &mut AgentBridge, here: &mut Here) {
+fn drive(now: f64, dt: f32, bridge: &mut AgentBridge, here: &mut Here, screens: &mut Screens, out: &Out) {
     let playing = *here.state.get() == PlayState::Playing;
     if let Some(h) = bridge.held {
         if now >= h.until {
             bridge.held = None;
         } else if playing {
             (here.intent.forward, here.intent.right, here.intent.walk) = (h.forward, h.right, h.walk);
+        }
+    }
+    if let Some((h, p)) = bridge.turn.filter(|_| playing) {
+        here.player.heading = turn_towards(here.player.heading, h, LOOK_RATE * dt);
+        here.player.pitch = turn_towards(here.player.pitch, p, LOOK_RATE * dt);
+        if heading_delta(here.player.heading, h).abs() < 0.01 && (here.player.pitch - p).abs() < 0.01 {
+            bridge.turn = None;
         }
     }
     if let Some(a) = bridge.aim {
@@ -765,14 +880,18 @@ fn drive(now: f64, dt: f32, bridge: &mut AgentBridge, here: &mut Here) {
         w.seen = (now, here.player.feet);
         return;
     }
-    if let Some(status) = walk_step(now, dt, w, here) {
+    if now < bridge.getting_up {
+        w.seen = (now, here.player.feet);
+        return;
+    }
+    if let Some(status) = walk_step(now, dt, w, here, screens, out) {
         bridge.walk = None;
         bridge.task.status = status;
     }
 }
 
 /// One frame of a walk: how it ended, if it did.
-fn walk_step(now: f64, dt: f32, w: &mut Walk, here: &mut Here) -> Option<String> {
+fn walk_step(now: f64, dt: f32, w: &mut Walk, here: &mut Here, screens: &mut Screens, out: &Out) -> Option<String> {
     let feet = here.player.feet;
     if hdist(feet, w.goal) <= w.within {
         return Some("arrived".into());
@@ -788,6 +907,23 @@ fn walk_step(now: f64, dt: f32, w: &mut Walk, here: &mut Here) -> Option<String>
     let dir = match w.follower.as_mut().map(|f| f.steer(feet)) {
         Some(Steer::Walk { dir, .. }) => dir,
         Some(Steer::Arrived) => return Some("arrived".into()),
+        // Open already: through it.
+        Some(Steer::OpenDoor { door, .. }) if out.doors.as_ref().and_then(|d| d.is_open(door)) == Some(true) => {
+            if let Some(f) = w.follower.as_mut() {
+                f.door_opened();
+            }
+            return None;
+        }
+        Some(Steer::OpenDoor { door, .. }) if w.doors => {
+            // It may stay shut (a lock): then the walk ends as stuck.
+            if w.door_tried.is_none_or(|(d, t)| d != door || now - t > DOOR_SECS) {
+                w.door_tried = Some((door, now));
+                if let Some(next) = screens.next.as_mut() {
+                    next.0 = Some(door);
+                }
+            }
+            return None;
+        }
         Some(Steer::OpenDoor { door, .. }) => return Some(format!("door {} on the way: activate it, then walk_to again", hex(door))),
         Some(Steer::Door(d)) => return Some(format!("load door {} on the way: activate it to go through", hex(d.door))),
         Some(Steer::OffPath) | None => {
@@ -797,13 +933,166 @@ fn walk_step(now: f64, dt: f32, w: &mut Walk, here: &mut Here) -> Option<String>
             [dx / l, dy / l]
         }
     };
+    step_along(here, dir, w.walk, dt);
+    None
+}
+
+/// The keys and the view for one frame's going the way `dir`: turned to it first.
+fn step_along(here: &mut Here, dir: [f32; 2], walk: bool, dt: f32) {
     let want = heading_of(dir);
     here.player.heading = turn_towards(here.player.heading, want, TURN_RATE * dt);
     here.player.pitch = turn_towards(here.player.pitch, 0.0, TURN_RATE * dt);
     if heading_delta(here.player.heading, want).abs() < 0.7 {
-        (here.intent.forward, here.intent.right, here.intent.walk) = (1.0, 0.0, here.control.sneak);
+        (here.intent.forward, here.intent.right, here.intent.walk) = (1.0, 0.0, walk || here.control.sneak);
     }
-    None
+}
+
+/// An emote is ended before the feet move; one that sits or lies has a moment to get up.
+fn get_up(now: f64, bridge: &mut AgentBridge, out: &mut Out) {
+    if let Some(is_loop) = bridge.emoting.take() {
+        out.emote.write(EmoteAsk::Cancel);
+        bridge.getting_up = now + if is_loop { EMOTE_EXIT_SECS } else { 0.2 };
+    }
+}
+
+/// The place `back` behind and `side` to the right of `feet`, for one going the way
+/// `heading` (0 north, clockwise).
+fn beside(feet: [f32; 3], heading: f32, back: f32, side: f32) -> [f32; 3] {
+    let (s, c) = heading.sin_cos();
+    [feet[0] - s * back + c * side, feet[1] - c * back - s * side, feet[2]]
+}
+
+/// One frame of `follow`: the way to the place by the player looked for again as it moves,
+/// walked at its pace, doors on the way used as E does.
+fn keep_by(now: f64, dt: f32, bridge: &mut AgentBridge, here: &mut Here, screens: &mut Screens, out: &mut Out) {
+    let Some(mut w) = bridge.follow.take() else { return };
+    let status = follow_step(now, dt, &mut w, bridge, here, screens, out);
+    bridge.task.status = status;
+    bridge.follow = Some(w);
+}
+
+fn follow_step(now: f64, dt: f32, w: &mut Follow, bridge: &mut AgentBridge, here: &mut Here, screens: &mut Screens, out: &mut Out) -> String {
+    let feet = here.player.feet;
+    if *here.state.get() != PlayState::Playing {
+        w.seen = (now, feet);
+        return "waiting: a menu or a loading screen".into();
+    }
+    let Some(p) = screens.online.as_ref().and_then(|o| o.agent_view().2.into_iter().find(|p| p.name.eq_ignore_ascii_case(&w.who))) else {
+        return format!("{} is not on the server", w.who);
+    };
+    let there = match p.place {
+        nvf_net::net::Place::Interior(c) => Space::Interior(c),
+        nvf_net::net::Place::Exterior(c) => Space::World(c),
+    };
+    let mine = space(&here.loc);
+    match w.lead {
+        Some((t, at)) if now - t >= 0.25 => {
+            let speed = hdist(at, p.feet) / (now - t) as f32;
+            // A jump of the player's (a fast travel, a door) is no speed.
+            w.speed = if speed > 2000.0 { 0.0 } else { w.speed * 0.4 + speed * 0.6 };
+            if speed > LEAD_STANDS && speed < 2000.0 {
+                w.heading = heading_of([p.feet[0] - at[0], p.feet[1] - at[1]]);
+            }
+            w.lead = Some((now, p.feet));
+        }
+        Some(_) => {}
+        None => {
+            w.lead = Some((now, p.feet));
+            w.heading = p.yaw;
+        }
+    }
+    let same = there == mine;
+    let goal = if same { beside(p.feet, w.heading, w.back, w.side) } else { p.feet };
+    let d = if same { hdist(feet, goal) } else { f32::INFINITY };
+    let stands = w.speed < LEAD_STANDS;
+    // By the player already (its place may be inside a wall): near enough while it stands.
+    let near = same && stands && w.caught > 0 && hdist(feet, p.feet) < w.back.hypot(w.side) + 120.0;
+    if near {
+        w.settled = Some(p.feet);
+    } else if w.settled.is_some_and(|at| !same || dist(at, p.feet) > FOLLOW_STAND) {
+        w.settled = None;
+    }
+    if d <= FOLLOW_STAND || w.settled.is_some() {
+        w.moving = false;
+    } else if d > FOLLOW_START || !stands {
+        w.moving = true;
+    }
+    if !w.moving {
+        (w.seen, w.caught, w.follower, w.planned.1) = ((now, feet), 0, None, None);
+        return format!("by {}", w.who);
+    }
+    bridge.turn = None;
+    get_up(now, bridge, out);
+    if now < bridge.getting_up {
+        w.seen = (now, feet);
+        return "getting up".into();
+    }
+    // The way, looked for again as the goal moves.
+    let to = fnv_nav::Place { space: there, pos: goal };
+    let moved = w.planned.1.is_none_or(|g| g.space != there || dist(g.pos, goal) > REPLAN_UNITS);
+    if moved && now - w.planned.0 > REPLAN_SECS {
+        w.planned = (now, Some(to));
+        let params = fnv_nav::PathParams { opens_doors: true, ..Default::default() };
+        let from = fnv_nav::Place { space: mine, pos: feet };
+        w.follower = here.nav.as_deref().and_then(|nav| {
+            // Its place may be off the navmesh: then the player's own.
+            nav.graph.find_path(from, to, &params).or_else(|_| nav.graph.find_path(from, fnv_nav::Place { space: there, pos: p.feet }, &params)).ok().map(Follower::new)
+        });
+    }
+    // Not getting on: a jump, then a step aside and a new way.
+    if hdist(feet, w.seen.1) > STUCK_UNITS {
+        (w.seen, w.caught) = ((now, feet), 0);
+    } else if now - w.seen.0 > 1.2 {
+        w.seen.0 = now;
+        w.caught += 1;
+        here.intent.jump = true;
+        if w.caught > 1 {
+            w.dodge = Some((now + 0.7, if w.caught.is_multiple_of(2) { 1.0 } else { -1.0 }));
+            w.planned = (f64::NEG_INFINITY, None);
+        }
+    }
+    if let Some((until, side)) = w.dodge {
+        if now < until {
+            (here.intent.forward, here.intent.right, here.intent.walk) = (0.3, side, false);
+            return format!("caught at ({:.0}, {:.0}, {:.0})", feet[0], feet[1], feet[2]);
+        }
+        w.dodge = None;
+    }
+    let tried = |w: &Follow, door: u32| w.door_tried.is_some_and(|(d, t)| d == door && now - t < DOOR_SECS);
+    let dir = match w.follower.as_mut().map(|f| f.steer(feet)) {
+        Some(Steer::Walk { dir, .. }) => dir,
+        Some(Steer::OpenDoor { door, .. }) => {
+            if out.doors.as_ref().and_then(|d| d.is_open(door)) == Some(true) {
+                if let Some(f) = w.follower.as_mut() {
+                    f.door_opened();
+                }
+            } else if !tried(w, door) {
+                w.door_tried = Some((door, now));
+                if let Some(next) = screens.next.as_mut() {
+                    next.0 = Some(door);
+                }
+            }
+            return format!("opens door {}", hex(door));
+        }
+        Some(Steer::Door(d)) => {
+            if !tried(w, d.door) {
+                w.door_tried = Some((d.door, now));
+                w.planned = (now, None);
+                if let Some(next) = screens.next.as_mut() {
+                    next.0 = Some(d.door);
+                }
+            }
+            return format!("goes through door {}", hex(d.door));
+        }
+        Some(Steer::Arrived | Steer::OffPath) | None if !same => return format!("no way to {}", w.who),
+        Some(Steer::Arrived | Steer::OffPath) | None => {
+            let (dx, dy) = (goal[0] - feet[0], goal[1] - feet[1]);
+            let l = (dx * dx + dy * dy).sqrt().max(1e-3);
+            [dx / l, dy / l]
+        }
+    };
+    step_along(here, dir, w.speed < LEAD_WALKS && d < FOLLOW_WALK, dt);
+    format!("following {}, {:.0} units off", w.who, hdist(feet, p.feet))
 }
 
 fn observe(bridge: &AgentBridge, here: &mut Here, screens: &Screens, radius: f32, max: usize) -> Value {
@@ -858,9 +1147,9 @@ fn observe(bridge: &AgentBridge, here: &mut Here, screens: &Screens, radius: f32
     // Health, from the scripts' game (its world swapped in for the reads).
     // Dead by the game's word (a body another player's game killed keeps the health this
     // game last reckoned).
-    let health: std::collections::HashMap<u32, (f64, f64, bool)> = match here.script.as_mut().and_then(|s| s.rt.as_mut()) {
+    let health: std::collections::HashMap<u32, (f64, f64, bool, bool)> = match here.script.as_mut().and_then(|s| s.rt.as_mut()) {
         Some(rt) => nvf_play::script::with_world(rt, &mut here.sim, |rt| {
-            actors.iter().filter_map(|&id| Some((id, (fnv_game::functions::actor_health(&mut rt.game, FormId(id)).ok()?, rt.game.max_health(FormId(id)), rt.game.is_dead(FormId(id)))))).collect()
+            actors.iter().filter_map(|&id| Some((id, (fnv_game::functions::actor_health(&mut rt.game, FormId(id)).ok()?, rt.game.max_health(FormId(id)), rt.game.is_dead(FormId(id)), id != FormId::PLAYER_REF.0 && fnv_game::rest::hostile_to_player(&mut rt.game, FormId(id)))))).collect()
         }),
         None => Default::default(),
     };
@@ -868,11 +1157,12 @@ fn observe(bridge: &AgentBridge, here: &mut Here, screens: &Screens, radius: f32
         .iter()
         .map(|(d, id, at, name, act)| {
             let mut v = json!({ "ref": hex(*id), "name": name, "action": act, "distance": d.round(), "pos": [at[0].round(), at[1].round(), at[2].round()] });
-            if let Some((h, m, dead)) = health.get(id) {
+            if let Some((h, m, dead, hostile)) = health.get(id) {
                 let dead = *dead || *h <= 0.0;
                 v["health"] = json!(if dead { 0.0 } else { h.round() });
                 v["max_health"] = json!(m.round());
                 v["dead"] = json!(dead);
+                v["hostile"] = json!(*hostile && !dead);
                 // A body is searched, not talked to (`describe` knows no deaths).
                 if dead && act == "Talk" {
                     v["action"] = json!("Search");
@@ -935,7 +1225,9 @@ fn observe(bridge: &AgentBridge, here: &mut Here, screens: &Screens, radius: f32
             Some(c) => nvf_net::net::Place::Interior(c),
             None => nvf_net::net::Place::Exterior(loc.world),
         };
-        let players: Vec<Value> = others.iter().map(|p| json!({ "name": p.name, "ref": p.actor.map(|a| hex(a.0)), "here": p.place == here_place, "distance": (p.place == here_place).then(|| dist(feet, p.feet).round()), "pos": [p.feet[0].round(), p.feet[1].round(), p.feet[2].round()] })).collect();
+        let players: Vec<Value> = others.iter().map(|p| json!({ "name": p.name, "ref": p.actor.map(|a| hex(a.0)), "here": p.place == here_place, "distance": (p.place == here_place).then(|| dist(feet, p.feet).round()), "pos": [p.feet[0].round(), p.feet[1].round(), p.feet[2].round()],
+            "heading_deg": p.yaw.to_degrees().rem_euclid(360.0).round(), "pitch_deg": p.pitch.to_degrees().round(),
+            "sneaking": p.flags & nvf_net::net::flag::SNEAKING != 0, "weapon_out": p.flags & nvf_net::net::flag::DRAWN != 0, "down": p.flags & nvf_net::net::flag::DOWN != 0 })).collect();
         json!({ "server": server, "connected": heard, "players": players })
     });
     let task = (!bridge.task.kind.is_empty()).then(|| json!({ "kind": bridge.task.kind, "status": bridge.task.status }));
@@ -1009,6 +1301,14 @@ fn key_code(name: &str) -> Option<KeyCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A follower's place: behind, and to the right of, the way the player goes.
+    #[test]
+    fn places_by_a_player() {
+        let near = |a: [f32; 3], b: [f32; 3]| dist(a, b) < 0.01;
+        assert!(near(beside([0.0; 3], 0.0, 100.0, 50.0), [50.0, -100.0, 0.0]), "north: behind is south, right is east");
+        assert!(near(beside([0.0; 3], std::f32::consts::FRAC_PI_2, 100.0, 50.0), [-100.0, -50.0, 0.0]), "east: behind is west, right is south");
+    }
 
     /// The key names the bridge knows.
     #[test]
