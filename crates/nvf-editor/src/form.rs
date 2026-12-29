@@ -499,10 +499,10 @@ impl App {
             if !who.is_empty() && !people.contains(&who) {
                 people.push(who);
             }
-            let (title, say, answer) = match part {
-                Part::Offer => (self.t("The player takes the quest", "Игрок берёт квест"), &mut q.offer_say, &mut q.offer_answer),
-                Part::To => (self.t("The player comes to talk", "Игрок пришёл поговорить"), &mut q.to_say, &mut q.to_answer),
-                Part::Done => (self.t("The player turns the quest in", "Игрок сдаёт квест"), &mut q.done_say, &mut q.done_answer),
+            let (title, say, answer, bye) = match part {
+                Part::Offer => (self.t("The player takes the quest", "Игрок берёт квест"), &mut q.offer_say, &mut q.offer_answer, &mut q.offer_bye),
+                Part::To => (self.t("The player comes to talk", "Игрок пришёл поговорить"), &mut q.to_say, &mut q.to_answer, &mut q.to_bye),
+                Part::Done => (self.t("The player turns the quest in", "Игрок сдаёт квест"), &mut q.done_say, &mut q.done_answer, &mut q.done_bye),
                 Part::Ask(_) | Part::Answer(..) => continue,
             };
             ui.add_space(6.0);
@@ -511,6 +511,10 @@ impl App {
                 row(ui, self.t("The player says", "Говорит игрок"), |ui| line(ui, say, lang, f32::INFINITY));
                 let name = self.book.npcs.get(who).map(|n| n.name.shown(lang).to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "NPC".into());
                 row(ui, &format!("{name}:"), |ui| lines(ui, answer, lang, 3));
+                row(ui, "", |ui| {
+                    ui.checkbox(bye, self.t("Goodbye: the talk ends", "Goodbye: закончить разговор"))
+                        .on_hover_text(self.t("The dialogue closes after this answer. Without it the NPC's list of lines comes again", "После этого ответа диалог закроется. Без галочки снова откроется список реплик NPC"))
+                });
             });
         }
         for key in people {

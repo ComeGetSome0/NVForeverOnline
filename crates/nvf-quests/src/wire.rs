@@ -29,7 +29,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// 8: the points factions capture (§26.294). 9: containers put into the world (§26.295).
 /// 10: a point's lean (§26.299).
 /// 11: a capture's one reward, how long it holds and its chest's lock (§26.298).
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
+/// 12: an answer that is a goodbye (§26.299).
+pub const VERSION: u32 = 10;
 pub const NONCE: &str = "/quests/nonce";
 pub const ALL: &str = "/quests/all";
 pub const PUT: &str = "/quests/put";

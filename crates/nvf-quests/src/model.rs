@@ -304,6 +304,14 @@ pub struct Quest {
     pub to: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub done: String,
+    /// The conversation ends with the answer at that topic; else all that the NPC has is
+    /// listed again.
+    #[serde(skip_serializing_if = "is_false")]
+    pub offer_bye: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub to_bye: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub done_bye: bool,
     pub form: u32,
     /// Who changed it last, and when (UTC, `2026-12-23 18:05`).
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -529,22 +537,22 @@ impl Quest {
                     out.push(Topic { part: Part::Ask(i), form: n.form, edid: &n.topic, who: &n.npc, say: &n.ask, answer: vec![&n.line], leaves: false, then: answers(n) });
                 }
                 for (k, a) in n.answers.iter().enumerate() {
-                    let next = self.node(&a.next).filter(|_| self.goes_on(n, &a.next));
+                    let next = self.node(&a.next).filter(|_| !a.bye && self.goes_on(n, &a.next));
                     let answer = [Some(&a.reply), next.map(|t| &t.line)].into_iter().flatten().filter(|w| !w.is_empty()).collect();
-                    out.push(Topic { part: Part::Answer(i, k), form: a.form, edid: &a.topic, who: &n.npc, say: &a.say, answer, leaves: a.next.is_empty(), then: next.map(answers).unwrap_or_default() });
+                    out.push(Topic { part: Part::Answer(i, k), form: a.form, edid: &a.topic, who: &n.npc, say: &a.say, answer, leaves: a.leaves(), then: next.map(answers).unwrap_or_default() });
                 }
             }
             return out;
         }
         let taker = if self.receiver.is_empty() { &self.giver } else { &self.receiver };
         let done_by = if self.kind == Kind::Talk { &self.giver } else { taker };
-        for (part, edid, who, say, answer) in [
-            (Part::Offer, &self.offer, &self.giver, &self.offer_say, &self.offer_answer),
-            (Part::To, &self.to, taker, &self.to_say, &self.to_answer),
-            (Part::Done, &self.done, done_by, &self.done_say, &self.done_answer),
+        for (part, edid, who, say, answer, leaves) in [
+            (Part::Offer, &self.offer, &self.giver, &self.offer_say, &self.offer_answer, self.offer_bye),
+            (Part::To, &self.to, taker, &self.to_say, &self.to_answer, self.to_bye),
+            (Part::Done, &self.done, done_by, &self.done_say, &self.done_answer, self.done_bye),
         ] {
             if !edid.is_empty() {
-                out.push(Topic { part, form: self.topic_form(part), edid, who, say, answer: vec![answer], leaves: false, then: Vec::new() });
+                out.push(Topic { part, form: self.topic_form(part), edid, who, say, answer: vec![answer], leaves, then: Vec::new() });
             }
         }
         out

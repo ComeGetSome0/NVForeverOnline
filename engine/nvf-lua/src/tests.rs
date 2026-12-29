@@ -1887,6 +1887,49 @@ fn a_quest_of_nodes_goes_from_step_to_step() {
     assert!(!log.iter().any(|l| l.warn), "{log:?}");
 }
 
+/// An answer marked as a goodbye (`bye`, §26.301) leads on, but the talk is over with it: the
+/// next node waits for a new one, and with the quest not taken all begins anew.
+#[test]
+fn a_goodbye_leads_on_after_the_talk() {
+    let dir = shipped_quests("bye");
+    std::fs::write(dir.join("quests/quests/bye.toml"), include_str!("bye-quest.toml")).unwrap();
+    let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+    assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+    let ann = Who { character: "ann-1".into(), ..who(7, "Ann") };
+    let sunny = Victim { reference: 0x0A00_0001, base: 0x0A00_0002, edid: "GSSunnySmiles".into(), name: "Sunny".into() };
+    let pete = Victim { reference: 0x0A00_0003, base: 0x0A00_0004, edid: "GSEasyPete".into(), name: "Pete".into() };
+    h.set_view(one_player());
+    let listed = |h: &mut Host, npc: &Victim| -> Vec<&'static str> { ["B0", "B1", "B2", "B3", "B4", "B5", "B6", "B7"].into_iter().filter(|t| h.gate(t, &ann, npc)).collect() };
+    let mut now = 1.0;
+    let mut say = |h: &mut Host, npc: &Victim, topic: &str| {
+        now += 0.2;
+        h.emit(Event::Dialogue { who: ann.clone(), topic: topic.into(), speaker: npc.clone() });
+        h.tick(clock(now), 8.0);
+        acts(h)
+    };
+    assert_eq!(listed(&mut h, &sunny), ["B0"], "{:?}", h.take_log());
+    say(&mut h, &sunny, "B0");
+    assert_eq!(listed(&mut h, &sunny), ["B1", "B2"]);
+    // To her own next node, the quest not taken: at the beginning again, not at that node.
+    assert_eq!(say(&mut h, &sunny, "B1"), vec![]);
+    assert_eq!(listed(&mut h, &sunny), ["B0"]);
+    // To another NPC: the quest is taken as with no goodbye.
+    say(&mut h, &sunny, "B0");
+    let a = say(&mut h, &sunny, "B2");
+    assert!(a.contains(&Action::Notify { session: 7, text: "Quest taken: Bye".into() }), "{a:?}");
+    // Taken, to his own next node: he is at it, and the player opens it in a new talk.
+    say(&mut h, &pete, "B4");
+    assert_eq!(listed(&mut h, &pete), ["B5"]);
+    say(&mut h, &pete, "B5");
+    assert_eq!(listed(&mut h, &pete), ["B6"]);
+    say(&mut h, &pete, "B6");
+    assert_eq!(listed(&mut h, &pete), ["B7"]);
+    let a = say(&mut h, &pete, "B7");
+    assert!(a.contains(&Action::Reward { session: 7, xp: 0, caps: 10 }), "{a:?}");
+    let log = h.take_log();
+    assert!(!log.iter().any(|l| l.warn), "{log:?}");
+}
+
 /// Two players of a party side by side (sessions 7 and 8), a third of none (9) with them.
 fn a_party() -> View {
     let mut v = one_player();

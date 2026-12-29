@@ -567,6 +567,12 @@ fn graph(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
             if !a.next.is_empty() && q.node(&a.next).is_none() {
                 out.error(format!("{en}: there is no node {}", a.next), format!("{ru}: нет ноды {}", a.next));
             }
+            if a.bye && before.contains(n.id.as_str()) && q.goes_on(n, &a.next) {
+                out.warn(
+                    format!("{en}: the talk ends here, and while the quest is not taken the next one begins anew, not at {}", a.next),
+                    format!("{ru}: разговор на нём окончен, и пока квест не взят, следующий начнётся сначала, а не с {}", a.next),
+                );
+            }
             if a.pays() {
                 let stays = a.next.is_empty() || (before.contains(a.next.as_str()) && q.goes_on(n, &a.next));
                 if before.contains(n.id.as_str()) && stays {
