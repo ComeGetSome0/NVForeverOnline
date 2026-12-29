@@ -5,6 +5,7 @@
 //! numbers, players are sessions (the server's `SessionId` as a number) and characters.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// A player as the scripts see it this frame (the server fills it; nothing a script does
 /// changes it before the next frame).
@@ -18,6 +19,9 @@ pub struct PlayerView {
     /// The character's id (`CharacterId` as text) and the name shown.
     pub character: String,
     pub name: String,
+    /// The character's number (its public id): what its bank account, its faction and what is
+    /// kept for it while it is away go by. 0 before its character is loaded.
+    pub id: u32,
     /// The account logged in to.
     pub account: String,
     pub admin: bool,
@@ -49,8 +53,47 @@ pub struct PlayerView {
     pub party: u32,
     pub party_leader: bool,
     pub party_members: Vec<u64>,
-    /// The players' faction it is of, by name (empty: of none).
+    /// The players' faction it is of, by name (empty: of none), and its rank there.
     pub faction: String,
+    pub faction_rank: String,
+}
+
+/// A players' faction as a script sees it ([`View::factions`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FactionView {
+    pub name: String,
+    /// When it was founded (seconds since 1970).
+    pub founded: i64,
+    /// Its members, the leader first.
+    pub members: Vec<FactionMember>,
+    /// The caps in its treasury.
+    pub treasury: i64,
+    /// The points it holds now, by their short names, and how many it ever captured.
+    pub points: Vec<String>,
+    pub captures: u64,
+    /// The players it killed: of other factions, of none.
+    pub rivals: u64,
+    pub loners: u64,
+    pub strength: u64,
+}
+
+/// A member of a [`FactionView`]: its character's number, name and rank.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FactionMember {
+    pub id: u32,
+    pub name: String,
+    pub rank: String,
+}
+
+/// A capture point as a script sees it ([`View::points`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PointView {
+    /// Its short name in the file, and the name shown.
+    pub id: String,
+    pub title: String,
+    /// The faction that holds it, and the one capturing it now.
+    pub owner: Option<String>,
+    pub capturing: Option<String>,
 }
 
 /// The world as the scripts read it this frame ([`crate::Host::set_view`]).
@@ -86,6 +129,26 @@ pub struct View {
     /// The straight way between two watched references (`nvf.world.way`), by both names in
     /// lower case: game units, `None` when no way leads there.
     pub ways: BTreeMap<(String, String), Option<f32>>,
+    /// Every character the server keeps, here or away: its name by its number.
+    pub characters: Arc<BTreeMap<u32, String>>,
+    /// The caps on the bank accounts by character's number (those with any), when a package
+    /// may ask for them (the permission "bank").
+    pub balances: BTreeMap<u32, i64>,
+    pub factions: Vec<FactionView>,
+    pub points: Vec<PointView>,
+    /// Who stands in the packages' zones (`nvf.zones.add`), by package and zone: sessions. A
+    /// zone not in it has not been found yet.
+    pub zones: BTreeMap<(String, String), Vec<u64>>,
+}
+
+/// Where a package's zone is (`nvf.zones.add`; [`crate::Host::zones`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ZoneAt {
+    /// As the safe zones' file writes one: `cell:<Editor ID>`, `<reference> [radius]` or
+    /// `point:<id> [radius]`.
+    Named(String),
+    /// A sphere round a spot of a cell or a worldspace.
+    Sphere { cell: String, pos: [f32; 3], radius: f32 },
 }
 
 /// A placed reference as a script sees it ([`View::refs`]).
@@ -110,10 +173,13 @@ impl View {
 }
 
 /// Who an event is about: a player's session, with its names as they were when the event
-/// was made (a player that left is still named).
+/// was made (a player that left is still named). One who is away has the session 0 and no
+/// `character`, but its number and name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Who {
     pub session: u64,
+    /// Its character's number ([`PlayerView::id`]).
+    pub id: u32,
     pub character: String,
     pub name: String,
 }
@@ -136,8 +202,8 @@ pub enum Event {
     Command { who: Option<Who>, package: String, name: String, args: Vec<String>, line: String },
     /// An NPC or a creature died: who killed it (a player, if one did), what it was.
     Kill { killer: Option<Who>, victim: Victim },
-    /// A player died; a player is back.
-    Death { who: Who, killer: Option<String> },
+    /// A player died (`killer`: the player whose hand it was by, if one's); a player is back.
+    Death { who: Who, killer: Option<Who> },
     Respawn { who: Who },
     /// A player came into a cell (from another; "" at its first).
     CellEnter { who: Who, cell: String, from: String },
@@ -163,6 +229,22 @@ pub enum Event {
     PartyLeave { who: Who, party: u32 },
     /// The server made (or refused) an action a script asked for ([`Action`]).
     ActionDone { package: String, id: u64, ok: bool, why: String },
+    /// A faction began to capture a point (`who` started it), its capture broke off, or it
+    /// holds the point now (`from`: who held it): the point by its short name.
+    CaptureStart { who: Who, point: String, faction: String },
+    CaptureBroken { point: String, faction: String },
+    CaptureDone { point: String, faction: String, from: Option<String> },
+    /// A house of the housing file changed hands: its owner (perhaps away), its short name,
+    /// how ("buy" and "give"; "sell"; "unpaid" and "evict").
+    House { change: HouseChange, who: Who, house: String, why: String },
+    /// A player staked money at a game (`won` none), or was paid for its stake.
+    Casino { who: Who, bet: Bet, won: Option<i64> },
+    /// A player travels from one travel point to another (their names).
+    Travel { who: Who, from: String, to: String },
+    /// A player came into one of the package's zones, or left it.
+    Zone { who: Who, package: String, zone: String, inside: bool },
+    /// A player is of another players' faction than it was (none: of none).
+    FactionChange { who: Who, faction: Option<String>, from: Option<String> },
     /// A player used a terminal the package named (`nvf.world.terminal`), within reach:
     /// the reference as the script named it.
     Activate { who: Who, package: String, reference: String },
@@ -172,6 +254,29 @@ pub enum Event {
     /// A player chose a topic some package hears (`nvf.dialogue.on`): the topic's Editor ID
     /// and the actor spoken with.
     Dialogue { who: Who, topic: String, speaker: Victim },
+}
+
+/// What came of a house ([`Event::House`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HouseChange {
+    Bought,
+    Sold,
+    Lost,
+}
+
+/// A stake at a game ([`Event::Casino`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bet {
+    /// "blackjack", "slots", "roulette", "caravan", ...
+    pub game: String,
+    /// Against whom: "casino", "house", "npc" or "players".
+    pub against: String,
+    /// The money's Editor ID (caps, a casino's chips) and how much: the stake, or for a win
+    /// the stake it was paid for.
+    pub item: String,
+    pub stake: i64,
+    /// The casino's or the NPC's Editor ID; empty for the others.
+    pub place: String,
 }
 
 /// What died in a [`Event::Kill`].
@@ -212,6 +317,18 @@ impl Event {
             Event::PartyLeave { .. } => "party_leave",
             Event::Ui { .. } => "ui",
             Event::ActionDone { .. } => "action_done",
+            Event::CaptureStart { .. } => "capture_start",
+            Event::CaptureBroken { .. } => "capture_broken",
+            Event::CaptureDone { .. } => "capture_done",
+            Event::House { change: HouseChange::Bought, .. } => "house_bought",
+            Event::House { change: HouseChange::Sold, .. } => "house_sold",
+            Event::House { change: HouseChange::Lost, .. } => "house_lost",
+            Event::Casino { won: None, .. } => "casino_bet",
+            Event::Casino { won: Some(_), .. } => "casino_win",
+            Event::Travel { .. } => "travel",
+            Event::Zone { inside: true, .. } => "zone_enter",
+            Event::Zone { inside: false, .. } => "zone_leave",
+            Event::FactionChange { .. } => "faction_change",
             Event::Activate { .. } => "activate",
             Event::Timer { .. } => "timer",
             Event::Dialogue { .. } => "dialogue",
@@ -221,7 +338,7 @@ impl Event {
     /// The one package an event is for, when it is not for every listener.
     pub fn package(&self) -> Option<&str> {
         match self {
-            Event::Command { package, .. } | Event::Ui { package, .. } | Event::ActionDone { package, .. } | Event::Activate { package, .. } | Event::Timer { package, .. } => Some(package),
+            Event::Command { package, .. } | Event::Ui { package, .. } | Event::ActionDone { package, .. } | Event::Activate { package, .. } | Event::Timer { package, .. } | Event::Zone { package, .. } => Some(package),
             _ => None,
         }
     }
@@ -230,7 +347,8 @@ impl Event {
 /// The names `nvf.on` takes (an unknown one is an error at its call, so a typo shows at
 /// load).
 pub const EVENTS: &[&str] = &[
-    "load", "unload", "server_start", "server_stop", "server_restart", "player_join", "player_ready", "player_leave", "chat", "kill", "death", "respawn", "cell_enter", "level_up", "xp", "item_op", "event_open", "event_close", "object_respawn", "quest_start", "quest_refused", "party_join", "party_leave", "action_done", "activate", "timer",
+    "load", "unload", "server_start", "server_stop", "server_restart", "player_join", "player_ready", "player_leave", "chat", "kill", "death", "respawn", "cell_enter", "level_up", "xp", "item_op", "event_open", "event_close", "object_respawn", "quest_start", "quest_refused", "party_join", "party_leave", "action_done", "activate", "timer", "capture_start", "capture_broken", "capture_done",
+    "house_bought", "house_sold", "house_lost", "casino_bet", "casino_win", "travel", "zone_enter", "zone_leave", "faction_change",
 ];
 
 /// A question the server asks the scripts in the middle of its own work, for one value
@@ -255,6 +373,13 @@ pub enum Hook {
     BarterPrice { who: Who, merchant: String, price: f64, buying: bool },
     /// May a player take `item` out of `container` (a reference's Editor ID or hex id)?
     CanTake { who: Who, container: String, item: String },
+    /// May a player start its faction's capture of a point (its short name)? Asked once all
+    /// the server's own conditions are met.
+    CanCapture { who: Who, point: String, faction: String },
+    /// May a player travel from one travel point to another (their names), and the caps it
+    /// pays for it (the server's own way: 0)?
+    CanTravel { who: Who, from: String, to: String },
+    TravelPrice { who: Who, from: String, to: String, price: f64 },
 }
 
 impl Hook {
@@ -267,21 +392,24 @@ impl Hook {
             Hook::XpReward { .. } => "xp_reward",
             Hook::BarterPrice { .. } => "barter_price",
             Hook::CanTake { .. } => "can_take",
+            Hook::CanCapture { .. } => "can_capture",
+            Hook::CanTravel { .. } => "can_travel",
+            Hook::TravelPrice { .. } => "travel_price",
         }
     }
 }
 
 /// The hooks' names (`nvf.hook`).
-pub const HOOKS: &[&str] = &["chat_filter", "can_login", "can_damage", "damage", "xp_reward", "barter_price", "can_take"];
+pub const HOOKS: &[&str] = &["chat_filter", "can_login", "can_damage", "damage", "xp_reward", "barter_price", "can_take", "can_capture", "can_travel", "travel_price"];
 
 /// A hook's answer ([`crate::Host::hook`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     /// `chat_filter`: the line to pass on, or none to drop it.
     Text(Option<String>),
-    /// `can_login`, `can_damage`, `can_take`: allowed, or why not.
+    /// `can_login`, `can_damage`, `can_take`, `can_capture`, `can_travel`: allowed, or why not.
     Allow(Result<(), String>),
-    /// `damage`, `xp_reward`, `barter_price`: the number.
+    /// `damage`, `xp_reward`, `barter_price`, `travel_price`: the number.
     Number(f64),
 }
 
@@ -322,6 +450,35 @@ pub struct RespawnRule {
     pub keep: bool,
 }
 
+/// One player's part of an [`Action::Exchange`]: what goes out of what it carries and what
+/// comes to it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Share {
+    pub session: u64,
+    pub take: Vec<(String, i32)>,
+    pub give: Vec<(String, i32)>,
+    pub xp: u32,
+    pub perks: Vec<String>,
+}
+
+/// Caps an exchange moves that nobody carries: whose.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Purse {
+    /// The bank account of the character with this number, here or away.
+    Account(u32),
+    /// A players' faction's treasury, by its name.
+    Faction(String),
+}
+
+/// A row of the package's store an exchange writes: its key, the value when the script asked
+/// (JSON; none: no row) and the value after it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub key: String,
+    pub was: Option<String>,
+    pub now: Option<String>,
+}
+
 /// What a script asks the server to do ([`crate::Host::take_actions`]); the server makes it
 /// the way a player's or the operator's own would be made (operations, sessions, the
 /// chat), and answers with [`crate::Host::done`] (the script hears `action_done`).
@@ -339,6 +496,14 @@ pub enum Action {
     /// `script:<package>`, kept in the database). `why`: the journal's detail.
     Give { session: u64, item: String, count: i32, why: String },
     Take { session: u64, item: String, count: i32, why: String },
+    /// Items out of and into the players named, XP, perks, caps on bank accounts and in
+    /// factions' treasuries (`money`: below 0 out of them) and rows of the package's own store:
+    /// all of it, or nothing when a player has left, holds too little, an item is none, or a
+    /// row is no longer as it was when this was asked (`nvf.exchange`, `p:exchange`). The
+    /// items, the accounts and the rows are one operation and one write of the database.
+    Exchange { shares: Vec<Share>, money: Vec<(Purse, i64)>, rows: Vec<Row>, why: String },
+    /// Words on the screens of a players' faction's members who are here.
+    FactionTell { faction: String, text: String },
     /// A player's game puts an item on (a weapon, armour) once it holds it.
     Equip { session: u64, item: String },
     /// Move a player.
@@ -401,9 +566,10 @@ impl Action {
     pub fn permission(&self) -> Option<&'static str> {
         Some(match self {
             Action::Tell { .. } | Action::Notify { .. } | Action::Window { .. } | Action::CloseWindow { .. } | Action::Journal { .. } | Action::AdminNotice { .. } => return None,
-            Action::Broadcast { .. } | Action::NotifyAll { .. } => "chat",
+            Action::Broadcast { .. } | Action::NotifyAll { .. } | Action::FactionTell { .. } => "chat",
             Action::Kick { .. } | Action::Teleport { .. } | Action::RespawnRule { .. } | Action::Heal { .. } | Action::Kill { .. } | Action::SetAv { .. } | Action::Perk { .. } => "players.write",
-            Action::Give { .. } | Action::Take { .. } | Action::Equip { .. } | Action::Reward { .. } => "items",
+            Action::Exchange { shares, money, .. } if shares.is_empty() && !money.is_empty() => "bank",
+            Action::Give { .. } | Action::Take { .. } | Action::Exchange { .. } | Action::Equip { .. } | Action::Reward { .. } => "items",
             Action::Spawn { .. } | Action::Despawn { .. } | Action::Manner { .. } | Action::Stock { .. } | Action::ResetCell { .. } | Action::Fill { .. } | Action::Lock { .. } | Action::Unlock { .. } | Action::Respawn { .. } | Action::EventOpen { .. } | Action::EventClose { .. } => "world.write",
             Action::Run { .. } => "world.console",
             Action::QuestStart { .. } | Action::QuestStage { .. } | Action::QuestParticipant { .. } => "quests",
@@ -412,7 +578,7 @@ impl Action {
 }
 
 /// The permissions a package's `package.toml` may give it.
-pub const PERMISSIONS: &[&str] = &["chat", "players.write", "items", "world.write", "world.console", "quests", "hooks"];
+pub const PERMISSIONS: &[&str] = &["chat", "players.write", "items", "world.write", "world.console", "quests", "hooks", "bank"];
 
 /// A rule the server holds a quest to (`nvf.quests.rule`): the quest by Editor ID, checked
 /// when a player would start it.

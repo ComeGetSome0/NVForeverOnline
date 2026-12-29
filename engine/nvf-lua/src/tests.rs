@@ -18,11 +18,11 @@ fn folder(test: &str, packages: &[(&str, &str, &str)]) -> PathBuf {
 }
 
 fn who(session: u64, name: &str) -> Who {
-    Who { session, character: format!("{name}-1"), name: name.into() }
+    Who { session, id: session as u32, character: format!("{name}-1"), name: name.into() }
 }
 
 fn one_player() -> View {
-    View { players: vec![PlayerView { session: 7, slot: 1, character: "ann-1".into(), name: "Ann".into(), account: "ann".into(), ready: true, level: 3, items: vec![("Caps001".into(), 40)], ..Default::default() }], ..Default::default() }
+    View { players: vec![PlayerView { session: 7, slot: 1, id: 7, character: "ann-1".into(), name: "Ann".into(), account: "ann".into(), ready: true, level: 3, items: vec![("Caps001".into(), 40)], ..Default::default() }], ..Default::default() }
 }
 
 fn clock(uptime: f64) -> Clock {
@@ -300,7 +300,7 @@ fn the_memory_limit_holds() {
 fn the_example_packages_load_and_work() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/server/scripts");
     let mut h = Host::new(&dir, Limits::default());
-    assert_eq!(h.load_all(), vec!["arena".to_string(), "daily-reward".to_string(), "online".to_string()], "{:?}", h.take_log());
+    assert_eq!(h.load_all(), ["arena", "bounty", "daily-reward", "online"].map(str::to_string), "{:?}", h.take_log());
     h.set_view(one_player());
     h.emit(Event::Command { who: Some(who(7, "Ann")), package: "online".into(), name: "online".into(), args: vec![], line: String::new() });
     h.emit(Event::Command { who: Some(who(7, "Ann")), package: "daily-reward".into(), name: "daily".into(), args: vec![], line: String::new() });
@@ -542,9 +542,238 @@ fn quests_package(test: &str) -> PathBuf {
 }
 
 /// The actions asked, but the Pip-Boy's journal (sent every 2 s when it changed; its own
-/// test, [`the_quests_are_in_the_pipboy`]).
+/// test, [`the_quests_are_in_the_pipboy`]). An exchange is made as the server makes it, and is
+/// here as what it takes and pays each player; what its answer asks for follows.
 fn acts(h: &mut Host) -> Vec<Action> {
-    h.take_actions().into_iter().map(|a| a.2).filter(|a| !matches!(a, Action::Journal { .. })).collect()
+    let mut out = Vec::new();
+    loop {
+        let mut made = false;
+        for (package, id, a) in h.take_actions() {
+            let Action::Exchange { shares, rows, why, .. } = a else {
+                if !matches!(a, Action::Journal { .. }) {
+                    out.push(a);
+                }
+                continue;
+            };
+            made = true;
+            if !h.unchanged(&package, &rows) {
+                h.done(&package, id, false, "what it writes has changed since it was asked");
+                continue;
+            }
+            h.write_rows(&package, &rows);
+            h.done(&package, id, true, "");
+            for s in shares {
+                let session = s.session;
+                out.extend(s.take.into_iter().map(|(item, count)| Action::Take { session, item, count, why: why.clone() }));
+                let caps: i32 = s.give.iter().filter(|g| g.0 == "Caps001").map(|g| g.1).sum();
+                if s.xp > 0 || caps > 0 {
+                    out.push(Action::Reward { session, xp: s.xp, caps: caps as u32 });
+                }
+                out.extend(s.give.into_iter().filter(|g| g.0 != "Caps001").map(|(item, count)| Action::Give { session, item, count, why: why.clone() }));
+                out.extend(s.perks.into_iter().map(|perk| Action::Perk { session, perk }));
+            }
+        }
+        if !made {
+            return out;
+        }
+        h.tick(h.clock, h.last_hour.unwrap_or(8.0));
+    }
+}
+
+/// An exchange (§26.298): asked as one action with the rows it writes, which are the store's
+/// only once the server says so; its function hears the answer; the second of two on the same
+/// variable is refused, so one job is paid once.
+#[test]
+fn an_exchange_is_made_once() {
+    let dir = folder(
+        "exchange",
+        &[(
+            "job",
+            r#"
+            nvf.on("player_ready", function(p) p:vars().job = "taken" end)
+            nvf.on("chat", function(p)
+              for i = 1, 2 do
+                p:exchange({ why = "a job", take = { { "Scrap", 3 } }, give = { { item = "Stimpak" } }, caps = 20, xp = 50, clear = { "job" }, timers = { again = 60 } }, function(ok, why)
+                  p:tell(i .. " " .. tostring(ok) .. " " .. why .. " " .. tostring(p:vars().job) .. " " .. tostring(p:timer_left("again")))
+                end)
+              end
+              p:tell("asked " .. p:vars().job)
+            end)
+            "#,
+            "permissions = [\"items\"]",
+        )],
+    );
+    let mut h = Host::new(&dir, Limits::default());
+    h.load_all();
+    h.set_view(one_player());
+    h.emit(Event::PlayerReady { who: who(7, "Ann") });
+    h.emit(Event::Chat { who: who(7, "Ann"), channel: "all".into(), text: "done".into() });
+    h.tick(clock(1.0), 8.0);
+    let tell = |text: &str| Action::Tell { session: 7, text: text.into() };
+    let paid = [
+        Action::Take { session: 7, item: "Scrap".into(), count: 3, why: "a job".into() },
+        Action::Reward { session: 7, xp: 50, caps: 20 },
+        Action::Give { session: 7, item: "Stimpak".into(), count: 1, why: "a job".into() },
+    ];
+    let a = acts(&mut h);
+    assert_eq!(a[..3], paid, "{:?}", h.take_log());
+    assert_eq!(a[3..], [tell("asked taken"), tell("1 true  nil 60"), tell("2 false what it writes has changed since it was asked nil 60")]);
+}
+
+/// The caps an exchange moves on accounts and in treasuries.
+type Money = Vec<(Purse, i64)>;
+
+/// The exchanges asked, made as the server makes them (the rows and the answers), as their
+/// shares and their money; the other actions but the notices are left out.
+fn exchanges(h: &mut Host) -> Vec<(Vec<Share>, Money)> {
+    let mut out = Vec::new();
+    for (package, id, a) in h.take_actions() {
+        let Action::Exchange { shares, money, rows, .. } = a else { continue };
+        if h.unchanged(&package, &rows) {
+            h.write_rows(&package, &rows);
+            h.done(&package, id, true, "");
+            out.push((shares, money));
+        } else {
+            h.done(&package, id, false, "what it writes has changed since it was asked");
+        }
+    }
+    out
+}
+
+/// Ann (7) plays, Bob (8) too when `bob`; the server knows both, and Cid (9), who is away.
+fn a_few(bob: bool) -> View {
+    let mut v = one_player();
+    if bob {
+        v.players.push(PlayerView { session: 8, slot: 2, id: 8, character: "bob-1".into(), name: "Bob".into(), ready: true, items: vec![("Caps001".into(), 1000)], ..Default::default() });
+    }
+    v.characters = std::sync::Arc::new(BTreeMap::from([(7, "Ann".to_string()), (8, "Bob".to_string()), (9, "Cid".to_string())]));
+    v.balances = BTreeMap::from([(9, 300)]);
+    v
+}
+
+/// Accounts and treasuries in an exchange (§26.298), below 0 out of them; only with the
+/// permission; a gift waits for its character and comes to it once, with its words.
+#[test]
+fn caps_move_on_accounts_and_a_gift_waits() {
+    let main = r#"
+        nvf.on("chat", function(p, text)
+          if text == "bank" then
+            local cid = nvf.characters.get("cid")
+            nvf.exchange({ { player = p, take = { { "Scrap", 1 } }, bank = -20 }, { account = cid.id, bank = nvf.bank.balance(cid.id) / 10 }, { faction = "Khans", treasury = -5 }, { store = { sum = 1 } } }, "a deal", function(ok) p:tell(tostring(ok) .. nvf.store.get("sum")) end)
+          else
+            nvf.gift(8, { give = { { "Stimpak", 2 } }, caps = 50, note = "From Ann" })
+          end
+        end)
+    "#;
+    let dir = folder("bank", &[("bank", main, "permissions = [\"items\", \"bank\"]"), ("poor", "local ok, why = pcall(nvf.bank.balance, 7) nvf.log(tostring(ok) .. tostring(why))", "")]);
+    let mut h = Host::new(&dir, Limits::default());
+    h.load_all();
+    assert!(h.permitted("bank"));
+    assert!(h.take_log().iter().any(|l| l.text.contains("false") && l.text.contains("needs the permission")), "no accounts without the permission");
+    h.set_view(a_few(false));
+    let say = |text: &str| Event::Chat { who: who(7, "Ann"), channel: "all".into(), text: text.into() };
+    h.emit(say("bank"));
+    h.tick(clock(1.0), 8.0);
+    let x = exchanges(&mut h);
+    assert_eq!(x.len(), 1, "{:?}", h.take_log());
+    assert_eq!(x[0].1, vec![(Purse::Account(7), -20), (Purse::Account(9), 30), (Purse::Faction("Khans".into()), -5)]);
+    h.tick(clock(1.1), 8.0);
+    assert_eq!(acts(&mut h), vec![Action::Tell { session: 7, text: "true1".into() }]);
+    // Bob is away: nothing comes; then he plays, and it comes once.
+    h.emit(say("gift"));
+    h.tick(clock(3.0), 8.0);
+    h.tick(clock(5.0), 8.0);
+    assert!(exchanges(&mut h).is_empty());
+    h.set_view(a_few(true));
+    h.tick(clock(7.0), 8.0);
+    let x = exchanges(&mut h);
+    assert_eq!(x, vec![(vec![Share { session: 8, give: vec![("Stimpak".into(), 2), ("Caps001".into(), 50)], ..Default::default() }], vec![])], "{:?}", h.take_log());
+    assert_eq!(acts(&mut h), vec![Action::Notify { session: 8, text: "From Ann".into() }]);
+    h.tick(clock(200.0), 8.0);
+    assert!(exchanges(&mut h).is_empty(), "once");
+}
+
+/// A package's zones are told to the server; who stands in one is read from the view; the
+/// new events come with their arguments, and the travel hooks answer.
+#[test]
+fn zones_and_the_new_events_are_heard() {
+    let dir = folder(
+        "zones",
+        &[(
+            "zones",
+            r#"
+            nvf.zones.add("Gate", "point:gate 800")
+            nvf.zones.add("yard", { cell = "Yard", x = 1, y = 2, z = 3, radius = 50 })
+            nvf.on("zone_enter", function(p, id) p:tell(id .. #nvf.zones.players(id) .. tostring(p:in_zone(id)) .. tostring(p:in_zone("yard"))) end)
+            nvf.on("death", function(p, k) p:tell("by " .. (k and k.name .. k.id or "nobody")) end)
+            nvf.on("house_lost", function(p, house, why) nvf.log(p.name .. " " .. tostring(p.valid) .. house .. why) end)
+            nvf.on("casino_win", function(p, b) p:tell(b.game .. b.stake .. " " .. b.won) end)
+            nvf.hook("can_travel", function(p, from, to) if to == "Primm" then return false, "closed" end end)
+            nvf.hook("travel_price", function(p, from, to, price) return price + 25 end)
+            "#,
+            "permissions = [\"hooks\"]",
+        )],
+    );
+    let mut h = Host::new(&dir, Limits::default());
+    h.load_all();
+    let zones: Vec<_> = h.zones().into_iter().map(|z| (z.1, z.2)).collect();
+    assert_eq!(zones, vec![("gate".to_string(), ZoneAt::Named("point:gate 800".into())), ("yard".to_string(), ZoneAt::Sphere { cell: "Yard".into(), pos: [1.0, 2.0, 3.0], radius: 50.0 })], "{:?}", h.take_log());
+    let mut v = a_few(true);
+    v.zones.insert(("zones".into(), "gate".into()), vec![7]);
+    h.set_view(v);
+    let ann = who(7, "Ann");
+    h.emit(Event::Zone { who: ann.clone(), package: "zones".into(), zone: "gate".into(), inside: true });
+    h.emit(Event::Death { who: ann.clone(), killer: Some(who(8, "Bob")) });
+    h.emit(Event::House { change: HouseChange::Lost, who: Who { session: 0, id: 9, character: String::new(), name: "Cid".into() }, house: "shack".into(), why: "unpaid".into() });
+    h.emit(Event::Casino { who: ann.clone(), bet: Bet { game: "slots".into(), stake: 10, ..Default::default() }, won: Some(40) });
+    h.tick(clock(1.0), 8.0);
+    let told: Vec<String> = acts(&mut h).into_iter().filter_map(|a| match a { Action::Tell { text, .. } => Some(text), _ => None }).collect();
+    assert_eq!(told, ["gate1truefalse", "by Bob8", "slots10 40"], "{:?}", h.take_log());
+    let to = |to: &str| Hook::CanTravel { who: ann.clone(), from: "Goodsprings".into(), to: to.into() };
+    assert_eq!(h.hook(&to("Primm")), Some(Answer::Allow(Err("closed".into()))));
+    assert_eq!(h.hook(&to("Nipton")), Some(Answer::Allow(Ok(()))));
+    assert_eq!(h.hook(&Hook::TravelPrice { who: ann.clone(), from: "A".into(), to: "B".into(), price: 0.0 }), Some(Answer::Number(25.0)));
+}
+
+/// The shipped bounty: Bob puts 1000 caps on Ann, 10% the server's; a kill in the arena pays
+/// nothing, one outside pays the killer's account all of it, once; one that ran out goes back
+/// to the account of who put it.
+#[test]
+fn a_bounty_is_paid_once_or_goes_back() {
+    let mut h = Host::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/online/server/scripts"), Limits::default());
+    h.load_all();
+    h.set_view(a_few(true));
+    let (ann, bob) = (who(7, "Ann"), who(8, "Bob"));
+    let put = |w: &Who, line: &str| Event::Command { who: Some(w.clone()), package: "bounty".into(), name: "bounty".into(), args: line.split(' ').map(str::to_string).collect(), line: line.into() };
+    h.emit(put(&bob, "Ann 1000"));
+    h.tick(clock(1.0), 8.0);
+    let x = exchanges(&mut h);
+    assert_eq!(x.len(), 1, "{:?}", h.take_log());
+    assert_eq!((&x[0].0[0].take, &x[0].1), (&vec![("Caps001".to_string(), 1000)], &vec![]));
+    // In the arena: nothing.
+    let mut v = a_few(true);
+    v.players[0].cell = "MPArena".into();
+    h.set_view(v);
+    h.emit(Event::Death { who: ann.clone(), killer: Some(bob.clone()) });
+    h.tick(clock(2.0), 8.0);
+    assert!(exchanges(&mut h).is_empty());
+    // Two deaths heard at once: paid once.
+    h.set_view(a_few(true));
+    h.emit(Event::Death { who: ann.clone(), killer: Some(bob.clone()) });
+    h.emit(Event::Death { who: ann.clone(), killer: Some(bob.clone()) });
+    h.tick(clock(3.0), 8.0);
+    assert_eq!(exchanges(&mut h), vec![(vec![], vec![(Purse::Account(8), 900)])], "{:?}", h.take_log());
+    h.tick(clock(4.0), 8.0);
+    h.tick(clock(5.0), 8.0);
+    assert!(exchanges(&mut h).is_empty(), "nothing is left on that head");
+    // On Cid, who is away, from what Bob has; nobody earns it in a week.
+    h.emit(put(&bob, "Cid 200"));
+    h.tick(clock(6.0), 8.0);
+    assert_eq!(exchanges(&mut h).len(), 1);
+    h.tick(clock(100.0), 8.0);
+    assert!(exchanges(&mut h).is_empty());
+    h.tick(clock(8.0 * 86400.0), 8.0);
+    assert_eq!(exchanges(&mut h), vec![(vec![], vec![(Purse::Account(8), 180)])], "{:?}", h.take_log());
 }
 
 /// The last journal the package sent player 7, if any since the last look.
@@ -1644,8 +1873,8 @@ fn a_quest_of_nodes_goes_from_step_to_step() {
     h.tick(clock(at + 15.2), 8.0);
     let a = acts(&mut h);
     assert!(a.contains(&Action::Take { session: 7, item: "GeckoHide".into(), count: 3, why: "quest drawn".into() }), "{a:?}");
-    assert!(a.contains(&Action::Reward { session: 7, xp: 0, caps: 10 }), "{a:?}");
-    assert!(a.contains(&Action::Reward { session: 7, xp: 50, caps: 100 }), "{a:?}");
+    // The answer's caps and the ending's reward, in one.
+    assert!(a.contains(&Action::Reward { session: 7, xp: 50, caps: 110 }), "{a:?}");
     // The ending's perk, which its words leave to the server.
     assert!(a.contains(&Action::Perk { session: 7, perk: "Toughness".into() }), "{a:?}");
     assert!(a.contains(&Action::Tell { session: 7, text: "Reward: 100 caps, 50 XP".into() }), "{a:?}");
@@ -1833,7 +2062,7 @@ fn a_party_goes_through_the_nodes_together() {
     let a = acts(&mut h);
     for (session, count) in [(8, 2), (7, 1)] {
         assert!(a.contains(&Action::Take { session, item: "GeckoHide".into(), count, why: "quest drawn".into() }), "{a:?}");
-        assert!(a.contains(&Action::Reward { session, xp: 0, caps: 10 }) && a.contains(&Action::Reward { session, xp: 50, caps: 100 }), "{a:?}");
+        assert!(a.contains(&Action::Reward { session, xp: 50, caps: 110 }), "{a:?}");
     }
     let log = h.take_log();
     assert!(!log.iter().any(|l| l.warn), "{log:?}");

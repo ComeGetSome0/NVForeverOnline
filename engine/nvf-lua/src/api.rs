@@ -66,17 +66,23 @@ fn store_get(lua: &Lua, key: &str) -> mlua::Result<Value> {
     lua.to_value_with(&v, mlua::serde::SerializeOptions::new().serialize_none_to_null(false).serialize_unit_to_null(false))
 }
 
+/// `v` as the store keeps it (JSON); `what` names the caller in an error.
+fn stored(lua: &Lua, what: &str, v: Value) -> mlua::Result<String> {
+    let json: serde_json::Value = lua.from_value(v)?;
+    let text = serde_json::to_string(&json).map_err(mlua::Error::external)?;
+    if text.len() > STORE_VALUE_MAX {
+        return Err(mlua::Error::runtime(format!("{what}: a value of at most {STORE_VALUE_MAX} bytes as JSON")));
+    }
+    Ok(text)
+}
+
 /// Keep `v` under `key` in the store (nil deletes); `what` names the caller in an error.
 fn store_set(lua: &Lua, what: &str, key: String, v: Value) -> mlua::Result<()> {
     let c = ctx(lua)?;
     if v.is_nil() {
         c.store.borrow_mut().remove(&key);
     } else {
-        let json: serde_json::Value = lua.from_value(v)?;
-        let text = serde_json::to_string(&json).map_err(mlua::Error::external)?;
-        if text.len() > STORE_VALUE_MAX {
-            return Err(mlua::Error::runtime(format!("{what}: a value of at most {STORE_VALUE_MAX} bytes as JSON")));
-        }
+        let text = stored(lua, what, v)?;
         c.store.borrow_mut().insert(key.clone(), text);
     }
     c.dirty.borrow_mut().insert(key);
@@ -175,13 +181,14 @@ fn key_part(what: &str, s: &str) -> mlua::Result<String> {
 #[derive(Clone)]
 pub(crate) struct PlayerRef {
     session: u64,
+    id: u32,
     character: String,
     name: String,
 }
 
 /// A handle on player `w`.
 pub(crate) fn player(lua: &Lua, w: &Who) -> mlua::Result<AnyUserData> {
-    lua.create_userdata(PlayerRef { session: w.session, character: w.character.clone(), name: w.name.clone() })
+    lua.create_userdata(PlayerRef { session: w.session, id: w.id, character: w.character.clone(), name: w.name.clone() })
 }
 
 /// Have the server look up a placed reference by name ([`crate::Host::watched`]): the name
@@ -202,7 +209,7 @@ fn watch(lua: &Lua, what: &str, name: &str) -> mlua::Result<String> {
 }
 
 fn player_of(lua: &Lua, p: &PlayerView) -> mlua::Result<AnyUserData> {
-    lua.create_userdata(PlayerRef { session: p.session, character: p.character.clone(), name: p.name.clone() })
+    lua.create_userdata(PlayerRef { session: p.session, id: p.id, character: p.character.clone(), name: p.name.clone() })
 }
 
 impl PlayerRef {
@@ -286,10 +293,149 @@ fn respawn_rule(t: &Table) -> mlua::Result<RespawnRule> {
     Ok(RespawnRule { at, wait: wait as f32, keep: t.get::<Option<bool>>("keep")?.unwrap_or(true) })
 }
 
+/// The most players in one exchange, and lines of one of them.
+const SHARES_MAX: usize = 32;
+const LINES_MAX: usize = 64;
+/// The game's caps.
+const CAPS: &str = "Caps001";
+
+/// Items from a script's list: `{ {"Stimpak", 2}, {item = "Stimpak", count = 2} }`.
+fn lines(what: &str, list: Option<Table>) -> mlua::Result<Vec<(String, i32)>> {
+    let mut out = Vec::new();
+    for l in list.iter().flat_map(|t| t.sequence_values::<Table>()) {
+        let l = l?;
+        let item: Option<String> = match l.get::<Option<String>>(1)? {
+            Some(i) => Some(i),
+            None => l.get("item")?,
+        };
+        let count: Option<i32> = match l.get::<Option<i32>>(2)? {
+            Some(n) => Some(n),
+            None => l.get("count")?,
+        };
+        let (item, count) = (item.unwrap_or_default(), count.unwrap_or(1));
+        if item.is_empty() || count <= 0 {
+            return Err(mlua::Error::runtime(format!("{what}: an item's Editor ID and a count above 0 on each line")));
+        }
+        out.push((item, count));
+    }
+    if out.len() > LINES_MAX {
+        return Err(mlua::Error::runtime(format!("{what}: {LINES_MAX} lines at most")));
+    }
+    Ok(out)
+}
+
+/// A number of caps, whole, in a script's table: below 0 out of an account.
+fn caps_of(what: &str, v: Option<f64>) -> mlua::Result<i64> {
+    match v {
+        None => Ok(0),
+        Some(v) if v.is_finite() && v.abs() <= 1.0e9 => Ok(v.round() as i64),
+        _ => Err(mlua::Error::runtime(format!("{what}: a number of caps"))),
+    }
+}
+
+/// The character a script names: a player, or its number (`p.id`, `nvf.characters`).
+fn number_of(what: &str, v: Value) -> mlua::Result<u32> {
+    let id = match v {
+        Value::UserData(u) => u.borrow::<PlayerRef>()?.id,
+        Value::Integer(n) => u32::try_from(n).unwrap_or(0),
+        Value::Number(n) if n.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(&n) => n as u32,
+        _ => 0,
+    };
+    if id == 0 {
+        return Err(mlua::Error::runtime(format!("{what}: a player or a character's number (p.id)")));
+    }
+    Ok(id)
+}
+
+/// What of an exchange is no player's: the caps on an account or in a treasury and the rows of
+/// the package's own store it writes (`store = {key = value}`, `forget = {"key"}`).
+fn own_rows(lua: &Lua, what: &str, t: &Table) -> mlua::Result<Vec<Row>> {
+    let mut keys: Vec<(String, Option<String>)> = Vec::new();
+    for kv in t.get::<Option<Table>>("store")?.iter().flat_map(|v| v.pairs::<String, Value>()) {
+        let (key, v) = kv?;
+        keys.push((key, Some(stored(lua, what, v)?)));
+    }
+    keys.extend(t.get::<Option<Vec<String>>>("forget")?.unwrap_or_default().into_iter().map(|k| (k, None)));
+    if keys.iter().any(|(k, _)| k.is_empty() || k.len() > STORE_KEY_MAX || k.starts_with(crate::VARS_MARK)) {
+        return Err(mlua::Error::runtime(format!("{what}: a key of the store of 1 to {STORE_KEY_MAX} bytes")));
+    }
+    let c = ctx(lua)?;
+    let s = c.store.borrow();
+    Ok(keys.into_iter().map(|(key, now)| Row { was: s.get(&key).cloned(), key, now }).collect())
+}
+
+/// The caps `t.bank` moves on character `id`'s account.
+fn account_part(lua: &Lua, what: &str, id: Option<u32>, t: &Table) -> mlua::Result<Option<(Purse, i64)>> {
+    let n = caps_of(what, t.get("bank")?)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    need(lua, "bank")?;
+    match id {
+        Some(id) if id != 0 => Ok(Some((Purse::Account(id), n))),
+        _ => Err(mlua::Error::runtime(format!("{what}: bank = without whose account it is"))),
+    }
+}
+
+/// One player's part of an exchange, and the rows of the store it writes, from a script's
+/// table (`p:exchange`'s).
+fn share(lua: &Lua, what: &str, p: &PlayerRef, t: &Table) -> mlua::Result<(Share, Vec<Row>)> {
+    let mut give = lines(what, t.get("give")?)?;
+    let n = |k: &str| -> mlua::Result<u32> { Ok(t.get::<Option<f64>>(k)?.filter(|v| v.is_finite()).map_or(0, |v| v.clamp(0.0, 1.0e6).round() as u32)) };
+    let caps = n("caps")?;
+    if caps > 0 {
+        give.push((CAPS.to_string(), caps as i32));
+    }
+    let perks: Vec<String> = t.get::<Option<Vec<String>>>("perks")?.unwrap_or_default();
+    if !perks.is_empty() {
+        need(lua, "players.write")?;
+    }
+    let mut keys: Vec<(String, Option<String>)> = Vec::new();
+    let (vars, clear, timers) = (t.get::<Option<Table>>("vars")?, t.get::<Option<Vec<String>>>("clear")?, t.get::<Option<Table>>("timers")?);
+    if vars.is_some() || clear.is_some() || timers.is_some() {
+        if p.character.is_empty() {
+            return Err(mlua::Error::runtime(format!("{what}: this player has no character yet")));
+        }
+        let who = key_part(what, &p.character)?;
+        let own = Vars { prefix: format!("{}p/{who}/", crate::VARS_MARK) };
+        for kv in vars.iter().flat_map(|v| v.pairs::<String, Value>()) {
+            let (name, v) = kv?;
+            keys.push((own.key(&name)?, Some(stored(lua, what, v)?)));
+        }
+        for name in clear.unwrap_or_default() {
+            keys.push((own.key(&name)?, None));
+        }
+        let real = ctx(lua)?.clock.real;
+        for kv in timers.iter().flat_map(|v| v.pairs::<String, f64>()) {
+            let (name, seconds) = kv?;
+            if !(seconds.is_finite() && (0.0..=KEPT_TIMER_LONGEST).contains(&seconds)) {
+                return Err(mlua::Error::runtime(format!("{what}: a timer's seconds from 0 to a year")));
+            }
+            keys.push((format!("{}{who}/{}", crate::TIMERS, key_part(what, &name)?), Some(serde_json::json!({ "due": real + seconds }).to_string())));
+        }
+    }
+    let c = ctx(lua)?;
+    let s = c.store.borrow();
+    let rows = keys.into_iter().map(|(key, now)| Row { was: s.get(&key).cloned(), key, now }).collect();
+    Ok((Share { session: p.session, take: lines(what, t.get("take")?)?, give, xp: n("xp")?, perks }, rows))
+}
+
+/// Ask for `a`; `on(ok, why)` hears what came of it.
+fn act_then(lua: &Lua, a: Action, on: Option<Function>) -> mlua::Result<u64> {
+    let id = act(lua, a)?;
+    if let Some(f) = on {
+        ctx(lua)?.answers.insert(id, f);
+    }
+    Ok(id)
+}
+
 impl UserData for PlayerRef {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         fields.add_field_method_get("name", |_, p| Ok(p.name.clone()));
         fields.add_field_method_get("character_id", |_, p| Ok(p.character.clone()));
+        // Its character's number: what its account, its faction and a gift go by. nil before
+        // its character is loaded.
+        fields.add_field_method_get("id", |_, p| Ok(Some(p.id).filter(|n| *n != 0)));
         fields.add_field_method_get("session", |_, p| Ok(p.session));
         fields.add_field_method_get("valid", |lua, p| Ok(p.get(lua, |_| ()).is_some()));
         fields.add_field_method_get("account", |lua, p| Ok(p.get(lua, |v| v.account.clone())));
@@ -305,6 +451,7 @@ impl UserData for PlayerRef {
         fields.add_field_method_get("party_leader", |lua, p| Ok(p.get(lua, |v| v.party_leader).unwrap_or(false)));
         // The players' faction it is of, by name (nil in none).
         fields.add_field_method_get("faction", |lua, p| Ok(p.get(lua, |v| v.faction.clone()).filter(|f| !f.is_empty())));
+        fields.add_field_method_get("faction_rank", |lua, p| Ok(p.get(lua, |v| v.faction_rank.clone()).filter(|f| !f.is_empty())));
         fields.add_field_method_get("dead", |lua, p| Ok(p.get(lua, |v| v.dead)));
         fields.add_field_method_get("cell", |lua, p| Ok(p.get(lua, |v| v.cell.clone())));
         // The interior's Editor ID, or the worldspace's outdoors: as a spot names its cell.
@@ -325,7 +472,7 @@ impl UserData for PlayerRef {
 
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_meta_method("__tostring", |_, p, ()| Ok(format!("player {}", p.name)));
-        methods.add_meta_method("__eq", |_, p, o: AnyUserData| Ok(o.borrow::<PlayerRef>().is_ok_and(|o| o.session == p.session)));
+        methods.add_meta_method("__eq", |_, p, o: AnyUserData| Ok(o.borrow::<PlayerRef>().is_ok_and(|o| o.session == p.session && (p.session != 0 || o.id == p.id))));
         methods.add_method("inventory", |lua, p, ()| {
             let Some(items) = p.get(lua, |v| v.items.clone()) else { return Ok(Value::Nil) };
             let t = lua.create_table()?;
@@ -401,6 +548,12 @@ impl UserData for PlayerRef {
             let Some(Some(w)) = v.refs.get(&r) else { return Ok(None) };
             Ok(p.get(lua, |v| (v.space, v.pos)).filter(|(space, _)| w.there && *space != 0 && *space == w.space).map(|(_, pos)| far(pos, w.pos)))
         });
+        // Whether it stands in one of the package's zones (`nvf.zones.add`).
+        methods.add_method("in_zone", |lua, p, id: String| {
+            let id = key_part("p:in_zone", &id)?;
+            let c = ctx(lua)?;
+            Ok(c.view.zones.get(&(c.package.clone(), id)).is_some_and(|z| z.contains(&p.session)))
+        });
         methods.add_method("tell", |lua, p, t: String| {
             if !p.live(lua, "tell")? {
                 return Ok(None);
@@ -438,6 +591,17 @@ impl UserData for PlayerRef {
                 return Err(mlua::Error::runtime("take: a count above 0"));
             }
             act(lua, Action::Take { session: p.session, item, count, why: why.unwrap_or_default() }).map(Some)
+        });
+        // Items out and in, caps, XP, perks and its variables, all or nothing (`nvf.exchange`
+        // for more than one player): `on(ok, why)` hears what came of it.
+        methods.add_method("exchange", |lua, p, (t, on): (Table, Option<Function>)| {
+            if !p.live(lua, "exchange")? {
+                return Ok(None);
+            }
+            let (share, mut rows) = share(lua, "p:exchange", p, &t)?;
+            rows.extend(own_rows(lua, "p:exchange", &t)?);
+            let money = account_part(lua, "p:exchange", Some(p.id), &t)?.into_iter().collect();
+            act_then(lua, Action::Exchange { shares: vec![share], money, rows, why: t.get::<Option<String>>("why")?.unwrap_or_default() }, on).map(Some)
         });
         // Its game puts the item on (a weapon, armour), once it holds it.
         methods.add_method("equip", |lua, p, item: String| {
@@ -671,6 +835,33 @@ fn topic_name(what: &str, t: &str) -> mlua::Result<String> {
 /// The most topics one package gates, and hears.
 const TOPICS_MAX: usize = 1024;
 
+/// A players' faction as a script reads it.
+fn faction(lua: &Lua, f: &FactionView) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("name", f.name.clone())?;
+    t.set("founded", f.founded)?;
+    t.set("treasury", f.treasury)?;
+    t.set("strength", f.strength)?;
+    t.set("captures", f.captures)?;
+    t.set("rivals_killed", f.rivals)?;
+    t.set("loners_killed", f.loners)?;
+    t.set("points", f.points.clone())?;
+    let v = view(lua);
+    let members = lua.create_table()?;
+    for m in &f.members {
+        let of = lua.create_table()?;
+        of.set("id", m.id)?;
+        of.set("name", m.name.clone())?;
+        of.set("rank", m.rank.clone())?;
+        if let Some(p) = v.players.iter().find(|p| p.id == m.id) {
+            of.set("player", player_of(lua, p)?)?;
+        }
+        members.push(of)?;
+    }
+    t.set("members", members)?;
+    Ok(t)
+}
+
 /// A value for the console.
 pub(crate) fn show(v: &Value) -> String {
     match v {
@@ -696,6 +887,7 @@ pub(crate) fn event_args(lua: &Lua, e: &Event) -> mlua::Result<Vec<Value>> {
     let p = |w: &Who| -> mlua::Result<Value> { Ok(Value::UserData(player(lua, w)?)) };
     let s = |t: &str| -> mlua::Result<Value> { Ok(Value::String(lua.create_string(t)?)) };
     let opt = |w: &Option<Who>| -> mlua::Result<Value> { w.as_ref().map_or(Ok(Value::Nil), p) };
+    let words = |t: &Option<String>| -> mlua::Result<Value> { t.as_deref().map_or(Ok(Value::Nil), s) };
     Ok(match e {
         Event::ServerStart | Event::ServerStop { .. } => vec![],
         Event::PlayerJoin { who } | Event::PlayerReady { who } | Event::Respawn { who } => vec![p(who)?],
@@ -715,7 +907,7 @@ pub(crate) fn event_args(lua: &Lua, e: &Event) -> mlua::Result<Vec<Value>> {
             }
             vec![opt(killer)?, Value::Table(t)]
         }
-        Event::Death { who, killer } => vec![p(who)?, killer.as_deref().map_or(Ok(Value::Nil), s)?],
+        Event::Death { who, killer } => vec![p(who)?, opt(killer)?],
         Event::CellEnter { who, cell, from } => vec![p(who)?, s(cell)?, s(from)?],
         Event::LevelUp { who, level } => vec![p(who)?, Value::Integer(i64::from(*level))],
         Event::PartyJoin { who, party } | Event::PartyLeave { who, party } => vec![p(who)?, Value::Integer(i64::from(*party))],
@@ -741,6 +933,25 @@ pub(crate) fn event_args(lua: &Lua, e: &Event) -> mlua::Result<Vec<Value>> {
             vec![opt(who)?, s(name)?, lua.to_value_with(&v, mlua::serde::SerializeOptions::new().serialize_none_to_null(false).serialize_unit_to_null(false))?]
         }
         Event::Dialogue { who, topic, speaker } => vec![p(who)?, s(topic)?, Value::Table(actor(lua, speaker)?)],
+        Event::CaptureStart { who, point, faction } => vec![p(who)?, s(point)?, s(faction)?],
+        Event::CaptureBroken { point, faction } => vec![s(point)?, s(faction)?],
+        Event::CaptureDone { point, faction, from } => vec![s(point)?, s(faction)?, words(from)?],
+        Event::House { who, house, why, .. } => vec![p(who)?, s(house)?, s(why)?],
+        Event::Casino { who, bet, won } => {
+            let t = lua.create_table()?;
+            t.set("game", bet.game.clone())?;
+            t.set("against", bet.against.clone())?;
+            t.set("item", bet.item.clone())?;
+            t.set("stake", bet.stake)?;
+            t.set("won", *won)?;
+            if !bet.place.is_empty() {
+                t.set("place", bet.place.clone())?;
+            }
+            vec![p(who)?, Value::Table(t)]
+        }
+        Event::Travel { who, from, to } => vec![p(who)?, s(from)?, s(to)?],
+        Event::Zone { who, zone, .. } => vec![p(who)?, s(zone)?],
+        Event::FactionChange { who, faction, from } => vec![p(who)?, words(faction)?, words(from)?],
     })
 }
 
@@ -789,6 +1000,12 @@ pub(crate) fn ask_hook(lua: &Lua, f: &Function, h: &Hook, before: Option<&Answer
         Hook::CanLogin { account, address } => allow(f.call((account.clone(), address.clone()))?),
         Hook::CanDamage { attacker, victim } => allow(f.call((player(lua, attacker)?, player(lua, victim)?))?),
         Hook::CanTake { who, container, item } => allow(f.call((player(lua, who)?, container.clone(), item.clone()))?),
+        Hook::CanCapture { who, point, faction } => allow(f.call((player(lua, who)?, point.clone(), faction.clone()))?),
+        Hook::CanTravel { who, from, to } => allow(f.call((player(lua, who)?, from.clone(), to.clone()))?),
+        Hook::TravelPrice { who, from, to, price } => {
+            let was = was_num(*price);
+            num(f.call((player(lua, who)?, from.clone(), to.clone(), was))?, was)
+        }
         Hook::Damage { attacker, victim, amount } => {
             let was = was_num(*amount);
             num(f.call((player(lua, attacker)?, player(lua, victim)?, was))?, was)
@@ -1033,6 +1250,229 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(out)
         })?,
     )?;
+
+    // An exchange of several players' (`p:exchange`): a list of `{player = p, take =, give =,
+    // ...}`, why, and who hears of it.
+    nvf.set(
+        "exchange",
+        lua.create_function(|lua, (list, why, on): (Table, Option<String>, Option<Function>)| {
+            let what = "nvf.exchange";
+            let (mut shares, mut money, mut rows) = (Vec::new(), Vec::new(), Vec::new());
+            for t in list.sequence_values::<Table>() {
+                let t = t?;
+                rows.extend(own_rows(lua, what, &t)?);
+                if let Some(p) = t.get::<Option<AnyUserData>>("player")? {
+                    let p = p.borrow::<PlayerRef>()?;
+                    let (s, r) = share(lua, what, &p, &t)?;
+                    shares.push(s);
+                    rows.extend(r);
+                    money.extend(account_part(lua, what, Some(p.id), &t)?);
+                } else if let Some(name) = t.get::<Option<String>>("faction")? {
+                    let n = caps_of(what, t.get("treasury")?)?;
+                    if n != 0 {
+                        need(lua, "bank")?;
+                        money.push((Purse::Faction(name), n));
+                    }
+                } else {
+                    let id = match t.get::<Value>("account")? {
+                        Value::Nil => None,
+                        v => Some(number_of(what, v)?),
+                    };
+                    money.extend(account_part(lua, what, id, &t)?);
+                }
+            }
+            if shares.len() + money.len() + rows.len() == 0 || shares.len() + money.len() > SHARES_MAX {
+                return Err(mlua::Error::runtime(format!("nvf.exchange: 1 to {SHARES_MAX} parts, {{player = p, ...}}, {{account = id, bank = caps}}, {{faction = name, treasury = caps}} or {{store = {{...}}}}")));
+            }
+            act_then(lua, Action::Exchange { shares, money, rows, why: why.unwrap_or_default() }, on)
+        })?,
+    )?;
+
+    // Something kept for a character until it plays, then given as an exchange gives it:
+    // items, caps, XP and perks, once. For one who plays it comes about a second later.
+    nvf.set(
+        "gift",
+        lua.create_function(|lua, (who, t): (Value, Table)| {
+            let what = "nvf.gift";
+            let id = number_of(what, who)?;
+            need(lua, "items")?;
+            if !ctx(lua)?.acting {
+                return Err(mlua::Error::runtime("a hook only answers: give in an event, a timer or a command"));
+            }
+            // Only what comes to a player: a share's own part, for nobody yet.
+            let nobody = PlayerRef { session: 0, id, character: String::new(), name: String::new() };
+            let part = lua.create_table()?;
+            for k in ["give", "caps", "xp", "perks"] {
+                part.set(k, t.get::<Value>(k)?)?;
+            }
+            let (s, _) = share(lua, what, &nobody, &part)?;
+            if s.give.is_empty() && s.xp == 0 && s.perks.is_empty() {
+                return Err(mlua::Error::runtime("nvf.gift: give, caps, xp or perks"));
+            }
+            let words = |k: &str| -> mlua::Result<String> { Ok(text(t.get::<Option<String>>(k)?.unwrap_or_default())) };
+            let gift = Gift { give: s.give, xp: s.xp, perks: s.perks, note: words("note")?, why: words("why")? };
+            let prefix = format!("{}{id}/", crate::GIFTS);
+            let c = ctx(lua)?;
+            if c.store.borrow().range(prefix.clone()..).take_while(|(k, _)| k.starts_with(&prefix)).count() >= crate::GIFTS_MAX {
+                return Err(mlua::Error::runtime(format!("nvf.gift: {} at most wait for one character", crate::GIFTS_MAX)));
+            }
+            // In the order given, and never a key that a run before this one used.
+            let key = format!("{prefix}{:015.0}-{}", c.clock.real * 1000.0, c.next_id());
+            let json = serde_json::to_string(&gift).map_err(mlua::Error::external)?;
+            c.store.borrow_mut().insert(key.clone(), json);
+            c.dirty.borrow_mut().insert(key);
+            Ok(())
+        })?,
+    )?;
+
+    // nvf.characters: every character the server keeps, here or away.
+    let characters = lua.create_table()?;
+    characters.set(
+        "get",
+        lua.create_function(|lua, who: Value| {
+            let v = view(lua);
+            let id = match &who {
+                Value::String(s) => {
+                    let low = s.to_str()?.trim().to_lowercase();
+                    let mut whole = v.characters.iter().filter(|(_, n)| n.to_lowercase() == low);
+                    let mut starts = v.characters.iter().filter(|(_, n)| !low.is_empty() && n.to_lowercase().starts_with(&low));
+                    match (whole.next(), starts.next(), starts.next()) {
+                        (Some((id, _)), ..) => Some(*id),
+                        (None, Some((id, _)), None) => Some(*id),
+                        _ => None,
+                    }
+                }
+                _ => Some(number_of("nvf.characters.get", who)?),
+            };
+            let Some((id, name)) = id.and_then(|id| Some((id, v.characters.get(&id)?))) else { return Ok(None) };
+            let t = lua.create_table()?;
+            t.set("id", id)?;
+            t.set("name", name.clone())?;
+            t.set("faction", v.factions.iter().find(|f| f.members.iter().any(|m| m.id == id)).map(|f| f.name.clone()))?;
+            if let Some(p) = v.players.iter().find(|p| p.id == id) {
+                t.set("player", player_of(lua, p)?)?;
+            }
+            Ok(Some(t))
+        })?,
+    )?;
+    nvf.set("characters", characters)?;
+
+    // nvf.bank: the accounts by character's number, here or away (the permission "bank").
+    let bank = lua.create_table()?;
+    bank.set(
+        "balance",
+        lua.create_function(|lua, who: Value| {
+            need(lua, "bank")?;
+            Ok(view(lua).balances.get(&number_of("nvf.bank.balance", who)?).copied().unwrap_or(0))
+        })?,
+    )?;
+    bank.set(
+        "add",
+        lua.create_function(|lua, (who, caps, why, on): (Value, f64, Option<String>, Option<Function>)| {
+            let what = "nvf.bank.add";
+            let (id, n) = (number_of(what, who)?, caps_of(what, Some(caps))?);
+            if n == 0 {
+                return Err(mlua::Error::runtime("nvf.bank.add: caps, below 0 out of the account"));
+            }
+            act_then(lua, Action::Exchange { shares: Vec::new(), money: vec![(Purse::Account(id), n)], rows: Vec::new(), why: why.unwrap_or_default() }, on)
+        })?,
+    )?;
+    bank.set(
+        "transfer",
+        lua.create_function(|lua, (from, to, caps, why, on): (Value, Value, f64, Option<String>, Option<Function>)| {
+            let what = "nvf.bank.transfer";
+            let (from, to, n) = (number_of(what, from)?, number_of(what, to)?, caps_of(what, Some(caps))?);
+            if n <= 0 || from == to {
+                return Err(mlua::Error::runtime("nvf.bank.transfer: caps above 0, from one account to another"));
+            }
+            act_then(lua, Action::Exchange { shares: Vec::new(), money: vec![(Purse::Account(from), -n), (Purse::Account(to), n)], rows: Vec::new(), why: why.unwrap_or_default() }, on)
+        })?,
+    )?;
+    nvf.set("bank", bank)?;
+
+    // nvf.factions: the players' factions.
+    let factions = lua.create_table()?;
+    factions.set("list", lua.create_function(|lua, ()| view(lua).factions.iter().map(|f| faction(lua, f)).collect::<mlua::Result<Vec<_>>>())?)?;
+    factions.set("get", lua.create_function(|lua, name: String| view(lua).factions.iter().find(|f| f.name.eq_ignore_ascii_case(name.trim())).map(|f| faction(lua, f)).transpose())?)?;
+    factions.set(
+        "of",
+        lua.create_function(|lua, who: Value| {
+            let id = number_of("nvf.factions.of", who)?;
+            view(lua).factions.iter().find(|f| f.members.iter().any(|m| m.id == id)).map(|f| faction(lua, f)).transpose()
+        })?,
+    )?;
+    factions.set("tell", lua.create_function(|lua, (faction, t): (String, String)| act(lua, Action::FactionTell { faction, text: text(t) }))?)?;
+    factions.set(
+        "treasury",
+        lua.create_function(|lua, (name, caps, why, on): (String, f64, Option<String>, Option<Function>)| {
+            let n = caps_of("nvf.factions.treasury", Some(caps))?;
+            if n == 0 {
+                return Err(mlua::Error::runtime("nvf.factions.treasury: caps, below 0 out of the treasury"));
+            }
+            act_then(lua, Action::Exchange { shares: Vec::new(), money: vec![(Purse::Faction(name), n)], rows: Vec::new(), why: why.unwrap_or_default() }, on)
+        })?,
+    )?;
+    nvf.set("factions", factions)?;
+
+    // nvf.captures: the points the factions capture.
+    let captures = lua.create_table()?;
+    captures.set(
+        "list",
+        lua.create_function(|lua, ()| {
+            view(lua)
+                .points
+                .iter()
+                .map(|p| {
+                    let t = lua.create_table()?;
+                    t.set("id", p.id.clone())?;
+                    t.set("name", p.title.clone())?;
+                    t.set("owner", p.owner.clone())?;
+                    t.set("capturing", p.capturing.clone())?;
+                    Ok(t)
+                })
+                .collect::<mlua::Result<Vec<_>>>()
+        })?,
+    )?;
+    nvf.set("captures", captures)?;
+
+    // nvf.zones: areas of the package's own; it hears `zone_enter` and `zone_leave`.
+    let zones = lua.create_table()?;
+    zones.set(
+        "add",
+        lua.create_function(|lua, (id, at): (String, Value)| {
+            let what = "nvf.zones.add";
+            let id = key_part(what, &id)?;
+            let at = match at {
+                Value::String(s) if !s.to_str()?.trim().is_empty() => ZoneAt::Named(s.to_str()?.trim().to_string()),
+                Value::Table(t) => {
+                    let radius: f64 = t.get::<Option<f64>>("radius")?.unwrap_or(0.0);
+                    let Target::Spot { cell, pos, .. } = target(Value::Table(t))? else { return Err(mlua::Error::runtime("nvf.zones.add: a spot")) };
+                    if !(1.0..=1.0e6).contains(&radius) {
+                        return Err(mlua::Error::runtime("nvf.zones.add: a spot's radius, 1 to 1000000 game units"));
+                    }
+                    ZoneAt::Sphere { cell, pos, radius: radius as f32 }
+                }
+                _ => return Err(mlua::Error::runtime("nvf.zones.add: \"cell:<Editor ID>\", \"<reference> [radius]\", \"point:<id> [radius]\" or {cell =, x =, y =, z =, radius =}")),
+            };
+            let mut c = ctx(lua)?;
+            if c.zones.len() >= crate::ZONES_MAX && !c.zones.contains_key(&id) {
+                return Err(mlua::Error::runtime(format!("nvf.zones.add: {} zones at most", crate::ZONES_MAX)));
+            }
+            c.zones.insert(id, at);
+            Ok(())
+        })?,
+    )?;
+    zones.set("remove", lua.create_function(|lua, id: String| Ok(ctx(lua)?.zones.remove(&key_part("nvf.zones.remove", &id)?).is_some()))?)?;
+    zones.set(
+        "players",
+        lua.create_function(|lua, id: String| {
+            let key = (ctx(lua)?.package.clone(), key_part("nvf.zones.players", &id)?);
+            let v = view(lua);
+            // nil until the server has found the zone.
+            v.zones.get(&key).map(|z| z.iter().filter_map(|s| v.player(*s)).map(|p| player_of(lua, p)).collect::<mlua::Result<Vec<_>>>()).transpose()
+        })?,
+    )?;
+    nvf.set("zones", zones)?;
 
     // nvf.players
     let players = lua.create_table()?;

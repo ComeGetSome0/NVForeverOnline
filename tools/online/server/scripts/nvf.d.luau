@@ -14,6 +14,8 @@ export type Actor = { reference: number, base: number, edid: string, name: strin
 export type Player = {
 	name: string,
 	character_id: string,
+	-- Its character's number, the same while it is away; nil before it is loaded.
+	id: number?,
 	session: number,
 	valid: boolean,
 	account: string?,
@@ -33,6 +35,7 @@ export type Player = {
 	pos: Pos?,
 	-- The players' faction it is of, by name; nil: of none.
 	faction: string?,
+	faction_rank: ("Leader" | "Officer" | "Member")?,
 	party: number?,
 	party_leader: boolean,
 	party_members: (self: Player) -> { Player },
@@ -58,6 +61,10 @@ export type Player = {
 	kick: (self: Player, why: string?) -> number?,
 	give: (self: Player, item: string, count: number?, why: string?) -> number?,
 	take: (self: Player, item: string, count: number?, why: string?) -> number?,
+	-- All of it or nothing; `on` hears what came of it.
+	exchange: (self: Player, what: Exchange, on: Answer?) -> number?,
+	-- Whether it stands in one of the package's zones (`nvf.zones.add`).
+	in_zone: (self: Player, zone: string) -> boolean,
 	teleport: (self: Player, to: Place) -> number?,
 	respawn_rule: (self: Player, rule: RespawnRule?) -> number?,
 	equip: (self: Player, item: string) -> number?,
@@ -92,6 +99,36 @@ export type Place = Player | string | Spot
 -- What a tag's spawns are like; left out: as their record has it. `route`: two spots or more.
 export type Manner = { level: number?, health: number?, keeps: boolean?, route: { string | Spot }?, wait: number? }
 export type RespawnRule = { at: Place | { Place }, wait: number?, keep: boolean? }
+
+export type Answer = (ok: boolean, why: string) -> ()
+-- An item's Editor ID and how many: { "Stimpak", 2 } or { item = "Stimpak", count = 2 }.
+export type Line = { any } | { item: string, count: number? }
+-- What a player gives and gets. `bank`: caps onto its account, below 0 off it. `vars`, `clear`,
+-- `timers`: its variables and kept timers; `store`, `forget`: the package's own rows. Refused
+-- when one of those is no longer as it was at the ask.
+export type Exchange = {
+	take: { Line }?,
+	give: { Line }?,
+	caps: number?,
+	xp: number?,
+	perks: { string }?,
+	bank: number?,
+	vars: { [string]: any }?,
+	clear: { string }?,
+	timers: { [string]: number }?,
+	store: { [string]: any }?,
+	forget: { string }?,
+	why: string?,
+}
+-- What waits for a character until it plays (`nvf.gift`); `note`: words on its screen then.
+export type Gift = { give: { Line }?, caps: number?, xp: number?, perks: { string }?, note: string?, why: string? }
+-- A character the server keeps; `player` while it is here.
+export type Character = { id: number, name: string, faction: string?, player: Player? }
+export type Member = { id: number, name: string, rank: string, player: Player? }
+export type Faction = { name: string, founded: number, treasury: number, strength: number, captures: number, rivals_killed: number, loners_killed: number, points: { string }, members: { Member } }
+export type CapturePoint = { id: string, name: string, owner: string?, capturing: string? }
+-- `casino_bet`'s and `casino_win`'s: what comes back for the stake is `won`.
+export type Bet = { game: string, against: "casino" | "house" | "npc" | "players", item: string, stake: number, won: number?, place: string? }
 
 export type Button = string | { id: string, label: string? }
 
@@ -129,6 +166,33 @@ declare nvf: {
 	cancel: (id: number) -> boolean,
 	log: (...any) -> (),
 	warn: (...any) -> (),
+	-- Several parts, all or nothing: `player` with an Exchange's fields, `account` with `bank`,
+	-- `faction` with `treasury`, or `store` and `forget` alone.
+	exchange: (parts: { any }, why: string?, on: Answer?) -> number,
+	-- Kept until the character plays, then given once.
+	gift: (who: Player | number, what: Gift) -> (),
+	characters: { get: (who: string | number | Player) -> Character? },
+	-- Caps on accounts, here or away (permission `bank`); below 0: off it.
+	bank: {
+		balance: (who: Player | number) -> number,
+		add: (who: Player | number, caps: number, why: string?, on: Answer?) -> number,
+		transfer: (from: Player | number, to: Player | number, caps: number, why: string?, on: Answer?) -> number,
+	},
+	factions: {
+		list: () -> { Faction },
+		get: (name: string) -> Faction?,
+		of: (who: Player | number) -> Faction?,
+		tell: (name: string, text: string) -> number,
+		treasury: (name: string, caps: number, why: string?, on: Answer?) -> number,
+	},
+	captures: { list: () -> { CapturePoint } },
+	-- Areas of the package's own: "cell:<Editor ID>", "<reference> [radius]", "point:<id>
+	-- [radius]" or a spot with a radius. `players`: nil until the server has found it.
+	zones: {
+		add: (id: string, at: string | { cell: string, x: number, y: number, z: number, radius: number }) -> (),
+		remove: (id: string) -> boolean,
+		players: (id: string) -> { Player }?,
+	},
 	players: {
 		all: () -> { Player },
 		count: () -> number,

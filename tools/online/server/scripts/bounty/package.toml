@@ -1,0 +1,26 @@
+# A bounty on a player's head (online-server.md 26.298): anyone puts caps on a player with
+# /bounty, whoever kills that player gets them on its bank account. Needs pvp = 'on' in
+# server.toml (with it off no player kills another).
+enabled = true
+permissions = ["items", "bank", "chat"]
+
+[config]
+# "en" or "ru": the words players read.
+lang = "en"
+# Caps put on a head at once, at least, and all that may lie on one head.
+least = 100
+most = 50000
+# Percent of what is put down that the server keeps (0: nothing).
+fee = 10
+# Real days a bounty stands after the last caps put on it; then they go back to the accounts
+# of those who put them, without the fee.
+days = 7
+# What the player carries is not enough: the rest is taken from its bank account.
+from_bank = true
+# true: nobody is told who put the caps down (the server's log still has it).
+anonymous = false
+# A kill by one of the victim's own faction or party pays nothing.
+same_faction = false
+same_party = false
+# Cells and worldspaces (Editor IDs) where a kill pays nothing: the arena.
+not_in = ["MPArena"]

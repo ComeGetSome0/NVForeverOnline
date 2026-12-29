@@ -960,6 +960,7 @@ impl<'a, 'w> Round<'a, 'w> {
         }
         self.store(PropertyOp::Free { def: house.def.name.clone() });
         self.log(&house.def.name, owned.owner, why, format!("{moved} items to the lost and found"));
+        super::scripting::house(if why == "sell" { nvf_lua::HouseChange::Sold } else { nvf_lua::HouseChange::Lost }, owned.owner, &house.def.name, why);
         house.flush = true;
         info!("housing: {} is free again ({why}): it was character {}'s; {moved} items to its lost and found", house.def.name, owned.owner);
         Some((owned.owner, moved))
@@ -970,6 +971,7 @@ impl<'a, 'w> Round<'a, 'w> {
         let owned = Owned { owner, since: self.wall, paid_until: self.wall + self.set.upkeep_days * DAY, guests: BTreeSet::new() };
         self.put(&house.def.name, &owned);
         self.log(&house.def.name, owner, why, detail);
+        super::scripting::house(nvf_lua::HouseChange::Bought, owner, &house.def.name, why);
         let cleared = house.found.clone().map_or(0, |f| self.clear(&f));
         info!("housing: {} is character {owner}'s ({why}), paid for {} days; {cleared} containers emptied", house.def.name, self.set.upkeep_days);
         house.owned = Some(owned);

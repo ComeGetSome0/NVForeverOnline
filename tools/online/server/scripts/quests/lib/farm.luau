@@ -494,10 +494,12 @@ function M.collect(p)
 	if due == nil then
 		return false, W.nothing_owed
 	end
-	v.farm_due = nil
-	p:reward(due.xp or 0, due.caps or 0)
-	p:notify(say("paid", due.name or "", due.caps or 0, due.xp or 0))
-	nvf.log(p.name .. " was paid for the farm " .. tostring(due.id))
+	p:exchange({ why = "farm " .. tostring(due.id), caps = due.caps, xp = due.xp, clear = { "farm_due" } }, function(ok, _why)
+		if ok then
+			p:notify(say("paid", due.name or "", due.caps or 0, due.xp or 0))
+			nvf.log(p.name .. " was paid for the farm " .. tostring(due.id))
+		end
+	end)
 	return true
 end
 

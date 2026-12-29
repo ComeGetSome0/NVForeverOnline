@@ -423,8 +423,25 @@ impl Book {
 
     /// The treasury of `character`'s faction changed by `change` caps at `wall`.
     fn moved(&mut self, character: u32, change: i64, wall: i64) -> Result<Done, String> {
-        let g = self.of.get(&character).and_then(|id| self.groups.get_mut(id)).ok_or("You are of no faction.")?;
-        let who = g.member(character).map_or_else(String::new, |m| m.name.clone());
+        let (id, who) = self.of(character).map(|(g, _)| (g.id, g.member(character).map_or_else(String::new, |m| m.name.clone()))).ok_or("You are of no faction.")?;
+        self.change(id, character, who, change, wall)
+    }
+
+    /// Whether `change` caps may go into the treasury of the faction named `name`, or out of
+    /// it (below 0): its number, or why not.
+    fn may_change(&self, name: &str, change: i64) -> Result<u32, String> {
+        let g = self.named(name).ok_or_else(|| format!("no faction {name:?}"))?;
+        match g.treasury + change {
+            n if n < 0 => Err(format!("the treasury of {} holds {} caps, not {}", g.name, g.treasury, -change)),
+            n if n > TREASURY_MAX => Err(format!("a treasury holds {TREASURY_MAX} caps at most")),
+            _ => Ok(g.id),
+        }
+    }
+
+    /// Faction `id`'s treasury changed by `change` caps at `wall`, by `who` (`character`: its
+    /// number, 0 when no player did it).
+    fn change(&mut self, id: u32, character: u32, who: String, change: i64, wall: i64) -> Result<Done, String> {
+        let g = self.groups.get_mut(&id).ok_or("No such faction.")?;
         g.treasury += change;
         g.ledger.push_front(Entry { at: wall, who: who.clone(), caps: change });
         g.ledger.truncate(LEDGER);
@@ -695,6 +712,8 @@ pub fn strength(g: &Group, held: usize) -> u64 {
 /// A capture point as the window shows it (told by `captures` each round).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::online) struct PointSeen {
+    /// Its short name in the points' file.
+    pub id: String,
     pub title: String,
     /// Its worldspace and place there.
     pub map: Option<(u32, [i32; 2])>,
@@ -857,6 +876,41 @@ impl Factions {
         for name in self.told.get_mut(&s).into_iter().flat_map(|t| t.values_mut()) {
             *name = "\u{0}".into();
         }
+    }
+
+    /// The factions as the scripts read them (`nvf.factions`).
+    pub(in crate::online) fn seen_by_scripts(&self) -> Vec<nvf_lua::FactionView> {
+        let of = |g: &Group| nvf_lua::FactionView {
+            name: g.name.clone(),
+            founded: g.founded,
+            members: g.members.iter().map(|m| nvf_lua::FactionMember { id: m.character, name: m.name.clone(), rank: rank_name(m.rank).to_string() }).collect(),
+            treasury: g.treasury,
+            points: self.points.iter().filter(|p| p.owner.is_some_and(|o| o.0 == g.id)).map(|p| p.id.clone()).collect(),
+            captures: g.captures,
+            rivals: g.rivals,
+            loners: g.loners,
+            strength: strength(g, held_by(&self.points, g.id)),
+        };
+        self.book.iter().flat_map(Book::groups).map(of).collect()
+    }
+
+    /// Whether a script may move `change` caps into (below 0: out of) the treasury of the
+    /// faction named `name`: its number.
+    pub(in crate::online) fn may_change(&self, name: &str, change: i64) -> Result<u32, String> {
+        self.book.as_ref().filter(|_| settings().enabled).ok_or("no factions on this server")?.may_change(name, change)
+    }
+
+    /// A script (`package`) moved them ([`Factions::may_change`] said so): the rows to write.
+    pub(in crate::online) fn changed(&mut self, id: u32, change: i64, package: &str) -> Vec<FactionOp> {
+        let done = self.book.as_mut().map(|b| b.change(id, 0, package.to_string(), change, now_secs()));
+        done.and_then(Result::ok).map(|d| d.store).unwrap_or_default()
+    }
+
+    /// Words for the members of the faction named `name` who are here, by the next frame.
+    pub(in crate::online) fn tell_all(&mut self, name: &str, text: &str) -> Result<(), String> {
+        let id = self.id_named(name).ok_or_else(|| format!("no faction {name:?}"))?;
+        self.tells.push((id, 0, text.to_string()));
+        Ok(())
     }
 
     /// The name of `character`'s faction, if it is of one (the scripts' `p.faction`).
@@ -1960,9 +2014,9 @@ mod tests {
         let mut b = founded();
         b.found(7, "Guy", "Khans", 100).unwrap();
         let (ours, khans) = (b.of(1).unwrap().0.id, b.of(7).unwrap().0.id);
-        let dam = PointSeen { title: "Hoover Dam".into(), map: Some((1, [10, 20])), owner: Some((khans, 100)), loot: Some((40, 0)), run: Some((ours, 12)) };
-        let nellis = PointSeen { title: "Nellis".into(), map: Some((1, [30, 40])), owner: Some((ours, 100)), loot: Some((7, 0)), run: None };
-        let helios = PointSeen { title: "HELIOS One".into(), map: None, owner: None, loot: None, run: None };
+        let dam = PointSeen { id: "hoover-dam".into(), title: "Hoover Dam".into(), map: Some((1, [10, 20])), owner: Some((khans, 100)), loot: Some((40, 0)), run: Some((ours, 12)) };
+        let nellis = PointSeen { id: "nellis".into(), title: "Nellis".into(), map: Some((1, [30, 40])), owner: Some((ours, 100)), loot: Some((7, 0)), run: None };
+        let helios = PointSeen { id: "helios".into(), title: "HELIOS One".into(), map: None, owner: None, loot: None, run: None };
         let points = [dam, nellis, helios];
         let stats = paged(window_stats(b.group(ours).unwrap(), held_by(&points, ours)), T_STATS, true);
         assert!(stats.text.starts_with("Strength: 80\n") && stats.text.contains("Points held: 1\n"), "{}", stats.text);

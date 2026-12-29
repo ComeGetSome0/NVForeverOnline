@@ -16,9 +16,14 @@
 //!   server's game. Everything a script did reaches the players by the replication as
 //!   anything else does, and is kept by the same snapshots.
 //! - **Hooks** (`chat_filter`, `can_login`, `can_damage`, `damage`, `xp_reward`,
-//!   `barter_price`, `can_take`) are asked in the middle of the system they belong to
+//!   `barter_price`, `can_take`, `can_capture`, `can_travel`, `travel_price`) are asked in the middle of the system they belong to
 //!   ([`Scripts::hook`]): those systems hold [`Scripts`] (it is not `Send`: they run on the
 //!   main thread).
+//! - **Zones** (`nvf.zones.add`, §26.298): found as a safe zone is ([`super::zones`]), and
+//!   who stands in each is looked at twice a second at least while there are any.
+//! - **Exchanges** (`nvf.exchange`, §26.298): what players carry, bank accounts and the
+//!   package's rows are one operation; a faction's treasury, which is no holder of it, is
+//!   asked first and moved right after it, in the same frame.
 //! - **Quest rules** (`nvf.quests.rule`): set on the server's game each frame
 //!   (`fnv_game::quest_rules`), with the players' characters and the real time; a start a
 //!   rule refused is told to its player; the starts' times are kept in the store (package
@@ -159,8 +164,48 @@ pub(in crate::online) fn who_in(peers: &crate::online::Peers, sessions: &Session
     let e = sessions.get(s);
     let name = peers.of(s).map(|p| p.name.clone()).filter(|n| !n.is_empty()).or_else(|| e.and_then(|e| e.name.clone())).unwrap_or_else(|| format!("player {}", s.slot()));
     let character = e.and_then(|e| e.character.as_ref().map(|c| c.as_str().to_string())).unwrap_or_else(|| name.clone());
-    Who { session: s.key(), character, name }
+    Who { session: s.key(), id: sessions.public(s).unwrap_or(0), character, name }
 }
+
+/// Who the character `public` is, here or away (away: its number and name alone).
+fn who_of(online_state: &OnlineState, sessions: &Sessions, chars: &crate::online::ServerCharacters, public: u32) -> Who {
+    match sessions.by_public(public) {
+        Some(s) => who(online_state, sessions, s),
+        None => Who { session: 0, id: public, character: String::new(), name: chars.characters.banks.name_of(public) },
+    }
+}
+
+/// Player `s` died: by the hand of the player who last hurt it, if one did (`combat_lock`).
+pub(in crate::online) fn death(online_state: &OnlineState, sessions: &Sessions, s: SessionId) {
+    if on() {
+        let killer = super::combat_lock::foe(s).filter(|k| *k != s).map(|k| who(online_state, sessions, k));
+        emit(Event::Death { who: who(online_state, sessions, s), killer });
+    }
+}
+
+/// A house changed hands (`housing`): its owner's number, its short name, how.
+pub(in crate::online) fn house(change: nvf_lua::HouseChange, owner: u32, house: &str, why: &str) {
+    if on() {
+        if let Ok(mut q) = PENDING_HOUSES.lock() {
+            q.push((change, owner, house.to_string(), why.to_string()));
+        }
+    }
+}
+
+type House = (nvf_lua::HouseChange, u32, String, String);
+
+static PENDING_HOUSES: Mutex<Vec<House>> = Mutex::new(Vec::new());
+
+/// Player `who` staked at a game or was paid by it (`wagers`), `staked` up at it before.
+pub(in crate::online) fn casino(who: Who, w: &repl::Wager, staked: i64) {
+    if on() {
+        if let Ok(mut q) = PENDING_BETS.lock() {
+            q.push((who, w.clone(), staked));
+        }
+    }
+}
+
+static PENDING_BETS: Mutex<Vec<(Who, repl::Wager, i64)>> = Mutex::new(Vec::new());
 
 /// An item operation made on player `s` (`server::ops`): `lines` form, count (below 0 out of
 /// it). Its Editor IDs are found when the scripts take it.
@@ -206,7 +251,26 @@ struct Seen {
     cell: Option<String>,
     level: Option<u32>,
     xp: Option<f64>,
+    faction: Option<String>,
 }
+
+/// The packages' zones on the server (module notes).
+#[derive(Default)]
+struct ZonesFound {
+    /// As the packages last named them, and those found.
+    named: Vec<(String, String, nvf_lua::ZoneAt)>,
+    found: BTreeMap<(String, String), super::zones::Shape>,
+    /// When they were last looked for.
+    at: f32,
+    /// Who was in each at the last view.
+    inside: BTreeMap<(String, String), BTreeSet<u64>>,
+}
+
+/// Real seconds after which the zones not found, and those at a point of the quest editor's
+/// (it may have been moved), are looked for again.
+const ZONES_AGAIN: f32 = 5.0;
+/// Real seconds between looks at who is in the zones, at most.
+const ZONES_EVERY: f32 = 0.5;
 
 /// The scripts on the server (module notes): a non-`Send` resource.
 #[derive(Default)]
@@ -236,6 +300,7 @@ pub struct Scripts {
     beats: super::beats::Beats,
     /// The containers they keep stocked (`nvf.world.stock`).
     stocks: super::stocks::Stocks,
+    zones: ZonesFound,
 }
 
 impl Scripts {
@@ -320,7 +385,8 @@ pub(in crate::online) fn scripts_server(
     mut vet: ResMut<crate::online::ServerChecks>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
-    factions: Option<Res<super::factions::Factions>>,
+    mut factions: Option<ResMut<super::factions::Factions>>,
+    play: Option<Res<nvf_play::PlayWorld>>,
 ) {
     let scripts = &mut *scripts;
     let online_state = &mut *online_state;
@@ -419,6 +485,24 @@ pub(in crate::online) fn scripts_server(
         let victim = nvf_lua::Victim { reference: r, base: base.0, edid: edid(&rt.game, base), name: shown(Some(sim), &rt.game, r, base) };
         host.emit(Event::Kill { killer: k.map(|s| who(online_state, &sessions, s)), victim });
     }
+    let houses: Vec<House> = PENDING_HOUSES.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+    for (change, owner, house, why) in houses {
+        host.emit(Event::House { change, who: who_of(online_state, &sessions, chars, owner), house, why });
+    }
+    let bets: Vec<(Who, repl::Wager, i64)> = PENDING_BETS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+    for (who, w, staked) in bets {
+        let against = match w.payer {
+            0 => "casino",
+            1 => "house",
+            2 => "npc",
+            _ => "players",
+        };
+        let place = if matches!(w.payer, 0 | 2) { edid(&rt.game, FormId(w.place)) } else { String::new() };
+        let game = nvf_play::online::minigames::tables::game::word(w.game);
+        let change = i64::from(w.change);
+        let bet = nvf_lua::Bet { game: game.trim_start_matches("the ").to_string(), against: against.into(), item: edid(&rt.game, FormId(w.item)), stake: if change < 0 { -change } else { staked }, place };
+        host.emit(Event::Casino { who, bet, won: (change > 0).then_some(change) });
+    }
     // Quest rules on the game, and what came of them.
     quests(host, &mut scripts.rules_set, online_state, &sessions, rt, real);
 
@@ -428,9 +512,13 @@ pub(in crate::online) fn scripts_server(
     // The view, when a script will run (or a hook may) (module notes).
     let game_hour = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_HOUR).and_then(|(id, _)| sim.world.global(id).ok()).unwrap_or(0.0);
     let hooked = gating || nvf_lua::HOOKS.iter().any(|h| host.hooks(h));
-    if host.wants(&clock, game_hour) || (hooked && now - scripts.last_view >= VIEW_EVERY) || now - scripts.last_view >= 1.0 {
+    if host.wants(&clock, game_hour) || (hooked && now - scripts.last_view >= VIEW_EVERY) || now - scripts.last_view >= if scripts.zones.named.is_empty() { 1.0 } else { ZONES_EVERY } {
         scripts.last_view = now;
         let mut view = view(online_state, &sessions, chars, factions.as_deref(), sim, rt, game_hour);
+        view.characters = chars.characters.banks.names_shared();
+        if host.permitted("bank") {
+            view.balances = chars.characters.banks.accounts().filter(|a| a.1 != 0 && chars.characters.banks.known(a.0)).collect();
+        }
         // The tagged spawns that live (`nvf.world.alive`): in the world, not taken away,
         // not dead.
         for (package, tag, refs) in host.spawns() {
@@ -438,11 +526,14 @@ pub(in crate::online) fn scripts_server(
             view.tagged.insert((package, tag), alive as u32);
         }
         watched(host, &mut scripts.ways, sim, rt, &mut view);
+        for (who, package, zone, inside) in zones(host, &mut scripts.zones, online_state, &sessions, sim, rt, play.as_deref().map(|p| &p.0), now, &mut view) {
+            host.emit(Event::Zone { who, package, zone, inside });
+        }
         // Cells, levels and XP that changed since the last view.
         for p in &view.players {
             let s = session_of(p.session);
             let Some(seen) = scripts.seen.get_mut(&s).filter(|s| s.ready) else { continue };
-            let w = Who { session: p.session, character: p.character.clone(), name: p.name.clone() };
+            let w = Who { session: p.session, id: p.id, character: p.character.clone(), name: p.name.clone() };
             if !p.cell.is_empty() && seen.cell.as_deref() != Some(p.cell.as_str()) {
                 let from = seen.cell.replace(p.cell.clone()).unwrap_or_default();
                 host.emit(Event::CellEnter { who: w.clone(), cell: p.cell.clone(), from });
@@ -451,6 +542,10 @@ pub(in crate::online) fn scripts_server(
                 if p.level > was {
                     host.emit(Event::LevelUp { who: w.clone(), level: p.level });
                 }
+            }
+            if let Some(was) = seen.faction.replace(p.faction.clone()).filter(|was| *was != p.faction) {
+                let named = |f: &str| Some(f.to_string()).filter(|f| !f.is_empty());
+                host.emit(Event::FactionChange { who: w.clone(), faction: named(&p.faction), from: named(&was) });
             }
             if let Some(was) = seen.xp.replace(p.xp) {
                 if p.xp > was {
@@ -509,6 +604,15 @@ pub(in crate::online) fn scripts_server(
                 }
                 r
             }
+            // All or nothing, the package's rows with it (`exchange`).
+            Action::Exchange { shares, money, rows, why } => {
+                if host.unchanged(&package, rows) {
+                    exchange(online_state, chars, &mut persist, &sessions, sim, rt, factions.as_deref_mut(), &package, (shares, money, rows), why).inspect(|()| host.write_rows(&package, rows))
+                } else {
+                    Err("what it writes has changed since it was asked".to_string())
+                }
+            }
+            Action::FactionTell { faction, text } => factions.as_deref_mut().ok_or_else(|| "no factions on this server".to_string()).and_then(|f| f.tell_all(faction, text)),
             _ => act(online_state, chars, &mut persist, &mut sessions, &mut vet, sim, rt, &package, &a, &mut scripts.windows, now),
         };
         match r {
@@ -797,6 +901,7 @@ fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::onli
             slot: s.slot(),
             character: w.character,
             name: w.name,
+            id: w.id,
             account: e.name.clone().unwrap_or_default(),
             admin: crate::online::roles::is_admin(sessions, s),
             ready,
@@ -818,6 +923,7 @@ fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::onli
             party_leader: p.actor.is_some_and(|a| rt.game.party_leader(a) == Some(a)),
             party_members: Vec::new(),
             faction: factions.zip(chars.characters.public_of(s)).and_then(|(f, c)| f.name_of(c)).unwrap_or_default().to_string(),
+            faction_rank: factions.zip(chars.characters.public_of(s)).and_then(|(f, c)| f.mine(c)).map(|m| super::factions::rank_name(m.rank).to_string()).unwrap_or_default(),
         });
     }
     // Each party's members by session, for `p:party_members()`.
@@ -827,7 +933,97 @@ fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::onli
     }
     players.sort_by_key(|p| p.slot);
     let days = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_DAYS_PASSED).and_then(|(id, _)| sim.world.global(id).ok()).unwrap_or(0.0);
-    nvf_lua::View { players, events: crate::online::events::states().into_iter().map(|e| nvf_lua::EventView { name: e.name, open: e.status == crate::online::events::Status::Running, status: e.status.word(), count: e.count }).collect(), game_hour, game_days: f64::from(days), max_players: super::admin::max_players() as usize, tagged: BTreeMap::new(), ..Default::default() }
+    nvf_lua::View { players, events: crate::online::events::states().into_iter().map(|e| nvf_lua::EventView { name: e.name, open: e.status == crate::online::events::Status::Running, status: e.status.word(), count: e.count }).collect(), game_hour, game_days: f64::from(days), max_players: super::admin::max_players() as usize, tagged: BTreeMap::new(), factions: factions.map(|f| f.seen_by_scripts()).unwrap_or_default(), points: factions.map(points).unwrap_or_default(), ..Default::default() }
+}
+
+/// The capture points as the scripts read them (`nvf.captures`).
+fn points(f: &super::factions::Factions) -> Vec<nvf_lua::PointView> {
+    let named = |id: u32| f.name_by_id(id).map(str::to_string);
+    f.points.iter().map(|p| nvf_lua::PointView { id: p.id.clone(), title: p.title.clone(), owner: p.owner.and_then(|o| named(o.0)), capturing: p.run.and_then(|r| named(r.0)) }).collect()
+}
+
+/// The packages' zones (module notes): found when they are new, who stands in each into the
+/// view, and who came in or left since the last one: who, package, zone, whether it is in.
+#[allow(clippy::too_many_arguments)]
+fn zones(host: &nvf_lua::Host, st: &mut ZonesFound, online_state: &OnlineState, sessions: &Sessions, sim: &nvf_play::sim::SimState, rt: &nvf_play::script::Runtime, play: Option<&nvf_play::PlayData>, now: f32, view: &mut nvf_lua::View) -> Vec<(Who, String, String, bool)> {
+    let named = host.zones();
+    let changed = named != st.named;
+    if changed {
+        // One that was moved is looked for anew, with nobody in it.
+        for (p, id, at) in &st.named {
+            if !named.iter().any(|n| n.0 == *p && n.1 == *id && n.2 == *at) {
+                let key = (p.clone(), id.clone());
+                st.found.remove(&key);
+                st.inside.remove(&key);
+            }
+        }
+        st.named = named;
+    }
+    if changed || now - st.at >= ZONES_AGAIN {
+        st.at = now;
+        for (package, id, at) in &st.named {
+            let key = (package.clone(), id.clone());
+            let moves = matches!(at, nvf_lua::ZoneAt::Named(n) if super::rules::point_named(n).is_some());
+            if st.found.contains_key(&key) && !moves {
+                continue;
+            }
+            match zone_shape(sim, rt, play, at) {
+                Some(s) => {
+                    if st.found.insert(key, s).is_none() {
+                        info!("lua[{package}]: zone {id:?} is there ({at:?})");
+                    }
+                }
+                None => {
+                    st.found.remove(&key);
+                    if changed {
+                        warn!("lua[{package}]: zone {id:?}: {at:?} is no cell, placed reference or point: looked for again");
+                    }
+                }
+            }
+        }
+    }
+    let placed = sim.world.placed;
+    let mut told = Vec::new();
+    for (key, shape) in &st.found {
+        let mut inside = BTreeSet::new();
+        for p in view.players.iter().filter(|p| p.ready) {
+            let at = online_state.peers.stand_in(session_of(p.session)).and_then(|a| super::zones::stands_at(&sim.world, a));
+            if at.is_some_and(|(cell, pos)| shape.holds(placed, cell, pos)) {
+                inside.insert(p.session);
+            }
+        }
+        let was = st.inside.insert(key.clone(), inside.clone()).unwrap_or_default();
+        for (s, now_in) in inside.difference(&was).map(|s| (s, true)).chain(was.difference(&inside).map(|s| (s, false))) {
+            // One that left the server is told as such (`player_leave`).
+            if let Some(s) = sessions.if_live(session_of(*s)) {
+                told.push((who(online_state, sessions, s), key.0.clone(), key.1.clone(), now_in));
+            }
+        }
+        view.zones.insert(key.clone(), inside.into_iter().collect());
+    }
+    told
+}
+
+/// The volume a package's zone is: as the safe zones' file reads the same words
+/// (`zones::safe_zones_server`), or a sphere round a spot.
+fn zone_shape(sim: &nvf_play::sim::SimState, rt: &nvf_play::script::Runtime, play: Option<&nvf_play::PlayData>, at: &nvf_lua::ZoneAt) -> Option<super::zones::Shape> {
+    use super::zones::{parse, ref_zone, Shape, DEFAULT_RADIUS};
+    match at {
+        nvf_lua::ZoneAt::Sphere { cell, pos, radius } => {
+            let cell = form(&rt.game, cell).filter(|c| matches!(rt.game.data.sig(*c), Some(s) if s == *b"CELL" || s == *b"WRLD"))?;
+            Some(Shape::Sphere { cell, at: *pos, radius: *radius })
+        }
+        nvf_lua::ZoneAt::Named(line) => {
+            let (cell, name, radius, _) = parse(line);
+            if cell {
+                return sim.refs.cell_by_edid(name).or_else(|| form(&rt.game, name)).map(Shape::Cell);
+            }
+            if let Some(id) = super::rules::point_named(name) {
+                return super::rules::spot(&rt.game, id).ok().map(|(cell, at, _)| Shape::Sphere { cell, at, radius: radius.unwrap_or(DEFAULT_RADIUS) });
+            }
+            ref_zone(rt, play, reference(rt, name).ok()?, radius)
+        }
+    }
 }
 
 /// The references the packages watch (`nvf.world.where`, `p:distance`) and the ways they
@@ -1002,6 +1198,9 @@ fn cells_of(game: &fnv_game::Game, cell: &str) -> Result<std::collections::BTree
     }
 }
 
+/// The game's caps.
+const CAPS: u32 = 0x0F;
+
 /// The kind of a script's operations (`script:<package>`), made once a package.
 fn op_kind(package: &str) -> &'static str {
     static KINDS: Mutex<BTreeMap<String, &'static str>> = Mutex::new(BTreeMap::new());
@@ -1012,6 +1211,164 @@ fn op_kind(package: &str) -> &'static str {
     let s: &'static str = Box::leak(format!("script:{package}").into_boxed_str());
     k.insert(package.to_string(), s);
     s
+}
+
+/// A script's exchange (`nvf.exchange`, online-server.md §26.298): every player named is here
+/// and every item an item, or nothing is done; then all that goes out and comes in, the bank
+/// accounts' caps too, is one operation (refused whole when anyone holds too little), written
+/// with the package's `rows` and the accounts' journal lines in one. The factions' treasuries
+/// are asked before it and moved after it; XP and perks go to the characters then, as a
+/// reward's do.
+#[allow(clippy::too_many_arguments)]
+fn exchange(
+    online_state: &OnlineState,
+    chars: &mut crate::online::ServerCharacters,
+    persist: &mut crate::online::PersistenceQueue,
+    sessions: &Sessions,
+    sim: &mut nvf_play::sim::SimState,
+    rt: &mut nvf_play::script::Runtime,
+    mut factions: Option<&mut super::factions::Factions>,
+    package: &str,
+    (shares, money, rows): (&[nvf_lua::Share], &[(nvf_lua::Purse, i64)], &[nvf_lua::Row]),
+    why: &str,
+) -> Result<(), String> {
+    use super::ops::{Command, Holder, Live, Outcome};
+    use nvf_lua::Purse;
+    let mut plan = fnv_game::online::ops::Plan::new();
+    let mut told: Vec<(SessionId, u32)> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    for h in shares {
+        let s = sessions.if_live(session_of(h.session)).ok_or("the player has left")?;
+        if online_state.peers.stand_in(s).is_none() || chars.characters.character_of(s).is_none() {
+            return Err("the player has no body here".into());
+        }
+        let items = |lines: &[(String, i32)]| -> Result<BTreeMap<u32, i64>, String> {
+            let mut of = BTreeMap::new();
+            for (item, n) in lines {
+                let f = form(&rt.game, item).filter(|f| sim.forms.item(*f).is_some()).ok_or_else(|| format!("{item} is no item"))?;
+                *of.entry(f.0).or_default() += i64::from(*n);
+            }
+            Ok(of)
+        };
+        for (f, n) in items(&h.take)? {
+            plan.take(Holder::Player(s), f, n);
+            told.push((s, f));
+        }
+        for (f, n) in items(&h.give)? {
+            plan.give(Holder::Player(s), f, n);
+            told.push((s, f));
+        }
+        for p in &h.perks {
+            form(&rt.game, p).filter(|p| rt.game.data.perks.contains_key(p)).ok_or_else(|| format!("{p} is no perk"))?;
+        }
+        names.push(who(online_state, sessions, s).name);
+    }
+    // The accounts and the treasuries, each once with the sum of what moves on it.
+    let (mut accounts, mut treasuries): (BTreeMap<u32, i64>, BTreeMap<String, i64>) = Default::default();
+    for (of, n) in money {
+        match of {
+            Purse::Account(a) => *accounts.entry(*a).or_default() += n,
+            Purse::Faction(f) => *treasuries.entry(f.trim().to_lowercase()).or_default() += n,
+        }
+    }
+    let banks = &chars.characters.banks;
+    let mut ledger = Vec::new();
+    if !accounts.is_empty() && !banks.loaded {
+        return Err("the bank is closed: its accounts were not read from the database".into());
+    }
+    let most = super::bank::settings().rules.max_balance;
+    for (&account, &n) in accounts.iter().filter(|a| *a.1 != 0) {
+        let (name, after) = (banks.name_of(account), banks.balance(account) + n);
+        if !banks.known(account) {
+            return Err(format!("no character #{account}"));
+        }
+        if n < 0 && banks.frozen(account) {
+            return Err(format!("{name}'s account is frozen"));
+        }
+        if after < 0 || (n > 0 && after > most) {
+            return Err(format!("{name}'s account would hold {after} caps (0 to {most})"));
+        }
+        if n < 0 {
+            plan.take(Holder::Bank(account), CAPS, -n);
+        } else {
+            plan.give(Holder::Bank(account), CAPS, n);
+        }
+        let detail = if why.is_empty() { format!("by the script {package}") } else { why.to_string() };
+        ledger.push(nvf_store::LedgerRow { account, delta: n, balance_after: after, kind: "script".into(), other: package.into(), detail, ..Default::default() });
+        names.push(format!("{name}'s account"));
+    }
+    let mut treasury = Vec::new();
+    for (name, n) in treasuries.iter().filter(|t| *t.1 != 0) {
+        treasury.push((factions.as_deref().ok_or("no factions on this server")?.may_change(name, *n)?, *n));
+        names.push(format!("the treasury of {name}"));
+    }
+    let empty = plan.is_empty();
+    if !empty || !rows.is_empty() {
+        let kept = rows.iter().map(|r| (package.to_string(), r.key.clone(), r.now.clone())).collect();
+        let cmd = Command::new(op_kind(package), &names.join(", "), why.to_string(), plan).scripts(kept).ledger(ledger.clone());
+        let mut live = Live { world: &mut sim.world, kept: &mut chars.characters, actors: Live::actors_of(&online_state.peers, sessions) };
+        // Rows alone move nothing: only kept.
+        let out = if empty { persist.ops.keep(&mut live, cmd) } else { persist.ops.execute(&mut live, cmd) };
+        if let Outcome::Refused(why) = out {
+            return Err(why.to_string());
+        }
+    }
+    chars.characters.banks.noted(&ledger);
+    for (id, n) in treasury {
+        let ops = factions.as_deref_mut().map(|f| f.changed(id, n, package)).unwrap_or_default();
+        if let Some(store) = chars.characters.store() {
+            for op in ops {
+                store.faction(op);
+            }
+        }
+    }
+    for (s, f) in told {
+        chars.characters.recount(s, f);
+    }
+    for h in shares {
+        let s = session_of(h.session);
+        if let Some(actor) = online_state.peers.stand_in(s).filter(|_| h.xp > 0) {
+            rt.game.online_rewards.push(fnv_game::online_fns::OnlineReward { player: actor, quest: FormId(0), xp: f64::from(h.xp), caps: 0, item: None });
+        }
+        for p in &h.perks {
+            // One it has every rank of is told to the player, and the rest stands.
+            if let Err(e) = perk(online_state, chars, sessions, sim, rt, package, h.session, p) {
+                info!("lua[{package}]: exchange: {e}");
+            }
+        }
+    }
+    let shown: Vec<String> = shares.iter().zip(&names).map(|(h, n)| format!("{n}: {:?} for {:?}, {} XP{}", h.take, h.give, h.xp, if h.perks.is_empty() { String::new() } else { format!(", perks {:?}", h.perks) })).collect();
+    let moved: Vec<String> = money.iter().map(|(of, n)| format!("{n:+} caps {}", match of {
+        Purse::Account(a) => format!("on {}'s account", chars.characters.banks.name_of(*a)),
+        Purse::Faction(f) => format!("in the treasury of {f}"),
+    })).collect();
+    info!("lua[{package}]: exchange ({why}): {}", shown.into_iter().chain(moved).collect::<Vec<_>>().join("; "));
+    Ok(())
+}
+
+/// One rank more of a perk for a player (`p:perk`, an exchange's): on its character, and told.
+#[allow(clippy::too_many_arguments)]
+fn perk(online_state: &OnlineState, chars: &mut crate::online::ServerCharacters, sessions: &Sessions, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, package: &str, session: u64, perk: &str) -> Result<(), String> {
+    let s = sessions.if_live(session_of(session)).ok_or("the player has left")?;
+    let link = online_state.link.as_ref().ok_or("the server is not hosting")?;
+    let p = form(&rt.game, perk).ok_or_else(|| format!("no perk {perk:?}"))?;
+    let (name, ranks) = rt.game.data.perks.get(&p).map(|d| (d.name.clone(), d.ranks.max(1))).ok_or_else(|| format!("{perk} is no perk"))?;
+    let has = chars.characters.progression_of(s).and_then(|c| c.perks.get(&p)).is_some_and(|r| *r >= ranks);
+    let name = if name.is_empty() { perk.to_string() } else { name };
+    let tell = |key: &str| {
+        let l = online_state.langs.get(&s).map_or(super::lang::ENGLISH, String::as_str);
+        let words = super::lang::text(l, key, &[("perk", &name)]);
+        link.send_to(s, repl::pack_notice(&words));
+        link.send_to(s, repl::pack_chat(&Chat::Line { channel: chat_channel::GLOBAL, from: "Server".into(), text: words }));
+    };
+    if has {
+        tell("perk.have");
+        return Err(format!("the player has every rank of {perk} already"));
+    }
+    // As an admin's `perk` (§26.66): the server's character, kept and sent whole.
+    chars.characters.grant(s, online_state.peers.stand_in(s), rt, sim, super::characters::Grant::Perk(p), &format!("the script {package}"))?;
+    tell("perk.got");
+    Ok(())
 }
 
 /// Make one action (module notes): `Err` says why not.
@@ -1155,7 +1512,7 @@ fn act(
             }
         }
         // The host's own rows are taken in `scripts_server`, before this.
-        Action::Despawn { .. } | Action::Manner { .. } | Action::Stock { .. } => return Err("it is made with the host's tags".into()),
+        Action::Despawn { .. } | Action::Manner { .. } | Action::Stock { .. } | Action::Exchange { .. } | Action::FactionTell { .. } => return Err("it is made with the host's own rows".into()),
         Action::ResetCell { cell } => {
             let cells = cells_of(&rt.game, cell)?;
             let players: std::collections::BTreeSet<FormId> = online_state.peers.stand_ins(sessions).into_values().filter_map(|(a, _)| a).collect();
@@ -1184,26 +1541,7 @@ fn act(
             rt.game.online_rewards.push(fnv_game::online_fns::OnlineReward { player: actor, quest: FormId(0), xp: f64::from(*xp), caps: (*caps).min(i32::MAX as u32) as i32, item: None });
             info!("lua[{package}]: reward for {}: {xp} XP, {caps} caps", who(online_state, sessions, s).name);
         }
-        Action::Perk { session, perk } => {
-            let s = live(*session)?;
-            let p = form(&rt.game, perk).ok_or_else(|| format!("no perk {perk:?}"))?;
-            let (name, ranks) = rt.game.data.perks.get(&p).map(|d| (d.name.clone(), d.ranks.max(1))).ok_or_else(|| format!("{perk} is no perk"))?;
-            let has = chars.characters.progression_of(s).and_then(|c| c.perks.get(&p)).is_some_and(|r| *r >= ranks);
-            let name = if name.is_empty() { perk.clone() } else { name };
-            let tell = |key: &str| {
-                let l = online_state.langs.get(&s).map_or(super::lang::ENGLISH, String::as_str);
-                let words = super::lang::text(l, key, &[("perk", &name)]);
-                link.send_to(s, repl::pack_notice(&words));
-                link.send_to(s, repl::pack_chat(&Chat::Line { channel: chat_channel::GLOBAL, from: "Server".into(), text: words }));
-            };
-            if has {
-                tell("perk.have");
-                return Err(format!("the player has every rank of {perk} already"));
-            }
-            // As an admin's `perk` (§26.66): the server's character, kept and sent whole.
-            chars.characters.grant(s, online_state.peers.stand_in(s), rt, sim, super::characters::Grant::Perk(p), &format!("the script {package}"))?;
-            tell("perk.got");
-        }
+        Action::Perk { session, perk } => self::perk(online_state, chars, sessions, sim, rt, package, *session, perk)?,
         Action::Lock { reference, level } => {
             let r = self::reference(rt, reference)?;
             run(rt, sim, &format!("{:08X}.Lock {level}", r.0))?;
