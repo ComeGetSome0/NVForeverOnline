@@ -1705,7 +1705,7 @@ items = [
 ]
 
 # The points the players' factions capture (section 26.293, world/captures.toml's `loot`): one
-# round of each every loot-minutes while a faction holds the point, up to `stack` rounds.
+# round of it, once, as a faction captures the point (section 26.300).
 # Editor IDs are FalloutNV.esm's, as above; how many and how likely are defaults to tune.
 
 # Hoover Dam: a very great many caps.

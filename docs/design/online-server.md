@@ -16113,3 +16113,34 @@ The editor and the server speak version **12**, so an older editor does not drop
 
 **For the batch**: Server: `nvforever`'s build and `scripts\quests\lib\graph.luau`; each author's `nvf-editor.exe`. Live:
 (1) a diagram with "Bye" (no wire) and "I will do it" (to a goal, ticked): both close the talk, the second takes the quest; (2) the same without the box: the list comes again; (3) an ending with the box pays once and closes; (4) a simple quest with the box at the taking; (5) save, publish, take from the server: the boxes are kept.
+
+### 26.302 Batch 46: the scripts' API and the bounty, the editor's handles, a capture's one reward, the goodbye box, live (2026-12-29, online/batch-46)
+
+Pull requests 84 to 87 in one branch (26.298 to 26.301). Protocol **215** and database schema **17** as before; the editor and the server speak version **12**: every author's editor is updated together with the server, a player's
+game of batch 45 still joins.
+
+**Changed in the batch**:
+
+- **A line that takes or hands in a quest is no way out of the list** (`Line::acts`, `served_talk.rs`, `dialogue.rs`). A line with the Goodbye box was served with the Goodbye flag, and Tab says the first such line of the list: Tab at the NPC's
+  topics took the quest, or handed it in and paid its items. Only a line that ends the talk and does nothing else is a goodbye of the list now; without one the game's own is offered. Picked, a boxed line closes the talk as before.
+- **A courier's hand-in names its place in the journal again** (`board.luau`).
+- **A lean turned back to nought reads 0** on the editor's card, not -0; the exchange in the script guide names an item the game has.
+
+**Checked**: Clippy (`-D warnings`, all targets, release) of `nvf-quests`, `nvf-editor`, `fnv-game` and `nvforever`; the tests of `nvf-quests` (53) and `fnv-game`'s `online_guest_dialogue` (18). Live, a server and two clients, one with the owner's Russian
+data and one with the English, the server restarted on the way:
+
+- **84** Two hand-ins sent at one moment (0, 0.03 and 0.15 s apart), an exchange within a diagram, an ending, the notice board's hides pressed twice, a courier's parcel, a closed depot's reward: each paid once, the items gone once. An exchange for more than the
+  player has takes nothing. The bounty: refused under 100, over 50000, on oneself and on nobody known; 500 caps are 450 on the head; two givers on a player who is away; taken off by an admin and given back; there after a restart; the killer's account
+  gets it once; a kill in the party or the faction pays nothing. Heard by a package: `death` with its killer, `capture_start`, `capture_broken`, `capture_done`, `house_bought`, `house_lost`, `faction_change`, `zone_enter` and `zone_leave` (a zone round an editor's
+  point), `travel`, `casino_bet`, `casino_win`. `can_capture` refuses in its own words; `travel_price` took 40 caps, once.
+- **85** The arrows move one number each and the rings turn one angle each; three rings on a container and a capture's safe, one on an NPC and a terminal, none on a safe zone; Ctrl+Z takes one drag back. A container leaning 30 and 20 and turned 45 stands so for both players,
+  opens, and is there with its contents after a restart.
+- **86** A file of batch 45 is read, its held points lapse. The safe is locked before and after, the reward comes once, a member opens it for a minute at the terminal while a stranger finds it locked, also by Quick Loot; a menu left open over the end takes nothing. An untaken reward stays. A
+  restart in the middle of the hold: lapsed on the minute. A house's owner comes in while a safe is open. "Held for" changed in the editor and published.
+- **87** Every case of 26.301's list, "Try it" too; the boxes come back from the server; Tab leaves the quests alone, at the topics and within a diagram.
+- **Ten netbots**, side by side with batch 45's program on the same bare world: 10.7 ms of work a frame against 10.4, 30 frames a second. With both clients and the owner's plugins 13 to 16 ms. No panic, no new error.
+
+**Not checked**: `house_sold` was not heard; a capture with the default 5 players for 15 minutes; two authors at one point.
+
+**Open**, all older than the batch: the smoke scenario `online-lua-scripts` fails on "the arena's damage hook" alone: the arena package lets players fight elsewhere since 26.158 (`pvp_elsewhere = true`), the scenario still
+expects a refusal. The words of a quest's reward and of the factions' window are the package's English in a Russian game. An admin's `/bounty clear` tells the giver that the bounty ran out. A point whose angle has more than one decimal counts as changed once it is picked in the editor.
