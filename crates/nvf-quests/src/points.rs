@@ -29,8 +29,19 @@ pub struct Point {
     pub z: f32,
     /// Degrees.
     pub yaw: f32,
+    /// How far what is put there leans: degrees about the world's x and y, as the game counts
+    /// a reference's own (`yaw` is its third). For things only: whoever stands there stands
+    /// upright.
+    #[serde(skip_serializing_if = "none")]
+    pub lean_x: f32,
+    #[serde(skip_serializing_if = "none")]
+    pub lean_y: f32,
     pub author: String,
     pub made: String,
+}
+
+fn none(v: &f32) -> bool {
+    *v == 0.0
 }
 
 // Its numbers are finite (`fits` sees to it).
@@ -42,7 +53,7 @@ const FAR: f32 = 10_000_000.0;
 impl Point {
     /// Whether it can be a place at all.
     pub fn fits(&self) -> bool {
-        [self.x, self.y, self.z, self.yaw].iter().all(|n| n.is_finite() && n.abs() <= FAR)
+        [self.x, self.y, self.z, self.yaw, self.lean_x, self.lean_y].iter().all(|n| n.is_finite() && n.abs() <= FAR)
     }
 
     /// The same place under the same name, whoever put it there and when.
@@ -111,6 +122,10 @@ mod tests {
         assert!(keep(&dir, p("???", 0.0)).is_err() && keep(&dir, p("con", 0.0)).is_err() && keep(&dir, p("a", f32::NAN)).is_err());
         let all = read(&dir);
         assert_eq!((all.len(), all["peschera_u_reki"].x), (1, 2.0));
+        // One that leans says so; the file of one that does not is as it was before.
+        assert!(!toml::to_string(&all["peschera_u_reki"]).unwrap().contains("lean"));
+        keep(&dir, Point { lean_x: -12.5, ..p("пещера у реки", 2.0) }).unwrap();
+        assert_eq!((read(&dir)["peschera_u_reki"].lean_x, read(&dir)["peschera_u_reki"].lean_y), (-12.5, 0.0));
         assert!(remove(&dir, "../x").is_err() && remove(&dir, "other").is_err());
         assert_eq!(remove(&dir, "Пещера у реки").as_deref(), Ok("peschera_u_reki"));
         assert!(read(&dir).is_empty());

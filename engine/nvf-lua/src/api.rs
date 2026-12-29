@@ -229,7 +229,7 @@ impl PlayerRef {
 }
 
 /// A teleport's or a spawn's place: a player handle, a reference's Editor ID, or a spot of
-/// a cell (`{cell = "MPArena", x =, y =, z =, yaw =}`, yaw in degrees).
+/// a cell (`{cell = "MPArena", x =, y =, z =, yaw =, lean_x =, lean_y =}`, degrees).
 fn target(v: Value) -> mlua::Result<Target> {
     match v {
         Value::UserData(u) => Ok(Target::Player(u.borrow::<PlayerRef>()?.session)),
@@ -241,11 +241,11 @@ fn target(v: Value) -> mlua::Result<Target> {
                 let v: Option<f64> = t.get(k)?;
                 match v {
                     Some(v) if v.is_finite() => Ok(v as f32),
-                    None if k == "yaw" => Ok(0.0),
+                    None if matches!(k, "yaw" | "lean_x" | "lean_y") => Ok(0.0),
                     _ => Err(mlua::Error::runtime(format!("a spot's {k}: a number"))),
                 }
             };
-            Ok(Target::Spot { cell, pos: [n("x")?, n("y")?, n("z")?], yaw: n("yaw")?.to_radians() })
+            Ok(Target::Spot { cell, pos: [n("x")?, n("y")?, n("z")?], yaw: n("yaw")?.to_radians(), lean: [n("lean_x")?.to_radians(), n("lean_y")?.to_radians()] })
         }
         _ => Err(mlua::Error::runtime("a place is a player, a reference's Editor ID or a spot {cell =, x =, y =, z =}")),
     }

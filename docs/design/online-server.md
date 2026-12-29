@@ -16039,3 +16039,26 @@ alone); nothing was run live.
 **For the batch's live check**: the tests of `nvf-lua`, `nvf-store` and `nvforever`'s `online::`, and the smoke scenario `online-lua-scripts` (four packages now). Then two clients with `pvp = 'on'`: a quest handed in, one with two answers pressed
 fast, a board job, a courier's parcel, a diagram's ending with a reward: each paid once, the items gone once. `/bounty` on the other player, the kill, the caps on the killer's account at the bank; one on a player who is away; the same after a
 restart; `/bounty clear`. A capture, a house bought and sold and a bet, with a package that logs their events; a trip with a `travel_price`; a zone round a point of the editor's.
+
+### 26.299 The editor's handles: three arrows, three rings, and a thing that leans (2026-12-29, claude/project-thread-c0wne7)
+
+The owner asked for a clearer handle in the page "World": along all three coordinates, and turns to every side. Until now there was one ring (the way it faces), one arrow (up) and the free drag over the ground.
+
+- **The arrows**: red X (east), green Y (north), blue Z (up), from what is picked, whatever it is. One moves along its axis alone; the other two numbers stay as they were written. The free drag of the thing itself stays.
+- **The rings**: about X, Y and Z in the same colours, the far half fainter. A thing turns from where the ring was taken, it does not jump to the pointer. A ring seen from its edge is held along its line. A yellow wedge shows
+  which way it faces. Under the pointer stands what a handle does, and while it is held how far it has gone.
+- **What leans**: containers (26.295) and a capture's chest (26.294): all three rings, and on the card "Leans about X", "Leans about Y" and "Set upright". NPCs, points, respawn points and a capture's terminal have the ring
+  about Z only: whoever stands there stands upright, and a terminal stands on its table. A safe zone is a ball and has the arrows only.
+- **The files**: `lean_x` and `lean_y` in `points/<id>.toml`, degrees about the world's x and y, as the game counts a reference's own angles (`yaw` is the third; `fnv_world::transform`, docs/spec-notes/world.md §4). Left
+  out where they are nought, so every file there is stays as it is.
+- **The server**: a script's spot has `lean_x` and `lean_y` (`nvf.world.spawn`); `lib/chests.luau` and `captures.rs` put the thing so. One that begins to lean is put anew, as one that is turned: a container has new loot, a
+  capture's chest keeps what is in it. Those that stand upright are not put anew by the update.
+- **Versions**: the editor and the server speak version **10**: every author's editor is updated together with the server and its `scripts\quests`. The game's protocol (215) and the database's schema (17) are as they were.
+
+**Checked**: clippy (`-D warnings`, all targets, release) of `nvf-quests`, `nvf-editor`, `nvf-lua` and `nvforever`; the sums of the turns and of the way along an axis apart from the code, on 20,000 random cases each.
+**Not checked**: the new test (`the_handles_move_along_and_turn_about_their_axis`) and the changed ones (`points`, `captures`) are written and not run (the owner: unit tests only in a batch); the window was not looked at, and no
+server was run.
+
+**For the batch's live check**: in the editor pick an NPC, a point, a safe zone, a container and a capture's chest: each has its arrows and rings as above; each arrow moves one number of the card; each ring turns the
+model the way the pointer goes, from above, from the side and from its edge; Ctrl+Z takes one drag back. Publish a container leaning 30 about X and 20 about Y, turned 45: in the game it stands as in the editor, for two
+players and after a restart of the server, and opens. A container from before the update keeps its contents.
