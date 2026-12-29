@@ -137,7 +137,7 @@ pub fn new_talk(game: &mut fnv_game::Game<'_>) -> bool {
         FormId(served_talk::FIRST + *numbers.entry(form).or_insert(next))
     };
     // A line of an NPC that is not in the world yet is nobody's.
-    let mut line = |l: &Line| served_talk::Line { id: number(l.form), speaker: people[l.who].unwrap_or(FormId(u32::MAX)), says: l.says.clone(), offers: l.offers.iter().map(|t| number(*t)).collect(), leaves: l.leaves };
+    let mut line = |l: &Line| served_talk::Line { id: number(l.form), speaker: people[l.who].unwrap_or(FormId(u32::MAX)), says: l.says.clone(), offers: l.offers.iter().map(|t| number(*t)).collect(), leaves: l.leaves, acts: l.acts };
     let greetings: Vec<_> = talk.greetings.iter().map(&mut line).collect();
     let lines: Vec<_> = talk.topics.iter().map(|t| line(&t.line)).collect();
     let topics: Vec<_> = talk.topics.iter().zip(lines).map(|(t, line)| served_talk::Topic { id: number(t.form), edid: t.edid.clone(), say: t.say.clone(), line }).collect();

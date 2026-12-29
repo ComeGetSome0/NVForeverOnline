@@ -24,6 +24,8 @@ pub struct Line {
     pub offers: Vec<u32>,
     /// It ends the conversation.
     pub leaves: bool,
+    /// It does so and moves the quest or a thing: Tab never says it.
+    pub acts: bool,
 }
 
 /// A topic: its number, the name the Lua knows it by, what the player says, and its line.
@@ -83,7 +85,7 @@ impl Talk {
                     (_, a) => a,
                 };
                 let say = said(t.say, &|| format!("the quest {}: what the player says", q.id))?;
-                topics.push(Topic { form: t.form, edid: t.edid.to_string(), say, line: Line { form: t.form + 1, who, says: answer, offers: t.then, leaves: t.leaves } });
+                topics.push(Topic { form: t.form, edid: t.edid.to_string(), say, line: Line { form: t.form + 1, who, says: answer, offers: t.then, leaves: t.leaves, acts: t.acts } });
             }
         }
         // Those made here greet with no quest too, and that is all.
@@ -100,7 +102,7 @@ impl Talk {
                 all.push(n.form + 1);
                 let say = said(&n.status_say, &|| format!("{}'s topic on how the quests stand", n.npc))?;
                 let answer = said(&n.status_answer, &|| format!("{}'s answer on how the quests stand", n.npc))?;
-                topics.push(Topic { form: n.form + 1, edid: n.status.clone(), say, line: Line { form: n.form + 2, who, says: says(&answer), offers: Vec::new(), leaves: false } });
+                topics.push(Topic { form: n.form + 1, edid: n.status.clone(), say, line: Line { form: n.form + 2, who, says: says(&answer), offers: Vec::new(), leaves: false, acts: false } });
             }
             choices.push(all);
         }
@@ -116,7 +118,7 @@ impl Talk {
         let mut greetings = Vec::new();
         for (who, (n, _)) in people.iter().enumerate() {
             let hello = said(&n.greeting, &|| format!("{}'s greeting", n.npc))?;
-            greetings.push(Line { form: n.form, who, says: says(&hello), offers: choices[who].clone(), leaves: choices[who].is_empty() });
+            greetings.push(Line { form: n.form, who, says: says(&hello), offers: choices[who].clone(), leaves: choices[who].is_empty(), acts: false });
         }
         Ok(Talk { people: people.iter().map(|(n, _)| (n.plugin.clone(), n.npc_form)).collect(), greetings, topics })
     }
@@ -185,6 +187,7 @@ mod tests {
         b.quests.get_mut("hides").unwrap().offer_bye = true;
         let t = Talk::of(&b, Lang::En).unwrap();
         assert_eq!(t.topics.iter().map(|t| t.line.leaves).collect::<Vec<_>>(), [true, false, false, false, false]);
+        assert!(t.topics.iter().all(|t| t.line.acts == t.line.leaves), "it takes the quest: no plain leaving");
         assert!(t.topics[0].line.offers.is_empty() && !t.topics[1].line.offers.is_empty());
     }
 

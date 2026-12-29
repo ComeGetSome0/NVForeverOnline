@@ -372,6 +372,8 @@ pub struct Topic<'a> {
     pub answer: Vec<&'a Words>,
     /// The conversation ends with the answer.
     pub leaves: bool,
+    /// It does so and moves the quest or a thing: never what a plain leaving (Tab) says.
+    pub acts: bool,
     /// The topics listed after it, and no other: a diagram's answers where its talk goes on.
     /// None: all that the NPC has.
     pub then: Vec<u32>,
@@ -534,12 +536,12 @@ impl Quest {
             let answers = |n: &Node| n.answers.iter().map(|a| a.form).collect::<Vec<_>>();
             for (i, n) in self.nodes.iter().enumerate().filter(|(_, n)| n.kind == Step::Talk) {
                 if !n.ask.is_empty() {
-                    out.push(Topic { part: Part::Ask(i), form: n.form, edid: &n.topic, who: &n.npc, say: &n.ask, answer: vec![&n.line], leaves: false, then: answers(n) });
+                    out.push(Topic { part: Part::Ask(i), form: n.form, edid: &n.topic, who: &n.npc, say: &n.ask, answer: vec![&n.line], leaves: false, acts: false, then: answers(n) });
                 }
                 for (k, a) in n.answers.iter().enumerate() {
                     let next = self.node(&a.next).filter(|_| !a.bye && self.goes_on(n, &a.next));
                     let answer = [Some(&a.reply), next.map(|t| &t.line)].into_iter().flatten().filter(|w| !w.is_empty()).collect();
-                    out.push(Topic { part: Part::Answer(i, k), form: a.form, edid: &a.topic, who: &n.npc, say: &a.say, answer, leaves: a.leaves(), then: next.map(answers).unwrap_or_default() });
+                    out.push(Topic { part: Part::Answer(i, k), form: a.form, edid: &a.topic, who: &n.npc, say: &a.say, answer, leaves: a.leaves(), acts: a.leaves() && a.acts(), then: next.map(answers).unwrap_or_default() });
                 }
             }
             return out;
@@ -552,7 +554,7 @@ impl Quest {
             (Part::Done, &self.done, done_by, &self.done_say, &self.done_answer, self.done_bye),
         ] {
             if !edid.is_empty() {
-                out.push(Topic { part, form: self.topic_form(part), edid, who, say, answer: vec![answer], leaves, then: Vec::new() });
+                out.push(Topic { part, form: self.topic_form(part), edid, who, say, answer: vec![answer], leaves, acts: leaves, then: Vec::new() });
             }
         }
         out

@@ -49,6 +49,9 @@ pub struct Line {
     pub offers: Vec<FormId>,
     /// It ends the conversation.
     pub leaves: bool,
+    /// It does more than that (a quest is taken, a thing handed in): it is no goodbye of the
+    /// list, so Tab does not say it and the game's own Goodbye is offered beside it.
+    pub acts: bool,
 }
 
 /// One topic to serve: what the player says, and its line.
@@ -83,6 +86,8 @@ pub struct ServedTalk {
     topics: HashMap<FormId, TopicDef>,
     by_edid: HashMap<String, FormId>,
     greetings: Vec<FormId>,
+    /// The lines that end the talk and do something ([`Line::acts`]).
+    acts: HashSet<FormId>,
     /// The topics linked from GREETING, those of the plugins included.
     linked: Vec<FormId>,
     /// The index of the plugin whose lines these stand for.
@@ -115,6 +120,9 @@ impl ServedTalk {
         let mut linked: Vec<FormId> = data.greeting.and_then(|g| data.linked_from.get(&g)).into_iter().flatten().copied().filter(|t| !s.replaced(*t)).collect();
         for (i, t) in topics.iter().enumerate() {
             s.infos.insert(t.line.id, info(&t.line, Some(t.id), data.greeting));
+            if t.line.acts {
+                s.acts.insert(t.line.id);
+            }
             s.topics.insert(t.id, TopicDef { form: t.id, edid: Some(t.edid.clone()), name: Some(t.say.clone()), topic_type: topic_type::TOPIC, order: (usize::MAX, i), ..Default::default() });
             s.by_edid.insert(t.edid.to_lowercase(), t.id);
             linked.push(t.id);
@@ -138,6 +146,11 @@ impl ServedTalk {
 
     pub(crate) fn topic(&self, id: &FormId) -> Option<&TopicDef> {
         self.topics.get(id)
+    }
+
+    /// Whether `id` is a line that does something as it ends the talk ([`Line::acts`]).
+    pub(crate) fn acts(&self, id: &FormId) -> bool {
+        self.acts.contains(id)
     }
 
     /// The topics linked from GREETING, when these change them.
@@ -221,7 +234,7 @@ impl Game<'_> {
         }
         let s = Arc::make_mut(&mut self.served);
         for (id, says) in texts.lines.into_iter().filter(|(i, _)| served(*i)) {
-            s.infos.insert(id, info(&Line { id, speaker: FormId(0), says, offers: Vec::new(), leaves: false }, None, None));
+            s.infos.insert(id, info(&Line { id, speaker: FormId(0), says, offers: Vec::new(), leaves: false, acts: false }, None, None));
         }
         for (id, name) in texts.topics.into_iter().filter(|(i, _)| served(*i)) {
             s.topics.insert(id, TopicDef { form: id, name: Some(name), topic_type: topic_type::TOPIC, ..Default::default() });

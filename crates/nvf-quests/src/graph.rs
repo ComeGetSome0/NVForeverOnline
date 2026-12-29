@@ -124,6 +124,12 @@ impl Answer {
         self.caps != 0 || self.xp != 0 || !self.give.is_empty()
     }
 
+    /// Whether choosing it does more than end the conversation: it leads on, or something
+    /// is taken or given.
+    pub fn acts(&self) -> bool {
+        !self.next.is_empty() || !self.take.is_empty() || self.pays()
+    }
+
     /// Whether the conversation ends with it.
     pub fn leaves(&self) -> bool {
         self.bye || self.next.is_empty()
@@ -521,7 +527,7 @@ mod tests {
         let told = check(&b, &f, Lang::En, None);
         assert!(told.iter().any(|p| p.node.as_deref() == Some("n1") && p.text.en.starts_with("Answer 1: the talk ends here")), "{told:?}");
         let talk = crate::talk::Talk::of(&b, Lang::En).unwrap();
-        let line = |a: &Answer| talk.topics.iter().find(|t| t.form == a.form).map(|t| (t.line.says.join("|"), t.line.leaves, t.line.offers.len())).unwrap();
+        let line = |a: &Answer| talk.topics.iter().find(|t| t.form == a.form).map(|t| (t.line.says.join("|"), t.line.leaves && t.line.acts, t.line.offers.len())).unwrap();
         let n = &b.quests["camp"].nodes;
         assert_eq!(line(&n[1].answers[0]), ("Good.".into(), true, 0));
         assert_eq!(line(&n[3].answers[0]), ("...".into(), true, 0));

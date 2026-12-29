@@ -119,7 +119,8 @@ pub struct Choice {
     pub prompt: bool,
     /// The line ends the conversation when it has been said (`Game::finish_line`): it has
     /// the Goodbye flag, or is the GOODBYE topic's and leads nowhere
-    /// (`Game::ends_conversation`).
+    /// (`Game::ends_conversation`). Not for a server's line that also does something
+    /// (`served_talk::Line::acts`): Tab picks a goodbye.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub goodbye: bool,
     /// The entry is shaded as already chosen: the actor said this line before and the
@@ -1342,7 +1343,7 @@ impl<'a> Game<'a> {
                 chars: if dumb { dv.topic(&topic).expect("topic").dumb_response.as_deref().unwrap_or("").chars().count() } else { dv.choice_text(topic, info).chars().count() },
                 dumb,
                 prompt: def.prompt.is_some(),
-                goodbye: self.ends_conversation(actor, topic, def),
+                goodbye: !self.served.acts(&info) && self.ends_conversation(actor, topic, def),
                 darkened: def.has(info_flag::ALWAYS_DARKEN) || (said && !def.has(info_flag::INFO_REFUSAL)),
                 challenge,
             });

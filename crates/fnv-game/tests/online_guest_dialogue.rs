@@ -303,7 +303,7 @@ fn a_served_line_is_said_there_and_read_here() {
     let f = fixture();
     let cashier = FormId(CASHIER_REF);
     let id = |n: u32| FormId(FIRST + n);
-    let line = |n, says: &[&str], offers: &[u32], leaves| Line { id: id(n), speaker: FormId(CASHIER), says: says.iter().map(|s| s.to_string()).collect(), offers: offers.iter().map(|o| id(*o)).collect(), leaves };
+    let line = |n, says: &[&str], offers: &[u32], leaves| Line { id: id(n), speaker: FormId(CASHIER), says: says.iter().map(|s| s.to_string()).collect(), offers: offers.iter().map(|o| id(*o)).collect(), leaves, acts: false };
     let mut server = game(&f, false);
     server.online_server = true;
     let me = server.world.place(FormId(CASHIER), Some(FormId(CELL)), [100.0, 0.0, 0.0], [0.0; 3], 1).unwrap();
@@ -355,6 +355,44 @@ fn a_served_line_is_said_there_and_read_here() {
     assert_eq!(server.set_served_talk(none), 1);
     show(&server, &mut client);
     assert!(server.talk_view(me).is_none() && client.dialogue.is_none() && client.dialogue_view().topic(&id(1)).is_none());
+}
+
+/// A server's line that ends the talk and does something is no goodbye of the list: the
+/// game's own is offered beside it, for Tab. One that only takes leave stands in for it.
+#[test]
+fn a_served_line_that_does_something_is_no_way_out() {
+    use fnv_game::served_talk::{Line, ServedTalk, Topic, FIRST};
+    let f = fixture();
+    let id = |n: u32| FormId(FIRST + n);
+    for acts in [true, false] {
+        let line = |n, offers: Vec<FormId>, leaves| Line { id: id(n), speaker: FormId(CASHIER), says: vec!["Well.".into()], offers, leaves, acts: leaves && acts };
+        let mut g = game(&f, false);
+        g.online_server = true;
+        let me = g.world.place(FormId(CASHIER), Some(FormId(CELL)), [100.0, 0.0, 0.0], [0.0; 3], 1).unwrap();
+        g.online_actors.insert(me, "Me".into());
+        let work = Topic { id: id(1), edid: "MPE_work_Offer".into(), say: "I will do it.".into(), line: line(2, Vec::new(), true) };
+        g.set_served_talk(ServedTalk::new(g.data, &[line(0, vec![id(1)], false)], &[work], "None.esp"));
+        g.with_subject(me, |g| g.start_dialogue(FormId(CASHIER_REF), None)).unwrap();
+        for _ in 0..20_000 {
+            if g.conversation_of(me).is_none_or(|c| !c.choices.is_empty()) {
+                break;
+            }
+            g.tick();
+        }
+        let got: Vec<_> = g.conversation_of(me).unwrap().choices.iter().map(|c| (c.info, c.goodbye)).collect();
+        assert_eq!(got.iter().find(|c| c.0 == id(2)), Some(&(id(2), !acts)));
+        assert_eq!(got.contains(&(FormId(I_BYE), true)), acts, "{got:X?}");
+        // Chosen, it ends the talk either way.
+        let at = got.iter().position(|c| c.0 == id(2)).unwrap();
+        g.with_subject(me, |g| g.choose(at)).unwrap();
+        for _ in 0..20_000 {
+            if g.conversation_of(me).is_none() {
+                break;
+            }
+            g.tick();
+        }
+        assert!(g.conversation_of(me).is_none());
+    }
 }
 
 /// On a server (`fnv_game::personal`) two players talk to the cashier at the same time,
