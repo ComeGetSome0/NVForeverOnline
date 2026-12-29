@@ -159,6 +159,12 @@ trap models read with `fnvtool nif decode`, the placed references read from the 
   - Not built: the other TrapMaceSCRIPT bases were not run (same code); jointed
     references other than activators (hanging lamps) stay held.
 
+- **Online**
+  - On an online server the traps are the server's: its game runs their scripts for the player
+    whose hand is on one and springs them for every player (`fnv_game::online::rigs`,
+    docs/design/online-server.md §26.306) [design]. The swinging traps are not among them:
+    their bodies are the drawing game's.
+
 ## 5. Checked
 
 - Smoke `traps-bear` (2026-10-21): south of Goodsprings the bear trap 0x0015834D's model

@@ -6495,9 +6495,9 @@ The stand-in gets no perk abilities from this (`wants_perk_sync` looks at `RefEx
 and teammates only): the character's abilities are already among its effects. Cheap per
 hit: one map lookup more than before; the frame compares the small perk maps.
 
-**Open**: a blast's hit on a stand-in has DT and DR taken twice, once in the blast's own
-step and again in the server's armour step (which has no `ArmourIn` for a blast); seen in the
-code while doing this, not changed here. Companion Nerve and Ferocious Loyalty stay off on
+**Open**: a blast's hit on a stand-in had DT and DR taken twice, once in the blast's own
+step and again in the server's armour step (which has no `ArmourIn` for a blast); mended in
+§26.306. Companion Nerve and Ferocious Loyalty stay off on
 the server (owner 2026-12-10: not needed online).
 
 **Live check for the batch**: `perk <player> Toughness` on the server console, then an NPC
@@ -16144,3 +16144,55 @@ data and one with the English, the server restarted on the way:
 
 **Open**, all older than the batch: the smoke scenario `online-lua-scripts` fails on "the arena's damage hook" alone: the arena package lets players fight elsewhere since 26.158 (`pvp_elsewhere = true`), the scenario still
 expects a refusal. The words of a quest's reward and of the factions' window are the package's English in a Russian game. An admin's `/bounty clear` tells the giver that the bounty ran out. A point whose angle has more than one decimal counts as changed once it is picked in the editor.
+
+### 26.306 Mines, charges and rigged traps are the server's (2026-12-29, claude/project-thread-8v5fxn)
+
+Owner, 2026-12-29: "mines and traps must be synchronised too". Protocol **218** (216 is §26.303's, 217 §26.305's; the number and this note's are to be agreed in the batch), schema 17 as before. Server and players update together.
+
+**What was wrong** [observed in the code]:
+
+- A thrown mine or a C-4 charge at rest was made in the thrower's own game only: nobody else saw it, no NPC of the server set it off, and other players walked over it unharmed. A placed mine was watched by every game by itself, so it blew at
+  different moments, or for one player alone. Disarmed on one screen, it stayed armed on the rest.
+- A rigged trap (bear trap, tripwire, pressure plate, rigged gun) is armed by its script's OnLoad and reads its box's button in GameMode; a player's game runs neither for the world's references, so online no trap could be disarmed. Each player's game fired the
+  traps' triggers itself, besides the server.
+- What a trap's script took off a player (`DamageActorValue`: a bear trap's teeth) was taken off its stand-in and never told to its game.
+- A gas cloud went off in the game of the player who shot it, not in the server's world.
+- The server's loaded interiors and worldspaces share coordinates, and a blast reached whoever stood at those coordinates in any of them. A mine put down in an interior that is not the server's own had no body, so it was never watched.
+
+**Now** the server's world has the one mine, trap and cloud; a player's game tells what its player did and shows what comes of it.
+
+- **Laying** (`Effect::MineLaid`): the thrown mine or charge flies in the thrower's game as before; where it comes to rest is told. The server checks that the PROJ is a mine or a charge, that the place is within 2500 units of the stand-in in its own space, and that it is
+  paid for: a throw its game told and no earlier mine used up, else one off the stand-in at once (`Hits::pay`, as a shot's; godmode pays nothing). It then makes one reference, owned by the stand-in, which every player gets by the stream.
+- **Watching** (`nvf_play::mines`): the server watches the mines of every place its players and NPCs are in, each mine the actors of its own place. A fuse that starts is told (`MineLit`): each game ticks and blinks, and the server's word ends it. A mine that a player put down is deleted
+  once it went off; the plugins' own stay disabled for the respawn's round.
+- **Whom a mine takes**: a player's mine spares that player and its companions, not other players, whatever their factions [design]. With `friendly-fire` off no player sets off another's. The blast is the owner's hits: the experience and the kill are its. The safe
+  zones, `friendly-fire` and the scripts' `can_damage` and `damage` hooks hold for it as for any hit of a player; a player's own mine hurts it whatever `friendly-fire` says.
+- **C-4** (`Detonate`): the detonator sets off the server's charges of that player, wherever they lie.
+- **Disarming a mine** (`RigTouched`, button -1): near and alive, by the same rules as offline (the Disarm Requires Skill tweak rolls on the server). The experience goes to that player, the item lies there for whoever takes it.
+- **Rigged traps** (`fnv_game::online::rigs`): the server runs the trap's OnActivate with the player as its subject and gathers what it would show; the player's game shows it from its own data and in its own language (`RigSays`), and the button goes back. Before the button is read
+  OnActivate runs once more, so a trap that another player sprang or disarmed meanwhile gives nothing. Known by the script alone (an activator whose script has OnActivate and GameMode and names the traps' quest 0x0002012B), so a plugin's trap made so is one too.
+- **Springing**: a player's game fires no trigger volume at all; the server fires them for every player's stand-in, dead ones left out. What a script takes off a player's health goes to its game as a hit's effect does (§26.73), off a limb as `Harmed`.
+- **Gas** (`GasHit`): a shot or a blast of a player's that reaches a cloud is told, and the server's cloud goes off with it as the attacker.
+- **Blasts by place** (`BlastIn`): each explosion on the server knows its place and reaches the actors, the things and the clouds of that one only. Mines and charges have a body in every loaded place. A blast's armour step on a player is taken once (it was twice, §26.74's
+  "Open"), and the server's blast on a player hurts its limbs too, as one of its own game would.
+
+**What the server refuses** is logged and audited as `mine`, `trap` or `gas` (`checks`), once a second a player and kind.
+
+**Not covered**: the swinging traps (0x000EA80D and 0x000EBA75: their bodies are the drawing game's); doors, containers and terminals a script rigs without the traps' quest; a player who comes while a fuse burns sees the mine but not its ticking; a mine a player laid
+does not survive a restart of the server; NPCs still put no mines down. A blast is drawn for players in another place at the same coordinates, as before.
+
+**Checked**: clippy with `-D warnings` of `fnv-game`, `nvf-net`, `nvf-play` and `nvforever`, all targets. Tests written and not run (they are the batch's): `fnv-game` `online_rigs` (4) and `a_mine_spares_its_owners_side`, `nvf-net` the effects' round trip,
+`nvforever` `traps::` (3). Nothing was built or run live.
+
+**For the batch's live check**, a server and two clients:
+
+1. A lays a frag mine: B sees it at the same place, a glowing light on both. B walks up: it ticks on both screens, blows once, B is hurt once, and the damage number is A's. With `friendly-fire = off` B walks over it unharmed.
+2. A lays one and stands on it: nothing. An NPC walks onto it: it blows, A gets the experience.
+3. B disarms A's mine: gone for both, the item lies there once, whoever takes it has it alone.
+4. C-4: A puts two down, walks off, presses the detonator: both blow for both players.
+5. A placed mine field (Nipton road): one mine blows once for both. One shot by B goes off for A too.
+6. A bear trap: A disarms it (the box, the skill's refusal below the requirement), and B's copy is disarmed; another springs under B: health and leg go down on B's screen, and stay so after the next sync.
+7. A tripwire with a rigged shotgun (Nipton, NiptonHouse8Paranoid): sprung by A, B hears and sees it; the shot hurts A once.
+8. A gas cloud shot by A burns for both.
+9. A mine in an interior with a player at the same coordinates outdoors: the one outdoors is not hurt.
+10. `server.log`: no `mine`, `trap` or `gas` refusals of honest play; the frame's time with some twenty mines laid.

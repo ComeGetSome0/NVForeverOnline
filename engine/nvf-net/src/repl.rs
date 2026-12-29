@@ -2376,7 +2376,35 @@ pub enum Effect {
     /// Guest to host: a burning shot or blast of the guest's own (object effect `item`)
     /// landed at `pos`; the host lights the grass there as for its own.
     GrassLanded { pos: [f32; 3], item: u32 },
+    /// Server to its players (online-server.md §26.306): the fuse of mine `reference` burns
+    /// from now, `secs` long. Their games tick and blink it; when it goes off is the
+    /// server's word (its [`Value::Enabled`], its blast).
+    MineLit { reference: u32, secs: f32 },
+    /// Player to server (§26.306): a mine or a charge the player threw (PROJ `proj`) came to
+    /// rest at `pos`, facing `heading`. The server checks it and puts the one mine of the
+    /// world there, which comes back as any reference it made ([`Value::Exists`]).
+    MineLaid { proj: u32, pos: [f32; 3], heading: f32 },
+    /// Player to server (§26.306): its detonator was pressed: its charges at rest go off.
+    Detonate,
+    /// Player to server (§26.306): a hand on a mine or on a rigged trap. `button`: -1 for
+    /// the activation itself, otherwise the button pressed in the box the server's
+    /// [`Effect::RigSays`] put up.
+    RigTouched { reference: u32, button: i8 },
+    /// Server to one player (§26.306): what the trap's script says to it: message `message`
+    /// of the plugins with its numbers, shown by the player's own game. An answer to a box
+    /// with buttons goes back as [`Effect::RigTouched`].
+    RigSays { reference: u32, message: u32, numbers: Vec<f32> },
+    /// Player to server (§26.306): a shot or a blast of the player's own reached gas cloud
+    /// `reference`, by `weapon`; `spark`: a gun fired inside it, or a blast.
+    GasHit { reference: u32, weapon: u32, spark: bool },
+    /// Server to one player (§26.306): a trap (or another script of the server's world)
+    /// hurt a limb of it: its condition `av` (an actor value) down by `amount`, taken from
+    /// its stand-in already. Health goes as a hit's effect does (§26.73).
+    Harmed { by: u32, av: u8, amount: f32 },
 }
+
+/// The numbers one [`Effect::RigSays`] carries at most: a message's own most.
+pub const RIG_NUMBERS_MAX: usize = 9;
 
 pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
@@ -2528,6 +2556,46 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                 }
                 rec.extend_from_slice(&item.to_le_bytes());
             }
+            Effect::MineLit { reference, secs } => {
+                rec.push(24);
+                rec.extend_from_slice(&reference.to_le_bytes());
+                rec.extend_from_slice(&secs.to_le_bytes());
+            }
+            Effect::MineLaid { proj, pos, heading } => {
+                rec.push(25);
+                rec.extend_from_slice(&proj.to_le_bytes());
+                for v in pos.iter().chain([heading]) {
+                    rec.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            Effect::Detonate => rec.push(26),
+            Effect::RigTouched { reference, button } => {
+                rec.push(27);
+                rec.extend_from_slice(&reference.to_le_bytes());
+                rec.push(*button as u8);
+            }
+            Effect::RigSays { reference, message, numbers } => {
+                rec.push(28);
+                rec.extend_from_slice(&reference.to_le_bytes());
+                rec.extend_from_slice(&message.to_le_bytes());
+                let n = numbers.len().min(RIG_NUMBERS_MAX);
+                rec.push(n as u8);
+                for v in &numbers[..n] {
+                    rec.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            Effect::GasHit { reference, weapon, spark } => {
+                rec.push(29);
+                rec.extend_from_slice(&reference.to_le_bytes());
+                rec.extend_from_slice(&weapon.to_le_bytes());
+                rec.push(u8::from(*spark));
+            }
+            Effect::Harmed { by, av, amount } => {
+                rec.push(30);
+                rec.extend_from_slice(&by.to_le_bytes());
+                rec.push(*av);
+                rec.extend_from_slice(&amount.to_le_bytes());
+            }
         }
         if cur.len() + rec.len() > max && cur.len() > 1 {
             out.push(std::mem::replace(&mut cur, vec![kind::EFFECTS]));
@@ -2605,6 +2673,17 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
                 Effect::Here { serial, npcs: (0..n).map(|_| r.u32()).collect::<Option<Vec<u32>>>()? }
             }
             10 => Effect::GrassLanded { pos: [r.f32()?, r.f32()?, r.f32()?], item: r.u32()? },
+            24 => Effect::MineLit { reference: r.u32()?, secs: r.f32()? },
+            25 => Effect::MineLaid { proj: r.u32()?, pos: [r.f32()?, r.f32()?, r.f32()?], heading: r.f32()? },
+            26 => Effect::Detonate,
+            27 => Effect::RigTouched { reference: r.u32()?, button: r.u8()? as i8 },
+            28 => {
+                let (reference, message, n) = (r.u32()?, r.u32()?, r.u8()?);
+                (usize::from(n) <= RIG_NUMBERS_MAX).then_some(())?;
+                Effect::RigSays { reference, message, numbers: (0..n).map(|_| r.f32()).collect::<Option<Vec<f32>>>()? }
+            }
+            29 => Effect::GasHit { reference: r.u32()?, weapon: r.u32()?, spark: r.u8()? != 0 },
+            30 => Effect::Harmed { by: r.u32()?, av: r.u8()?, amount: r.f32()? },
             9 => Effect::GrassFire { x: r.u32()? as i32, y: r.u32()? as i32, z: r.f32()?, fire: r.u32()?, item: r.u32()?, by: r.u32()?, secs: r.f32()? },
             _ => return None,
         });
@@ -3487,6 +3566,15 @@ mod tests {
             Effect::GrassFire { x: -1052, y: 21, z: 8123.5, fire: 3, item: 0x0004_4B30, by: 0, secs: 6.25 },
             Effect::GrassFire { x: 4, y: -9, z: -12.0, fire: 1, item: 0x0004_4B30, by: 0x0010_4C80, secs: 0.0 },
             Effect::GrassLanded { pos: [-67900.5, 1630.0, 8410.25], item: 0x0004_4B30 },
+            Effect::MineLit { reference: 0x0010_4C16, secs: 1.25 },
+            Effect::MineLaid { proj: 0x0001_2345, pos: [-67900.5, 1630.0, 8410.25], heading: 1.5 },
+            Effect::Detonate,
+            Effect::RigTouched { reference: 0x0010_4C16, button: -1 },
+            Effect::RigTouched { reference: 0x0010_4C16, button: 1 },
+            Effect::RigSays { reference: 0x0010_4C16, message: 0x0001_2346, numbers: vec![35.0] },
+            Effect::RigSays { reference: 0x0010_4C16, message: 0x0001_2347, numbers: Vec::new() },
+            Effect::GasHit { reference: 0x0010_4C16, weapon: 0x0001_2348, spark: true },
+            Effect::Harmed { by: 0x0010_4C16, av: 29, amount: 45.0 },
         ];
         let items = pack_effects(&e, 1100);
         assert_eq!(unpack_effects(&items[0]).unwrap(), e);

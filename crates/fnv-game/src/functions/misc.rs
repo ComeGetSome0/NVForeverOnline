@@ -14,6 +14,14 @@ use rand_core::RngCore;
 /// (#2925). Duration does nothing [documented: GECK wiki ShowMessage notes].
 pub fn show_message(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let m = a.form(0)?;
+    let vars = message_vars(a);
+    put_message(g, m, &vars, ctx.self_ref, MessageBox::owner_of(ctx.inst, &ctx.unit))?;
+    none()
+}
+
+/// [`show_message`] of message `m` with the numbers `vars`, shown by reference `by` and
+/// answered to `owner` ([`MessageBox::owner`]).
+pub(crate) fn put_message(g: &mut Game, m: fnv_sim::FormId, vars: &[f64], by: Option<fnv_sim::FormId>, owner: String) -> Result<(), String> {
     let def = g.data.messages.get(&m).ok_or_else(|| format!("{} is not a message", g.data.name(m)))?;
     // SetMessageFlags' Message Box bit (`nvse_jip6`).
     let (text, buttons, is_box) = (def.text.clone(), def.buttons.clone(), g.message_flags(m) & 1 != 0);
@@ -21,22 +29,27 @@ pub fn show_message(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     // "A disabled message will never be displayed by the game" [documented:
     // SetMessageDisabled].
     if g.message_disabled(m) {
-        return none();
+        return Ok(());
+    }
+    // A trap's script run for a player of an online server: its player's game shows it
+    // (`crate::online::rigs`).
+    if let Some(run) = g.rigs.run.as_mut() {
+        run.say(m, vars.to_vec(), !buttons.is_empty());
+        return Ok(());
     }
     // An online guest is in the host's game: the DLCs' "has been loaded" start messages
     // its own start quests show are not for it (owner, 2026-11-08, queue item 83). Its
     // own save keeps none of this session's quest stages, so it sees them in its own game.
     if g.is_remote_client && g.data.edid_of.get(&m).is_some_and(|e| dlc_start_message(e)) {
-        return none();
+        return Ok(());
     }
     // Too few variables for the text: the message does not show [documented: GECK wiki
     // ShowMessage notes]. Button texts take no variables [documented: same notes].
-    let vars = message_vars(a);
     let text = match text {
-        Some(t) => Some(format_message(&t, &vars).ok_or_else(|| format!("{} needs more variables than given", g.data.name(m)))?),
+        Some(t) => Some(format_message(&t, vars).ok_or_else(|| format!("{} needs more variables than given", g.data.name(m)))?),
         None => None,
     };
-    let hidden = g.hidden_buttons(m, ctx.self_ref);
+    let hidden = g.hidden_buttons(m, by);
     // A box without buttons shows a default OK button [documented: GECK wiki ShowMessage
     // notes], which answers button 0 (#2925) [hypothesis: the default button counts as
     // index 0, as GetButtonPressed numbers the buttons from zero; inferred from SCPT
@@ -47,8 +60,7 @@ pub fn show_message(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     // information box shown behind it]. A corner notification has none: −1.
     let choice_waits = g.message_box.as_ref().is_some_and(|b| b.buttons > 0 && b.waiting());
     if !buttons.is_empty() || (is_box && !choice_waits) {
-        let owner = Some(MessageBox::owner_of(ctx.inst, &ctx.unit));
-        g.message_box = Some(MessageBox { message: m, buttons: buttons.len(), pressed: None, owner, hidden: hidden.clone() });
+        g.message_box = Some(MessageBox { message: m, buttons: buttons.len(), pressed: None, owner: Some(owner), hidden: hidden.clone() });
     }
     // Player character string codes (`&PCName;` …) [documented: ext-format.md §6].
     let text = text.map(|t| g.expand_codes(&t));
@@ -69,7 +81,7 @@ pub fn show_message(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
         };
         g.queue_corner_message(&shown, &icon, seconds.map_or(crate::nvse_hud::CORNER_SECONDS, f64::from));
     }
-    none()
+    Ok(())
 }
 
 /// The DLC start quests' messages: Dead Money's (NVDLC01LoadedMsg, NVDLC01DownloadMessage),
@@ -119,6 +131,9 @@ fn message_vars(a: &Args) -> Vec<f64> {
 /// GetButtonPressed pages; the `--play` integration saw an unrelated script (Doc
 /// Mitchell's chemistry set) take every box's button while the button was global].
 pub fn get_button_pressed(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    if let Some(run) = g.rigs.run.as_mut() {
+        return Ok(Value::Num(f64::from(run.button())));
+    }
     let me = MessageBox::owner_of(ctx.inst, &ctx.unit);
     if let Some(m) = g.message_box.as_ref() {
         if let (Some(b), true) = (m.pressed, m.owner.as_ref().is_none_or(|o| *o == me)) {

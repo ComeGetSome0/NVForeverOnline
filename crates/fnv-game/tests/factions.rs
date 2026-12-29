@@ -1830,6 +1830,12 @@ fn a_mine_spares_its_owners_side() {
     assert!(spares(&g, Some(0x14), 0x14));
     assert!(!spares(&g, Some(0x14), LOAFER_REF));
     assert!(!spares(&g, None, BANDIT_REF));
+    // An online player's spares its player, and nobody else but companions, whatever the
+    // factions its stand-in is of (online-server.md §26.306).
+    assert!(spares(&g, Some(LEADER_REF), BANDIT_REF));
+    g.online_actors.insert(FormId(LEADER_REF), "One".into());
+    assert!(spares(&g, Some(LEADER_REF), LEADER_REF));
+    assert!(!spares(&g, Some(LEADER_REF), BANDIT_REF));
 }
 
 /// A frag grenade's blast (FalloutNV.esm GrenadeFragExplosion: 125 damage, no object

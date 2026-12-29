@@ -53,6 +53,8 @@ const DIGEST_EVERY: f32 = 3.0;
 /// A reference changed this recently is in flight, not out of step (`Repl::sent_at`)
 /// [engineering choice: two digests].
 const SETTLE: f32 = 2.0 * DIGEST_EVERY;
+/// The server's players' mines and traps waiting to be judged at most (a world loading).
+const TRAPS_ASKED_MAX: usize = 512;
 /// How often each side writes its perf line.
 const PERF_EVERY: f32 = 5.0;
 /// A player's area: its interior cell, or this far around it outdoors (game units).
@@ -139,6 +141,7 @@ impl HostStream {
     /// (`sessions::release`).
     pub(in crate::online) fn forget(&mut self, slot: SessionId) {
         self.loose_in.retain(|(id, _)| *id != slot);
+        self.traps_asked.retain(|(id, _)| *id != slot);
         self.anims_for.retain(|id| *id != slot);
         self.grass_for.retain(|id| *id != slot);
         self.sync_asked.retain(|a| a.id != slot);
@@ -244,6 +247,9 @@ pub(super) struct Repl {
     /// The host's: grass patches its fires lit, for the guests ([`grass_fire_out`]); a
     /// guest's: those the host sent, to burn here ([`grass_fire_in`]).
     pub(crate) grass_lit: Vec<Effect>,
+    /// A player's game: the server's word of mines and traps (`Effect::MineLit`,
+    /// `RigSays`, `Harmed`), taken by `client::traps` (§26.306).
+    pub(crate) traps_in: Vec<Effect>,
     /// A guest's: the NPCs the host listed for the answer of this serial (`Effect::Here`).
     pub(super) here_in: (u32, HashSet<u32>),
     /// A guest's: the serial of the host's last answer to its `Effect::Sync`, once the
@@ -341,6 +347,10 @@ pub(in crate::online) struct HostStream {
     /// The host's: the guests' burning landings ([`grass_fire_out`] hands them to the
     /// fires here).
     pub(crate) grass_asked: Vec<nvf_play::grass_fire::Landed>,
+    /// The server's: what its players did with mines, charges, rigged traps and gas clouds
+    /// (`Effect::MineLaid`, `Detonate`, `RigTouched`, `GasHit`), judged and done by
+    /// `server::traps` (§26.306).
+    pub(in crate::online) traps_asked: Vec<(SessionId, Effect)>,
     /// The host's: guests to send every patch burning or burnt out now
     /// (`Fires::snapshot`): one whose stream started (a join), and one that asked for the
     /// syncing screen's answer, standing in its place with its cells loaded.
@@ -488,7 +498,8 @@ fn world_values(world: &fnv_sim::World, r: FormId) -> Option<Vec<Value>> {
     // §26.50: before, its Enabled and Place went first and were dropped on a guest that
     // had no such reference yet).
     if let (false, Some((cell, pos, rot, _))) = (actor, at) {
-        if r.is_dynamic() && !item && !matches!(data, Some(fnv_sim::forms::BaseData::Projectile { .. })) {
+        // Not a round lying where it hit; a mine or a charge put down is one (§26.306).
+        if r.is_dynamic() && !item && !(matches!(data, Some(fnv_sim::forms::BaseData::Projectile { .. })) && st.is_some_and(|s| s.shot)) {
             out.push(Value::Exists { base: base.0, cell: cell.map_or(0, |c| c.0), pos, rot });
         }
     }
@@ -925,6 +936,12 @@ fn host_inbox(online_state: &mut OnlineState, talk: Talk<'_>, vet: &mut crate::o
                                 }
                             }
                             h.grass_asked.push(nvf_play::grass_fire::Landed { point: pos, item: FormId(item), by: None });
+                            continue;
+                        }
+                        if matches!(e, Effect::MineLaid { .. } | Effect::Detonate | Effect::RigTouched { .. } | Effect::GasHit { .. }) {
+                            if h.traps_asked.len() < TRAPS_ASKED_MAX {
+                                h.traps_asked.push((id, e));
+                            }
                             continue;
                         }
                         if let Effect::Sync { serial, done: false, place, feet, .. } = e {
@@ -1590,7 +1607,9 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                                 Effect::Broke { reference, before, after } => r.broke_in.push((reference, i32::from(before), i32::from(after))),
                                 Effect::GrassFire { .. } => r.grass_lit.push(e),
                                 // Guest to host only.
-                                Effect::GrassLanded { .. } => {}
+                                Effect::GrassLanded { .. } | Effect::MineLaid { .. } | Effect::Detonate | Effect::RigTouched { .. } | Effect::GasHit { .. } => {}
+                                // The server's mines and traps (`client::traps`, §26.306).
+                                Effect::MineLit { .. } | Effect::RigSays { .. } | Effect::Harmed { .. } => r.traps_in.push(e),
                                 Effect::Here { serial, npcs } => {
                                     if r.here_in.0 != serial {
                                         r.here_in = (serial, HashSet::new());

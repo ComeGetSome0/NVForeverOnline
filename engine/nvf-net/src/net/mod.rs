@@ -270,7 +270,12 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// 215 (26.293, the capture points): a window may have pages and a map with marks
 /// (`repl::WindowView::tabs`, `map`), and a player is told of the capture it stands in
 /// (`repl::Faction::Capture`). A game of 214 would drop every window.
-pub const VERSION: u16 = 215;
+/// 218 (26.306, mines and traps): 216 and 217 are other branches' (26.303, 26.305). Mines,
+/// charges, traps and gas clouds are the server's: a player's game tells the ones it lays, its
+/// detonator, its hand on a rigged thing and its shots at gas (`repl::Effect::MineLaid`,
+/// `Detonate`, `RigTouched`, `GasHit`), and is told the fuses, the trap's words and the harm
+/// (`MineLit`, `RigSays`, `Harmed`). A side of 215 would drop them.
+pub const VERSION: u16 = 218;
 /// A game's state sent for this long with none newer is its last again: it is behind a
 /// loading screen, or stalled ([`more_flag::STILL`]) [design: longer than a slow frame].
 const STATE_OLD: Duration = Duration::from_millis(500);

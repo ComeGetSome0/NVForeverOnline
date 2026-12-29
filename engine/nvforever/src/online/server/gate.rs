@@ -297,7 +297,7 @@ fn progress_check(p: &net::Progress) -> Option<Check> {
         P::Intents { .. } => by("holds: each intent against the stand-in's items (holdings.rs)"),
         P::InvCheck { .. } => by("none: a checksum the server answers with its own items"),
         P::Gain { .. } => by("reach, rules: the reference near the stand-in and what it gives (characters.rs)"),
-        P::Hurt { .. } => gap("bound: a loss only, within a bound (characters.rs)", "fire, traps and water indoors are the player's word; falls and drowning outdoors are the server's (§26.187)"),
+        P::Hurt { .. } => gap("bound: a loss only, within a bound (characters.rs)", "fire, swinging traps and water indoors are the player's word; falls and drowning outdoors are the server's (§26.187)"),
         P::LevelUp { .. } => by("rules: the level-up by the game's rules (characters.rs)"),
         P::Special { .. } => by("rules: a point a perk opened (characters.rs)"),
     })
@@ -327,7 +327,7 @@ pub fn check_of(e: &Event) -> Option<Check> {
             Some(repl::kind::WAGER) => by("holds, bound: stakes against the stand-in's items, the house's limits (wagers.rs)"),
             Some(repl::kind::CARRY) => by("reach: a loose object near, put down within reach (checks.rs)"),
             Some(repl::kind::DIGEST) => by("none: it only asks for what the server holds again"),
-            Some(repl::kind::EFFECTS) => by("reach, holds: a grass fire near, of what it holds or spent (checks.rs); a syncing ask changes nothing"),
+            Some(repl::kind::EFFECTS) => by("reach, holds: a grass fire, a mine laid, a gas cloud and a trap near, of what it holds or spent (checks.rs, traps.rs); a syncing ask changes nothing"),
             Some(repl::kind::GM) => by("role: an admin's alone (the gate, gm.rs)"),
             Some(repl::kind::TERM) => by("reach: a terminal or banker near; sums by the server's books (terminals.rs, bank.rs)"),
             Some(repl::kind::WINDOW) => by("rules: only a window the server's script opened for it (scripting.rs)"),

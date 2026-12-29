@@ -1189,6 +1189,16 @@ pub(crate) fn activate(
         }
         return;
     }
+    // On an online server a mine is disarmed there, and so is a trap whose script asks what
+    // to do with it (`fnv_game::online::rigs`, online-server.md §26.306): the server answers.
+    if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.is_remote_client) {
+        let r = FormId(t.form_id);
+        if t.action == Action::Disarm || crate::script::with_world(rt, &mut sim, |rt| rt.game.is_rigged(r)) {
+            rt.game.rigs.asks.push((r, None));
+            info!("activate 0x{:08X} {} ({}): the server is asked", t.form_id, t.name, t.action.label());
+            return;
+        }
+    }
     // The player's tweak: a mine's disarm is a roll on the player's skill against the
     // mine's skill requirement, and a failed one may set it off [design: docs/design/tweaks.md].
     if t.action == Action::Disarm {
@@ -1209,7 +1219,7 @@ pub(crate) fn activate(
                 if roll() < explode {
                     info!("activate 0x{:08X} {}: the disarm fails and sets it off ({disarm:.0} % to disarm, {explode:.0} % to go off; tweak)", t.form_id, t.name);
                     if let Some(m) = mines.as_mut() {
-                        m.set_off.push(FormId(t.form_id));
+                        m.set_off.push((FormId(t.form_id), FormId::PLAYER_REF));
                     }
                 } else {
                     info!("activate 0x{:08X} {}: the disarm fails ({disarm:.0} % to disarm; tweak)", t.form_id, t.name);

@@ -1319,6 +1319,38 @@ impl PhysState {
         }
     }
 
+    /// The physics space of the place `cell` is in, 0 for the played one: an extra
+    /// interior's or another worldspace's (an online server's players', P8). Places in
+    /// different spaces share coordinates, so nothing in one is near anything in another.
+    pub fn space_of_place(&self, world: &fnv_sim::World<'_>, cell: Option<FormId>) -> u8 {
+        let Some(c) = cell else { return 0 };
+        if let Some(&s) = self.extra_interiors.get(&c.0) {
+            return s;
+        }
+        world.placed.world_of(c).and_then(|w| self.extra_worlds.get(&w.0)).map_or(0, |e| e.0)
+    }
+
+    /// [`PhysState::space_of_place`] where reference `r` is.
+    pub fn space_of_reference(&self, world: &fnv_sim::World<'_>, r: FormId) -> u8 {
+        self.space_of_place(world, world.peek(r).map(|s| s.cell).or_else(|| world.placed.get(r).map(|p| p.cell)).flatten())
+    }
+
+    /// The loaded physics cell a created reference stands in: the played space's, or for a
+    /// mine or a charge an extra interior's or worldspace's too (an online server's players
+    /// lay them wherever they are; other created things keep to the played space)
+    /// [design, online-server.md §26.306].
+    fn created_cell(&self, index: &fnv_world::WorldIndex, world: &fnv_sim::World<'_>, s: &fnv_sim::world::RefState) -> Option<PhysCell> {
+        dropped::phys_cell(index, self.worldspace, self.space, s).or_else(|| {
+            if !matches!(world.forms.get(s.base).map(|b| &b.data), Some(fnv_sim::forms::BaseData::Projectile { .. })) {
+                return None;
+            }
+            match dropped::render_cell(index, s)? {
+                crate::RenderCell::Interior(i) => self.extra_interiors.contains_key(&i).then_some(PhysCell::Interior(i)),
+                crate::RenderCell::Exterior { world: w, x, y } => self.extra_worlds.contains_key(&w).then_some(PhysCell::World(w, x, y)),
+            }
+        })
+    }
+
     /// What preparing a cell reads.
     fn job(&self, d: &PlayData, cell: PhysCell) -> Job {
         let (record, persistent) = match cell {
@@ -1444,12 +1476,11 @@ impl PhysState {
         }
         // Dropped items: the simulation's created references standing in this cell
         // (FormIDs above every placed one, so the order stays by FormID).
-        let (space, world) = (self.space, self.worldspace);
         let created: Vec<u32> = ctx
             .sim
             .world
             .created()
-            .filter(|(_, s)| dropped::present(s) && !fnv_game::ai::is_actor_base(ctx.sim.world.forms, s.base) && dropped::phys_cell(d.index, world, space, s) == Some(cell))
+            .filter(|(_, s)| dropped::present(s) && !fnv_game::ai::is_actor_base(ctx.sim.world.forms, s.base) && self.created_cell(d.index, &ctx.sim.world, s) == Some(cell))
             .map(|(id, _)| id.0)
             .collect();
         for r in created {
@@ -1928,7 +1959,7 @@ impl PhysState {
     /// with it.
     fn sync_created(&mut self, ctx: &LoadCtx, id: u32) {
         let s = ctx.sim.world.peek(FormId(id)).filter(|s| dropped::present(s));
-        let cell = s.and_then(|s| dropped::phys_cell(ctx.d.index, self.worldspace, self.space, s)).filter(|c| self.cells.contains_key(c));
+        let cell = s.and_then(|s| self.created_cell(ctx.d.index, &ctx.sim.world, s)).filter(|c| self.cells.contains_key(c));
         match cell {
             None => {
                 if self.world.remove_ref(id) {
@@ -2049,7 +2080,13 @@ impl PhysState {
             s.pos[2],
             joined.map_or_else(String::new, |(n, _)| format!(": the model's {n} dynamic bodies joined into one"))
         );
-        if dynamic {
+        // In its cell's own space (`extra_interiors`), as the cell's placed references; what
+        // looks for the ground under a drop looks in the played one.
+        let space = self.ref_cell.get(&id).map_or(0, |&c| self.space_of_cell(c));
+        if space != 0 {
+            self.world.set_ref_space(id, space);
+        }
+        if dynamic && space == 0 {
             if let Some(from) = s.dropped_from {
                 self.pull_back_from_wall(id, from);
             }

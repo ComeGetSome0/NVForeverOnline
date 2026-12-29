@@ -20,6 +20,7 @@ pub(super) mod party;
 pub(super) mod plugin_sync;
 pub(super) mod stash;
 pub(super) mod terminals;
+pub(super) mod traps;
 pub(super) mod voice;
 pub(super) mod chat;
 pub(super) mod gm;
@@ -81,6 +82,9 @@ pub(super) fn add(app: &mut App) {
         // The server's Hardcore mode and this player's godmode (`standing`, §26.25).
         .add_systems(Update, standing::standing_client.after(replication::replicate))
         .add_systems(Update, standing::equip_client.after(replication::replicate))
+        // The server's mines, charges, rigged traps and gas clouds: what this player does
+        // with them, and what the server says of them (`traps`, §26.306).
+        .add_systems(Update, traps::traps_client.after(replication::replicate).before(nvf_play::PlaySet::Ui))
         // Voice chat (`voice`, §26.145): this player's voice sent, the others' heard and their
         // mouths moved.
         .add_systems(Update, voice::voice_client.after(replication::replicate).after(take_events))

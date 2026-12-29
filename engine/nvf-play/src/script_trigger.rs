@@ -91,20 +91,16 @@ pub struct Triggers {
     guest: bool,
     /// This game has been an online guest's (`Game::is_remote_client` set) since it joined.
     was_guest: bool,
-    /// Candidates whose volumes come from their model's trigger shapes (traps: bear
-    /// traps, tripwires, pressure plates), not from a placed primitive.
-    from_model: std::collections::HashSet<FormId>,
 }
 
 impl Triggers {
     /// Whether this frame's story triggers are held because this game is an online guest's
     /// (`fnv_game::Game::is_remote_client`). The host's world runs the world's scripts: its
-    /// stand-in for the guest enters the host's triggers there. Held are the placed
-    /// volumes (XPRM primitives, the level designers' story triggers); a trap's trigger
-    /// from its model still fires here for the guest's own player only, so a guest who
-    /// steps on a bear trap is hit (the host's stand-in enters no trap, scene-stalls'
-    /// side) [design, with scene-stalls 2026-11-08]; the guest's NPCs follow the host's
-    /// and fire nothing. A guest's own copy of a
+    /// stand-in for the guest enters the host's triggers there, the placed volumes (XPRM
+    /// primitives, the level designers' story triggers) and the traps' from their models
+    /// alike. Until 2026-12-29 a trap still fired in the guest's game too: a bear trap was
+    /// sprung on its own screen only, and hurt it twice (online-server.md §26.306). A
+    /// guest's own copy of a
     /// trigger running for its own player locked every control at Old World Blues' slide
     /// show (`DisablePlayerControls` with no quest check, and the EnablePlayerControls that
     /// ends it only comes from the quest the guest's game never runs) and killed the
@@ -263,8 +259,9 @@ fn actors(rt: &mut Runtime, phys: &PhysState, player: Capsule) -> Vec<(FormId, C
         let k = (fnv_game::functions::scale_of(g, r) as f32).max(0.0);
         out.push((r, Capsule { feet, radius: npc.radius * k, height: npc.height * k }));
     }
-    // The other players' actors, which set off the online random encounters (item 131).
-    for &r in g.online_actors.keys() {
+    // The other players' actors, which set off the online random encounters (item 131) and
+    // the traps.
+    for &r in g.online_actors.keys().filter(|r| !g.is_dead(**r)) {
         if let Some(s) = g.world.peek(r).filter(|s| s.cell.is_some_and(|c| g.loaded_cells.contains(&c))) {
             out.push((r, Capsule { feet: s.pos, radius: npc.radius, height: npc.height }));
         }
@@ -304,9 +301,6 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
         if rt.triggers.waiting.get(&r).is_some_and(|l| matches!(l, Lookup::Model(.., at) if *at != pose)) {
             rt.triggers.waiting.remove(&r);
         }
-        if guest && !rt.triggers.from_model.contains(&r) && rt.triggers.shapes.contains_key(&r) {
-            continue;
-        }
         if !rt.triggers.shapes.contains_key(&r) {
             let l = match rt.triggers.waiting.remove(&r) {
                 Some(l) => l,
@@ -314,11 +308,7 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
             };
             match l {
                 Lookup::Shapes(s) => {
-                    rt.triggers.from_model.remove(&r);
                     rt.triggers.shapes.insert(r, (pose, s));
-                    if guest {
-                        continue;
-                    }
                 }
                 Lookup::Model(path, pos, rot, scale, at) => match phys.model_triggers(&path) {
                     Some(objects) => {
@@ -326,7 +316,6 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
                         if !s.is_empty() {
                             bevy::log::info!("script: trigger {} has {} trigger volume(s) in its model", rt.game.data.name(r), s.len());
                         }
-                        rt.triggers.from_model.insert(r);
                         let gas: Vec<_> = objects.iter().filter(|o| o.layer == fnv_phys::layers::GAS_TRAP).cloned().collect();
                         let gas = model_shapes(&gas, pos, rot, scale);
                         if !gas.is_empty() {
@@ -357,9 +346,14 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
     rt.triggers.waiting_since.retain(|r, _| rt.triggers.waiting.contains_key(r));
     rt.game.scripts_held = held(&rt.triggers.waiting_since, time);
     let Some(player) = player else { return };
+    // A guest's volumes are built all the same: the gas clouds' are read by its shots
+    // (`crate::gas_traps`), and it enters them afresh once it is no guest.
+    if guest {
+        return;
+    }
     let mut now = BTreeSet::new();
     if !shapes.is_empty() {
-        let who = if guest { vec![(FormId::PLAYER_REF, player)] } else { actors(rt, phys, player) };
+        let who = actors(rt, phys, player);
         // A trigger fires only for an actor in its own space: the same interior, or the
         // same worldspace (item 184: Dead Money's NVDLC01VillaTravelTrigger, in the
         // interior SLBoSBunkerINT, fired for the host standing at the same coordinates in
