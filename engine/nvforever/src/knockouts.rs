@@ -107,13 +107,14 @@ pub(crate) fn face_up(rig: &ActorRig, globals: &Query<&GlobalTransform>) -> Opti
 type Faller<'a> = (&'a RefVisual, &'a ActorRig, Option<&'a Locomotion>, Option<&'a crate::outfits::Dressed>, &'a GlobalTransform);
 
 /// A body falls from the pose it is in, as a fresh death in `deaths.rs` does: its ragdoll
-/// ([`Corpse`], thrown at `shove`) where the ground under it is loaded, else its death
+/// ([`Corpse`], thrown at `shove`) where the ground under it is loaded (in the physics
+/// space it is in), else its death
 /// pose from the first frame, else it is laid on its back about its feet. Returns its
 /// [`Dying`], its ragdoll and how it fell (for the log).
 fn fall(
     data: Option<&GameData>,
     ragdolls: &mut Ragdolls,
-    phys: Option<&PhysState>,
+    phys: Option<(&PhysState, u8)>,
     actor_world: Option<&crate::actors::ActorWorld>,
     (r, rig, lo, dressed, gt): Faller,
     t: &mut Transform,
@@ -124,7 +125,7 @@ fn fall(
     if let (Some(b), Some(v)) = (body.as_mut(), shove) {
         b.velocity = v;
     }
-    let falls = body.is_some() && phys.is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
+    let falls = body.is_some() && phys.is_some_and(|(p, space)| p.ground_loaded(space, nvf_play::space::to_game(gt.translation())));
     let clip = lo.filter(|lo| !falls && !lo.set.death.is_empty()).map(|lo| lo.set.death[(r.0 as usize) % lo.set.death.len()].clone());
     if clip.is_none() && !falls {
         t.rotate_local_x(-std::f32::consts::FRAC_PI_2);
@@ -159,9 +160,9 @@ fn show_knockouts(
     let now = time.elapsed_secs();
     for (e, r, rig, lo, mut t, gt, ko, dying, corpse, dressed) in &mut actors {
         let id = fnv_sim::FormId(r.0);
-        // The physics world its body may fall in: none for one in another player's interior
-        // or worldspace on an online server (`Residents::in_other_space`).
-        let own = residents.as_deref().zip(phys.as_deref()).is_none_or(|(res, p)| !res.in_other_space(r.0, p));
+        // The physics space its body falls in: its own for one in another player's interior
+        // or worldspace on an online server (`Residents::body_space`).
+        let space = residents.as_deref().zip(phys.as_deref()).map_or(0, |(res, p)| res.body_space(r.0, p));
         // Lying knocked out; a knockout already getting up waits for its clip here.
         let down = rt.game.knockout(id).is_some_and(|k| k.lying());
         let Some(mut ko) = ko else {
@@ -174,7 +175,7 @@ fn show_knockouts(
             if let Some(v) = shove {
                 info!("knockout: {:08X} thrown at ({:.0}, {:.0}, {:.0}) units/s", r.0, v[0], v[1], v[2]);
             }
-            let (dying, body, how) = fall(data.as_deref(), &mut ragdolls, phys.as_deref().filter(|_| own), actor_world.as_deref(), (r, rig, lo, dressed, gt), &mut t, shove);
+            let (dying, body, how) = fall(data.as_deref(), &mut ragdolls, phys.as_deref().map(|p| (p, space)), actor_world.as_deref(), (r, rig, lo, dressed, gt), &mut t, shove);
             info!("knockout: {:08X} falls ({how})", r.0);
             shows.fell += 1;
             shows.ragdolls += usize::from(how == "ragdoll");
@@ -198,7 +199,7 @@ fn show_knockouts(
                 // falls again from where it is, as a fresh death in `deaths.rs` does.
                 let templates = crate::ragdoll::worn_templates(actor_world.as_deref(), dressed.map_or(&[][..], |d| &d.worn));
                 let body = data.as_deref().and_then(|d| ragdolls.corpse(d, rig, &templates));
-                let falls = body.is_some() && own && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
+                let falls = body.is_some() && phys.as_deref().is_some_and(|p| p.ground_loaded(space, nvf_play::space::to_game(gt.translation())));
                 let clip = lo.filter(|lo| !falls && !lo.set.death.is_empty()).map(|lo| lo.set.death[(r.0 as usize) % lo.set.death.len()].clone());
                 if clip.is_none() && !falls {
                     t.rotate_local_x(-std::f32::consts::FRAC_PI_2);

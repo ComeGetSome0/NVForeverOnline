@@ -1268,6 +1268,18 @@ impl PhysState {
         s.height_at(x - gx as f32 * CELL_SIZE, y - gy as f32 * CELL_SIZE)
     }
 
+    /// [`PhysState::terrain_z`] in physics space `space`: an online server's players' other
+    /// worldspaces have their own terrain, their interiors none.
+    pub fn terrain_z_in(&self, space: u8, x: f32, y: f32) -> Option<f32> {
+        if space == 0 {
+            return self.terrain_z(x, y);
+        }
+        let (&w, _) = self.extra_worlds.iter().find(|(_, e)| e.0 == space)?;
+        let (gx, gy) = cell_of(x, y);
+        let s = self.cells.get(&PhysCell::World(w, gx, gy))?.surface.as_ref()?;
+        s.height_at(x - gx as f32 * CELL_SIZE, y - gy as f32 * CELL_SIZE)
+    }
+
     /// Whether a reference has collision bodies in the world now.
     /// The trigger volumes (Trigger-layer phantoms) of a model, in the model's frame, once
     /// the model was read for a loaded cell; `None` until then (`crate::script_trigger`).

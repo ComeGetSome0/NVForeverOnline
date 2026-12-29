@@ -56,6 +56,15 @@ pub const JOINT_DAMPING: f32 = 6.0;
 /// held; raising the joints' damping motors as well did not lower it]].
 pub const SETTLE_DAMPING: f32 = 15.0;
 
+/// The share of its way to the pose it is steered to that a body goes in one step
+/// ([`PhysWorld::steer_ragdoll`]) [design: half, so a pose the world here does not allow
+/// (a door open there and shut here) presses it instead of throwing it].
+const STEER_SHARE: f32 = 0.5;
+
+/// How far (game units) a body of a steered ragdoll may be from its pose before the whole
+/// ragdoll is put in it instead of drawn there [design].
+pub const STEER_JUMP: f32 = 256.0;
+
 /// The most a push turns the body it strikes, radians per second, and the shortest arm
 /// (game units) its turning is worked out with [design].
 pub const MAX_PUSH_SPIN: f32 = 5.0;
@@ -197,6 +206,9 @@ pub(crate) struct RagdollBodies {
     /// not an actor's: its colliders report the reference ([`Owner::Ref`]) and its
     /// keyframed and static bodies are fixed.
     object: bool,
+    /// Drawn after a pose heard from elsewhere ([`PhysWorld::steer_ragdoll`]): each body's
+    /// pose to be at, engine units (`None`: that body only follows its joints).
+    steer: Option<Vec<Option<Pose>>>,
 }
 
 /// Contact filtering for ragdoll colliders (see the module notes).
@@ -424,7 +436,7 @@ impl PhysWorld {
         let start_velocity = Some(vec3(velocity) * k).filter(|v| v.is_finite()).unwrap_or_default();
         let n = data.bodies.len();
         let joints = vec![Vec::new(); data.joints.len()];
-        let mut rag = RagdollBodies { bodies: vec![None; n], local: Vec::with_capacity(n), collide: vec![0; n], at_rest, data: data.clone(), scale, parts, joints, cut, small: false, object, settle: None };
+        let mut rag = RagdollBodies { bodies: vec![None; n], local: Vec::with_capacity(n), collide: vec![0; n], at_rest, data: data.clone(), scale, parts, joints, cut, small: false, object, settle: None, steer: None };
         // The bodies' shapes in the bind pose, for the self-collision pairs.
         let mut rest: Vec<Vec<(Pose, SharedShape)>> = Vec::with_capacity(n);
         for (i, b) in data.bodies.iter().enumerate() {
@@ -625,9 +637,10 @@ impl PhysWorld {
     /// it a ragdoll again [design: the engine's own sleep is not used for this; a body
     /// just added wakes up, and joints resting on their limits can keep one from
     /// sleeping]. A ragdoll the player holds ([`PhysWorld::ragdoll_held`]) is not: its
-    /// held body would stop following the grip. Returns whether it is at rest.
+    /// held body would stop following the grip; nor is a steered one
+    /// ([`PhysWorld::steer_ragdoll`]). Returns whether it is at rest.
     pub fn set_ragdoll_at_rest(&mut self, form_id: u32) -> bool {
-        if self.ragdoll_held(form_id) {
+        if self.ragdoll_held(form_id) || self.ragdoll_steered(form_id) {
             return false;
         }
         match self.ragdolls.get(&form_id).map(|r| r.at_rest) {
@@ -677,6 +690,73 @@ impl PhysWorld {
             body.set_angular_damping(damping(d.angular_damping) + extra);
         }
         true
+    }
+
+    /// Draw an actor's ragdoll after a pose worked out elsewhere (online play: the game
+    /// that simulates the fall sends it): until [`PhysWorld::end_steer`], every step gives
+    /// each body the velocity that takes it towards its bone's pose in `nodes` (as
+    /// [`RagdollStart::nodes`], game units), so that it still meets the world and is held by
+    /// its joints, but falls as the other body does. One farther than [`STEER_JUMP`] off is
+    /// put there whole. A ragdoll held at rest or settling moves again. Returns false
+    /// without an actor's ragdoll, or while the player's grab holds it.
+    pub fn steer_ragdoll(&mut self, form_id: u32, nodes: &[Option<Iso>]) -> bool {
+        if self.ragdoll_held(form_id) || self.ragdolls.get(&form_id).is_none_or(|r| r.object) {
+            return false;
+        }
+        self.rouse_ragdoll(form_id);
+        self.unsettle_ragdoll(form_id);
+        let k = self.k;
+        let Some(r) = self.ragdolls.get_mut(&form_id) else { return false };
+        let to: Vec<Option<Pose>> = r.local.iter().enumerate().map(|(i, local)| nodes.get(i).copied().flatten().and_then(|n| loose_pose(&n.compose(local), k))).collect();
+        let any = to.iter().any(Option::is_some);
+        r.steer = any.then_some(to);
+        any
+    }
+
+    /// Leave a steered ragdoll ([`PhysWorld::steer_ragdoll`]) to its own fall again.
+    /// Returns whether it was steered.
+    pub fn end_steer(&mut self, form_id: u32) -> bool {
+        self.ragdolls.get_mut(&form_id).is_some_and(|r| r.steer.take().is_some())
+    }
+
+    /// Whether the ragdoll is steered ([`PhysWorld::steer_ragdoll`]).
+    pub fn ragdoll_steered(&self, form_id: u32) -> bool {
+        self.ragdolls.get(&form_id).is_some_and(|r| r.steer.is_some())
+    }
+
+    /// The steered ragdolls' velocities for the coming step ([`PhysWorld::steer_ragdoll`]).
+    pub(crate) fn drive_steered(&mut self) {
+        let dt = self.params.dt;
+        let up = -self.w.gravity * dt;
+        let jump = STEER_JUMP * self.k;
+        let mut placed = Vec::new();
+        for r in self.ragdolls.values().filter(|r| !r.at_rest) {
+            let Some(to) = &r.steer else { continue };
+            let pairs = || r.bodies.iter().zip(to).filter_map(|(b, t)| Some(((*b)?, (*t)?)));
+            let far = pairs().any(|(h, t)| self.w.bodies.get(h).is_some_and(|b| (b.position().translation - t.translation).length_squared() > jump * jump));
+            for (h, t) in pairs() {
+                let Some(b) = self.w.bodies.get_mut(h).filter(|b| b.is_dynamic()) else { continue };
+                if far {
+                    b.set_position(t, true);
+                    b.set_linvel(up, true);
+                    b.set_angvel(Vector::ZERO, true);
+                    placed.push(h);
+                    continue;
+                }
+                let now = *b.position();
+                let local = b.local_center_of_mass();
+                let gap = (t.rotation * local + t.translation) - (now.rotation * local + now.translation);
+                let mut turn = t.rotation * now.rotation.inverse();
+                if turn.w < 0.0 {
+                    turn = -turn;
+                }
+                b.set_linvel(gap * (STEER_SHARE / dt) + up, true);
+                b.set_angvel(turn.to_scaled_axis() * (STEER_SHARE / dt), true);
+            }
+        }
+        for h in placed {
+            self.body_placed(h);
+        }
     }
 
     /// The ragdolls held at rest that have a body within `radius` of `center` (game units).

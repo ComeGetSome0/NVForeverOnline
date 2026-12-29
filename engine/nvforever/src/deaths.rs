@@ -109,16 +109,16 @@ fn show_hits_and_deaths(
             // knocked down, so `knockouts.rs` did not take the push's shove. The body
             // falls as a ragdoll thrown with it, though no hit killed it (#2749).
             let shove = script.as_deref_mut().and_then(|s| s.rt.as_mut()).and_then(|rt| rt.game.take_shove(fnv_sim::FormId(r.0)));
-            // Killed in sight on loaded ground: the ragdoll takes the pose as it is. Not in
-            // another player's interior or worldspace on an online server, where the played
-            // space's ground is not what is under it (online-server.md §26.243).
-            let elsewhere = phys.as_deref().zip(residents.as_deref()).is_some_and(|(p, res)| res.in_other_space(r.0, p));
-            let ready = !elsewhere && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
+            // Killed in sight on loaded ground: the ragdoll takes the pose as it is. In
+            // another player's interior or worldspace on an online server the ground is that
+            // space's, not the played one's (online-server.md §26.243, §26.303).
+            let space = phys.as_deref().zip(residents.as_deref()).map_or(0, |(p, res)| res.body_space(r.0, p));
+            let ready = phys.as_deref().is_some_and(|p| p.ground_loaded(space, nvf_play::space::to_game(gt.translation())));
             let falls = (died_now || shove.is_some()) && corpse.is_some() && ready;
             // Killed in sight further off than the ground kept loaded round the player: it
             // stands as it died while the square under it loads, then falls there
             // (`ragdoll::hold_ground`) [design, owner 2026-12-19].
-            let waits = died_now && !ready && !elsewhere && corpse.is_some() && phys.as_deref().is_some_and(crate::ragdoll::holds_ground);
+            let waits = died_now && !ready && space == 0 && corpse.is_some() && phys.as_deref().is_some_and(crate::ragdoll::holds_ground);
             let mut corpse = corpse;
             if let Some(v) = shove {
                 if let Some(c) = corpse.as_mut().filter(|_| falls) {

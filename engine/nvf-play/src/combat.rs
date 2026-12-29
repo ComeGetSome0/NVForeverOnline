@@ -4902,18 +4902,53 @@ fn remote_hits_land(state: Res<State<crate::PlayState>>, keep: Option<Res<crate:
 
 /// What [`remote_hits`] works on besides the world: the combat, the physics and the damage
 /// numbers (`crate::combat_text`).
-type RemoteHitParts<'w> = (Option<ResMut<'w, Combat>>, Option<ResMut<'w, PhysState>>, Option<ResMut<'w, crate::combat_text::CombatText>>, Option<Res<'w, ActorParts>>, Option<ResMut<'w, crate::dismember::Dismemberment>>);
+type RemoteHitParts<'w> = (Option<ResMut<'w, Combat>>, Option<ResMut<'w, PhysState>>, Option<ResMut<'w, crate::combat_text::CombatText>>, Option<Res<'w, ActorParts>>, Option<ResMut<'w, crate::dismember::Dismemberment>>, MessageWriter<'w, ActorPush>);
 
 /// The dismemberment check of another game's hit ([`remote_hits`]) that killed `hit`'s
 /// target here or landed on its corpse, as this game's own shots and blasts make theirs
-/// (`fly`; online-server.md §26.210). The other game sends the hit's location, not where
-/// it landed, so [design]: the part is the target's first part at that location that can
-/// go (else the first there), a blast's (location -1, with the place it went off) the
-/// posed part nearest to it; the point is that part's posed middle and the way is from
-/// the blast, else from the attacker, to it. None for a hit of no part, a blast with no
-/// source weapon or a target with no posed parts here.
+/// (`fly`; online-server.md §26.210), where [`remote_spot`] says it landed. None for a hit
+/// of no part, a blast with no source weapon or a target with no posed parts here.
 fn remote_dismember_check(c: &Combat, parts: &ActorParts, sim: &SimState, by: FormId, hit: &RelayedHit, r: &HitResult) -> Option<crate::dismember::Check> {
     let w = c.forms.weapons.get(&hit.weapon?)?;
+    let (part, point, dir) = remote_spot(c, parts, sim, by, hit)?;
+    dismember_check(hit.target, Some(u8::try_from(part).ok()?), w, r, Some(by), point, dir)
+}
+
+/// Another game's hit that killed its target here or landed on its corpse shoves the body,
+/// as this game's own hits do ([`SHOT_PUSH`], [`MELEE_PUSH`]), a blast each part by its
+/// force less the way to it: on an online server the body every player sees fall is the
+/// server's (online-server.md §26.303), and before a player's hit dropped it straight down.
+fn remote_shoves(c: &Combat, parts: &ActorParts, sim: &SimState, by: FormId, hit: &RelayedHit) -> Vec<ActorPush> {
+    let form_id = hit.target.0;
+    let chain = hit.weapon.and_then(|w| c.forms.chain(w, None));
+    if let (-1, Some(at)) = (hit.location, hit.blast_at) {
+        let Some(x) = chain.and_then(|ch| ch.explosion).and_then(|e| c.forms.explosions.get(&e)).filter(|x| x.radius > 0.0) else { return Vec::new() };
+        let Some(posed) = parts.by_ref.get(&form_id) else { return Vec::new() };
+        return posed
+            .segments
+            .iter()
+            .filter_map(|s| {
+                let point = vec::scale(vec::add(s.a, s.b), 0.5);
+                let way = vec::sub(point, at);
+                let far = vec::len(way);
+                let dir = if far > 1.0 { vec::normalize(way) } else { [0.0, 0.0, 1.0] };
+                (far < x.radius).then(|| ActorPush { form_id, point, dv: vec::scale(dir, x.force * (1.0 - far / x.radius)) })
+            })
+            .collect();
+    }
+    let Some((_, point, dir)) = remote_spot(c, parts, sim, by, hit) else { return Vec::new() };
+    // A weapon that fires nothing strikes a blow.
+    let speed = if hit.weapon.is_some() && chain.and_then(|ch| ch.projectile).is_some() { SHOT_PUSH } else { MELEE_PUSH };
+    vec![ActorPush { form_id, point, dv: vec::scale(dir, speed) }]
+}
+
+/// Where another game's hit landed on its target: the part, the point and the way it went.
+/// The other game sends the hit's location, not where it landed, so [design]: the part is
+/// the target's first part at that location that can go (else the first there), a blast's
+/// (location -1, with the place it went off) the posed part nearest to it; the point is
+/// that part's posed middle and the way is from the blast, else from the attacker, to it.
+/// None for a hit of no part or a target with no posed parts here.
+fn remote_spot(c: &Combat, parts: &ActorParts, sim: &SimState, by: FormId, hit: &RelayedHit) -> Option<(usize, V3, V3)> {
     let posed = parts.by_ref.get(&hit.target.0)?;
     let data = c.forms.body_parts.get(&posed.data)?;
     let middle = |part: usize| {
@@ -4936,7 +4971,7 @@ fn remote_dismember_check(c: &Combat, parts: &ActorParts, sim: &SimState, by: Fo
     };
     let way = vec::sub(point, from);
     let dir = if vec::len(way) > 1.0 { vec::normalize(way) } else { [0.0, 0.0, 1.0] };
-    dismember_check(hit.target, Some(u8::try_from(part).ok()?), w, r, Some(by), point, dir)
+    Some((part, point, dir))
 }
 
 /// The way along the ground from `from` to `to`, for a relayed hit's knockdown: the hit's
@@ -4958,7 +4993,7 @@ fn remote_hits(
     mut script: Option<ResMut<ScriptState>>,
     mut feedback: ResMut<HitFeedback>,
     mut messages: MessageWriter<ActorHit>,
-    (mut combat, mut phys, mut combat_text, parts, mut dm): RemoteHitParts,
+    (mut combat, mut phys, mut combat_text, parts, mut dm, mut pushes): RemoteHitParts,
 ) {
     for RemoteHit { by, hit, by_rules } in remote.read().copied() {
         // A blast on a placed object (§26.284): its damage alone, as this game's own blasts
@@ -5060,6 +5095,9 @@ fn remote_hits(
                 }
                 None => debug!("combat: {by}'s hit (another game's) on {} at location {}: no dismemberment roll", hit.target, hit.location),
             }
+        }
+        if let (true, Some(c), Some(parts)) = (hit.target != FormId::PLAYER_REF && r.as_ref().is_some_and(|r| r.died || r.corpse), combat.as_deref(), parts.as_deref()) {
+            pushes.write_batch(remote_shoves(c, parts, &sim, by, &hit));
         }
         if hit.blast_at.is_none() {
             spread_hit_areas(script.as_deref_mut(), &mut sim, &mut stats, hit.target, &items, Some(by));

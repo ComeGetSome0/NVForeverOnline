@@ -76,7 +76,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::net::{SocketAddr, UdpSocket};
 
 use crate::rel::{Frame, Lane, Lanes, Limits, Pushed};
-use crate::repl::ActorPose;
+use crate::repl::{ActorPose, Fall};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -270,7 +270,10 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// 215 (26.293, the capture points): a window may have pages and a map with marks
 /// (`repl::WindowView::tabs`, `map`), and a player is told of the capture it stands in
 /// (`repl::Faction::Capture`). A game of 214 would drop every window.
-pub const VERSION: u16 = 215;
+/// 216 (26.303, one fall for every game): bodies as they fall, the server's NPCs' and the
+/// players' own (`Msg::Falls`, kind 33). A game of 215 would drop them and go on with
+/// falls of its own.
+pub const VERSION: u16 = 216;
 /// A game's state sent for this long with none newer is its last again: it is behind a
 /// loading screen, or stalled ([`more_flag::STILL`]) [design: longer than a slow frame].
 const STATE_OLD: Duration = Duration::from_millis(500);
@@ -549,6 +552,18 @@ pub struct Session {
     last_other_build: Option<(SocketAddr, u16)>,
     /// Voice (online-server.md §26.145, [`Session::send_voice`], [`Session::set_voice`]).
     voice: VoiceWire,
+    /// Falling bodies (online-server.md §26.303, [`Session::send_falls`]).
+    falls: FallWire,
+}
+
+/// A session's falling bodies (online-server.md §26.303).
+#[derive(Default)]
+struct FallWire {
+    /// A server's: each player's allowance of packets ([`FALLS_RATE`], [`FALLS_BURST`]) and
+    /// when it was last topped up.
+    budget: HashMap<u8, (f32, Instant)>,
+    /// A guest's: the bodies heard, oldest first ([`FALLS_HELD`] at most).
+    heard: VecDeque<FallsHeard>,
 }
 
 /// A session's voice (online-server.md §26.145): a guest's own packets' number and the
@@ -669,7 +684,7 @@ impl Session {
     }
 
     fn on(net: Transport, role: Role) -> Self {
-        Self { net, role, peers: Vec::new(), state: None, state_at: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, server_word: HashMap::new(), per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None, me: None, other_builds: 0, last_other_build: None, wrong_way: (0, None), bodies: HashMap::new(), voice: VoiceWire::default() }
+        Self { net, role, peers: Vec::new(), state: None, state_at: None, seq: 0, last_send: None, look: None, last_look: None, npcs: Vec::new(), last_npcs: None, npc_seq: 0, heard_npcs: None, hit_seq: 0, heard_hits: VecDeque::new(), clock: None, last_clock: None, own_name: String::new(), last_names: None, max_guests: DEFAULT_GUESTS, interest: None, lines: Vec::new(), last_lines: None, lines_seq: 0, heard_lines: None, lists: Default::default(), last_presence: None, table: None, last_table: None, table_seq: 0, table_heard: Vec::new(), anims: AnimWire::default(), progress: AnimWire::default(), wear: Vec::new(), last_wear: None, wear_page: 0, events: Vec::new(), rel: Lanes::new(), limits: Limits::default(), deferred_ticks: 0, host_epoch: None, restream: false, actor_seq: 0, heard_actors: None, admitted: None, held: Default::default(), cloaked: None, server_word: HashMap::new(), per_address: MAX_GUESTS, refused_address: 0, last_prune: None, generations: 0, sessions: None, me: None, other_builds: 0, last_other_build: None, wrong_way: (0, None), bodies: HashMap::new(), voice: VoiceWire::default(), falls: FallWire::default() }
     }
 
     /// The host's NPCs as it draws them now; [`Session::tick`] sends them at [`NPC_HZ`].
@@ -782,14 +797,46 @@ impl Session {
     /// A server's: speaker `id`'s packet from `from`, taken from its allowance (false: none
     /// left, dropped).
     fn voice_allowed(&mut self, id: u8, now: Instant) -> bool {
-        let (left, at) = self.voice.budget.entry(id).or_insert((VOICE_BURST, now));
-        *left = (*left + now.saturating_duration_since(*at).as_secs_f32() * VOICE_RATE).min(VOICE_BURST);
-        *at = now;
-        if *left < 1.0 {
-            return false;
+        allowed(&mut self.voice.budget, id, now, VOICE_RATE, VOICE_BURST)
+    }
+
+    /// An online server's falling bodies for guest `to` (online-server.md §26.303), once:
+    /// the next go soon after, and where a body comes to rest goes on the reliable stream.
+    pub fn send_falls(&mut self, to: u8, falls: &[Fall]) {
+        if falls.is_empty() || !self.is_host() || !self.meant(to) {
+            return;
         }
-        *left -= 1.0;
-        true
+        let Some(addr) = self.peers.iter().find(|p| p.id == to).and_then(|p| p.addr) else { return };
+        let ms = self.net.millis();
+        let mut rest = falls;
+        while !rest.is_empty() {
+            let mut bytes = 0;
+            let fit = rest
+                .iter()
+                .take(FALLS_MAX)
+                .take_while(|f| {
+                    bytes += f.wire_len();
+                    bytes <= FALLS_BYTES
+                })
+                .count()
+                .max(1);
+            let (now, later) = rest.split_at(fit);
+            self.sock_send(&Msg::Falls { id: NOBODY, ms, falls: now.to_vec() }, addr);
+            rest = later;
+        }
+    }
+
+    /// This player's own body, dead or knocked down, as it falls here (a guest's), once:
+    /// the server passes it on to those who hear this player.
+    pub fn send_own_fall(&mut self, fall: Fall) {
+        let Role::Guest { host: Some(host), .. } = self.role else { return };
+        let msg = Msg::Falls { id: NOBODY, ms: self.net.millis(), falls: vec![Fall { reference: 0, ..fall }] };
+        self.sock_send(&msg, host);
+    }
+
+    /// The falling bodies heard since the last call (a guest's), oldest first.
+    pub fn take_falls(&mut self) -> Vec<FallsHeard> {
+        self.falls.heard.drain(..).collect()
     }
 
     /// How long peer `p` may be quiet before it is dropped ([`Session::set_bodies`]);
@@ -2012,6 +2059,23 @@ impl Session {
                     self.voice.relayed += 1;
                 }
             }
+            Msg::Falls { ms, falls, .. } => {
+                // A let-in player's own body (whatever id it claims), while its state says it
+                // is dead or knocked down and near where it says it is: passed on at once by
+                // its public id (online-server.md §26.303).
+                let Some(id) = self.sender(from) else { return };
+                let pid = self.public_of(id);
+                let state = self.peers.iter().find(|p| p.id == id).and_then(|p| p.state).filter(|s| s.has(flag::DOWN) || s.has(flag::LYING));
+                let (Some(s), [fall]) = (state, falls.as_slice()) else { return };
+                let near = |at: &[f32; 3]| at.iter().zip(s.feet).all(|(a, f)| (a - f).abs() <= FALL_REACH);
+                if pid == NOBODY || fall.reference != 0 || !fall.bones.iter().flatten().all(|b| near(&b.at)) || !allowed(&mut self.falls.budget, id, now, FALLS_RATE, FALLS_BURST) {
+                    return;
+                }
+                let msg = Msg::Falls { id: pid, ms, falls };
+                for addr in self.hearers(id) {
+                    self.sock_send(&msg, addr);
+                }
+            }
             // The server's own kinds (`crate::rules`): a player's is counted, from a known
             // one (a stray packet of no player's says nothing of a client).
             Msg::Welcome { .. } | Msg::Full | Msg::Who | Msg::Npcs { .. } | Msg::Clock(_) | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Names { .. } | Msg::Actors { .. } | Msg::MoveAck(_) | Msg::Restarting => {
@@ -2294,6 +2358,14 @@ impl Session {
                     self.voice.heard.push_back(VoiceFrame { id: player, seq, level, frame });
                 }
             }
+            Msg::Falls { id: player, ms, falls } => {
+                if Some(player) != self.me {
+                    if self.falls.heard.len() >= FALLS_HELD {
+                        self.falls.heard.pop_front();
+                    }
+                    self.falls.heard.push_back(FallsHeard { id: player, ms, falls });
+                }
+            }
             Msg::Progress { id: player, seq, what } => {
                 if Some(player) != self.me && (player == NOBODY || !what.host_only()) && self.progress.first(player, seq) {
                     self.events.push(Event::Progress { id: player, what });
@@ -2490,7 +2562,21 @@ fn msg_name(msg: &Msg) -> &'static str {
         Msg::Inputs { .. } => "inputs",
         Msg::MoveAck(_) => "move ack",
         Msg::Voice { .. } => "voice",
+        Msg::Falls { .. } => "falls",
     }
+}
+
+/// One packet of player `id`'s taken from its allowance (`rate` a second, `burst` at once);
+/// false: none left, dropped.
+fn allowed(budget: &mut HashMap<u8, (f32, Instant)>, id: u8, now: Instant, rate: f32, burst: f32) -> bool {
+    let (left, at) = budget.entry(id).or_insert((burst, now));
+    *left = (*left + now.saturating_duration_since(*at).as_secs_f32() * rate).min(burst);
+    *at = now;
+    if *left < 1.0 {
+        return false;
+    }
+    *left -= 1.0;
+    true
 }
 
 /// What went out by kind of message (`NVF_NET_LOCK_STATS`): packets and bytes, a reliable
@@ -2784,6 +2870,21 @@ impl Link {
     /// [`Session::voice_counts`].
     pub fn voice_counts(&self) -> (u64, u64) {
         self.with(|s| s.voice_counts())
+    }
+
+    /// [`Session::send_falls`].
+    pub fn send_falls(&self, to: u8, falls: &[Fall]) {
+        self.with(|s| s.send_falls(to, falls));
+    }
+
+    /// [`Session::send_own_fall`].
+    pub fn send_own_fall(&self, fall: Fall) {
+        self.with(|s| s.send_own_fall(fall));
+    }
+
+    /// [`Session::take_falls`].
+    pub fn take_falls(&self) -> Vec<FallsHeard> {
+        self.with(|s| s.take_falls())
     }
 
     pub fn send_reliable(&self, to: Option<u8>, item: Vec<u8>) {

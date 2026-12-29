@@ -84,6 +84,11 @@ pub(super) enum Msg {
     /// which passes it on to the players in its voice range only (`id`: the speaker's
     /// public id; a guest's own names nobody, the server goes by the sender's address).
     Voice { id: PlayerId, seq: u16, level: u8, frame: Vec<u8> },
+    /// Falling bodies now ([`Fall`], online-server.md §26.303). From the server its world's
+    /// (`id` nobody, each by its reference); a player's own body, dead or knocked down, to
+    /// the server, which passes it on by the player's public id. `ms`: the clock of the
+    /// game that has the body fall, when it was so.
+    Falls { id: PlayerId, ms: u32, falls: Vec<Fall> },
 }
 
 pub(super) fn encode(msg: &Msg) -> Vec<u8> {
@@ -318,6 +323,16 @@ pub(super) fn encode(msg: &Msg) -> Vec<u8> {
             b.push(*level);
             b.extend_from_slice(&(frame.len().min(VOICE_MAX) as u16).to_le_bytes());
             b.extend_from_slice(&frame[..frame.len().min(VOICE_MAX)]);
+        }
+        Msg::Falls { id, ms, falls } => {
+            b.push(33);
+            b.extend_from_slice(&id.to_le_bytes());
+            b.extend_from_slice(&ms.to_le_bytes());
+            let falls = &falls[..falls.len().min(FALLS_MAX)];
+            b.push(falls.len() as u8);
+            for f in falls {
+                f.write(&mut b);
+            }
         }
         Msg::Actors { seq, ms, poses } => {
             b.push(31);
@@ -721,6 +736,17 @@ pub(super) fn decode(b: &[u8]) -> Option<Msg> {
                 return None;
             }
             Msg::Voice { id, seq, level, frame: r.take(len)?.to_vec() }
+        }
+        33 => {
+            let (id, ms) = (r.u32()?, r.u32()?);
+            let n = r.u8()? as usize;
+            if n > FALLS_MAX {
+                return None;
+            }
+            let mut fr = crate::repl::Reader(r.0);
+            let falls = (0..n).map(|_| Fall::read(&mut fr)).collect::<Option<Vec<_>>>()?;
+            r.0 = fr.0;
+            Msg::Falls { id, ms, falls }
         }
         // 14 was a player reviving another: gone with protocol 194 (nobody is revived).
         15 => {

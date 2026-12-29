@@ -2661,6 +2661,108 @@ impl Shadow {
     }
 }
 
+// ---- falling bodies (online-server.md §26.303) ---------------------------------------
+
+/// One falling body as the game that simulates it has it now (`net::Msg::Falls`): every
+/// other game draws its own ragdoll of it after these.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fall {
+    /// The NPC, by reference; 0 for a player's own body (the message names the player).
+    pub reference: u32,
+    /// It lies still: this is where it stays (a player's; an NPC's resting pose is a
+    /// [`Value::Pose`]).
+    pub rest: bool,
+    /// Its ragdoll bodies' bones, as a [`Value::Pose`] has them.
+    pub bones: Vec<Option<PoseBone>>,
+}
+
+/// A step of a [`Fall`]'s bones' places from its first bone's (a sixteenth of a unit).
+const FALL_STEP: f32 = 16.0;
+
+/// A unit quaternion in 32 bits: which of its parts is the largest (left out, made
+/// positive), and the three others, 10 bits each of ±1/√2 (about a tenth of a degree).
+fn pack_turn(q: [f32; 4]) -> u32 {
+    let big = (0..4).max_by(|&a, &b| q[a].abs().total_cmp(&q[b].abs())).unwrap_or(3);
+    let sign = if q[big] < 0.0 { -1.0 } else { 1.0 };
+    let mut out = big as u32;
+    for (i, v) in q.iter().enumerate() {
+        if i != big {
+            let v = (v * sign * std::f32::consts::SQRT_2).clamp(-1.0, 1.0);
+            out = out << 10 | ((v * 511.0).round() + 512.0) as u32;
+        }
+    }
+    out
+}
+
+fn unpack_turn(v: u32) -> [f32; 4] {
+    let big = (v >> 30) as usize;
+    let mut q = [0.0f32; 4];
+    let mut at = 20;
+    for (i, q) in q.iter_mut().enumerate() {
+        if i != big {
+            *q = (((v >> at) & 1023) as f32 - 512.0) / 511.0 * std::f32::consts::FRAC_1_SQRT_2;
+            at -= 10i32;
+        }
+    }
+    q[big] = (1.0 - q.iter().map(|v| v * v).sum::<f32>()).max(0.0).sqrt();
+    q
+}
+
+impl Fall {
+    /// Its bytes on the wire.
+    pub fn wire_len(&self) -> usize {
+        let n = self.bones.len().min(MAX_POSE_BONES);
+        6 + n.div_ceil(8) + 12 + 10 * self.bones.iter().take(n).flatten().count()
+    }
+
+    pub fn write(&self, b: &mut Vec<u8>) {
+        let n = self.bones.len().min(MAX_POSE_BONES);
+        let bones = &self.bones[..n];
+        b.extend_from_slice(&self.reference.to_le_bytes());
+        b.extend_from_slice(&[u8::from(self.rest), n as u8]);
+        for eight in bones.chunks(8) {
+            b.push(eight.iter().enumerate().fold(0, |m, (i, x)| m | u8::from(x.is_some()) << i));
+        }
+        let from = bones.iter().flatten().next().map_or([0.0; 3], |x| x.at);
+        for v in from {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        for x in bones.iter().flatten() {
+            for (v, f) in x.at.iter().zip(from) {
+                b.extend_from_slice(&(((v - f) * FALL_STEP).round().clamp(-32_767.0, 32_767.0) as i16).to_le_bytes());
+            }
+            b.extend_from_slice(&pack_turn(x.quat()).to_le_bytes());
+        }
+    }
+
+    pub fn read(r: &mut Reader) -> Option<Fall> {
+        let reference = r.u32()?;
+        let rest = r.u8()? != 0;
+        let n = r.u8()? as usize;
+        if n > MAX_POSE_BONES {
+            return None;
+        }
+        let mask = r.take(n.div_ceil(8))?.to_vec();
+        let from = [r.f32()?, r.f32()?, r.f32()?];
+        if !from.iter().all(|v| v.is_finite() && v.abs() < 1e7) {
+            return None;
+        }
+        let mut bones = Vec::with_capacity(n);
+        for i in 0..n {
+            if mask[i / 8] >> (i % 8) & 1 == 0 {
+                bones.push(None);
+                continue;
+            }
+            let mut at = from;
+            for v in &mut at {
+                *v += f32::from(r.u16()? as i16) / FALL_STEP;
+            }
+            bones.push(Some(PoseBone::new(at, unpack_turn(r.u32()?))));
+        }
+        Some(Fall { reference, rest, bones })
+    }
+}
+
 // ---- the compact actor stream (§6.3) ------------------------------------------------
 
 /// One moving actor's pose, 18 bytes on the wire (against 41 for `net::NpcState`).
@@ -3056,6 +3158,37 @@ pub fn fnv1a(b: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A falling body's bones come back within a sixteenth of a unit and a fifth of a degree.
+    #[test]
+    fn a_falls_bones_round_trip_closely() {
+        let turns = [[0.5, 0.5, 0.5, 0.5], [-0.1, 0.7, -0.7, 0.1], [0.0, 0.0, -1.0, 0.0], [0.6, 0.0, 0.0, -0.8], [0.18, -0.36, 0.55, 0.73]];
+        let bones: Vec<Option<PoseBone>> = turns
+            .iter()
+            .enumerate()
+            .map(|(i, q)| {
+                let n = q.iter().map(|v| v * v).sum::<f32>().sqrt();
+                (i != 2).then(|| PoseBone::new([-70_000.3 + i as f32 * 11.7, 5_000.1 - i as f32 * 3.3, 8_123.4], q.map(|v| v / n)))
+            })
+            .collect();
+        let fall = Fall { reference: 0x0010_4C3A, rest: true, bones };
+        let mut b = Vec::new();
+        fall.write(&mut b);
+        assert_eq!(b.len(), fall.wire_len());
+        let back = Fall::read(&mut Reader(&b)).unwrap();
+        assert_eq!((back.reference, back.rest, back.bones.len()), (fall.reference, true, 5));
+        for (x, y) in fall.bones.iter().zip(&back.bones) {
+            let (Some(x), Some(y)) = (x, y) else {
+                assert!(x.is_none() && y.is_none());
+                continue;
+            };
+            assert!(x.at.iter().zip(y.at).all(|(a, b)| (a - b).abs() < 0.07), "{x:?} {y:?}");
+            let dot: f32 = x.quat().iter().zip(y.quat()).map(|(a, b)| a * b).sum();
+            assert!(2.0 * dot.abs().min(1.0).acos() < 0.2f32.to_radians() + 1e-3, "{x:?} {y:?}");
+        }
+        // Cut short, or a mask of more bones than there are bytes for.
+        assert!(Fall::read(&mut Reader(&b[..b.len() - 1])).is_none());
+    }
 
     /// A script's windows read back as they went; a cut one does not parse.
     #[test]

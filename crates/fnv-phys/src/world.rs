@@ -627,6 +627,11 @@ impl PhysWorld {
         }
     }
 
+    /// The space actor `form_id`'s colliders are put in ([`PhysWorld::set_actor_space`]).
+    pub fn actor_space(&self, form_id: u32) -> u8 {
+        self.actor_spaces.get(&form_id).copied().unwrap_or(0)
+    }
+
     pub(crate) fn set_body_space(&mut self, b: RigidBodyHandle, space: u8) {
         let cs: Vec<ColliderHandle> = self.w.bodies.get(b).map(|b| b.colliders().to_vec()).unwrap_or_default();
         for c in cs {
@@ -1295,6 +1300,7 @@ impl PhysWorld {
             let _span = tracing::info_span!("phys::grip_buoy").entered();
             self.drive_grip();
             self.buoy();
+            self.drive_steered();
         }
         // The poses the coming step starts from, for drawing between steps (`crate::drawn`):
         // read only by the drawing.

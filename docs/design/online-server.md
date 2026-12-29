@@ -16144,3 +16144,44 @@ data and one with the English, the server restarted on the way:
 
 **Open**, all older than the batch: the smoke scenario `online-lua-scripts` fails on "the arena's damage hook" alone: the arena package lets players fight elsewhere since 26.158 (`pvp_elsewhere = true`), the scenario still
 expects a refusal. The words of a quest's reward and of the factions' window are the package's English in a Russian game. An admin's `/bounty clear` tells the giver that the bounty ran out. A point whose angle has more than one decimal counts as changed once it is picked in the editor.
+
+### 26.303 A body falls the same way on every screen (2026-12-29, claude/project-thread-8bb57t)
+
+The owner: "ragdolls should probably be synchronised".
+
+**What was wrong**: each game dropped its own ragdoll of a body, so one body fell and lay differently for each player. The server sent only where its own body came to rest, and a game kept its own fall when that was within 400 units (26.243,
+26.274). More came out of the reading of the code:
+
+- A player's shot gave the server's body no push (the hit was applied, the shove was not), so even the server's body dropped straight down.
+- An NPC in an interior or a worldspace other than the server's own place had no ragdoll on the server (26.243 took it away, because it was measured on the wrong ground), so nothing at all was sent for it.
+- Another player's body, dead or knocked down, fell by each viewer's own physics, away from where its player saw it.
+
+**Now** [design]:
+
+- **One game has a body fall, the others follow it.** The server has its NPCs fall, each player's game its own player's body (that player's death camera hangs on it). They tell the others where the bones are, 15 times a second while the body moves
+  (`net::Msg::Falls`, not sent again when lost). About 200 bytes a person; a player hears of the ten nearest falling bodies.
+- **A game that hears a fall draws its own ragdoll after it** (`client/falls.rs`, `PhysWorld::steer_ragdoll`): 120 ms late, blended between the poses heard. The body is still a physical one, so it meets the ground and the walls of this game. More than 256
+  units off, it is put there.
+- **It lies where the other one lies.** The resting pose goes on the reliable stream as before (`Value::Pose`); a player's is told three times at once and then every two seconds while it lies. When the fall is played, the body is drawn into that pose and laid
+  exactly so. The rule of the 400 units is left for a body whose fall was not heard.
+- **Nothing heard for half a second**: the body falls on by itself, as before.
+- **The server's body gets the push** of the player's hit that killed it, or that struck the corpse (`combat::remote_shoves`): a shot, a blow, or a blast by its force. A corpse shot later moves on every screen.
+- **A body falls on the server in every place a player is**: its ragdoll is in the physics space of its interior or worldspace and is measured on that ground (`Residents::body_space`, `PhysState::ground_loaded`, `terrain_z_in`). A ragdoll out of the played space
+  does not float on the played space's water, whose coordinates its own overlap; so a body in another worldspace's water sinks.
+- **The server checks a player's body**: only its own, only while its state says dead or knocked down, no bone more than 3000 units from its feet, 25 packets a second.
+
+Protocol **216**: the server and every player's game are updated together. Schema 17 as before.
+
+**Checked**: Clippy (`-D warnings`, all targets, release) of `fnv-phys`, `nvf-net`, `nvf-play` and `nvforever`. Tests written and not run (they are the batch's): `fnv-phys` (`a_steered_corpse_falls_as_the_other_one_does`, `a_corpse_steered_from_far_off_is_put_there_and_one_at_rest_moves_again`,
+`a_corpse_in_another_space_is_not_in_the_played_spaces_water`), `nvf-net` (`a_falls_bones_round_trip_closely`, `falling_bodies_reach_the_others`, `golden-packets.txt` written again for 216), `nvforever` (`online::client::falls`). Nothing was run live.
+
+**For the batch's live check**, two clients side by side, both looking at the same body:
+
+1. An NPC killed outside with a rifle, a shotgun and a blow: it goes the way it was hit, and falls and lies the same on both screens. The log of both: `falls: ... falls here as it does in the server's world`, then `laid down here in its pose`.
+2. The same in an interior and in a worldspace that is not the server's own place.
+3. A corpse shot again, and one thrown by a grenade: it moves on both screens and lies the same again. Look for a jerk at the shooter: its own game shoves the corpse at once, the server's word comes a moment later.
+4. A player dead and a player knocked down by a blast, seen by the other: the body lies where its player sees it, and the one knocked down gets up from there.
+5. A player who comes by later finds the body lying the same way.
+6. The server's frame with ten bodies falling at once, and with bodies in other places, which had no ragdoll before.
+
+**Open**: a corpse dragged by a player (the grab) still moves on that player's screen alone.

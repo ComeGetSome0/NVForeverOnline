@@ -634,6 +634,51 @@ fn a_held_corpse_is_not_put_at_rest() {
     assert!(!w.ragdoll_held(0x10) && w.set_ragdoll_at_rest(0x10));
 }
 
+/// The farthest any bone of `id` is from the same bone of `of`.
+fn apart(w: &PhysWorld, id: u32, of: &[Iso]) -> f32 {
+    nodes(w, id).iter().zip(of).map(|(a, b)| (0..3).map(|i| (a.translation[i] - b.translation[i]).powi(2)).sum::<f32>().sqrt()).fold(0.0, f32::max)
+}
+
+/// Two games' falls of one body: the steered one goes where the other does, though it
+/// started thrown the other way (online-server.md §26.303).
+#[test]
+fn a_steered_corpse_falls_as_the_other_one_does() {
+    let (mut host, mut guest) = (ground(), ground());
+    drop_figure(&mut host, 0x10, [100.0, 100.0, 6.0], 0.0);
+    drop_figure(&mut guest, 0x10, [100.0, 100.0, 6.0], 0.0);
+    host.push_ragdoll(0x10, [100.0, 100.0, 80.0], [250.0, 0.0, 60.0]);
+    guest.push_ragdoll(0x10, [100.0, 100.0, 80.0], [-250.0, 0.0, 60.0]);
+    for _ in 0..20 {
+        guest.step();
+    }
+    for i in 0..240 {
+        host.step();
+        let to: Vec<Option<Iso>> = nodes(&host, 0x10).into_iter().map(Some).collect();
+        assert!(guest.steer_ragdoll(0x10, &to) && guest.ragdoll_steered(0x10));
+        guest.step();
+        if i > 60 {
+            let far = apart(&guest, 0x10, &nodes(&host, 0x10));
+            assert!(far < 8.0, "step {i}: {far}");
+        }
+    }
+    assert!(!guest.set_ragdoll_at_rest(0x10));
+    assert!(guest.end_steer(0x10) && !guest.ragdoll_steered(0x10) && guest.set_ragdoll_at_rest(0x10));
+}
+
+#[test]
+fn a_corpse_steered_from_far_off_is_put_there_and_one_at_rest_moves_again() {
+    let mut w = ground();
+    let (_, _, slept) = drop_figure(&mut w, 0x10, [100.0, 100.0, 6.0], 20.0);
+    assert!(slept && w.set_ragdoll_at_rest(0x10));
+    let to: Vec<Iso> = nodes(&w, 0x10).into_iter().map(|mut n| { n.translation[0] += 600.0; n }).collect();
+    let some: Vec<Option<Iso>> = to.iter().copied().map(Some).collect();
+    assert!(w.steer_ragdoll(0x10, &some) && !w.is_ragdoll_at_rest(0x10));
+    w.step();
+    assert!(apart(&w, 0x10, &to) < 2.0);
+    // Nothing to steer to, or no ragdoll.
+    assert!(!w.steer_ragdoll(0x10, &[None]) && !w.steer_ragdoll(0x11, &some));
+}
+
 /// The highest and lowest point of the figure's bones.
 fn span(w: &PhysWorld, id: u32) -> (f32, f32) {
     nodes(w, id).iter().map(|n| n.translation[2]).fold((f32::INFINITY, f32::NEG_INFINITY), |m, z| (m.0.min(z), m.1.max(z)))
@@ -681,6 +726,19 @@ fn a_corpse_dropped_into_water_sinks_no_further_than_the_bed_and_comes_back_up()
     assert!(deepest < 380.0 && deepest > 0.0, "went under to {deepest}");
     let c = w.ragdoll_center(0x10).unwrap();
     assert!((c[2] - 400.0).abs() < 30.0, "floats again: {c:?}");
+}
+
+/// A corpse in a space of its own (an online server's other interior or world) does not
+/// float on the played space's water, whose coordinates its own overlap.
+#[test]
+fn a_corpse_in_another_space_is_not_in_the_played_spaces_water() {
+    let mut w = ground();
+    w.set_water(fnv_phys::water::WaterArea::Exterior(0, 0), Some(200.0));
+    drop_figure(&mut w, 0x10, [100.0, 100.0, 6.0], 0.0);
+    assert!(w.ragdoll_in_water(0x10));
+    w.set_actor_space(0x10, 3);
+    assert_eq!(w.actor_space(0x10), 3);
+    assert!(!w.ragdoll_in_water(0x10));
 }
 
 #[test]
