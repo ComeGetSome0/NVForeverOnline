@@ -1,4 +1,4 @@
-//! One fall for every game (docs/design/online-server.md §26.303): the bodies another game
+//! One fall for every game (docs/design/online-server.md §26.305): the bodies another game
 //! has fall are drawn after its fall, not after one of this game's own.
 //!
 //! - **Who has a body fall**: the server its world's actors (`server::replication::falls_out`),

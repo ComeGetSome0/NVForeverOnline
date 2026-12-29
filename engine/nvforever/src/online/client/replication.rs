@@ -105,7 +105,7 @@ pub(super) fn broken_in(
 /// (online-server.md §26.243). Its own fall is kept only within [`OWN_FALL_FAR`] of the
 /// host's body, looked at once it lies here (`Repl::poses_waiting`): farther off it could
 /// not be looted, so it takes the host's pose after all (§26.274). That is for a body whose
-/// fall was not heard: one that fell here as the host's did ([`super::falls`], §26.303) is
+/// fall was not heard: one that fell here as the host's did ([`super::falls`], §26.305) is
 /// laid in the host's pose at the end of its fall.
 pub(super) fn corpses_in(
     mut online_state: ResMut<OnlineState>,

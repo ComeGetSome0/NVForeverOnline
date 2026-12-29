@@ -111,7 +111,7 @@ fn show_hits_and_deaths(
             let shove = script.as_deref_mut().and_then(|s| s.rt.as_mut()).and_then(|rt| rt.game.take_shove(fnv_sim::FormId(r.0)));
             // Killed in sight on loaded ground: the ragdoll takes the pose as it is. In
             // another player's interior or worldspace on an online server the ground is that
-            // space's, not the played one's (online-server.md §26.243, §26.303).
+            // space's, not the played one's (online-server.md §26.243, §26.305).
             let space = phys.as_deref().zip(residents.as_deref()).map_or(0, |(p, res)| res.body_space(r.0, p));
             let ready = phys.as_deref().is_some_and(|p| p.ground_loaded(space, nvf_play::space::to_game(gt.translation())));
             let falls = (died_now || shove.is_some()) && corpse.is_some() && ready;

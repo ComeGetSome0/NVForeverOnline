@@ -84,7 +84,7 @@ pub(super) enum Msg {
     /// which passes it on to the players in its voice range only (`id`: the speaker's
     /// public id; a guest's own names nobody, the server goes by the sender's address).
     Voice { id: PlayerId, seq: u16, level: u8, frame: Vec<u8> },
-    /// Falling bodies now ([`Fall`], online-server.md §26.303). From the server its world's
+    /// Falling bodies now ([`Fall`], online-server.md §26.305). From the server its world's
     /// (`id` nobody, each by its reference); a player's own body, dead or knocked down, to
     /// the server, which passes it on by the player's public id. `ms`: the clock of the
     /// game that has the body fall, when it was so.

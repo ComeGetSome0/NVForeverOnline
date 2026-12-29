@@ -457,7 +457,7 @@ fn voice_reaches_only_the_listed_players() {
     assert!(at_b.len() < VOICE_BURST as usize + 10 && at_b.len() >= VOICE_BURST as usize - 1, "{}", at_b.len());
 }
 
-/// Falling bodies (online-server.md §26.303): the server's reach the player they are for; a
+/// Falling bodies (online-server.md §26.305): the server's reach the player they are for; a
 /// player's own body goes to the others by its public id, only while it is dead or knocked
 /// down, near where it is, and within its allowance.
 #[test]

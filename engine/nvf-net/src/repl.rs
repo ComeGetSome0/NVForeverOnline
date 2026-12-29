@@ -2661,7 +2661,7 @@ impl Shadow {
     }
 }
 
-// ---- falling bodies (online-server.md §26.303) ---------------------------------------
+// ---- falling bodies (online-server.md §26.305) ---------------------------------------
 
 /// One falling body as the game that simulates it has it now (`net::Msg::Falls`): every
 /// other game draws its own ragdoll of it after these.

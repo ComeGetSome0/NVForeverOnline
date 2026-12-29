@@ -16145,7 +16145,7 @@ data and one with the English, the server restarted on the way:
 **Open**, all older than the batch: the smoke scenario `online-lua-scripts` fails on "the arena's damage hook" alone: the arena package lets players fight elsewhere since 26.158 (`pvp_elsewhere = true`), the scenario still
 expects a refusal. The words of a quest's reward and of the factions' window are the package's English in a Russian game. An admin's `/bounty clear` tells the giver that the bounty ran out. A point whose angle has more than one decimal counts as changed once it is picked in the editor.
 
-### 26.303 A body falls the same way on every screen (2026-12-29, claude/project-thread-8bb57t)
+### 26.305 A body falls the same way on every screen (2026-12-29, claude/project-thread-8bb57t)
 
 The owner: "ragdolls should probably be synchronised".
 
@@ -16170,10 +16170,10 @@ The owner: "ragdolls should probably be synchronised".
   does not float on the played space's water, whose coordinates its own overlap; so a body in another worldspace's water sinks.
 - **The server checks a player's body**: only its own, only while its state says dead or knocked down, no bone more than 3000 units from its feet, 25 packets a second.
 
-Protocol **216**: the server and every player's game are updated together. Schema 17 as before.
+Protocol **217** (216 is pull request 88's): the server and every player's game are updated together. Schema 17 as before.
 
 **Checked**: Clippy (`-D warnings`, all targets, release) of `fnv-phys`, `nvf-net`, `nvf-play` and `nvforever`. Tests written and not run (they are the batch's): `fnv-phys` (`a_steered_corpse_falls_as_the_other_one_does`, `a_corpse_steered_from_far_off_is_put_there_and_one_at_rest_moves_again`,
-`a_corpse_in_another_space_is_not_in_the_played_spaces_water`), `nvf-net` (`a_falls_bones_round_trip_closely`, `falling_bodies_reach_the_others`, `golden-packets.txt` written again for 216), `nvforever` (`online::client::falls`). Nothing was run live.
+`a_corpse_in_another_space_is_not_in_the_played_spaces_water`), `nvf-net` (`a_falls_bones_round_trip_closely`, `falling_bodies_reach_the_others`, `golden-packets.txt` written again for 217), `nvforever` (`online::client::falls`). Nothing was run live.
 
 **For the batch's live check**, two clients side by side, both looking at the same body:
 

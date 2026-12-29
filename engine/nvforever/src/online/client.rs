@@ -55,7 +55,7 @@ pub(super) fn add(app: &mut App) {
         .add_systems(Update, (replication::dismember_in, replication::broken_in, replication::grass_fire_in).after(replication::replicate))
         // The bodies that fall in the server's world and in the other players' games fall
         // here as there, and lie as they lie there; this player's own is told
-        // (`falls`, §26.303).
+        // (`falls`, §26.305).
         .init_resource::<falls::Falls>()
         .add_systems(Update, (falls::falls_in, replication::corpses_in, falls::own_fall_out).chain().after(replication::replicate))
         // On the slide marker before the camera is placed, so the frame shows its view.

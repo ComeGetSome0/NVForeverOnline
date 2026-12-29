@@ -269,7 +269,7 @@ pub const FALL_REACH: f32 = 3000.0;
 /// Packets of falling bodies heard and not yet taken by the game, at most.
 pub const FALLS_HELD: usize = 256;
 
-/// Falling bodies as heard (online-server.md §26.303): the server's (`id` 0) or player
+/// Falling bodies as heard (online-server.md §26.305): the server's (`id` 0) or player
 /// `id`'s own; `ms` the sender's clock.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FallsHeard {

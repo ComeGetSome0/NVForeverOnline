@@ -270,10 +270,10 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// 215 (26.293, the capture points): a window may have pages and a map with marks
 /// (`repl::WindowView::tabs`, `map`), and a player is told of the capture it stands in
 /// (`repl::Faction::Capture`). A game of 214 would drop every window.
-/// 216 (26.303, one fall for every game): bodies as they fall, the server's NPCs' and the
-/// players' own (`Msg::Falls`, kind 33). A game of 215 would drop them and go on with
+/// 217 (26.305, one fall for every game): bodies as they fall, the server's NPCs' and the
+/// players' own (`Msg::Falls`, kind 33). A game before it would drop them and go on with
 /// falls of its own.
-pub const VERSION: u16 = 216;
+pub const VERSION: u16 = 217;
 /// A game's state sent for this long with none newer is its last again: it is behind a
 /// loading screen, or stalled ([`more_flag::STILL`]) [design: longer than a slow frame].
 const STATE_OLD: Duration = Duration::from_millis(500);
@@ -552,11 +552,11 @@ pub struct Session {
     last_other_build: Option<(SocketAddr, u16)>,
     /// Voice (online-server.md §26.145, [`Session::send_voice`], [`Session::set_voice`]).
     voice: VoiceWire,
-    /// Falling bodies (online-server.md §26.303, [`Session::send_falls`]).
+    /// Falling bodies (online-server.md §26.305, [`Session::send_falls`]).
     falls: FallWire,
 }
 
-/// A session's falling bodies (online-server.md §26.303).
+/// A session's falling bodies (online-server.md §26.305).
 #[derive(Default)]
 struct FallWire {
     /// A server's: each player's allowance of packets ([`FALLS_RATE`], [`FALLS_BURST`]) and
@@ -800,7 +800,7 @@ impl Session {
         allowed(&mut self.voice.budget, id, now, VOICE_RATE, VOICE_BURST)
     }
 
-    /// An online server's falling bodies for guest `to` (online-server.md §26.303), once:
+    /// An online server's falling bodies for guest `to` (online-server.md §26.305), once:
     /// the next go soon after, and where a body comes to rest goes on the reliable stream.
     pub fn send_falls(&mut self, to: u8, falls: &[Fall]) {
         if falls.is_empty() || !self.is_host() || !self.meant(to) {
@@ -2062,7 +2062,7 @@ impl Session {
             Msg::Falls { ms, falls, .. } => {
                 // A let-in player's own body (whatever id it claims), while its state says it
                 // is dead or knocked down and near where it says it is: passed on at once by
-                // its public id (online-server.md §26.303).
+                // its public id (online-server.md §26.305).
                 let Some(id) = self.sender(from) else { return };
                 let pid = self.public_of(id);
                 let state = self.peers.iter().find(|p| p.id == id).and_then(|p| p.state).filter(|s| s.has(flag::DOWN) || s.has(flag::LYING));

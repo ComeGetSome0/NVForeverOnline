@@ -308,7 +308,7 @@ const FALLS_EVERY: f32 = 1.0 / 15.0;
 const FALLS_NEAR: usize = 10;
 
 /// The server's: its actors' bodies falling now, for the players near them, whose games
-/// have their own fall after these (`client::falls`, online-server.md §26.303). Where each
+/// have their own fall after these (`client::falls`, online-server.md §26.305). Where each
 /// comes to rest goes by [`corpses_out`].
 pub(super) fn falls_out(time: Res<Time>, online_state: Res<OnlineState>, srepl: Res<crate::online::ServerReplication>, sessions: Res<super::Sessions>, phys: Option<Res<nvf_play::phys::PhysState>>, mut last: Local<f32>) {
     let (Some(link), Some(phys)) = (online_state.link.as_ref().filter(|l| l.is_host()), phys) else { return };

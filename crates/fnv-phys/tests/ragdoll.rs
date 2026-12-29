@@ -640,7 +640,7 @@ fn apart(w: &PhysWorld, id: u32, of: &[Iso]) -> f32 {
 }
 
 /// Two games' falls of one body: the steered one goes where the other does, though it
-/// started thrown the other way (online-server.md §26.303).
+/// started thrown the other way (online-server.md §26.305).
 #[test]
 fn a_steered_corpse_falls_as_the_other_one_does() {
     let (mut host, mut guest) = (ground(), ground());

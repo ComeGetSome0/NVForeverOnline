@@ -4917,7 +4917,7 @@ fn remote_dismember_check(c: &Combat, parts: &ActorParts, sim: &SimState, by: Fo
 /// Another game's hit that killed its target here or landed on its corpse shoves the body,
 /// as this game's own hits do ([`SHOT_PUSH`], [`MELEE_PUSH`]), a blast each part by its
 /// force less the way to it: on an online server the body every player sees fall is the
-/// server's (online-server.md §26.303), and before a player's hit dropped it straight down.
+/// server's (online-server.md §26.305), and before a player's hit dropped it straight down.
 fn remote_shoves(c: &Combat, parts: &ActorParts, sim: &SimState, by: FormId, hit: &RelayedHit) -> Vec<ActorPush> {
     let form_id = hit.target.0;
     let chain = hit.weapon.and_then(|w| c.forms.chain(w, None));
