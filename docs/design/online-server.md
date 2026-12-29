@@ -16002,3 +16002,23 @@ server and two clients, one with the owner's Russian data and one with the Engli
 
 **Open**: the factions' window, its new tabs too, is English in a Russian game (it was never translated); a point placed outdoors is called "Mojave Wasteland" until its author names it; a stranger may open a point's chest and look,
 only the taking is refused; around HELIOS One's terminal the plant's rubble is near. Not tried: a capture with the default 5 players for 15 minutes, a second author at the same point.
+
+### 26.299 A line that is a goodbye, in the quest editor (2026-12-29, claude/project-thread-rc0kax)
+
+An author, through the owner, 2026-12-29: the editor has no box that makes a line a goodbye; "Bye" is chosen and the NPC's first list comes up again. An answer with no wire did end the talk (26.266), but nothing on
+the screen said so, and one that leads to a goal or an ending, and every line of a simple quest, listed all that the NPC has again.
+
+- **An answer of a diagram** has the box "Goodbye: the talk ends" under "Leads to" (`bye` in the file). The conversation closes after the NPC's reply, and the quest still goes along the wire: it is taken, a goal is set, the ending pays.
+  With no wire the box is ticked and grey, as the talk ends there anyway. The node on the canvas has "Goodbye" under each such answer, and "Try it" tells where the talk ends.
+- **A wire to the same NPC's talk**: with the quest taken, the next conversation begins at that node, which the player opens with its `ask`; the node's own line is not said by the goodbye. With it not taken nothing is kept, so it begins anew, and the
+  list of faults warns of it.
+- **A simple quest, and a closed dungeon** has the box at each of its lines: taking it, coming to talk, turning it in (`offer_bye`, `to_bye`, `done_bye`). Drawn as a diagram it keeps them. Off by default, so quests made before are as they were.
+- **In the game** nothing is new: the line is served with the Goodbye flag (`talk.rs`, `Line::leaves`), and the conversation ends once it is said or skipped. `lib/graph.luau` no longer opens the next node's answers after a goodbye.
+
+The editor and the server speak version **10**, so an older editor does not drop the box unseen. **Pull requests 85 and 86 took 10 too: the batch gives each its own number.** No change of the game's protocol or the schema; players need no new build.
+
+**Checked**: clippy (`-D warnings`, all targets, release) of `nvf-quests`, `nvf-editor` and `nvf-lua`. Tests written and not run (they are the batch's): `nvf-quests` (a goodbye to a goal, an ending and the same NPC; a simple quest's; the file read back), `nvf-editor`
+("Try it"), `nvf-lua` (`a_goodbye_leads_on_after_the_talk`, with the shipped scripts). Nothing was run live.
+
+**For the batch**: pull request 84 rewrites `chosen` in `lib/graph.luau`; in its `onward()` the two conditions are `next == nil or (a.bye and on and not taken)` and `on and not a.bye`. Server: `nvforever`'s build and `scripts\quests\lib\graph.luau`; each author's `nvf-editor.exe`. Live:
+(1) a diagram with "Bye" (no wire) and "I will do it" (to a goal, ticked): both close the talk, the second takes the quest; (2) the same without the box: the list comes again; (3) an ending with the box pays once and closes; (4) a simple quest with the box at the taking; (5) save, publish, take from the server: the boxes are kept.

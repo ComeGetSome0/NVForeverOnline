@@ -1,0 +1,63 @@
+id = "bye"
+name = { en = "Bye" }
+kind = "graph"
+giver = "sunny"
+start = "n1"
+
+[[nodes]]
+id = "n1"
+kind = "talk"
+npc = "sunny"
+topic = "B0"
+ask = { en = "Any work?" }
+line = { en = "Maybe." }
+[[nodes.answers]]
+topic = "B1"
+next = "n2"
+bye = true
+say = { en = "Not now." }
+[[nodes.answers]]
+topic = "B2"
+next = "n3"
+bye = true
+say = { en = "I will ask Pete." }
+
+[[nodes]]
+id = "n2"
+kind = "talk"
+npc = "sunny"
+line = { en = "As you like." }
+[[nodes.answers]]
+topic = "B3"
+say = { en = "Bye." }
+
+[[nodes]]
+id = "n3"
+kind = "talk"
+npc = "pete"
+topic = "B4"
+ask = { en = "Sunny sent me." }
+line = { en = "Did she?" }
+[[nodes.answers]]
+topic = "B5"
+next = "n4"
+bye = true
+say = { en = "I will come back." }
+
+[[nodes]]
+id = "n4"
+kind = "talk"
+npc = "pete"
+topic = "B6"
+ask = { en = "I am back." }
+line = { en = "So you are." }
+[[nodes.answers]]
+topic = "B7"
+next = "n5"
+bye = true
+say = { en = "Goodbye." }
+
+[[nodes]]
+id = "n5"
+kind = "end"
+caps = 10

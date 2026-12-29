@@ -320,7 +320,7 @@ local function chosen(p, def, node, a, npc)
 			m:reward(a.xp or 0, a.caps or 0)
 		end
 	end
-	if next == nil then
+	if next == nil or (a.bye and on and not taken) then
 		-- Left: a talk not taken begins anew.
 		t.node[def.id] = nil
 		return
@@ -330,7 +330,8 @@ local function chosen(p, def, node, a, npc)
 	else
 		t.node[def.id] = next.id
 	end
-	if on then
+	if on and not a.bye then
+		-- The talk goes on; after a goodbye the next one opens the node.
 		t.open[def.id] = next.id
 	end
 end

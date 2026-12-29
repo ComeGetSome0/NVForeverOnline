@@ -12,7 +12,9 @@
 //!   answer leads to a goal, to another NPC or to an ending. A diagram that never does is a
 //!   plain dialogue.
 //! - **Leaving.** An answer with no wire ends the conversation; the character stays at the
-//!   node.
+//!   node. One marked as a goodbye (`bye`) ends it too and still goes where its wire leads:
+//!   to a goal, to an ending, or to the node the next conversation begins at. Before the
+//!   quest is taken nothing is kept, so a wire to the same NPC's talk then does nothing.
 //!
 //! The server's Lua runs it (`tools/online/server/scripts/quests/lib/graph.luau`) and reads
 //! the same fields.
@@ -88,6 +90,9 @@ pub struct Answer {
     /// The node it leads to; empty: the conversation ends.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub next: String,
+    /// A goodbye: the conversation ends with it wherever it leads.
+    #[serde(skip_serializing_if = "is_false")]
+    pub bye: bool,
     /// Listed only for who has these: a level, a skill, items, a quest done once.
     #[serde(skip_serializing_if = "is_zero")]
     pub level: i64,
@@ -117,6 +122,11 @@ pub struct Answer {
 impl Answer {
     pub fn pays(&self) -> bool {
         self.caps != 0 || self.xp != 0 || !self.give.is_empty()
+    }
+
+    /// Whether the conversation ends with it.
+    pub fn leaves(&self) -> bool {
+        self.bye || self.next.is_empty()
     }
 }
 
@@ -358,8 +368,9 @@ impl Quest {
     pub fn comes(&self, id: &str) -> (bool, bool) {
         let mut out = (false, id == self.start);
         for n in &self.nodes {
-            if n.leads().any(|l| l == id) {
-                if self.goes_on(n, id) {
+            let wires = std::iter::once((&n.next, false)).chain(n.answers.iter().map(|a| (&a.next, a.bye)));
+            for (_, bye) in wires.filter(|(to, _)| *to == id) {
+                if self.goes_on(n, id) && !bye {
                     out.0 = true;
                 } else {
                     out.1 = true;
@@ -378,17 +389,17 @@ impl Quest {
         }
         let taker = if self.receiver.is_empty() { self.giver.clone() } else { self.receiver.clone() };
         // Each talk of a simple quest is one line of the player's: a node with one answer.
-        let talk = |id: &str, x: i32, npc: &str, topic: &str, say: &Words, reply: &Words, next: &str| {
+        let talk = |id: &str, x: i32, npc: &str, topic: &str, say: &Words, reply: &Words, bye: bool, next: &str| {
             let mut n = Node::new(id, Step::Talk, x, 0);
             n.npc = npc.into();
-            n.answers[0] = Answer { topic: topic.into(), next: next.into(), say: say.clone(), reply: reply.clone(), ..Default::default() };
+            n.answers[0] = Answer { topic: topic.into(), next: next.into(), bye, say: say.clone(), reply: reply.clone(), ..Default::default() };
             n
         };
-        let mut nodes = vec![talk("n1", 0, &self.giver, &self.offer, &self.offer_say, &self.offer_answer, "n2")];
+        let mut nodes = vec![talk("n1", 0, &self.giver, &self.offer, &self.offer_say, &self.offer_answer, self.offer_bye, "n2")];
         let end = Node { caps: self.caps, xp: self.xp, items: self.items.clone(), perks: self.perks.clone(), ..Node::new("n4", Step::End, 960, 0) };
         match self.kind {
             Kind::Fetch | Kind::Kill | Kind::Deliver => {
-                let mut done = talk("n3", 640, &taker, &self.done, &self.done_say, &self.done_answer, "n4");
+                let mut done = talk("n3", 640, &taker, &self.done, &self.done_say, &self.done_answer, self.done_bye, "n4");
                 let things = vec![(self.item.clone(), self.count)];
                 if self.kind != Kind::Kill {
                     done.answers[0].take = things.clone();
@@ -413,9 +424,9 @@ impl Quest {
             }
             Kind::Talk => {
                 let back = !self.done.is_empty();
-                nodes.push(talk("n2", 320, &taker, &self.to, &self.to_say, &self.to_answer, if back { "n3" } else { "n4" }));
+                nodes.push(talk("n2", 320, &taker, &self.to, &self.to_say, &self.to_answer, self.to_bye, if back { "n3" } else { "n4" }));
                 if back {
-                    nodes.push(talk("n3", 640, &self.giver, &self.done, &self.done_say, &self.done_answer, "n4"));
+                    nodes.push(talk("n3", 640, &self.giver, &self.done, &self.done_say, &self.done_answer, self.done_bye, "n4"));
                 }
             }
             Kind::Graph | Kind::Dungeon => {}
@@ -498,8 +509,29 @@ mod tests {
     }
 
     #[test]
+    fn a_goodbye_ends_the_talk_wherever_it_leads() {
+        let (mut b, f) = drawn();
+        let q = b.quests.get_mut("camp").unwrap();
+        // To a goal, to an ending, and to her own next node.
+        q.nodes[1].answers[0].bye = true;
+        q.nodes[3].answers[0].bye = true;
+        q.nodes[0].answers[0].bye = true;
+        assert_eq!((q.comes("n2"), q.comes("n3")), ((false, true), (false, true)));
+        assert_eq!(wrong(&b, &f), Vec::<String>::new());
+        let told = check(&b, &f, Lang::En, None);
+        assert!(told.iter().any(|p| p.node.as_deref() == Some("n1") && p.text.en.starts_with("Answer 1: the talk ends here")), "{told:?}");
+        let talk = crate::talk::Talk::of(&b, Lang::En).unwrap();
+        let line = |a: &Answer| talk.topics.iter().find(|t| t.form == a.form).map(|t| (t.line.says.join("|"), t.line.leaves, t.line.offers.len())).unwrap();
+        let n = &b.quests["camp"].nodes;
+        assert_eq!(line(&n[1].answers[0]), ("Good.".into(), true, 0));
+        assert_eq!(line(&n[3].answers[0]), ("...".into(), true, 0));
+        assert_eq!(line(&n[0].answers[0]), ("...".into(), true, 0), "the next node's line is not said");
+    }
+
+    #[test]
     fn a_diagram_is_the_same_after_its_file() {
-        let (b, _) = drawn();
+        let (mut b, _) = drawn();
+        b.quests.get_mut("camp").unwrap().nodes[1].answers[0].bye = true;
         let q = &b.quests["camp"];
         let text = toml::to_string(q).unwrap();
         assert_eq!(toml::from_str::<Quest>(&text).unwrap(), *q, "{text}");
@@ -532,7 +564,7 @@ mod tests {
     #[test]
     fn a_simple_quest_is_drawn_with_its_topics() {
         for kind in Kind::ALL.into_iter().filter(|k| *k != Kind::Dungeon) {
-            let mut q = Quest { kind, receiver: "pete".into(), item: "GeckoHide".into(), count: 3, caps: 10, perks: vec!["Toughness".into()], ..Quest::new("hides", "sunny") };
+            let mut q = Quest { kind, receiver: "pete".into(), item: "GeckoHide".into(), count: 3, caps: 10, offer_bye: true, perks: vec!["Toughness".into()], ..Quest::new("hides", "sunny") };
             if matches!(kind, Kind::Fetch | Kind::Kill) {
                 q.receiver.clear();
             }
@@ -543,6 +575,7 @@ mod tests {
             let last = q.nodes.last().unwrap();
             assert_eq!((last.kind, last.caps, q.giver.as_str()), (Step::End, 10, "sunny"));
             assert_eq!(last.perks, ["Toughness"], "{kind:?}");
+            assert!(q.nodes[0].answers[0].bye && !q.nodes[q.nodes.len() - 2].answers[0].bye, "{kind:?}");
             assert!(q.reached("n1").contains(last.id.as_str()), "{kind:?}");
         }
     }

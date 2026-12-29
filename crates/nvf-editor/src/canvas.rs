@@ -302,6 +302,9 @@ impl App {
                 if !does.is_empty() {
                     put(&mut look, text(&does, GREEN, 10.5, 1, inner - 8.0), &mut y);
                 }
+                if a.leaves() {
+                    put(&mut look, text(self.t("Goodbye: the talk ends", "Goodbye: разговор окончен"), weak, 10.5, 1, inner - 8.0), &mut y);
+                }
                 look.pins.push((Some(k), top + vec2(WIDE * zoom, (from + y) / 2.0)));
             }
         } else {
@@ -823,6 +826,16 @@ impl App {
                         });
                     });
                     row(ui, self.t("Leads to", "Ведёт к"), |ui| self.leads_to(ui, q, "next", &mut a.next, true));
+                    row(ui, "", |ui| {
+                        // With no wire it is one already.
+                        let (alone, mut bye) = (a.next.is_empty(), a.leaves());
+                        let r = ui.add_enabled(!alone, egui::Checkbox::new(&mut bye, self.t("Goodbye: the talk ends", "Goodbye: закончить разговор")));
+                        if r.changed() {
+                            a.bye = bye;
+                        }
+                        r.on_hover_text(self.t("The dialogue closes after this answer, and the quest still goes where the answer leads", "После этой реплики диалог закроется, а квест всё равно пойдёт туда, куда ведёт ответ"))
+                            .on_disabled_hover_text(self.t("The answer leads nowhere, so the dialogue closes after it anyway", "Ответ никуда не ведёт, поэтому диалог после него и так закроется"));
+                    });
                     self.answer_more(ui, q, k, a);
                 });
             });
@@ -1158,6 +1171,11 @@ impl Play {
         }
         let on = q.goes_on(n, &a.next);
         self.taken |= !on;
+        if a.bye {
+            self.say(Said::Does, &Words::new("(the talk ends)", "(разговор окончен)"));
+            let to = if self.taken { &a.next } else { &q.start };
+            return self.come(q, to, false);
+        }
         self.come(q, &a.next, on);
     }
 }
@@ -1208,6 +1226,17 @@ mod tests {
         assert_eq!((p.at.as_str(), p.open, p.taken), ("n2", true, false));
         p.choose(&q, 0, "");
         assert_eq!((p.at.as_str(), p.taken), ("n3", true));
+        // A goodbye: to her next node it begins anew, to a goal the quest is taken.
+        let mut q = q;
+        q.nodes[0].answers[0].bye = true;
+        q.nodes[1].answers[0].bye = true;
+        let mut p = Play::default();
+        p.come(&q, "n1", false);
+        p.choose(&q, 0, "");
+        assert_eq!((p.at.as_str(), p.open, p.taken), ("n1", false, false));
+        p.come(&q, "n2", true);
+        p.choose(&q, 0, "");
+        assert_eq!((p.at.as_str(), p.open, p.taken), ("n3", false, true));
     }
 
     #[test]

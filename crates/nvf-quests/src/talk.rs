@@ -180,6 +180,15 @@ mod tests {
     }
 
     #[test]
+    fn a_simple_quest_s_answer_ends_the_talk_when_told_to() {
+        let mut b = book();
+        b.quests.get_mut("hides").unwrap().offer_bye = true;
+        let t = Talk::of(&b, Lang::En).unwrap();
+        assert_eq!(t.topics.iter().map(|t| t.line.leaves).collect::<Vec<_>>(), [true, false, false, false, false]);
+        assert!(t.topics[0].line.offers.is_empty() && !t.topics[1].line.offers.is_empty());
+    }
+
+    #[test]
     fn one_with_no_quest_greets_and_leaves() {
         let mut b = Book::default();
         let ivan = b.new_npc(Record { edid: "Like".into(), plugin: "FalloutNV.esm".into(), form: 0x104C7F }, Words::new("Ivan", "Иван"));
