@@ -161,6 +161,8 @@ pub(crate) struct Ctx {
     pub window_fns: BTreeMap<(u64, String), Function>,
     /// Terminals whose use it hears (`nvf.world.terminal`), as it named them.
     pub terminals: BTreeSet<String>,
+    /// The things whose use by hand it hears (`nvf.world.use`), in lower case.
+    pub uses: BTreeSet<String>,
     /// The references it watches (`nvf.world.where`, `p:distance`) and the ways between two
     /// it asked for (`nvf.world.way`), by name in lower case.
     pub watched: BTreeSet<String>,
@@ -531,6 +533,7 @@ impl Host {
             windows: BTreeSet::new(),
             window_fns: BTreeMap::new(),
             terminals: BTreeSet::new(),
+            uses: BTreeSet::new(),
             watched: BTreeSet::new(),
             ways: BTreeSet::new(),
             answers: BTreeMap::new(),
@@ -1111,6 +1114,13 @@ impl Host {
             }
         }
         out
+    }
+
+    /// The things whose use by hand the packages hear (`nvf.world.use`): the name in lower
+    /// case, the package. Each package hears for itself.
+    pub fn uses(&self) -> Vec<(String, String)> {
+        let on = self.packages.iter().filter(|p| p.off.is_none());
+        on.filter_map(|p| Some((p, p.lua.app_data_ref::<Ctx>()?))).flat_map(|(p, c)| c.uses.iter().map(|r| (r.clone(), p.name.clone())).collect::<Vec<_>>()).collect()
     }
 
     /// The references the packages watch, and the ways between two they asked for

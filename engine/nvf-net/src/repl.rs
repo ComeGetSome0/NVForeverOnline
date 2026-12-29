@@ -2797,6 +2797,10 @@ pub enum Term {
     /// holds (§26.276), after log-in and again when they change: a talk with one is the
     /// server's to run, though the player's own data has nothing of the server's for it.
     Talkers { bases: Vec<u32> },
+    /// Client to server: the player activated `reference` by hand and it took it (not one
+    /// that is locked, nor a talk). The server's scripts hear of those they asked for
+    /// (`nvf.world.use`, §26.303); the rest is dropped there.
+    Used { reference: u32 },
 }
 
 /// A page of a server's terminal ([`Term::Page`]).
@@ -2939,6 +2943,10 @@ pub fn pack_term(m: &Term) -> Vec<u8> {
             u(&mut b, *from);
             u(&mut b, *to);
         }
+        Term::Used { reference } => {
+            b.push(11);
+            u(&mut b, *reference);
+        }
     }
     b
 }
@@ -2998,6 +3006,7 @@ pub fn unpack_term(item: &[u8]) -> Option<Term> {
             (n <= TERM_TALKERS).then_some(())?;
             Term::Talkers { bases: (0..n).map(|_| r.u32()).collect::<Option<_>>()? }
         }
+        11 => Term::Used { reference: r.u32()? },
         _ => return None,
     };
     r.0.is_empty().then_some(m)
@@ -3152,6 +3161,7 @@ mod tests {
             Term::Talkers { bases: vec![0x0010_4E84, 0x0100_1003] },
             Term::Talkers { bases: Vec::new() },
             Term::Travel { from: 0x0100_080F, to: 0x0100_0826 },
+            Term::Used { reference: 0x0010_4C0F },
         ] {
             let b = pack_term(&m);
             assert_eq!(unpack_term(&b), Some(m), "{b:?}");

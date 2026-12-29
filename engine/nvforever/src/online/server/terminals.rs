@@ -300,6 +300,11 @@ pub(in crate::online) fn terminals_server(
                 t.travels.push((id, from, to));
                 continue;
             }
+            // For the scripts' own things (`nvf.world.use`, §26.303).
+            Term::Used { reference } => {
+                super::scripting::used(id, reference);
+                continue;
+            }
             Term::Remote { .. } | Term::Page(_) | Term::Show { .. } | Term::OpenContainer { .. } | Term::Points { .. } | Term::Talkers { .. } => continue,
         };
         let who = sessions.name(id).unwrap_or("?").to_string();

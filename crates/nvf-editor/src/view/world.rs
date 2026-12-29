@@ -88,6 +88,8 @@ pub struct Thing {
     pub model: String,
     pub at: Affine3A,
     pub reference: u32,
+    /// The plugin it is of: its number begins with that one's place in the load order here.
+    pub plugin: String,
     /// The reference's own Editor ID.
     pub name: Option<String>,
     /// The Editor ID of what it is, and its kind (`CONT`, `TERM`...).
@@ -793,7 +795,7 @@ impl Reader<'_> {
             };
             let size = if p.scale.is_finite() && p.scale > 0.0 { p.scale } else { 1.0 };
             let turn = Mat3::from_cols_array(&fnv_world::transform::ref_rotation(p.rotation)).transpose();
-            things.push(Thing { model: name.clone(), at: Affine3A::from_mat3_translation(turn * size, at), reference: r, name: self.edid(r), sig: o.sig, what: o.edid.unwrap_or_default(), alive });
+            things.push(Thing { model: name.clone(), at: Affine3A::from_mat3_translation(turn * size, at), reference: r, plugin: self.lo.plugins.get((r >> 24) as usize).map(|p| p.name.clone()).unwrap_or_default(), name: self.edid(r), sig: o.sig, what: o.edid.unwrap_or_default(), alive });
             self.hold_model(&name, make);
             held.push(name);
         }

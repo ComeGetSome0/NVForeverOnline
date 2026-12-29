@@ -131,6 +131,9 @@ export type CapturePoint = { id: string, name: string, owner: string?, capturing
 -- `casino_bet`'s and `casino_win`'s: what comes back for the stake is `won`.
 export type Bet = { game: string, against: "casino" | "house" | "npc" | "players", item: string, stake: number, won: number?, place: string? }
 
+-- `use`'s: `name` as it was given to `nvf.world.use`, in lower case; `tag` of the package's own spawn.
+export type Used = { reference: number, name: string?, tag: string? }
+
 export type Button = string | { id: string, label: string? }
 
 export type Window = {
@@ -203,6 +206,9 @@ declare nvf: {
 	},
 	world: {
 		terminal: (reference: string) -> (),
+		-- A placed thing whose use by hand is heard as `use(p, what: Used)`: its Editor ID, or
+		-- "Plugin.esm:123456" for one that has none. It does what it does all the same.
+		use: (reference: string) -> (),
 		spawn: (form: string, count: number?, at: Place, tag: string?) -> number,
 		despawn: (tag: string) -> number,
 		alive: (tag: string) -> number?,

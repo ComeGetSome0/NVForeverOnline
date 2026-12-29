@@ -270,7 +270,10 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// 215 (26.293, the capture points): a window may have pages and a map with marks
 /// (`repl::WindowView::tabs`, `map`), and a player is told of the capture it stands in
 /// (`repl::Faction::Capture`). A game of 214 would drop every window.
-pub const VERSION: u16 = 215;
+/// 216 (26.303, a quest's goal to use a thing): a player's game tells what its player
+/// activated by hand (`repl::Term::Used`); a server of 215 would drop it, and no such goal
+/// would ever be met.
+pub const VERSION: u16 = 216;
 /// A game's state sent for this long with none newer is its last again: it is behind a
 /// loading screen, or stalled ([`more_flag::STILL`]) [design: longer than a slow frame].
 const STATE_OLD: Duration = Duration::from_millis(500);

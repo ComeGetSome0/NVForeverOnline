@@ -1,6 +1,6 @@
 //! A quest drawn as a diagram (docs/design/online-server.md §26.266): **nodes** joined by
-//! wires. An NPC's line with the player's answers, a goal (bring, kill, go to a point), an
-//! ending with its reward. Where a character is in it is one node; an answer or a goal met
+//! wires. An NPC's line with the player's answers, a goal (bring, kill, go to a point, use a
+//! thing), an ending with its reward. Where a character is in it is one node; an answer or a goal met
 //! moves it along its wire.
 //!
 //! - **Talk.** `line` is what the NPC says as an answer of the same NPC's leads here. Where
@@ -15,17 +15,27 @@
 //!   node. One marked as a goodbye (`bye`) ends it too and still goes where its wire leads:
 //!   to a goal, to an ending, or to the node the next conversation begins at. Before the
 //!   quest is taken nothing is kept, so a wire to the same NPC's talk then does nothing.
+//! - **Using things.** A `use` is met once the player has activated by hand each of `uses`:
+//!   things that stand in the game's world, or ones the server keeps at a point for it. It
+//!   may ask for what an answer may (a level, a skill, items, a quest done), and each thing
+//!   used takes and gives what the node says.
 //!
 //! The server's Lua runs it (`tools/online/server/scripts/quests/lib/graph.luau`) and reads
 //! the same fields.
 
-use crate::model::{Quest, Words};
+use crate::model::{Quest, Record, Words};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const NODES_MAX: usize = 64;
 /// Lines of a list that fit without scrolling [design].
 pub const ANSWERS_MAX: usize = 8;
+/// The things of one `use` [design].
+pub const USES_MAX: usize = 16;
+/// The kinds of things a player's hand uses and that stay where they are: activators,
+/// terminals, containers, doors, furniture and talking activators (those the game's
+/// `describe` offers, engine/nvf-play/src/activate.rs, less what is taken or talked to).
+pub const USED: [&[u8; 4]; 6] = [b"ACTI", b"TERM", b"CONT", b"DOOR", b"FURN", b"TACT"];
 
 /// The skills and attributes an answer may ask for, by the console's names
 /// [documented: GECK wiki, Actor Value Codes].
@@ -62,11 +72,13 @@ pub enum Step {
     Kill,
     /// Come to a point.
     Go,
+    /// Activate things by hand.
+    Use,
     End,
 }
 
 impl Step {
-    pub const ALL: [Step; 5] = [Step::Talk, Step::Fetch, Step::Kill, Step::Go, Step::End];
+    pub const ALL: [Step; 6] = [Step::Talk, Step::Fetch, Step::Kill, Step::Go, Step::Use, Step::End];
 }
 
 fn is_zero(n: &i64) -> bool {
@@ -120,6 +132,11 @@ pub struct Answer {
 }
 
 impl Answer {
+    /// Whether it asks for anything.
+    pub fn asks(&self) -> bool {
+        self.level > 0 || !self.skill.is_empty() || !self.after.is_empty() || !self.has.is_empty() || !self.take.is_empty()
+    }
+
     pub fn pays(&self) -> bool {
         self.caps != 0 || self.xp != 0 || !self.give.is_empty()
     }
@@ -133,6 +150,50 @@ impl Answer {
     /// Whether the conversation ends with it.
     pub fn leaves(&self) -> bool {
         self.bye || self.next.is_empty()
+    }
+}
+
+fn no_record(r: &Record) -> bool {
+    *r == Record::default()
+}
+
+/// A thing to use: one that is placed in the world (`thing`), or one like `like` that the
+/// server keeps at `point`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Use {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub point: String,
+    /// The placed one: its Editor ID, or for the many that have none its plugin and its
+    /// number there.
+    #[serde(skip_serializing_if = "no_record")]
+    pub thing: Record,
+    #[serde(skip_serializing_if = "no_record")]
+    pub like: Record,
+    /// What the goal calls it.
+    #[serde(skip_serializing_if = "Words::is_empty")]
+    pub name: Words,
+}
+
+impl Use {
+    /// Whether the server puts it there.
+    pub fn put(&self) -> bool {
+        !no_record(&self.like)
+    }
+
+    /// As the data call it: an Editor ID, else its plugin and number, as the server's Lua
+    /// names it (lib/graph.luau).
+    pub fn called(&self) -> String {
+        let r = if self.put() { &self.like } else { &self.thing };
+        if r.edid.is_empty() && !r.plugin.is_empty() { format!("{}:{:06X}", r.plugin, r.form) } else { r.edid.clone() }
+    }
+
+    fn settle(&mut self) {
+        if self.put() {
+            self.thing = Record::default();
+        } else {
+            self.point.clear();
+        }
     }
 }
 
@@ -177,6 +238,22 @@ pub struct Node {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub spawn: Vec<(String, i64)>,
 
+    /// Use: what each thing asks for, as an [`Answer`] does, and takes and gives.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub level: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub skill: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub skill_min: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub after: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub has: Vec<(String, i64)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub take: Vec<(String, i64)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub give: Vec<(String, i64)>,
+
     /// End: the reward.
     #[serde(skip_serializing_if = "is_zero")]
     pub caps: i64,
@@ -198,8 +275,14 @@ pub struct Node {
     pub ask: Words,
     #[serde(skip_serializing_if = "Words::is_empty")]
     pub line: Words,
+    /// Use: told to who does not have what it asks for.
+    #[serde(skip_serializing_if = "Words::is_empty")]
+    pub refuse: Words,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub answers: Vec<Answer>,
+    /// Use: the things, each of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<Use>,
 }
 
 /// How near a point is there when nothing is said: some ten steps [design].
@@ -253,6 +336,13 @@ impl Node {
         }
         self.radius = if k != Step::Go { 0 } else if self.radius <= 0 { RADIUS } else { self.radius };
         self.count = if matches!(k, Step::Fetch | Step::Kill) { self.count.max(1) } else { 0 };
+        if k == Step::Use {
+            self.uses.iter_mut().for_each(Use::settle);
+        } else {
+            self.uses.clear();
+            self.refuse = Words::default();
+            self.ask_for(Answer::default());
+        }
         if k != Step::End {
             (self.caps, self.xp) = (0, 0);
             self.items.clear();
@@ -260,13 +350,33 @@ impl Node {
         }
     }
 
+    /// What a `use` asks for, takes and gives, as an answer's; [`Node::ask_for`]: and back.
+    pub fn asks(&self) -> Answer {
+        let n = self.clone();
+        Answer { level: n.level, skill: n.skill, skill_min: n.skill_min, after: n.after, has: n.has, take: n.take, give: n.give, ..Default::default() }
+    }
+
+    pub fn ask_for(&mut self, a: Answer) {
+        (self.level, self.skill, self.skill_min, self.after) = (a.level, a.skill, a.skill_min, a.after);
+        (self.has, self.take, self.give) = (a.has, a.take, a.give);
+    }
+
+    /// The points it goes by.
+    pub fn points(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.point).chain(self.uses.iter().map(|u| &u.point)).filter(|p| !p.is_empty())
+    }
+
+    pub fn points_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        std::iter::once(&mut self.point).chain(self.uses.iter_mut().map(|u| &mut u.point))
+    }
+
     /// Every text of it.
     pub fn texts(&self) -> impl Iterator<Item = &Words> {
-        [&self.text, &self.item_name, &self.target_name, &self.ask, &self.line].into_iter().chain(self.answers.iter().flat_map(|a| [&a.say, &a.reply]))
+        [&self.text, &self.item_name, &self.target_name, &self.ask, &self.line, &self.refuse].into_iter().chain(self.uses.iter().map(|u| &u.name)).chain(self.answers.iter().flat_map(|a| [&a.say, &a.reply]))
     }
 
     pub fn texts_mut(&mut self) -> impl Iterator<Item = &mut Words> {
-        [&mut self.text, &mut self.item_name, &mut self.target_name, &mut self.ask, &mut self.line].into_iter().chain(self.answers.iter_mut().flat_map(|a| [&mut a.say, &mut a.reply]))
+        [&mut self.text, &mut self.item_name, &mut self.target_name, &mut self.ask, &mut self.line, &mut self.refuse].into_iter().chain(self.uses.iter_mut().map(|u| &mut u.name)).chain(self.answers.iter_mut().flat_map(|a| [&mut a.say, &mut a.reply]))
     }
 
     /// Where its wires lead.
@@ -565,6 +675,64 @@ mod tests {
         }
         assert!(q.is_dialogue() && q.nodes[1].answers[0].next.is_empty());
         assert_eq!(wrong(&b, &f), Vec::<String>::new());
+    }
+
+    /// The diagram with a thing to use in place of the way to the camp.
+    fn with_use() -> (Book, Folder) {
+        let (mut b, f) = drawn();
+        let placed = Record { edid: String::new(), plugin: "FalloutNV.esm".into(), form: 0x12_3456 };
+        let pump = Record { edid: "FakePump".into(), plugin: "FalloutNV.esm".into(), form: 7 };
+        let n = &mut b.quests.get_mut("camp").unwrap().nodes[2];
+        (n.kind, n.skill, n.skill_min, n.refuse) = (Step::Use, "Repair".into(), 30, w("You do not know how."));
+        n.take = vec![("SpareParts".into(), 1)];
+        // A point is only of what the server puts there.
+        n.uses = vec![Use { thing: placed.clone(), point: "camp".into(), name: w("Fuse box"), ..Default::default() }, Use { like: pump, thing: placed, point: "camp".into(), name: w("Pump") }];
+        b.quests.get_mut("camp").unwrap().settle();
+        (b, f)
+    }
+
+    #[test]
+    fn things_to_use_are_the_same_after_the_file() {
+        let (b, f) = with_use();
+        assert_eq!(wrong(&b, &f), Vec::<String>::new());
+        let q = &b.quests["camp"];
+        let text = toml::to_string(q).unwrap();
+        assert_eq!(toml::from_str::<Quest>(&text).unwrap(), *q, "{text}");
+        let n = &q.nodes[2];
+        assert!(n.point.is_empty() && n.uses[0].point.is_empty() && !n.uses[0].put());
+        assert!(n.uses[1].put() && n.uses[1].thing == Record::default());
+        assert_eq!((n.uses[0].called().as_str(), n.uses[1].called().as_str()), ("FalloutNV.esm:123456", "FakePump"));
+        assert_eq!(n.points().collect::<Vec<_>>(), ["camp"]);
+        // Another kind of node has none of it.
+        let mut n = n.clone();
+        n.kind = Step::Go;
+        n.settle();
+        assert!(n.uses.is_empty() && !n.asks().asks() && n.refuse.is_empty());
+    }
+
+    #[test]
+    fn what_is_wrong_with_things_to_use_is_told() {
+        type Change = fn(&mut Node);
+        let cases: [(Change, &str); 6] = [
+            (|n| n.uses.clear(), "Nothing to use is chosen"),
+            (|n| n.uses[0].thing = Record::default(), "Thing 1: not chosen"),
+            (|n| n.uses[1].point.clear(), "Thing 2: no point chosen"),
+            (|n| n.uses[1].point = "moon".into(), "Thing 2: there is no point moon"),
+            (|n| n.uses.push(n.uses[0].clone()), "Thing 3: it is in the list twice"),
+            (|n| n.skill = "Juggling".into(), "Juggling"),
+        ];
+        for (change, says) in cases {
+            let (mut b, f) = with_use();
+            change(&mut b.quests.get_mut("camp").unwrap().nodes[2]);
+            let e = wrong(&b, &f);
+            assert!(e.iter().any(|p| p.starts_with("n3: ") && p.contains(says)), "{says}: {e:?}");
+        }
+        // Two kinds of things at one point.
+        let (mut b, f) = with_use();
+        let mut n = b.quests["camp"].nodes[2].clone();
+        n.uses[1].like.edid = "FakeValve".into();
+        b.quests.get_mut("camp").unwrap().nodes[2].uses.push(n.uses.remove(1));
+        assert!(wrong(&b, &f).iter().any(|p| p.contains("stands at this point already")));
     }
 
     #[test]

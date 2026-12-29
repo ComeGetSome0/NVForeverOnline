@@ -141,8 +141,17 @@ local function define(row)
 			for k, v in row_node do
 				node[k] = given(v)
 			end
-			for _, k in { "text", "item_name", "target_name", "ask", "line" } do
+			for _, k in { "text", "item_name", "target_name", "ask", "line", "refuse" } do
 				node[k] = words(row_node, k)
+			end
+			-- The things to use, each with its own words.
+			if node.uses ~= nil then
+				node.uses = {}
+				for j, row_use in row_node.uses do
+					local use = table.clone(row_use)
+					use.name = words(row_use, "name")
+					node.uses[j] = use
+				end
 			end
 			nodes[i] = node
 		end

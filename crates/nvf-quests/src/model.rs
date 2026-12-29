@@ -735,7 +735,7 @@ impl Book {
     /// Who goes by the point `id`: the quests with a node there, then the own NPCs who
     /// stand there, then the server's rules, the dungeons' places and the containers.
     pub fn by_point<'a>(&'a self, id: &'a str) -> impl Iterator<Item = By<'a>> {
-        let quests = self.quests.values().filter(move |q| q.nodes.iter().any(|n| n.point == id)).map(By::Quest);
+        let quests = self.quests.values().filter(move |q| q.nodes.iter().flat_map(Node::points).any(|p| p == id)).map(By::Quest);
         let npcs = self.npcs.values().filter(move |n| n.body.as_ref().is_some_and(|b| b.points().any(|p| p == id))).map(By::Npc);
         quests.chain(npcs).chain(self.rows.iter().filter(move |(_, r)| r.points().any(|p| p == id)).map(|(i, _)| By::Row(i))).chain(self.sites.values().filter(move |s| s.points().any(|p| p == id)).map(By::Site)).chain(self.chests.values().filter(move |c| c.point == id).map(By::Chest))
     }
@@ -790,7 +790,7 @@ impl Book {
     pub fn rename_point(&mut self, from: &str, to: &str) -> String {
         let Some(mut p) = self.points.remove(from) else { return from.into() };
         let id = self.free_point(to);
-        let nodes = self.quests.values_mut().flat_map(|q| &mut q.nodes).map(|n| &mut n.point);
+        let nodes = self.quests.values_mut().flat_map(|q| &mut q.nodes).flat_map(Node::points_mut);
         for at in nodes.chain(self.npcs.values_mut().filter_map(|n| n.body.as_mut()).flat_map(Body::points_mut)).filter(|p| *p == from) {
             at.clone_from(&id);
         }
@@ -964,8 +964,8 @@ pub struct Bundle {
 
 /// 2: diagrams (`graph`), which an editor of 1 cannot read. 3: NPCs of the editor's own.
 /// 4: their level, health and route. 5: a quest's terms (`terms`) and perks as a reward.
-/// 6: closed dungeons and their places (`dungeon`, `sites`).
-pub const BUNDLE_VERSION: u32 = 6;
+/// 6: closed dungeons and their places (`dungeon`, `sites`). 7: things to use (`use`).
+pub const BUNDLE_VERSION: u32 = 7;
 
 /// What putting in a quest of a bundle would do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -987,7 +987,7 @@ impl Bundle {
         let places: BTreeSet<&String> = quests.iter().filter_map(|q| q.dungeon.as_ref()).flat_map(|d| &d.places).collect();
         let sites: Vec<Site> = places.into_iter().filter_map(|s| book.sites.get(s).cloned()).collect();
         let stands = npcs.iter().filter_map(|n| n.body.as_ref()).flat_map(Body::points).map(String::as_str);
-        let points: BTreeSet<&str> = quests.iter().flat_map(|q| &q.nodes).map(|n| n.point.as_str()).chain(stands).chain(sites.iter().flat_map(Site::points)).collect();
+        let points: BTreeSet<&str> = quests.iter().flat_map(|q| &q.nodes).flat_map(Node::points).map(String::as_str).chain(stands).chain(sites.iter().flat_map(Site::points)).collect();
         Bundle {
             nvf_quests: BUNDLE_VERSION,
             points: points.into_iter().filter_map(|p| book.points.get(p).cloned()).collect(),
@@ -1065,7 +1065,7 @@ impl Bundle {
         // Its places and the points it goes by, where this book has none of that name.
         let places: Vec<Site> = q.dungeon.iter().flat_map(|d| &d.places).filter(|s| !book.sites.contains_key(*s)).filter_map(|s| self.sites.iter().find(|t| t.id == *s)).cloned().collect();
         let stands = q.people().filter_map(|k| book.npcs.get(k)?.body.as_ref()).flat_map(Body::points);
-        let wanted: BTreeSet<String> = q.nodes.iter().map(|n| &n.point).chain(stands).cloned().chain(places.iter().flat_map(Site::points).map(str::to_string)).collect();
+        let wanted: BTreeSet<String> = q.nodes.iter().flat_map(Node::points).chain(stands).cloned().chain(places.iter().flat_map(Site::points).map(str::to_string)).collect();
         for p in self.points.iter().filter(|p| p.fits() && wanted.contains(&p.id)) {
             book.points.entry(p.id.clone()).or_insert_with(|| p.clone());
         }

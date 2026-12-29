@@ -16,6 +16,8 @@ pub enum What {
     /// A list the game rolls items from, for loot.
     List,
     Container,
+    /// What else a player's hand uses: activators, terminals, doors, furniture.
+    Thing,
     Perk,
 }
 
@@ -114,6 +116,7 @@ pub fn read(paths: &[PathBuf]) -> Game {
                 b"MISC" | b"ALCH" | b"AMMO" | b"WEAP" | b"ARMO" | b"BOOK" | b"KEYM" | b"IMOD" | b"NOTE" | b"CHIP" | b"CMNY" | b"CCRD" => What::Item,
                 b"LVLI" => What::List,
                 b"CONT" => What::Container,
+                b"ACTI" | b"TERM" | b"DOOR" | b"FURN" | b"TACT" => What::Thing,
                 b"PERK" => What::Perk,
                 b"ACHR" | b"ACRE" => {
                     let mut base = None;
@@ -176,6 +179,11 @@ impl Game {
     /// The record of a container, the same way.
     pub fn container(&self, plugin: &str, form: u32) -> Option<&Entry> {
         self.entries.iter().find(|e| e.what == What::Container && e.form == form && e.plugin.eq_ignore_ascii_case(plugin))
+    }
+
+    /// What a player's hand uses, the same way.
+    pub fn used(&self, plugin: &str, form: u32) -> Option<&Entry> {
+        self.entries.iter().find(|e| matches!(e.what, What::Container | What::Thing) && e.form == form && e.plugin.eq_ignore_ascii_case(plugin))
     }
 
     /// The perk of this Editor ID.

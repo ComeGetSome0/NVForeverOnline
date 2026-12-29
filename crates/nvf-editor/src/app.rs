@@ -638,6 +638,14 @@ impl App {
         self.book.settle_forms();
     }
 
+    /// A new quest to use a thing: a talk, the thing, the reward.
+    pub fn add_use(&mut self) {
+        self.add_diagram(true);
+        let Some(q) = self.selected.as_ref().and_then(|id| self.book.quests.get_mut(id)) else { return };
+        q.nodes[1] = Node { next: "n3".into(), ..Node::new("n2", Step::Use, 320, 0) };
+        q.settle();
+    }
+
     /// Give a quest that is in no file yet the id `to`, or one like it.
     pub fn rename(&mut self, id: &str, to: &str) {
         let to = id_of(to);
@@ -720,6 +728,7 @@ impl App {
                 ("add", "quest") => self.add_diagram(true),
                 ("add", "dialogue") => self.add_diagram(false),
                 ("add", "dungeon") => self.add_dungeon(None),
+                ("add", "use") => self.add_use(),
                 ("add", _) => self.add_quest(None),
                 ("node", id) => {
                     if let Some(q) = self.selected.clone() {
@@ -877,6 +886,9 @@ impl App {
             ui.menu_button(self.t("+ New", "+ Новый"), |ui| {
                 if ui.button(self.t("Quest of steps (nodes)", "Квест из шагов (ноды)")).clicked() {
                     self.add_diagram(true);
+                }
+                if ui.button(self.t("Quest to use a thing (nodes)", "Квест «активировать предмет» (ноды)")).clicked() {
+                    self.add_use();
                 }
                 if ui.button(self.t("Dialogue (nodes)", "Диалог (ноды)")).clicked() {
                     self.add_diagram(false);

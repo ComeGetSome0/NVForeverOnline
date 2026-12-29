@@ -248,6 +248,9 @@ pub enum Event {
     /// A player used a terminal the package named (`nvf.world.terminal`), within reach:
     /// the reference as the script named it.
     Activate { who: Who, package: String, reference: String },
+    /// A player used a thing of the world by hand, within reach: one the package named
+    /// (`nvf.world.use`; `name` as it is kept, in lower case) or a spawn of its own (`tag`).
+    Use { who: Who, package: String, reference: u32, name: String, tag: String },
     /// A kept timer of `package` came due (`p:timer`, `nvf.timer`): its player (none: the
     /// server's own), its name and its data (JSON, `null` for none).
     Timer { package: String, who: Option<Who>, name: String, data: String },
@@ -330,6 +333,7 @@ impl Event {
             Event::Zone { inside: false, .. } => "zone_leave",
             Event::FactionChange { .. } => "faction_change",
             Event::Activate { .. } => "activate",
+            Event::Use { .. } => "use",
             Event::Timer { .. } => "timer",
             Event::Dialogue { .. } => "dialogue",
         }
@@ -338,7 +342,7 @@ impl Event {
     /// The one package an event is for, when it is not for every listener.
     pub fn package(&self) -> Option<&str> {
         match self {
-            Event::Command { package, .. } | Event::Ui { package, .. } | Event::ActionDone { package, .. } | Event::Activate { package, .. } | Event::Timer { package, .. } | Event::Zone { package, .. } => Some(package),
+            Event::Command { package, .. } | Event::Ui { package, .. } | Event::ActionDone { package, .. } | Event::Activate { package, .. } | Event::Use { package, .. } | Event::Timer { package, .. } | Event::Zone { package, .. } => Some(package),
             _ => None,
         }
     }
@@ -347,7 +351,7 @@ impl Event {
 /// The names `nvf.on` takes (an unknown one is an error at its call, so a typo shows at
 /// load).
 pub const EVENTS: &[&str] = &[
-    "load", "unload", "server_start", "server_stop", "server_restart", "player_join", "player_ready", "player_leave", "chat", "kill", "death", "respawn", "cell_enter", "level_up", "xp", "item_op", "event_open", "event_close", "object_respawn", "quest_start", "quest_refused", "party_join", "party_leave", "action_done", "activate", "timer", "capture_start", "capture_broken", "capture_done",
+    "load", "unload", "server_start", "server_stop", "server_restart", "player_join", "player_ready", "player_leave", "chat", "kill", "death", "respawn", "cell_enter", "level_up", "xp", "item_op", "event_open", "event_close", "object_respawn", "quest_start", "quest_refused", "party_join", "party_leave", "action_done", "activate", "use", "timer", "capture_start", "capture_broken", "capture_done",
     "house_bought", "house_sold", "house_lost", "casino_bet", "casino_win", "travel", "zone_enter", "zone_leave", "faction_change",
 ];
 

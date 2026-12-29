@@ -629,6 +629,24 @@ fn shift_talks(keys: Res<ButtonInput<KeyCode>>, tweaks: Option<Res<crate::tweaks
 /// cannot talk to are in the second set, kept by [`actor_action_in`].
 static SERVER_TALKERS: std::sync::Mutex<(std::collections::BTreeSet<u32>, std::collections::BTreeSet<u32>)> = std::sync::Mutex::new((std::collections::BTreeSet::new(), std::collections::BTreeSet::new()));
 static SERVER_TALKS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+/// What the player activated by hand and an online server is to hear of (its quests' goals,
+/// online-server.md §26.303): whether one listens, and the references since it last did.
+static USED: std::sync::Mutex<(bool, Vec<u32>)> = std::sync::Mutex::new((false, Vec::new()));
+
+/// The references activated since the last call; `on`: whether a server listens on.
+pub fn take_used(on: bool) -> Vec<u32> {
+    let mut g = USED.lock().unwrap_or_else(|p| p.into_inner());
+    g.0 = on;
+    std::mem::take(&mut g.1)
+}
+
+/// The player's hand was on `reference` and it answered: opened, switched, taken, searched.
+pub(crate) fn note_used(reference: u32) {
+    let mut g = USED.lock().unwrap_or_else(|p| p.into_inner());
+    if g.0 {
+        g.1.push(reference);
+    }
+}
 
 /// The references whose screens the server makes, as it last named them.
 pub(crate) fn set_server_talkers(refs: &std::collections::BTreeSet<u32>) {
@@ -1166,6 +1184,8 @@ pub(crate) fn activate(
         return;
     }
     if t.action == Action::Inaccessible {
+        // Tried, which a server's quest may ask for: a door that opens for nobody.
+        note_used(t.form_id);
         info!("activate 0x{:08X} {}: nothing to do (an inaccessible door, or one the server holds shut)", t.form_id, t.name);
         return;
     }
@@ -1244,10 +1264,15 @@ pub(crate) fn activate(
             if t.action == Action::Drink {
                 info!("activate 0x{:08X} {}: the player drinks from it", t.form_id, t.name);
             }
+            // A locked one is used once it is open: it is activated again then.
+            if !matches!(a.outcome, Outcome::Locked { .. }) {
+                note_used(t.form_id);
+            }
             a
         }
         Ok(crate::script::ByHand::Script) => {
             sounds.write(crate::world_sounds::Activated { reference: t.form_id });
+            note_used(t.form_id);
             info!("activate 0x{:08X} {} ({}): its script's OnActivate ran", t.form_id, t.name, t.action.label());
             return;
         }

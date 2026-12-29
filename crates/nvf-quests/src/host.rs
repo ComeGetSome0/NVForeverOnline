@@ -20,8 +20,8 @@
 use crate::chests::{self, Chest};
 use crate::authors::{Author, Authors};
 use crate::folder::{Folder, Place, Saved, Thing};
-use crate::graph::{Node, ANSWERS_MAX, NODES_MAX};
-use crate::model::{good_folder, good_id, now, Book, Carried, Kind, Lang, Npc, Quest, Words, CARRIED_MAX, HEALTH_MAX, LEVEL_MAX, ROUTE_MAX};
+use crate::graph::{Node, ANSWERS_MAX, NODES_MAX, USES_MAX};
+use crate::model::{good_folder, good_id, now, Book, Carried, Kind, Lang, Npc, Quest, Record, Words, CARRIED_MAX, HEALTH_MAX, LEVEL_MAX, ROUTE_MAX};
 use crate::points::{self, Point};
 use crate::sites::{self, Site};
 use crate::rows::{self, Named, Sort};
@@ -363,6 +363,12 @@ impl Host {
                 "Скрипты сервера старее контейнеров из редактора: владелец сервера копирует scripts\\quests\\main.luau и lib из новой сборки и перезапускает сервер",
             ));
         }
+        if main.as_ref().is_ok_and(|m| !m.contains("row_node.uses")) && book.live().any(|q| q.nodes.iter().any(|n| !n.uses.is_empty())) {
+            out.push(Words::new(
+                "The server's scripts are older than the goal to use a thing: its owner copies scripts\\quests\\main.luau and lib of the new build and restarts it",
+                "Скрипты сервера старее цели «Активировать»: владелец сервера копирует scripts\\quests\\main.luau и lib из новой сборки и перезапускает сервер",
+            ));
+        }
         if main.is_ok_and(|m| !m.contains("lib/people")) && book.npcs.values().any(|n| n.own()) {
             out.push(Words::new(
                 "The server's scripts are older than NPCs of the editor's own: its owner copies scripts\\quests\\main.luau and lib of the new build and restarts it",
@@ -382,6 +388,12 @@ impl Host {
         for c in book.chests.values().filter(|c| !self.order.iter().any(|o| o.eq_ignore_ascii_case(&c.like.plugin))) {
             let p = &c.like.plugin;
             out.push(Words { en: format!("{}: the server has no plugin {p}", c.id), ru: format!("{}: на сервере нет плагина {p}", c.id) });
+        }
+        for q in book.live() {
+            let of: BTreeSet<&str> = q.nodes.iter().flat_map(|n| &n.uses).flat_map(|u| [u.thing.plugin.as_str(), u.like.plugin.as_str()]).filter(|p| !p.is_empty()).collect();
+            for p in of.into_iter().filter(|p| !self.order.iter().any(|o| o.eq_ignore_ascii_case(p))) {
+                out.push(Words { en: format!("{}: the server has no plugin {p}", q.id), ru: format!("{}: на сервере нет плагина {p}", q.id) });
+            }
         }
         out
     }
@@ -447,15 +459,18 @@ fn nodes_fit(q: &Quest) -> bool {
     let number = |n: i64| (0..=1_000_000_000).contains(&n);
     let things = |l: &[(String, i64)]| l.len() <= 64 && l.iter().all(|(s, n)| short(s) && number(*n));
     let list = |l: &[String]| l.len() <= 64 && l.iter().all(short);
+    let record = |r: &Record| short(&r.edid) && short(&r.plugin) && r.form <= 0xFF_FFFF;
     let mut ids = BTreeSet::new();
     q.nodes.len() <= NODES_MAX
         && q.nodes.iter().all(|n| {
             good_id(&n.id)
                 && ids.insert(&n.id)
-                && [&n.npc, &n.item, &n.next, &n.point].into_iter().all(short)
+                && [&n.npc, &n.item, &n.next, &n.point, &n.skill, &n.after].into_iter().all(short)
                 && [&n.target, &n.part, &n.names, &n.perks].into_iter().all(|l| list(l))
-                && [&n.spawn, &n.items].into_iter().all(|l| things(l))
-                && [n.count, n.radius, n.caps, n.xp].into_iter().all(number)
+                && [&n.spawn, &n.items, &n.has, &n.take, &n.give].into_iter().all(|l| things(l))
+                && [n.count, n.radius, n.caps, n.xp, n.level, n.skill_min].into_iter().all(number)
+                && n.uses.len() <= USES_MAX
+                && n.uses.iter().all(|u| short(&u.point) && record(&u.thing) && record(&u.like))
                 && n.answers.len() <= ANSWERS_MAX
                 && n.answers.iter().all(|a| [&a.next, &a.skill, &a.after].into_iter().all(short) && [&a.has, &a.take, &a.give].into_iter().all(|l| things(l)) && [a.level, a.skill_min, a.caps, a.xp].into_iter().all(number))
         })

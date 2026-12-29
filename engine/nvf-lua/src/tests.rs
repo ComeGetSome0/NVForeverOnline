@@ -1933,6 +1933,66 @@ fn a_goodbye_leads_on_after_the_talk() {
     assert!(!log.iter().any(|l| l.warn), "{log:?}");
 }
 
+/// Things to use (`use`, §26.303): a placed one by its plugin and number, one the package
+/// keeps at a point. Who cannot is told so; each thing is paid for and counts once.
+#[test]
+fn a_quest_s_things_are_used() {
+    let dir = shipped_quests("use");
+    let p = dir.join("quests");
+    std::fs::create_dir_all(p.join("points")).unwrap();
+    std::fs::write(p.join("points/camp.toml"), "id = 'camp'\nname = 'Camp'\ncell = 'WastelandNV'\nx = 1000.0\ny = 0.0\nz = 0.0\n").unwrap();
+    std::fs::write(p.join("quests/power.toml"), include_str!("use-quest.toml")).unwrap();
+    let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+    assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+    let placed = "falloutnv.esm:123456";
+    assert!(h.uses().contains(&(placed.into(), "quests".into())), "{:?}", h.uses());
+    let ann = Who { character: "ann-1".into(), ..who(7, "Ann") };
+    let sunny = Victim { reference: 0x0A00_0001, base: 0x0A00_0002, edid: "GSSunnySmiles".into(), name: "Sunny".into() };
+    let mut v = one_player();
+    v.players[0].values.insert("repair".into(), 20.0);
+    v.players[0].items.push(("SpareParts".into(), 2));
+    h.set_view(v.clone());
+    let mut now = 1.0;
+    let mut step = |h: &mut Host, v: &View, secs: f64, events: Vec<Event>| -> Vec<Action> {
+        h.set_view(v.clone());
+        for e in events {
+            h.emit(e);
+        }
+        now += secs;
+        h.tick(clock(now), 8.0);
+        acts(h)
+    };
+    let used = |name: &str, tag: &str| vec![Event::Use { who: ann.clone(), package: "quests".into(), reference: 0x0A00_0009, name: name.into(), tag: tag.into() }];
+    let told = |text: &str| Action::Notify { session: 7, text: text.into() };
+    // The one of the package's own stands at its point.
+    let mut a = step(&mut h, &v, 0.5, vec![]);
+    a.extend(step(&mut h, &v, 2.0, vec![]));
+    assert!(a.iter().any(|a| matches!(a, Action::Spawn { form, count: 1, tag: Some(t), .. } if form == "FakePump" && t == "chest:@camp")), "{a:?}");
+    // Used before the quest is taken: nothing.
+    assert!(!step(&mut h, &v, 0.2, used(placed, "")).iter().any(|a| matches!(a, Action::Notify { .. } | Action::Take { .. })));
+    for topic in ["U0", "U1"] {
+        assert!(h.gate(topic, &ann, &sunny), "{topic}: {:?}", h.take_log());
+        a = step(&mut h, &v, 0.2, vec![Event::Dialogue { who: ann.clone(), topic: topic.into(), speaker: sunny.clone() }]);
+    }
+    assert!(a.contains(&told("Power: use: Fuse box, Pump")), "{a:?}");
+    // The skill is too low: its own words, nothing taken.
+    assert_eq!(step(&mut h, &v, 0.2, used(placed, "")), vec![told("Power: You do not know how.")]);
+    v.players[0].values.insert("repair".into(), 40.0);
+    let a = step(&mut h, &v, 0.2, used(placed, ""));
+    assert!(a.contains(&Action::Take { session: 7, item: "SpareParts".into(), count: 1, why: "quest power".into() }), "{a:?}");
+    // The same one again, and one that is none of the quest's: nothing.
+    assert!(!step(&mut h, &v, 0.2, used(placed, "")).iter().any(|a| matches!(a, Action::Take { .. })));
+    assert!(!step(&mut h, &v, 0.2, used("falloutnv.esm:654321", "")).iter().any(|a| matches!(a, Action::Take { .. })));
+    // The last one: on to the ending, which pays.
+    let mut a = step(&mut h, &v, 0.2, used("", "chest:@camp"));
+    a.extend(step(&mut h, &v, 2.0, vec![]));
+    a.extend(step(&mut h, &v, 2.0, vec![]));
+    assert_eq!(a.iter().filter(|a| matches!(a, Action::Take { .. })).count(), 1, "{a:?}");
+    assert!(a.contains(&Action::Reward { session: 7, xp: 0, caps: 100 }), "{a:?}");
+    let log = h.take_log();
+    assert!(!log.iter().any(|l| l.warn), "{log:?}");
+}
+
 /// Two players of a party side by side (sessions 7 and 8), a third of none (9) with them.
 fn a_party() -> View {
     let mut v = one_player();

@@ -13,10 +13,11 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Modifiers, Po
 use fnv_world::transform::{ref_angles, ref_rotation};
 use glam::{Affine3A, Mat3, Vec3};
 use nvf_quests::data;
-use nvf_quests::model::{now, By, Npc, ROUTE_MAX};
+use nvf_quests::model::{now, By, Npc, Record, ROUTE_MAX};
 use nvf_quests::chests::Chest;
 use nvf_quests::folder::Thing;
 use nvf_quests::points::{Point, MOST};
+use nvf_quests::graph::{Use, USED, USES_MAX};
 use nvf_quests::rows::{self, Id, Row, Sort};
 use nvf_quests::sites::Site;
 use super::captures::{self, Part};
@@ -48,6 +49,8 @@ pub(super) enum Tool {
     NewChest,
     SameChest(String),
     PutChest(String),
+    /// A thing of the game's for a quest's node to use.
+    Use(String, String),
 }
 
 /// What the held button does.
@@ -1237,7 +1240,7 @@ impl App {
             })
             .collect();
         // Where the click would put it.
-        let pointer = r.hover_pos().filter(|_| self.world.tool != Tool::Pick && !r.dragged());
+        let pointer = r.hover_pos().filter(|_| !matches!(self.world.tool, Tool::Pick | Tool::Use(..)) && !r.dragged());
         if let Some(at) = pointer.and_then(|p| self.under(rect, p)) {
             let (at, yaw) = (self.world.view.stand(&at), turn(self.world.view.camera.yaw + 180.0));
             stand.push((FLAG.into(), stood(at, [0.0, 0.0, yaw], [1.0, 1.0, 1.0, 1.0])));
@@ -1362,6 +1365,7 @@ impl App {
             Tool::NewChest => Some(self.t("Click where the container stands. Esc: never mind", "Кликни, где стоит контейнер. Esc: отмена").to_string()),
             Tool::SameChest(id) => Some(format!("{}: {}", self.chest_called(id), self.t("click where one more like it goes, with Shift several. Esc: never mind", "кликни, куда поставить ещё такой же, с Shift несколько. Esc: отмена"))),
             Tool::PutChest(id) => Some(format!("{}: {}", self.chest_called(id), self.t("click where it stands. Esc: never mind", "кликни, где он стоит. Esc: отмена"))),
+            Tool::Use(q, _) => Some(format!("{}: {}", self.quest_name(q, None), self.t("click a terminal, a door, a container or a switch, with Shift several. Esc: never mind", "кликни терминал, дверь, контейнер или рычаг, с Shift несколько. Esc: отмена"))),
             Tool::Put(k) => Some(format!("{}: {}", self.called(k), self.t("click where they stand. Esc: never mind", "кликни, где он стоит. Esc: отмена"))),
         };
         if let Some(t) = below {
@@ -1718,6 +1722,16 @@ impl App {
             }
             return;
         }
+        if let Tool::Use(quest, node) = &tool {
+            let thing = v.thing_at(v.camera.eye, v.camera.through(rect, p), 60_000.0).cloned();
+            if self.take_use(quest, node, thing.as_ref()) && !more {
+                // Back to where it was asked for.
+                self.world.tool = Tool::Pick;
+                (self.world.on, self.npc, self.selected) = (false, None, Some(quest.clone()));
+                self.view.go(quest, node);
+            }
+            return;
+        }
         let Some(hit) = self.under(rect, p) else { return };
         let at = v.stand(&hit);
         let yaw = turn(v.camera.yaw + 180.0);
@@ -1762,6 +1776,34 @@ impl App {
         if !(more && matches!(tool, Tool::Point | Tool::Rule(_) | Tool::Stop(_) | Tool::SameChest(_) | Tool::Spot(_, At::Foe))) {
             self.world.tool = Tool::Pick;
         }
+    }
+
+    /// The World tab, to click what node `node` of `quest` is to use.
+    pub fn use_from_world(&mut self, quest: &str, node: &str) {
+        (self.world.on, self.rules.on) = (true, false);
+        self.world.tool = Tool::Use(quest.into(), node.into());
+    }
+
+    /// Put the thing of the game's that was clicked on the node's list; whether it can be.
+    fn take_use(&mut self, quest: &str, node: &str, thing: Option<&super::world::Thing>) -> bool {
+        let Some(t) = thing.filter(|t| USED.contains(&&t.sig)) else {
+            self.said = Some((false, self.t("That is nothing a player can use: a terminal, a door, a container or a switch is", "Это игрок активировать не может: нужен терминал, дверь, контейнер или рычаг").to_string()));
+            return false;
+        };
+        let called = self.game.as_ref().and_then(|g| g.find(&t.what)).map(|e| e.name.trim().to_string()).filter(|n| !n.is_empty());
+        let thing = Record { edid: t.name.clone().unwrap_or_default(), plugin: t.plugin.clone(), form: t.reference & 0xFF_FFFF };
+        let Some(n) = self.book.quests.get_mut(quest).and_then(|q| q.node_mut(node)) else { return true };
+        if n.uses.iter().any(|u| u.thing == thing) {
+            return true;
+        }
+        if n.uses.len() >= USES_MAX {
+            self.said = Some((false, format!("{USES_MAX} {}", self.t("things at most", "предметов самое большее"))));
+            return true;
+        }
+        // An empty line of the list is what was to be chosen.
+        n.uses.retain(|u| *u != Use::default());
+        n.uses.push(Use { thing, name: called.map(|c| crate::form::game_words(&c)).unwrap_or_default(), ..Default::default() });
+        true
     }
 
     /// The camera by the mouse and the keys.

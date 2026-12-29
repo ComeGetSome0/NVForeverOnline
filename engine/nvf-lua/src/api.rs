@@ -195,7 +195,7 @@ pub(crate) fn player(lua: &Lua, w: &Who) -> mlua::Result<AnyUserData> {
 /// in lower case. 256 a package.
 fn watch(lua: &Lua, what: &str, name: &str) -> mlua::Result<String> {
     let r = name.trim().to_lowercase();
-    if r.is_empty() || r.len() > 64 {
+    if r.is_empty() || r.len() > 128 {
         return Err(mlua::Error::runtime(format!("{what}: a placed reference's Editor ID")));
     }
     let mut c = ctx(lua)?;
@@ -823,6 +823,9 @@ fn spawn_tag(what: &str, t: &str) -> mlua::Result<String> {
     Ok(t.to_string())
 }
 
+/// The most things whose use one package hears of (`nvf.world.use`).
+const USES_MAX: usize = 1024;
+
 /// A topic's Editor ID as the gates and listeners are kept by it.
 fn topic_name(what: &str, t: &str) -> mlua::Result<String> {
     let t = t.trim();
@@ -928,6 +931,14 @@ pub(crate) fn event_args(lua: &Lua, e: &Event) -> mlua::Result<Vec<Value>> {
         Event::QuestRefused { who, quest, why } => vec![opt(who)?, s(quest)?, s(why)?],
         Event::ActionDone { id, ok, why, .. } => vec![Value::Integer(*id as i64), Value::Boolean(*ok), s(why)?],
         Event::Activate { who, reference, .. } => vec![p(who)?, s(reference)?],
+        Event::Use { who, reference, name, tag, .. } => {
+            let t = lua.create_table()?;
+            t.set("reference", *reference)?;
+            for (k, v) in [("name", name), ("tag", tag)].into_iter().filter(|(_, v)| !v.is_empty()) {
+                t.set(k, v.as_str())?;
+            }
+            vec![p(who)?, Value::Table(t)]
+        }
         Event::Timer { who, name, data, .. } => {
             let v: serde_json::Value = serde_json::from_str(data).map_err(mlua::Error::external)?;
             vec![opt(who)?, s(name)?, lua.to_value_with(&v, mlua::serde::SerializeOptions::new().serialize_none_to_null(false).serialize_unit_to_null(false))?]
@@ -1533,6 +1544,24 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Err(mlua::Error::runtime("nvf.world.terminal: 32 terminals at most"));
             }
             c.terminals.insert(r);
+            Ok(())
+        })?,
+    )?;
+    // A thing of the world whose use by hand the package hears (`use`), beside what it does
+    // on its own: by Editor ID, hex id or `Plugin.esm:HEX`. The package's own tagged spawns
+    // need no naming.
+    world.set(
+        "use",
+        lua.create_function(|lua, name: String| {
+            let r = name.trim().to_lowercase();
+            if r.is_empty() || r.len() > 128 {
+                return Err(mlua::Error::runtime("nvf.world.use: a placed reference's Editor ID, or its plugin and number"));
+            }
+            let mut c = ctx(lua)?;
+            if c.uses.len() >= USES_MAX && !c.uses.contains(&r) {
+                return Err(mlua::Error::runtime(format!("nvf.world.use: {USES_MAX} things at most")));
+            }
+            c.uses.insert(r);
             Ok(())
         })?,
     )?;
