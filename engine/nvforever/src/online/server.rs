@@ -68,6 +68,7 @@ pub(super) mod wagers;
 mod blackjack;
 mod travel_points;
 pub mod captures;
+mod grants;
 mod retell;
 mod noticed;
 
@@ -88,6 +89,7 @@ pub(super) fn add(app: &mut App) {
         .init_resource::<building::Building>()
         .init_resource::<factions::Factions>()
         .init_resource::<captures::Captures>()
+        .init_resource::<grants::Grants>()
         // Receive: its players' messages sorted into each system's queue, after the link's
         // events (`replication::receive`).
         .add_systems(Update, replication::receive.after(take_events).in_set(Receive))
@@ -158,6 +160,8 @@ pub(super) fn add(app: &mut App) {
             )
                 .in_set(Commands),
         )
+        // The locks each player passes, of both (`grants`, §26.300).
+        .add_systems(Update, grants::grants_server.after(housing::housing_server).after(captures::captures_server).in_set(Commands))
         // Simulate: the NPCs round each player go to it, and the areas round the players run
         // (`areas`); then fights far from the server's own place (item 129), the world's
         // objects back on their own clocks (`respawn`, §26.28) and its events (`events`,

@@ -732,13 +732,13 @@ fn capture(out: &mut Out, r: &Row, book: &Book, has: &dyn Fn(Sort, &str) -> bool
     } else if !has(Sort::Loot, l) {
         out.error(format!("There is no loot preset {l}"), format!("Нет пресета лута {l}"));
     }
-    for (key, or, most, en, ru) in [("players", 5.0, 64.0, "The players needed are 1 to 64", "Сколько нужно игроков: от 1 до 64"), ("stack", 3.0, 1000.0, "The rounds of loot that wait are 1 to 1000", "Сколько порций лута копится: от 1 до 1000")] {
+    for (key, or, least, most, en, ru) in [("players", 5.0, 1.0, 64.0, "The players needed are 1 to 64", "Сколько нужно игроков: от 1 до 64"), ("open-seconds", 60.0, 5.0, 3600.0, "The chest stays open 5 to 3600 seconds", "Ящик открыт от 5 до 3600 секунд")] {
         let n: f64 = if r.has(key) { r.text(key).parse().unwrap_or(0.0) } else { or };
-        if n.fract() != 0.0 || !(1.0..=most).contains(&n) {
+        if n.fract() != 0.0 || !(least..=most).contains(&n) {
             out.error(en, ru);
         }
     }
-    for key in ["minutes", "loot-minutes"] {
+    for key in ["minutes", "hold-minutes"] {
         if r.has(key) && r.text(key).parse::<f64>().map_or(true, |n| !(0.1..=43200.0).contains(&n)) {
             out.error("The times are minutes, 0.1 at least", "Время пишется в минутах, не меньше 0,1");
         }

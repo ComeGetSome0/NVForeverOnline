@@ -8,10 +8,11 @@
 #   terminal      the reference a capture is started at
 #   zone          where the capturers stay: a trigger box or sphere, `<reference> <radius>`
 #                 or `cell:<Editor ID>` for a whole cell
-#   chest         the container its loot comes into; only the holding faction's members use it
-#   loot          the loot preset (economy/loot.toml) rolled into the chest while it is held
-#   loot-minutes  real minutes from one round of loot to the next (60 when left out)
-#   stack         the most rounds that gather in the chest with nobody taking anything (3)
+#   chest         the container its loot comes into; it is locked, and a member of the faction that
+#                 holds the point opens it at the terminal, for that faction alone
+#   loot          the loot preset (economy/loot.toml) rolled into the chest once, as the point is captured
+#   hold-minutes  real minutes the point is then held; after them it is nobody's (60)
+#   open-seconds  real seconds the chest stays open once it is opened (60)
 #   players       how many members of one faction must be in the zone the whole time (5)
 #   minutes       real minutes a capture lasts (15)
 #   map           where the point is on the map of the factions' window: a map marker, or `x y`
@@ -33,7 +34,7 @@ zone = 'MPCaptureHooverDamZone'
 chest = 'MPCaptureHooverDamChest'
 map = 'VHDMapMarkerREF'
 loot = 'capture-hoover-dam'
-loot-minutes = 60
+hold-minutes = 60
 players = 5
 minutes = 15
 
@@ -44,7 +45,7 @@ zone = 'MPCaptureNellisZone'
 chest = 'MPCaptureNellisChest'
 map = 'NellisMapMarker'
 loot = 'capture-nellis'
-loot-minutes = 60
+hold-minutes = 60
 players = 5
 minutes = 15
 
@@ -55,6 +56,6 @@ zone = 'MPCaptureHeliosOneZone'
 chest = 'MPCaptureHeliosOneChest'
 map = 'VHeliosONEMapMarkerREF'
 loot = 'capture-helios-one'
-loot-minutes = 60
+hold-minutes = 60
 players = 5
 minutes = 15

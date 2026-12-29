@@ -41,6 +41,12 @@ pub(super) fn locked(sim: &nvf_play::sim::SimState, c: u32) -> bool {
     sim.world.lock_of(FormId(c)).is_some_and(|l| l.locked)
 }
 
+/// Whether container `c` is shut to player `s`: locked here, and no capture point's chest
+/// that is open to it (`captures`, §26.300).
+pub(super) fn shut(sim: &nvf_play::sim::SimState, c: u32, s: Option<SessionId>) -> bool {
+    locked(sim, c) && !s.is_some_and(|s| super::captures::open_to(c, s))
+}
+
 /// The vault account player `session` (its own `own`) uses at vault container `c`: its
 /// faction's when a banker opened that one for it (§26.135), else its own. Refused when it
 /// is of that faction no more, or, taking out (`take`), when its rank does not take out.
@@ -295,7 +301,7 @@ pub fn share_containers_server(
                 }
                 // One the server holds locked is not shown (§26.20): its lock was not
                 // opened here (`checks::unlock`).
-                if locked(sim, container) {
+                if shut(sim, container, sessions.if_live(id)) {
                     warn!("stash: {} opened {} {container:#010X}, locked here: not shown", name(id), sim.ref_name(None, container).unwrap_or("?"));
                     srepl.stream.resend(id, container);
                     continue;
@@ -382,8 +388,29 @@ pub fn share_containers_server(
                     Some(rt) if rt.game.keeps_things(FormId(container)) => Err("it keeps what it has".to_string()),
                     _ => reach,
                 };
-                // Locked here: its lock was not opened (§26.20).
-                let reach = reach.and_then(|d| if locked(sim, container) { Err("locked here".to_string()) } else { Ok(d) });
+                // A capture point's chest (§26.293): the faction's that holds the point, and
+                // nobody's while nobody does; theirs too only while it is open (§26.300).
+                let reach = match (reach.is_ok(), super::captures::chest(container)) {
+                    (true, Some((holder, point))) => {
+                        let own = sessions.if_live(id).and_then(|s| chars.characters.public_of(s)).and_then(|own| factions.member_of(own)).map(|f| f.0);
+                        let why = match holder {
+                            None => Some("capture.chest-nobodys"),
+                            h if own != h => Some("capture.chest-theirs"),
+                            _ if shut(sim, container, sessions.if_live(id)) => Some("capture.chest-shut"),
+                            _ => None,
+                        };
+                        match why {
+                            Some(key) => {
+                                let l = online_state.langs.get(&id).map_or(super::server::lang::ENGLISH, String::as_str);
+                                link.send_to(id, repl::pack_notice(&super::server::lang::text(l, key, &[("name", &point)])));
+                                Err(format!("a capture point's chest: {key}"))
+                            }
+                            None => reach,
+                        }
+                    }
+                    // Locked here: its lock was not opened (§26.20).
+                    _ => reach.and_then(|d| if locked(sim, container) { Err("locked here".to_string()) } else { Ok(d) }),
+                };
                 // The scripts' `can_take` hook (§26.63): a script may keep an item in.
                 let reach = match (put, reach.is_ok(), sessions.if_live(id), scripts.as_deref_mut().filter(|s| s.hooks("can_take")), script.as_deref().and_then(|s| s.rt.as_ref())) {
                     (false, true, Some(session), Some(sc), Some(rt)) => {
@@ -403,16 +430,6 @@ pub fn share_containers_server(
                         let l = online_state.langs.get(&id).map_or(super::server::lang::ENGLISH, String::as_str);
                         link.send_to(id, repl::pack_notice(&super::server::lang::text(l, "house.no-take", &[])));
                         Err("another's house: only its owner takes here".to_string())
-                    }
-                    _ => reach,
-                };
-                // A capture point's chest (§26.293): the faction's that holds the point, and
-                // nobody's while nobody does.
-                let reach = match (reach.is_ok(), super::captures::chest(container)) {
-                    (true, Some((holder, point))) if holder.is_none() || sessions.if_live(id).and_then(|s| chars.characters.public_of(s)).and_then(|own| factions.member_of(own)).map(|f| f.0) != holder => {
-                        let l = online_state.langs.get(&id).map_or(super::server::lang::ENGLISH, String::as_str);
-                        link.send_to(id, repl::pack_notice(&super::server::lang::text(l, if holder.is_some() { "capture.chest-theirs" } else { "capture.chest-nobodys" }, &[("name", &point)])));
-                        Err("a capture point's chest, not its faction's".to_string())
                     }
                     _ => reach,
                 };
@@ -475,9 +492,6 @@ pub fn share_containers_server(
                     st.moves += 1;
                     info!("stash: {} {} {done} of {} {} its vault at {}", name(id), if put { "put" } else { "took" }, sim.name(i).unwrap_or("?"), if put { "in" } else { "from" }, vault.as_deref().unwrap_or("?"));
                 } else if done > 0 {
-                    if !put {
-                        super::captures::taken(container);
-                    }
                     changed.insert(container);
                     st.moves += 1;
                     // A placed container that comes back starts its clock (`respawn`, §26.28,
@@ -643,6 +657,11 @@ pub fn share_containers_server(
         !wait
     });
     for (c, s) in views_for {
+        // A capture point's chest whose minute is over is shown no more (only those: a
+        // merchant's goods may lie in a chest that is locked).
+        if super::captures::chest(c).is_some() && shut(sim, c, Some(s)) {
+            continue;
+        }
         st.serial = st.serial.wrapping_add(1);
         let items: Vec<(u32, i32)> = match vault_for(c, s) {
             Some((a, b)) => chars.characters.banks.vault(a, b).map(|inv| inv.iter().map(|(f, n)| (f.0, n)).collect::<BTreeMap<u32, i32>>().into_iter().collect()).unwrap_or_default(),
@@ -818,7 +837,7 @@ pub(in crate::online) fn glance_server(st: &mut Stashes, link: &nvf_net::net::Li
             if sent >= GLANCE_BATCH || !link.room(s.slot(), nvf_net::rel::Lane::Ops, GLANCE_ROOM) {
                 break;
             }
-            if unsaved.contains(&c.0) || locked(sim, c.0) || sim.world.peek(c).is_some_and(|r| r.deleted()) || !sim.world.is_enabled(c).unwrap_or(true) {
+            if unsaved.contains(&c.0) || shut(sim, c.0, Some(s)) || sim.world.peek(c).is_some_and(|r| r.deleted()) || !sim.world.is_enabled(c).unwrap_or(true) {
                 continue;
             }
             // Rolled here as opening it would, if no one came near it yet.

@@ -719,8 +719,8 @@ pub(in crate::online) struct PointSeen {
     pub map: Option<(u32, [i32; 2])>,
     /// The faction that holds it, and since when.
     pub owner: Option<(u32, i64)>,
-    /// Real minutes to its next loot, and the rounds of it waiting in its chest.
-    pub loot: Option<(i64, u32)>,
+    /// Real minutes until it lapses.
+    pub left: Option<i64>,
     /// The faction capturing it now, and the real minutes left.
     pub run: Option<(u32, i64)>,
 }
@@ -1156,12 +1156,11 @@ fn window_map(book: &Book, points: &[PointSeen], mine: Option<u32>, wall: i64) -
         if let Some((_, since)) = p.owner {
             n.push(format!("since {}", ago(wall, since)));
         }
+        if let Some(minutes) = p.left {
+            n.push(format!("for {minutes} min more"));
+        }
         if let Some((id, left)) = p.run {
             n.push(format!("{} captures it: {left} min left", name(id)));
-        }
-        // When its loot comes is its holder's to know.
-        if let Some((minutes, waiting)) = p.loot.filter(|_| mine.is_some() && p.owner.map(|o| o.0) == mine) {
-            n.push(if waiting > 0 { "Loot waits in its chest".to_string() } else { format!("Loot in {minutes} min") });
         }
         n
     };
@@ -2014,9 +2013,9 @@ mod tests {
         let mut b = founded();
         b.found(7, "Guy", "Khans", 100).unwrap();
         let (ours, khans) = (b.of(1).unwrap().0.id, b.of(7).unwrap().0.id);
-        let dam = PointSeen { id: "hoover-dam".into(), title: "Hoover Dam".into(), map: Some((1, [10, 20])), owner: Some((khans, 100)), loot: Some((40, 0)), run: Some((ours, 12)) };
-        let nellis = PointSeen { id: "nellis".into(), title: "Nellis".into(), map: Some((1, [30, 40])), owner: Some((ours, 100)), loot: Some((7, 0)), run: None };
-        let helios = PointSeen { id: "helios".into(), title: "HELIOS One".into(), map: None, owner: None, loot: None, run: None };
+        let dam = PointSeen { id: "hoover-dam".into(), title: "Hoover Dam".into(), map: Some((1, [10, 20])), owner: Some((khans, 100)), left: Some(40), run: Some((ours, 12)) };
+        let nellis = PointSeen { id: "nellis".into(), title: "Nellis".into(), map: Some((1, [30, 40])), owner: Some((ours, 100)), left: Some(7), run: None };
+        let helios = PointSeen { id: "helios".into(), title: "HELIOS One".into(), map: None, owner: None, left: None, run: None };
         let points = [dam, nellis, helios];
         let stats = paged(window_stats(b.group(ours).unwrap(), held_by(&points, ours)), T_STATS, true);
         assert!(stats.text.starts_with("Strength: 80\n") && stats.text.contains("Points held: 1\n"), "{}", stats.text);
@@ -2026,14 +2025,14 @@ mod tests {
         let w = paged(window_map(&b, &points, Some(ours), 100), T_MAP, true);
         let map = w.map.unwrap();
         assert_eq!((w.tab, map.world, map.marks.len()), (3, 1, 2));
-        assert_eq!(map.marks[0].notes, ["Held by Khans", "since today", "Desert Rangers captures it: 12 min left"]);
-        assert_eq!(map.marks[1].notes, ["Held by Desert Rangers", "since today", "Loot in 7 min"]);
+        assert_eq!(map.marks[0].notes, ["Held by Khans", "since today", "for 40 min more", "Desert Rangers captures it: 12 min left"]);
+        assert_eq!(map.marks[1].notes, ["Held by Desert Rangers", "since today", "for 7 min more"]);
         assert_eq!((map.marks[0].tone, map.marks[1].tone), (repl::MarkTone::Other, repl::MarkTone::Own));
         assert_eq!(w.list, ["HELIOS One - Nobody's"], "no place on the map: listed");
-        // One of no faction: no figures of its own, and no word of a holder's loot.
+        // One of no faction: no figures of its own.
         let w = paged(window_map(&b, &points, None, 100), T_MAP, false);
         assert_eq!((w.tab, w.tabs.len()), (2, 3));
-        assert!(w.map.unwrap().marks.iter().all(|m| m.notes.len() <= repl::WINDOW_NOTES_MAX && !m.notes.iter().any(|n| n.starts_with("Loot"))));
+        assert!(w.map.unwrap().marks.iter().all(|m| m.notes.len() <= repl::WINDOW_NOTES_MAX));
         assert!(window_map(&b, &[], None, 100).text.contains("no points"));
     }
 

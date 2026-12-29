@@ -161,7 +161,7 @@ impl App {
 
     /// What a new point has before its places are chosen.
     pub fn new_capture(&self, title: &str) -> Row {
-        let mut r = Row::with(&[("title", &[title]), ("table", &["on"]), ("players", &["5"]), ("minutes", &["15"]), ("loot-minutes", &["60"])]);
+        let mut r = Row::with(&[("title", &[title]), ("table", &["on"]), ("players", &["5"]), ("minutes", &["15"]), ("hold-minutes", &["60"])]);
         r.set("loot", &self.capture_loot().unwrap_or_default());
         r
     }
@@ -379,7 +379,7 @@ impl App {
             ui.label(RichText::new(self.t("The terminal is inside: put where the point is on the map, else the factions' map has no mark of it", "Терминал в помещении: укажи место на карте, иначе на карте фракций не будет метки")).color(AMBER).small());
         }
         head(ui, self.t("The capture", "Захват"));
-        self.how_many(ui, r, "players", (self.t("Players needed", "Нужно игроков"), self.t("of one faction, in the zone the whole time", "из одной фракции, в зоне всё время")), (5, 64));
+        self.how_many(ui, r, "players", (self.t("Players needed", "Нужно игроков"), self.t("of one faction, in the zone the whole time", "из одной фракции, в зоне всё время")), (5, 1, 64));
         self.minutes(ui, r, "minutes", (self.t("It lasts", "Длится"), ""), 15.0, 0.1);
         head(ui, self.t("What it gives", "Что даёт"));
         row(ui, self.t("Loot preset", "Пресет лута"), |ui| {
@@ -391,14 +391,20 @@ impl App {
                 *act = Some(Act::Loot(now));
             }
         });
-        self.minutes(ui, r, "loot-minutes", (self.t("Every", "Раз в"), self.t("while a faction holds it", "пока точка у фракции")), 60.0, 0.1);
-        self.how_many(ui, r, "stack", (self.t("Gathers up to", "Копится до"), self.t("rounds nobody has come for", "порций, если никто не приходит")), (3, 1000));
+        ui.label(RichText::new(self.t("Put into the chest once, as the point is captured", "Кладётся в ящик один раз, когда точку захватили")).weak().small());
+        self.minutes(ui, r, "hold-minutes", (self.t("Held for", "Точка у фракции"), self.t("then it is nobody's again", "потом она снова ничья")), 60.0, 0.1);
+        self.how_many(ui, r, "open-seconds", (self.t("Chest open for", "Ящик открыт"), self.t("seconds, once a member opens it at the terminal", "секунд, когда свой открыл его через терминал")), (60, 5, 3600));
+        // What a point of before §26.300 had instead; the server passes over it.
+        if r.has("hold-minutes") || r.has("open-seconds") {
+            r.drop_key("loot-minutes");
+            r.drop_key("stack");
+        }
     }
 
-    fn how_many(&self, ui: &mut egui::Ui, r: &mut Row, key: &str, (before, after): (&str, &str), (or, most): (u32, u32)) {
+    fn how_many(&self, ui: &mut egui::Ui, r: &mut Row, key: &str, (before, after): (&str, &str), (or, least, most): (u32, u32, u32)) {
         row(ui, before, |ui| {
             let mut n: u32 = r.text(key).parse().unwrap_or(or);
-            if ui.add(egui::DragValue::new(&mut n).range(1..=most).speed(0.1)).changed() {
+            if ui.add(egui::DragValue::new(&mut n).range(least..=most).speed(0.1)).changed() {
                 r.set(key, &n.to_string());
             }
             ui.label(RichText::new(after).weak().small());

@@ -103,7 +103,7 @@ impl Sort {
             ],
             Sort::Zone => &["cell", "place", "point", "radius", "name"],
             Sort::Respawn => &["place", "point", "name"],
-            Sort::Capture => &["title", "terminal", "table", "zone", "chest", "loot", "loot-minutes", "stack", "players", "minutes", "map"],
+            Sort::Capture => &["title", "terminal", "table", "zone", "chest", "loot", "hold-minutes", "open-seconds", "players", "minutes", "map", "loot-minutes", "stack"],
         }
     }
 
@@ -119,7 +119,7 @@ impl Sort {
 
     /// The keys whose values are written as numbers when they are.
     fn number(self, key: &str) -> bool {
-        matches!(key, "picks" | "caps" | "restock" | "buy" | "sell" | "times" | "every" | "first" | "open" | "warn" | "close-warn" | "radius" | "loot-minutes" | "stack" | "players" | "minutes")
+        matches!(key, "picks" | "caps" | "restock" | "buy" | "sell" | "times" | "every" | "first" | "open" | "warn" | "close-warn" | "radius" | "hold-minutes" | "open-seconds" | "loot-minutes" | "stack" | "players" | "minutes")
     }
 
     /// A name of one word: the file's own rule, and commands take it.
