@@ -252,7 +252,8 @@ end
 -- The things asked for against the pay, and the job is over: all of it or nothing
 -- (`nvf.exchange`, online-server.md §26.298), so one job is paid once.
 local function pay(p, job, on)
-	p:exchange({ why = "board: " .. job.kind, take = { { job.item, job.count } }, caps = job.caps, xp = job.xp, clear = { HOLD } }, function(ok, why)
+	local why = if job.kind == "courier" then "a parcel for " .. job.to else job.kind
+	p:exchange({ why = "board: " .. why, take = { { job.item, job.count } }, caps = job.caps, xp = job.xp, clear = { HOLD } }, function(ok, why)
 		if on ~= nil then
 			on(ok)
 		end

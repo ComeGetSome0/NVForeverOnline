@@ -819,12 +819,15 @@ fn the_quests_are_in_the_pipboy() {
     assert_eq!(j.iter().find(|q| q.id == "test_hunt").unwrap().objectives, vec![("kill 6 x coyote (6 of 6)".to_string(), true), ("Go back for your reward".to_string(), false)]);
     h.emit(Event::Dialogue { who: ann.clone(), topic: "MPTestHuntDone".into(), speaker: npc.clone() });
     h.tick(clock(18.0), 8.0);
+    // The hand-in is an exchange: done once the server says so.
+    assert!(acts(&mut h).contains(&Action::Reward { session: 7, xp: 120, caps: 70 }));
+    h.tick(clock(21.0), 8.0);
     let j = journal_of(&mut h).unwrap();
     let hunt = j.iter().find(|q| q.id == "test_hunt").unwrap();
     assert_eq!(hunt.state, JournalState::Completed);
     // A rejoin (ready again) is sent the list anew though nothing changed.
     h.emit(Event::PlayerReady { who: Who { character: "ann-1".into(), ..ann.clone() } });
-    h.tick(clock(21.0), 8.0);
+    h.tick(clock(24.0), 8.0);
     assert!(journal_of(&mut h).is_some_and(|j| j.iter().any(|q| q.id == "test_hunt")));
     let log = h.take_log();
     assert!(!log.iter().any(|l| l.warn), "{log:?}");
