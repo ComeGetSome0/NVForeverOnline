@@ -16084,7 +16084,7 @@ included. The factions' map shows to everyone how long a point is held yet.
 
 **The editor**: the card has "Held for" and "Chest open for" in place of "Every" and "Gathers up to".
 
-**Versions**: the editor and the server **10**; protocol 215 and schema 17 are unchanged (`capture_point.loot_at` is now the time the point lapses). `loot-minutes` and `stack` in a file made before are read and do
+**Versions**: the editor and the server **11**; protocol 215 and schema 17 are unchanged (`capture_point.loot_at` is now the time the point lapses). `loot-minutes` and `stack` in a file made before are read and do
 nothing. A point held as the server is updated lapses when its next loot was due. Only the server and the editors need the build; the words are in `server/lang/*.toml`, which go with it.
 
 **Checked**: clippy with `-D warnings` of `nvforever`, `nvf-quests` and `nvf-editor`, all targets (Rust 1.101, four lints new in it allowed on the command line). The unit tests, a build and a running game are the batch's: nothing was run.
@@ -16106,10 +16106,10 @@ the screen said so, and one that leads to a goal or an ending, and every line of
 - **A simple quest, and a closed dungeon** has the box at each of its lines: taking it, coming to talk, turning it in (`offer_bye`, `to_bye`, `done_bye`). Drawn as a diagram it keeps them. Off by default, so quests made before are as they were.
 - **In the game** nothing is new: the line is served with the Goodbye flag (`talk.rs`, `Line::leaves`), and the conversation ends once it is said or skipped. `lib/graph.luau` no longer opens the next node's answers after a goodbye.
 
-The editor and the server speak version **10**, so an older editor does not drop the box unseen. **Pull requests 85 and 86 took 10 too: the batch gives each its own number.** No change of the game's protocol or the schema; players need no new build.
+The editor and the server speak version **12**, so an older editor does not drop the box unseen. No change of the game's protocol or the schema; players need no new build.
 
 **Checked**: clippy (`-D warnings`, all targets, release) of `nvf-quests`, `nvf-editor` and `nvf-lua`. Tests written and not run (they are the batch's): `nvf-quests` (a goodbye to a goal, an ending and the same NPC; a simple quest's; the file read back), `nvf-editor`
 ("Try it"), `nvf-lua` (`a_goodbye_leads_on_after_the_talk`, with the shipped scripts). Nothing was run live.
 
-**For the batch**: pull request 84 rewrites `chosen` in `lib/graph.luau`; in its `onward()` the two conditions are `next == nil or (a.bye and on and not taken)` and `on and not a.bye`. Server: `nvforever`'s build and `scripts\quests\lib\graph.luau`; each author's `nvf-editor.exe`. Live:
+**For the batch**: Server: `nvforever`'s build and `scripts\quests\lib\graph.luau`; each author's `nvf-editor.exe`. Live:
 (1) a diagram with "Bye" (no wire) and "I will do it" (to a goal, ticked): both close the talk, the second takes the quest; (2) the same without the box: the list comes again; (3) an ending with the box pays once and closes; (4) a simple quest with the box at the taking; (5) save, publish, take from the server: the boxes are kept.
