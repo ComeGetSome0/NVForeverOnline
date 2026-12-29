@@ -233,7 +233,8 @@ fn round(v: f32) -> f32 {
 
 /// The same turn between 0 and 360 degrees.
 fn turn(yaw: f32) -> f32 {
-    round(yaw.rem_euclid(360.0)) % 360.0
+    // The sum makes a minus nought (a ring turned back) plain nought: the card shows it.
+    round(yaw.rem_euclid(360.0)) % 360.0 + 0.0
 }
 
 pub(super) fn spot(p: &Point) -> Vec3 {

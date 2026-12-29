@@ -120,7 +120,7 @@ more of a perk by its Editor ID, kept with the character; refused to who has eve
 one of the places in turn after `wait` seconds, no kit; `keep`: no body, it keeps what it
 carries; `p:respawn_rule(nil)` gives it the server's own way again).
 
-**Exchanges** `p:exchange({take = {{"ScrapMetal", 3}}, give = {{"Stimpak", 1}}, caps = 20, xp =
+**Exchanges** `p:exchange({take = {{"SpareParts", 3}}, give = {{"Stimpak", 1}}, caps = 20, xp =
 50, perks = {...}, bank = -100, vars = {name = value}, clear = {"name"}, timers = {name =
 seconds}, store = {key = value}, forget = {"key"}, why = "a job"}, function(ok, why) ... end)`:
 all of it at once or nothing (permission `items`). It is refused when the player has too little
