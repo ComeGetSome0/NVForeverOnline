@@ -577,12 +577,13 @@ pub fn activate(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     none()
 }
 
-pub fn get_action_ref(_g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
-    Ok(ctx.action_ref.map(|r| Value::Ref(r.0)).unwrap_or(Value::NONE))
+pub fn get_action_ref(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    Ok(g.who_acts(ctx.action_ref).map(|r| Value::Ref(r.0)).unwrap_or(Value::NONE))
 }
 
-pub fn is_action_ref(_g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
-    yes(ctx.action_ref.is_some() && ctx.action_ref == a.opt_form(0))
+pub fn is_action_ref(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    let who = g.who_acts(ctx.action_ref);
+    yes(who.is_some() && who == a.opt_form(0))
 }
 
 fn base_sig(g: &Game, r: FormId) -> Option<[u8; 4]> {

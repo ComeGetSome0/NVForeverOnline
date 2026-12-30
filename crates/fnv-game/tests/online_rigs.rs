@@ -31,6 +31,7 @@ const BUTTON: u16 = 1;
 const SHOW_MESSAGE: u16 = 0x1059;
 const GET_BUTTON: u16 = 0x101F;
 const DAMAGE_AV: u16 = 0x1181;
+const IS_ACTION_REF: u16 = 0x1069;
 
 fn r(slot: u16) -> Vec<u8> {
     [vec![b'r'], le16(slot)].concat()
@@ -55,14 +56,19 @@ fn show(slot: u16) -> Vec<u8> {
 
 /// `if button == <v>`, one statement, `endif`.
 fn if_button(v: &str, then: &[u8]) -> Vec<u8> {
-    let cond = ex(&[var(b's', BUTTON), a(v), a("==")]);
+    if_so(ex(&[var(b's', BUTTON), a(v), a("==")]), then)
+}
+
+/// `if <cond>`, one statement, `endif`.
+fn if_so(cond: Vec<u8>, then: &[u8]) -> Vec<u8> {
     [st(0x16, &[le16(1), le16(cond.len() as u16), cond].concat()), then.to_vec(), st(0x19, &[])].concat()
 }
 
-/// The masters' traps' shape: a box from OnActivate, its button read by GameMode. Button 0
+/// The masters' traps' shape: a box from OnActivate for the player's own hand
+/// (`IsActionRef player`), its button read by GameMode. Button 0
 /// says it is done, button 1 springs it on the player's health and leg.
 fn trap_script(quest: u32) -> Vec<Subrecord> {
-    let touch = show(1);
+    let touch = if_so(ex(&[xcall(IS_ACTION_REF, &args(&[r(4)])), a("1"), a("==")]), &show(1));
     let game_mode = [
         set(var(b's', BUTTON), ex(&[xcall(GET_BUTTON, &args(&[]))])),
         if_button("0", &show(2)),

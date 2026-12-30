@@ -120,6 +120,18 @@ impl Game<'_> {
         }
     }
 
+    /// The action reference as a script reads it: a block run for a subject is given
+    /// `0x14` (its `OnTriggerEnter player` takes that), and the script's own `player` is
+    /// the subject's actor ([`Game::as_subject`]), so the two are one only as that actor. A
+    /// bear trap asks `IsActionRef player` before its box and keeps `GetActionRef` as the
+    /// one its teeth hurt [observed: SCPT 0x0002CBA1; online-server.md §26.308].
+    pub(crate) fn who_acts(&self, action_ref: Option<FormId>) -> Option<FormId> {
+        match self.subject {
+            Some(s) if action_ref == Some(FormId::PLAYER_REF) => Some(s),
+            _ => action_ref,
+        }
+    }
+
     /// Put `player`'s copies into the game's tables, keeping the shared ones aside.
     fn take_out(&mut self, player: FormId) {
         let quests: Vec<FormId> = self.personal_quests.iter().copied().collect();
