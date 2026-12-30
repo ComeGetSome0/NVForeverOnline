@@ -731,6 +731,11 @@ fn wanted(t: &crate::activate::Targeted, container: bool, g: &mut fnv_game::Game
     Some(kind)
 }
 
+/// The body whose things the target `id` gives: an ash pile's own body, else itself.
+fn pile_source(script: Option<&crate::script::ScriptState>, id: u32) -> u32 {
+    script.and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.ash_pile_source(FormId(id))).map_or(id, |body| body.0)
+}
+
 /// Whether activating `id` by hand takes the default action: not refused, not parent-only,
 /// and no OnActivate block on its script.
 fn by_hand_default(id: FormId, g: &fnv_game::Game) -> bool {
@@ -818,7 +823,8 @@ pub(crate) fn follow(
     // menu's are ([`shown_on`]). A pocket's moves are the server's rolls, asked by the
     // pickpocket menu alone: no list on a pocket.
     let t = t.filter(|t| match online.as_deref().filter(|o| o.on) {
-        Some(o) => matches!(t.action, Action::Open | Action::Search) && o.held.contains_key(&t.form_id),
+        // The server tells of the body by its own reference, not by the ash pile it lies as.
+        Some(o) => matches!(t.action, Action::Open | Action::Search) && o.held.contains_key(&pile_source(script.as_deref(), t.form_id)),
         None => true,
     });
     if ql.closed_on.is_some() && t.map(|t| t.form_id) != ql.closed_on {
