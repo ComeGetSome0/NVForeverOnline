@@ -4,7 +4,7 @@
 //! windows they describe ([`QuestRule`], [`Window`]). No game types: forms are Editor IDs or
 //! numbers, players are sessions (the server's `SessionId` as a number) and characters.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// A player as the scripts see it this frame (the server fills it; nothing a script does
@@ -139,6 +139,9 @@ pub struct View {
     /// Who stands in the packages' zones (`nvf.zones.add`), by package and zone: sessions. A
     /// zone not in it has not been found yet.
     pub zones: BTreeMap<(String, String), Vec<u64>>,
+    /// Every item the server's data have (`nvf.world.has_item`): Editor IDs in lower case.
+    /// None at all: not known yet.
+    pub items: Arc<BTreeSet<String>>,
 }
 
 /// Where a package's zone is (`nvf.zones.add`; [`crate::Host::zones`]).

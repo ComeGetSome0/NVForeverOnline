@@ -11,6 +11,7 @@ use nvf_quests::data::{self, Game};
 use nvf_quests::dungeon::Dungeon;
 use nvf_quests::folder::{Clash, Folder, Package, Place, Saved, Thing};
 use nvf_quests::graph::{Node, Step};
+use nvf_quests::items::Item;
 use nvf_quests::merge;
 use nvf_quests::points::Point;
 use nvf_quests::model::{id_of, now, Book, Bundle, Kind, Lang, Quest, Words};
@@ -91,6 +92,8 @@ pub struct App {
     pub selected: Option<String>,
     /// An own NPC on the screen in place of the quest.
     pub npc: Option<String>,
+    /// An own item on the screen in place of both (`item`).
+    pub item: Option<String>,
     filter: String,
     pub problems: Vec<Problem>,
     /// What `problems` were found in.
@@ -117,6 +120,7 @@ pub struct App {
     /// The points taken in with them, the same way.
     pub taken_points: BTreeMap<String, Point>,
     pub taken_sites: BTreeMap<String, Site>,
+    pub taken_items: BTreeMap<String, Item>,
     pub world: World,
     pub rules: Rules,
     /// How a kill's goal is told, while it is empty: by quest.
@@ -155,6 +159,7 @@ impl App {
             text_lang: Lang::Ru,
             selected: None,
             npc: None,
+            item: None,
             filter: String::new(),
             problems: Vec::new(),
             checked: None,
@@ -171,6 +176,7 @@ impl App {
             taken: BTreeMap::new(),
             taken_points: BTreeMap::new(),
             taken_sites: BTreeMap::new(),
+            taken_items: BTreeMap::new(),
             world: World::default(),
             rules: Rules::default(),
             goal_by: None,
@@ -234,6 +240,7 @@ impl App {
         self.taken.clear();
         self.taken_points.clear();
         self.taken_sites.clear();
+        self.taken_items.clear();
         self.read_game();
     }
 
@@ -285,6 +292,10 @@ impl App {
         if self.saved && self.changed() {
             self.saved = false;
             self.said = None;
+        }
+        let lang = self.lang();
+        if let Some(g) = &mut self.game {
+            g.set_own(&self.book.items, lang);
         }
         self.problems = check(&self.book, &self.folder, self.lang(), self.game.as_ref());
         self.checked = Some((self.book.clone(), self.game.is_some()));
@@ -365,6 +376,7 @@ impl App {
         self.name_points();
         self.name_sites();
         self.name_chests();
+        self.name_items();
         self.world.settle();
         self.look();
         // A copy of a server's may be kept unfinished: it is checked before it is published.
@@ -404,6 +416,13 @@ impl App {
                 c.made = when.clone();
             }
         }
+        for (id, i) in &mut self.book.items {
+            let before = self.folder.kept.items.get(id).or_else(|| self.taken_items.get(id));
+            if before.is_none_or(|b| !b.same_as(i)) {
+                i.author = self.settings.author.trim().to_string();
+                i.made = when.clone();
+            }
+        }
         let order = self.game.as_ref().map(|g| g.order.clone()).unwrap_or_default();
         // What the server's owner types for it.
         let rules = self.folder.kept.rows != self.book.rows;
@@ -421,7 +440,7 @@ impl App {
                 let what = match (self.folder.place.server, plugin) {
                     _ if self.remote() => self.t("Saved on this computer. Publish sends it to the server", "Сохранено на этом компьютере. Publish отправит на сервер"),
                     (false, _) => self.t("Saved beside the editor", "Сохранено рядом с редактором"),
-                    (true, true) => self.t("Saved. NPCs of your own changed: they appear after the server's restart, the rest after `lua reload quests`", "Сохранено. Изменились свои NPC: они появятся после restart сервера, остальное после `lua reload quests`"),
+                    (true, true) => self.t("Saved. NPCs or items of your own changed: they appear after the server's restart, the rest after `lua reload quests`", "Сохранено. Изменились свои NPC или предметы: они появятся после restart сервера, остальное после `lua reload quests`"),
                     (true, false) if files > 0 && rules && quests => self.t("Saved: type `rules reload` and `lua reload quests` in the server's window", "Сохранено: набери в окне сервера `rules reload` и `lua reload quests`"),
                     (true, false) if files > 0 && rules => self.t("Saved: type `rules reload` in the server's window", "Сохранено: набери в окне сервера `rules reload`"),
                     (true, false) if files > 0 => self.t("Saved: `lua reload quests` on the server is enough", "Сохранено: на сервере достаточно `lua reload quests`"),
@@ -473,7 +492,7 @@ impl App {
         self.take(true);
     }
 
-    /// Send what differs from the server's; `restart`: have it restart for NPCs of the authors' own.
+    /// Send what differs from the server's; `restart`: have it restart for NPCs and items of the authors' own.
     pub fn send(&mut self, restart: bool) {
         let what = Put { restart, ..Put::of(&self.there, &self.book) };
         self.ask(true, true, move |a, k| Heard::Done(remote::publish(a, k, &what)));
@@ -505,9 +524,9 @@ impl App {
                     let text = match (done.restart_in, self.there.waits) {
                         (Some(s), _) => {
                             let min = s.div_ceil(60);
-                            format!("{} {min} {}", self.t("Published: quests and lines are on the server already. For the new NPCs it restarts in", "Опубликовано: квесты и реплики уже на сервере. Ради новых NPC он перезапустится через"), self.t("min at most, the players are warned", "мин или раньше, игроков предупредят"))
+                            format!("{} {min} {}", self.t("Published: quests and lines are on the server already. For the new NPCs and items it restarts in", "Опубликовано: квесты и реплики уже на сервере. Ради новых NPC и предметов он перезапустится через"), self.t("min at most, the players are warned", "мин или раньше, игроков предупредят"))
                         }
-                        (None, true) => self.t("Published: quests and lines are on the server already. NPCs of your own that are new or changed appear after its next restart", "Опубликовано: квесты и реплики уже на сервере. Новые и изменённые свои NPC появятся после его следующего restart").to_string(),
+                        (None, true) => self.t("Published: quests and lines are on the server already. NPCs and items of your own that are new or changed appear after its next restart", "Опубликовано: квесты и реплики уже на сервере. Новые и изменённые свои NPC и предметы появятся после его следующего restart").to_string(),
                         (None, false) if done.now => self.t("Published: it is on the server already, no restart needed", "Опубликовано: на сервере уже работает, restart не нужен").to_string(),
                         (None, false) => self.t("Published", "Опубликовано").to_string(),
                     };
@@ -546,6 +565,7 @@ impl App {
         self.taken.clear();
         self.taken_points.clear();
         self.taken_sites.clear();
+        self.taken_items.clear();
         if self.folder.place.plugins != order {
             self.read_game();
         }
@@ -619,7 +639,7 @@ impl App {
         self.book.quests.insert(id.clone(), q);
         self.book.settle_forms();
         self.selected = Some(id);
-        self.npc = None;
+        (self.npc, self.item) = (None, None);
     }
 
     /// A new diagram: a dialogue of two lines, or a quest with a step.
@@ -689,15 +709,17 @@ impl App {
     pub fn put_in(&mut self, b: &Bundle, ids: &[String]) {
         let had: Vec<String> = self.book.points.keys().cloned().collect();
         let had_sites: Vec<String> = self.book.sites.keys().cloned().collect();
+        let had_items: Vec<String> = self.book.items.keys().cloned().collect();
         for id in ids {
             b.put(&mut self.book, id);
         }
         self.taken_points.extend(self.book.points.iter().filter(|(k, _)| !had.contains(k)).map(|(k, p)| (k.clone(), p.clone())));
         self.taken_sites.extend(self.book.sites.iter().filter(|(k, _)| !had_sites.contains(k)).map(|(k, s)| (k.clone(), s.clone())));
+        self.taken_items.extend(self.book.items.iter().filter(|(k, _)| !had_items.contains(k)).map(|(k, i)| (k.clone(), i.clone())));
         // Their numbers may have moved for the others'.
         self.taken.extend(ids.iter().filter_map(|i| Some((i.clone(), self.book.quests.get(i)?.clone()))));
         self.selected = ids.first().cloned();
-        self.npc = None;
+        (self.npc, self.item) = (None, None);
         self.said = Some((true, format!("{}: {}", self.t("Taken in, not saved yet", "Импортировано, ещё не сохранено"), ids.len())));
     }
 
@@ -718,9 +740,11 @@ impl App {
                         }
                     })));
                 }
-                ("quest", id) => (self.selected, self.npc) = (Some(id.to_string()), None),
+                ("quest", id) => (self.selected, self.npc, self.item) = (Some(id.to_string()), None, None),
                 ("npc", "new") => self.window = Some(Window::Pick(Picker::new(For::NewNpc))),
-                ("npc", key) => self.npc = Some(key.to_string()),
+                ("npc", key) => (self.npc, self.item) = (Some(key.to_string()), None),
+                ("item", "new") => self.window = Some(Window::Pick(Picker::new(For::NewItem))),
+                ("item", id) => self.show_item(id),
                 ("open", "settings") => self.window = Some(Window::settings(self)),
                 ("open", "export") => self.window = Some(Window::send(self)),
                 ("open", "import") => self.window = Some(Window::choose_file()),
@@ -828,35 +852,36 @@ impl App {
         let mut go = None;
         egui::ScrollArea::vertical().id_salt("problems").max_height(120.0).auto_shrink([false, true]).show(ui, |ui| {
             if self.stale {
-                ui.label(RichText::new(self.t("OnlineQuests.esp is not the one your own NPCs make: press Save to write it", "OnlineQuests.esp не соответствует своим NPC: нажми «Сохранить», чтобы записать его")).color(AMBER));
+                ui.label(RichText::new(self.t("OnlineQuests.esp is not the one your own NPCs and items make: press Save to write it", "OnlineQuests.esp не соответствует своим NPC и предметам: нажми «Сохранить», чтобы записать его")).color(AMBER));
             }
             for p in read {
                 ui.label(RichText::new(p).color(RED));
             }
             // The chosen quest's first, errors before warnings.
             let mut list: Vec<&Problem> = self.problems.iter().collect();
-            let npc = self.shown_npc();
+            let item = self.shown_item();
+            let npc = self.shown_npc().filter(|_| item.is_none());
             let rule = self.rules.picked().filter(|_| self.rules.on);
             let site = self.world.site.as_ref().filter(|_| self.world.on);
             let chest = self.world.chest().filter(|_| self.world.on);
-            let shown = |p: &Problem| if p.chest.is_some() { p.chest.as_ref() == chest } else if self.world.on && p.site.is_some() { p.site.as_ref() == site } else if self.rules.on { p.row == rule && rule.is_some() } else if npc.is_some() { p.npc == npc } else { p.quest == self.selected };
+            let shown = |p: &Problem| if p.chest.is_some() { p.chest.as_ref() == chest } else if self.world.on && p.site.is_some() { p.site.as_ref() == site } else if self.rules.on { p.row == rule && rule.is_some() } else if p.item.is_some() || item.is_some() { p.item == item } else if npc.is_some() { p.npc == npc } else { p.quest == self.selected };
             list.sort_by_key(|p| (!shown(p), !p.error));
             for p in list {
-                if !p.error && (p.quest.is_some() || p.npc.is_some() || p.row.is_some() || p.chest.is_some()) && !shown(p) {
+                if !p.error && (p.quest.is_some() || p.npc.is_some() || p.row.is_some() || p.chest.is_some() || p.item.is_some()) && !shown(p) {
                     continue;
                 }
                 let node = p.node.as_ref().map(|n| format!(", {n}")).unwrap_or_default();
                 let who = p.quest.as_ref().map(|q| format!("{q}{node}: ")).or_else(|| p.row.as_ref().map(|r| format!("{}. ", self.rule_called(r)))).unwrap_or_default();
                 let text = RichText::new(format!("{who}{}", p.text.of(words))).color(if p.error { RED } else { AMBER });
                 if ui.add(egui::Label::new(text).sense(egui::Sense::click())).clicked() {
-                    go = Some((p.quest.clone(), p.node.clone(), p.npc.clone(), p.row.clone(), p.site.clone(), p.chest.clone()));
+                    go = Some((p.quest.clone(), p.node.clone(), p.npc.clone(), p.row.clone(), p.site.clone(), p.chest.clone(), p.item.clone()));
                 }
             }
             if self.problems.is_empty() && self.said.is_none() && !self.stale {
                 ui.label(RichText::new(self.t("Nothing is wrong", "Ошибок нет")).weak());
             }
         });
-        if let Some((quest, node, npc, row, site, chest)) = go {
+        if let Some((quest, node, npc, row, site, chest, item)) = go {
             if let Some(chest) = chest {
                 self.show_chest(&chest);
             } else if let Some(site) = site {
@@ -867,14 +892,17 @@ impl App {
                 self.rules.on = false;
             }
             if npc.is_some() {
-                self.npc = npc;
+                (self.npc, self.item) = (npc, None);
+            }
+            if let Some(item) = item {
+                self.show_item(&item);
             }
             if let Some(quest) = quest {
                 if let Some(n) = node {
                     self.view.go(&quest, &n);
                 }
                 self.selected = Some(quest);
-                self.npc = None;
+                (self.npc, self.item) = (None, None);
             }
         }
         ui.add_space(4.0);
@@ -904,17 +932,21 @@ impl App {
                 if ui.add_enabled(self.game.is_some(), egui::Button::new(self.t("An NPC of your own", "Свой NPC"))).on_disabled_hover_text(hint).clicked() {
                     self.window = Some(Window::Pick(Picker::new(For::NewNpc)));
                 }
+                if ui.add_enabled(self.game.is_some(), egui::Button::new(self.t("An item of your own (a quest item)", "Свой предмет (квестовый)"))).on_disabled_hover_text(hint).clicked() {
+                    self.window = Some(Window::Pick(Picker::new(For::NewItem)));
+                }
             });
-            let (npc, picked) = (self.shown_npc(), self.selected.clone());
-            let some = npc.is_some() || picked.is_some();
+            let (item, npc, picked) = (self.shown_item(), self.shown_npc(), self.selected.clone());
+            let some = item.is_some() || npc.is_some() || picked.is_some();
             if ui.add_enabled(some, egui::Button::new(self.t("Copy", "Копия"))).clicked() {
-                match &npc {
-                    Some(k) => self.copy_npc(k),
-                    None => self.add_quest(picked.as_deref()),
+                match (&item, &npc) {
+                    (Some(i), _) => self.copy_item(i),
+                    (_, Some(k)) => self.copy_npc(k),
+                    _ => self.add_quest(picked.as_deref()),
                 }
             }
             if ui.add_enabled(some, egui::Button::new(self.t("Delete", "Удалить"))).clicked() {
-                self.window = npc.map(Window::DeleteNpc).or(picked.map(Window::Delete));
+                self.window = item.map(Window::DeleteItem).or(npc.map(Window::DeleteNpc)).or(picked.map(Window::Delete));
             }
         });
         let hint = self.t("search", "поиск");
@@ -931,8 +963,8 @@ impl App {
             .collect();
         rows.sort_by_key(|(f, q)| (f.clone(), q.name.shown(self.text_lang).to_lowercase()));
         let mut pick = None;
-        let mut pick_npc = None;
-        let on_npc = self.shown_npc().is_some();
+        let (mut pick_npc, mut pick_item) = (None, None);
+        let on_npc = self.shown_npc().is_some() || self.shown_item().is_some();
         egui::ScrollArea::vertical().id_salt("quests").auto_shrink([false, false]).show(ui, |ui| {
             let mut under = String::new();
             for (folder, q) in rows {
@@ -961,18 +993,21 @@ impl App {
                 }
             }
             pick_npc = self.npc_list(ui, &find);
+            pick_item = self.item_list(ui, &find);
         });
         if pick.is_some() {
             self.selected = pick;
-            self.npc = None;
+            (self.npc, self.item) = (None, None);
         } else if pick_npc.is_some() {
-            self.npc = pick_npc;
+            (self.npc, self.item) = (pick_npc, None);
+        } else if pick_item.is_some() {
+            self.item = pick_item;
         }
     }
 }
 
 /// Whether the id is the one a name makes, or the next one like it.
-fn named_so(id: &str, to: &str) -> bool {
+pub fn named_so(id: &str, to: &str) -> bool {
     id == to || id.strip_prefix(to).and_then(|n| n.strip_prefix('_')).is_some_and(|n| n.bytes().all(|c| c.is_ascii_digit()))
 }
 

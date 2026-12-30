@@ -6,6 +6,7 @@ use crate::app::{App, Settings, AMBER, GREEN, RED};
 use eframe::egui::{self, RichText};
 use nvf_quests::data::Entry;
 use nvf_quests::folder::{Place, Thing};
+use nvf_quests::items::own;
 use nvf_quests::model::{Book, Bundle, Incoming, Lang};
 use nvf_quests::{merge, wire};
 use std::path::{Path, PathBuf};
@@ -36,6 +37,9 @@ pub enum For {
     Wear,
     Arm,
     Carry,
+    /// An own item's (`item`): what a new one looks like, or this one.
+    NewItem,
+    Looks,
     /// A rule's of the server (`rules`).
     LootItem,
     LootList,
@@ -74,10 +78,11 @@ pub enum Window {
     TakeIn(Bundle, Vec<(String, Incoming, bool)>),
     Delete(String),
     DeleteNpc(String),
+    DeleteItem(String),
     DeleteRule(nvf_quests::rows::Id),
     /// Read the files again and lose what was changed.
     Forget,
-    /// What goes to the server; whether it restarts for NPCs of the authors' own.
+    /// What goes to the server; whether it restarts for NPCs and items of the authors' own.
     Publish(bool),
     /// A diagram talked through: its quest, and where it is.
     Play(String, Play),
@@ -170,6 +175,7 @@ impl App {
                 Window::TakeIn(b, rows) => self.take_window(ui, b, rows),
                 Window::Delete(id) => self.delete_window(ui, id),
                 Window::DeleteNpc(key) => self.delete_npc_window(ui, key),
+                Window::DeleteItem(id) => self.delete_item_window(ui, id),
                 Window::DeleteRule(id) => self.delete_rule_window(ui, id),
                 Window::Forget => self.forget_window(ui),
                 Window::Publish(restart) => self.publish_window(ui, restart),
@@ -298,6 +304,7 @@ impl App {
             For::NewNpc | For::Like => self.t("Whom it looks like", "На кого похож"),
             For::Wear => self.t("Clothes and armour", "Одежда и броня"),
             For::Arm => self.t("A weapon", "Оружие"),
+            For::NewItem | For::Looks => self.t("What it looks like", "Как выглядит предмет"),
         });
         let hint = self.t("name or Editor ID", "имя или Editor ID");
         let field = ui.add(egui::TextEdit::singleline(&mut p.text).hint_text(hint).desired_width(f32::INFINITY));
@@ -312,6 +319,10 @@ impl App {
             // One with no name may not be offered to the player.
             if p.to == For::Use {
                 p.found.retain(|e| !e.name.trim().is_empty());
+            }
+            // The look is that of a thing of the data, which has one.
+            if matches!(p.to, For::NewItem | For::Looks) {
+                p.found.retain(|e| own(&e.edid).is_none() && self.game.as_ref().and_then(|g| g.look(&e.plugin, e.form)).is_some_and(|l| !l.0.is_empty()));
             }
             // By name each name once: it takes all who have it.
             if p.to == For::KillName {
@@ -338,7 +349,20 @@ impl App {
                 }
             }
         });
-        if ui.button(self.t("Cancel", "Отмена")).clicked() {
+        let (mut cancel, mut made) = (false, false);
+        ui.horizontal(|ui| {
+            cancel = ui.button(self.t("Cancel", "Отмена")).clicked();
+            if matches!(p.to, For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) | For::Carry | For::LootItem) {
+                let about = self.t("Makes an item of your own, called as typed above, and puts it here", "Создаст свой предмет с названием из строки поиска и сразу подставит его сюда");
+                made = ui.button(self.t("+ An item of your own", "+ Свой предмет")).on_hover_text(about).clicked();
+            }
+        });
+        if made {
+            self.new_item_for(p.to, &p.text);
+            // Its look is asked for next.
+            self.window = Some(Window::Pick(Picker::new(For::Looks)));
+        }
+        if cancel || made {
             return false;
         }
         match picked {
@@ -358,7 +382,7 @@ impl App {
     fn send_window(&mut self, ui: &mut egui::Ui, rows: &mut [(String, bool)], to: &mut String) -> bool {
         let mut open = true;
         ui.heading(self.t("Export quests", "Экспорт квестов"));
-        ui.label(self.t("One file with the quests and their NPCs. The other author opens it with Import.", "Один файл с квестами и их NPC. Другой автор откроет его через Импорт."));
+        ui.label(self.t("One file with the quests, their NPCs and items of your own. The other author opens it with Import.", "Один файл с квестами, их NPC и своими предметами. Другой автор откроет его через Импорт."));
         ui.horizontal(|ui| {
             for (all, text) in [(true, self.t("All", "Все")), (false, self.t("None", "Ни одного"))] {
                 if ui.button(text).clicked() {
@@ -479,7 +503,33 @@ impl App {
         ui.horizontal(|ui| {
             if ui.add_enabled(of.is_empty(), egui::Button::new(RichText::new(self.t("Delete", "Удалить")).color(RED))).clicked() {
                 self.book.npcs.remove(key);
-                self.npc = None;
+                (self.npc, self.item) = (None, None);
+                open = false;
+            }
+            if ui.button(self.t("Cancel", "Отмена")).clicked() {
+                open = false;
+            }
+        });
+        open
+    }
+
+    fn delete_item_window(&mut self, ui: &mut egui::Ui, id: &str) -> bool {
+        let mut open = true;
+        ui.heading(self.t("Delete the item?", "Удалить предмет?"));
+        ui.label(self.item_called(id, &self.folder.kept));
+        let of = self.item_users(id);
+        if !of.is_empty() {
+            ui.label(RichText::new(self.t("It is used: take it out of these first", "Он используется: сначала убери его отсюда")).color(AMBER));
+            for (_, name) in &of {
+                ui.label(name);
+            }
+        } else if self.folder.kept.items.contains_key(id) {
+            ui.label(self.t("After the server's restart the game has no such item, for those who carry it either.", "После restart сервера такого предмета в игре нет, и у тех, кто его носит, тоже."));
+        }
+        ui.horizontal(|ui| {
+            if ui.add_enabled(of.is_empty(), egui::Button::new(RichText::new(self.t("Delete", "Удалить")).color(RED))).clicked() {
+                self.book.items.remove(id);
+                self.item = None;
                 open = false;
             }
             if ui.button(self.t("Cancel", "Отмена")).clicked() {
@@ -530,6 +580,7 @@ impl App {
                         let name = self.book.chests.get(id).or_else(|| there.chests.get(id)).map_or(id, |c| &c.name);
                         (format!("{} {name}", self.t("container", "контейнер")), self.book.chests.contains_key(id), there.chests.contains_key(id), false)
                     }
+                    Thing::Item(id) => (self.item_called(id, &there), self.book.items.contains_key(id), there.items.contains_key(id), false),
                     Thing::Row(id) => (self.rule_called(id), self.book.rows.contains_key(id), there.rows.contains_key(id), false),
                     Thing::Retired => continue,
                 };
@@ -548,15 +599,15 @@ impl App {
             }
         });
         if things.is_empty() {
-            ui.label(self.t("Your quests are on the server, but new or changed NPCs of your own wait for a restart.", "Твои квесты уже на сервере, но новые и изменённые свои NPC ждут restart."));
+            ui.label(self.t("Your quests are on the server, but new or changed NPCs and items of your own wait for a restart.", "Твои квесты уже на сервере, но новые и изменённые свои NPC и предметы ждут restart."));
         }
         ui.add_space(6.0);
         if self.there.restart {
-            ui.checkbox(restart, self.t("Restart the server if NPCs of your own changed (the players are warned first)", "Сделать restart сервера, если изменились свои NPC (игроков предупредят заранее)"));
+            ui.checkbox(restart, self.t("Restart the server if NPCs or items of your own changed (the players are warned first)", "Сделать restart сервера, если изменились свои NPC или предметы (игроков предупредят заранее)"));
         } else if self.there.waits {
-            ui.label(RichText::new(self.t("NPCs of your own wait on the server already: they appear after its next restart. Quests and lines change at once", "На сервере уже ждут свои NPC: они появятся после его следующего restart. Квесты и реплики поменяются сразу")).weak());
+            ui.label(RichText::new(self.t("NPCs or items of your own wait on the server already: they appear after its next restart. Quests and lines change at once", "На сервере уже ждут свои NPC или предметы: они появятся после его следующего restart. Квесты и реплики поменяются сразу")).weak());
         } else {
-            ui.label(RichText::new(self.t("Quests, their lines and the server's rules change at once. New or changed NPCs of your own wait for the server's next restart", "Квесты, реплики и правила сервера поменяются сразу. Новые и изменённые свои NPC ждут следующего restart сервера")).weak());
+            ui.label(RichText::new(self.t("Quests, their lines and the server's rules change at once. New or changed NPCs and items of your own wait for the server's next restart", "Квесты, реплики и правила сервера поменяются сразу. Новые и изменённые свои NPC и предметы ждут следующего restart сервера")).weak());
         }
         ui.horizontal(|ui| {
             if ui.add_enabled(!things.is_empty() || *restart, egui::Button::new(RichText::new("Publish").strong())).clicked() {
@@ -618,6 +669,7 @@ impl App {
                         Thing::Point(id) => self.point_called(id, &self.folder.kept),
                         Thing::Site(id) => format!("{} {}", self.t("place", "место"), self.site_called(id)),
                         Thing::Chest(id) => format!("{} {}", self.t("container", "контейнер"), self.chest_called(id)),
+                        Thing::Item(id) => self.item_called(id, &self.folder.kept),
                         Thing::Row(id) => self.rule_called(id),
                         Thing::Retired => "retired.toml".into(),
                     };

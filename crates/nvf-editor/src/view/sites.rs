@@ -387,7 +387,7 @@ impl App {
             Some(Act::Away(at, n)) => self.site_away(id, at, n),
             Some(Act::Seek) => self.world.seeks = Some(id.to_string()),
             Some(Act::Quest(q)) => {
-                (self.selected, self.npc, self.world.on) = (Some(q), None, false);
+                (self.selected, self.npc, self.item, self.world.on) = (Some(q), None, None, false);
                 self.world.settle();
             }
             Some(Act::NewQuest) => {

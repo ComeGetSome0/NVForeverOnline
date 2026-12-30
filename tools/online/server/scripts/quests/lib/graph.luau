@@ -124,7 +124,7 @@ local function words(def, node, n)
 	elseif node.kind == "talk" then
 		text = say("goal_talk", (people[node.npc] or {}).name or node.npc)
 	elseif node.kind == "fetch" then
-		return say("pip_goal", node.item_name or node.item, n or count, count)
+		return say("pip_goal", node.item_name or quest.item_name(node.item), n or count, count)
 	elseif node.kind == "kill" then
 		local whom = node.target_name
 		if whom == nil then

@@ -97,6 +97,9 @@ impl App {
     }
 
     pub fn form(&mut self, ui: &mut egui::Ui) {
+        if let Some(id) = self.shown_item() {
+            return self.item_form(ui, &id);
+        }
         if let Some(key) = self.shown_npc() {
             return self.npc_form(ui, &key);
         }
@@ -559,11 +562,11 @@ impl App {
 
     /// Put what was picked where it was asked for.
     pub fn picked(&mut self, to: For, e: &nvf_quests::data::Entry) {
-        if self.picked_rule(to, e) || self.picked_npc(to, e) || self.picked_chest(to, e) {
+        if self.picked_item(to, e) || self.picked_rule(to, e) || self.picked_npc(to, e) || self.picked_chest(to, e) {
             return;
         }
         let Some(id) = self.selected.clone() else { return };
-        let words = game_words(&e.name);
+        let words = self.words_of(e);
         let npc = matches!(to, For::Giver | For::Receiver | For::Talk).then(|| self.book.npc_for(&e.edid, &e.plugin, e.form, words.clone()));
         let picked = self.view.picked(&id).map(str::to_string);
         let Some(whole) = self.book.quests.get_mut(&id) else { return };
@@ -692,7 +695,7 @@ impl For {
     pub fn whats(self) -> &'static [What] {
         match self {
             For::Giver | For::Receiver | For::Talk | For::NewNpc | For::Like => &[What::Npc],
-            For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) | For::Wear | For::Arm | For::Carry => &[What::Item],
+            For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) | For::Wear | For::Arm | For::Carry | For::NewItem | For::Looks => &[What::Item],
             For::Perk => &[What::Perk],
             For::Use => &[What::Thing, What::Container],
             For::KillName | For::KillId | For::Spawn | For::Foe(..) => &[What::Creature, What::Npc],

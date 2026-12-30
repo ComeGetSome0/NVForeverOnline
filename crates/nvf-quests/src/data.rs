@@ -2,9 +2,11 @@
 //! Data folder and of the server's mods folder, read once at the start (names, numbers and
 //! which people stand in the world; nothing is kept).
 
+use crate::items::{self, Item};
+use crate::model::{Carried, Lang};
 use fnv_esm::plugin::Plugin;
 use fnv_esm::raw::{visit_records, Record};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// What a record is to a quest.
@@ -43,6 +45,9 @@ pub struct Game {
     /// The perks (Editor IDs in small letters) that work through a stage of a game's quest
     /// ([`runs_a_stage`]): the server's grant does not bring all of what that does.
     pub stage_perks: BTreeSet<String>,
+    /// How the items look, by plugin (in small letters) and number there: the paths of the
+    /// model on the ground and of the icon, as the records have them.
+    pub looks: HashMap<(String, u32), (String, String)>,
     /// What could not be read.
     pub problems: Vec<String>,
 }
@@ -85,6 +90,26 @@ fn runs_a_stage(r: &Record) -> bool {
     let mut found = false;
     let _ = r.visit_subrecords(|sig, data| found |= sig == b"PRKE" && data.first() == Some(&0));
     found
+}
+
+/// The model an item has on the ground, and its icon: that of a man's armour, and a weapon's
+/// own for the world where it has one (as `fnv_world::placed::world_model_sub` has it).
+fn look(r: &Record) -> (String, String) {
+    let (mut model, mut world, mut icon) = (String::new(), String::new(), String::new());
+    let of_world: &[u8; 4] = if &r.header.sig == b"ARMO" { b"MOD2" } else { b"MOD4" };
+    let special = matches!(&r.header.sig, b"ARMO" | b"WEAP");
+    let _ = r.visit_subrecords(|sig, data| {
+        let to = match sig {
+            b"MODL" => &mut model,
+            b"ICON" => &mut icon,
+            s if special && s == of_world => &mut world,
+            _ => return,
+        };
+        if to.is_empty() {
+            *to = fnv_util::text::decode_z(data);
+        }
+    });
+    (if world.is_empty() { model } else { world }, icon)
 }
 
 /// Read `paths`. A record a later plugin changes is known by what the last one says.
@@ -141,6 +166,9 @@ pub fn read(paths: &[PathBuf]) -> Game {
             }
             let key = owner(r.header.form_id);
             let plugin = p.header.masters.iter().map(|m| &m.name).chain([&p.name]).find(|n| n.to_lowercase() == key.0).cloned().unwrap_or_else(|| p.name.clone());
+            if what == What::Item {
+                game.looks.insert(key.clone(), look(r));
+            }
             let e = Entry { what, sig: r.header.sig, edid, name: name.unwrap_or_default(), plugin, form: key.1, placed: false };
             match by_form.get(&key) {
                 Some(i) => game.entries[*i] = e,
@@ -174,6 +202,24 @@ impl Game {
     /// The record of an item, the same way.
     pub fn item(&self, plugin: &str, form: u32) -> Option<&Entry> {
         self.entries.iter().find(|e| e.what == What::Item && e.form == form && e.plugin.eq_ignore_ascii_case(plugin))
+    }
+
+    /// The item an NPC carries: one of the authors' own is known by its Editor ID.
+    pub fn carried(&self, c: &Carried) -> Option<&Entry> {
+        if items::own(&c.edid).is_some() { self.find(&c.edid) } else { self.item(&c.plugin, c.form) }
+    }
+
+    /// The model and the icon of an item of the data.
+    pub fn look(&self, plugin: &str, form: u32) -> Option<(&str, &str)> {
+        self.looks.get(&(plugin.to_lowercase(), form)).map(|(m, i)| (m.as_str(), i.as_str()))
+    }
+
+    /// Have the authors' own `items` among the rest, first of all, called as in `lang`. They
+    /// have no number here.
+    pub fn set_own(&mut self, items: &BTreeMap<String, Item>, lang: Lang) {
+        self.entries.retain(|e| items::own(&e.edid).is_none());
+        let own = items.values().map(|i| Entry { what: What::Item, sig: *b"MISC", edid: i.edid(), name: i.name.shown(lang).to_string(), plugin: crate::plugin::NAME.into(), form: 0, placed: false });
+        self.entries.splice(0..0, own);
     }
 
     /// The record of a container, the same way.
@@ -247,6 +293,11 @@ pub mod tests {
             if *name == "Trained" {
                 body.extend(sub(b"PRKE", &[0, 0, 0]));
             }
+            if *sig == b"WEAP" {
+                body.extend([sub(b"MODL", b"hand.nif\0"), sub(b"ICON", b"gun.dds\0"), sub(b"MOD4", b"ground.nif\0")].concat());
+            } else if *sig == b"MISC" {
+                body.extend(sub(b"MODL", format!("{edid}.nif\0").as_bytes()));
+            }
             if *sig == b"ACHR" {
                 body.extend(sub(b"NAME", &u32::from_str_radix(name, 16).unwrap().to_le_bytes()));
             } else if !name.is_empty() {
@@ -270,7 +321,7 @@ pub mod tests {
         std::fs::create_dir_all(&mods).unwrap();
         std::fs::write(data.join("FalloutNV.esm"), plugin(&[], &[(b"NPC_", 5, "Extra", "Aaron"), (b"NPC_", 1, "Sunny", "Sunny Smiles"), (b"ACHR", 2, "SunnyRef", "1"), (b"MISC", 3, "Hide", "Gecko Hide"), (b"CREA", 4, "VGeckoSmall", "Gecko"), (b"PERK", 6, "Tough", "Tough"), (b"PERK", 7, "Trained", "Trained")])).unwrap();
         std::fs::write(data.join("Other.esp"), b"not read").unwrap();
-        std::fs::write(mods.join("Town.esp"), plugin(&["FalloutNV.esm"], &[(b"NPC_", 0x0100_0801, "Trader", "Trader"), (b"MISC", 3, "Hide", "Fine Hide")])).unwrap();
+        std::fs::write(mods.join("Town.esp"), plugin(&["FalloutNV.esm"], &[(b"NPC_", 0x0100_0801, "Trader", "Trader"), (b"MISC", 3, "Hide", "Fine Hide"), (b"WEAP", 0x0100_0900, "Gun", "")])).unwrap();
         std::fs::write(mods.join("Bad.esp"), b"nonsense").unwrap();
         std::fs::write(mods.join("OnlineQuests.esp"), b"its own").unwrap();
         // A list of the server's own: only what it names, in its order, from either folder.
@@ -287,6 +338,19 @@ pub mod tests {
         assert_eq!(g.search(&[What::Npc, What::Creature], "smi sun").len(), 1);
         assert_eq!(g.targets(&[], &["gecko".into()], &[]).len(), 1);
         assert_eq!(g.targets(&["SUNNY".into()], &[], &["gecko".into()]).len(), 2);
+        assert_eq!((g.look("falloutnv.esm", 3), g.look("Town.esp", 0x900), g.look("Town.esp", 0x801)), (Some(("Hide.nif", "")), Some(("ground.nif", "gun.dds")), None));
+        // The authors' own items are found with the rest, and anew each time they change.
+        let mut g = g;
+        let mut b = crate::model::Book::default();
+        let id = b.new_item(crate::model::Words::new("Letter", "Письмо"));
+        for _ in 0..2 {
+            g.set_own(&b.items, Lang::Ru);
+        }
+        assert_eq!(g.search(&[What::Item], "").iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Письмо", "Fine Hide", ""]);
+        let c = Carried { edid: b.items[&id].edid(), plugin: crate::plugin::NAME.into(), form: 0, count: 1 };
+        assert_eq!((g.carried(&c).map(|e| e.name.as_str()), g.carried(&Carried { edid: "Hide".into(), plugin: "FalloutNV.esm".into(), form: 3, count: 1 }).map(|e| e.name.as_str())), (Some("Письмо"), Some("Fine Hide")));
+        g.set_own(&BTreeMap::new(), Lang::Ru);
+        assert_eq!(g.search(&[What::Item], "").len(), 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

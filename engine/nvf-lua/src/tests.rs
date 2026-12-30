@@ -1773,6 +1773,43 @@ fn a_container_of_the_editor_s_stands_at_its_point_and_is_stocked() {
     assert_eq!(acts(&mut h), vec![Action::Despawn { tag: tag.clone() }]);
 }
 
+/// An item of the editor's own (§26.310): a quest that gives it waits until the server's data
+/// have it, and players read its name, not its Editor ID.
+#[test]
+fn a_quest_with_an_item_of_the_editor_s_waits_for_the_restart() {
+    let dir = shipped_quests("items");
+    let p = dir.join("quests");
+    std::fs::create_dir_all(p.join("items")).unwrap();
+    std::fs::write(p.join("items/old_key.toml"), "id = 'old_key'\nquest = true\n[name]\nen = 'Old key'\nru = 'Старый ключ'\n").unwrap();
+    std::fs::write(p.join("quests/find.toml"), "id = 'find'\nkind = 'kill'\nmatch = ['gecko']\ncount = 1\noffer = 'MPFindOffer'\ndone = 'MPFindDone'\nitems = [['MPEItem_old_key', 1]]\n[name]\nen = 'Find'\n").unwrap();
+    let mut h = Host::new(&dir, Limits { hook: Duration::from_millis(200), call: Duration::from_millis(200), ..Limits::default() });
+    assert_eq!(h.load_all(), vec!["quests".to_string()], "{:?}", h.take_log());
+    let ann = Who { character: "ann-1".into(), ..who(7, "Ann") };
+    let sunny = Victim { reference: 0x0A00_0001, base: 0x0A00_0002, edid: "GSSunnySmiles".into(), name: "Sunny".into() };
+    let mut v = one_player();
+    // Published, and the server has not been restarted: not offered, and told of once.
+    v.items = std::sync::Arc::new(["stimpak".to_string()].into());
+    h.set_view(v.clone());
+    h.tick(clock(1.0), 8.0);
+    assert!(!h.gate("MPFindOffer", &ann, &sunny));
+    assert!(!h.gate("MPFindOffer", &ann, &sunny));
+    assert_eq!(h.take_log().iter().filter(|l| l.text.contains("waits for the server's restart: MPEItem_old_key")).count(), 1);
+    // The next start has it.
+    v.items = std::sync::Arc::new(["stimpak".to_string(), "mpeitem_old_key".to_string()].into());
+    h.set_view(v.clone());
+    assert!(h.gate("MPFindOffer", &ann, &sunny), "{:?}", h.take_log());
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPFindOffer".into(), speaker: sunny.clone() });
+    h.tick(clock(2.0), 8.0);
+    assert!(acts(&mut h).contains(&Action::Notify { session: 7, text: "Quest taken: Find".into() }), "{:?}", h.take_log());
+    h.emit(Event::Kill { killer: Some(ann.clone()), victim: Victim { reference: 0x0A00_0005, base: 0x0A00_0006, edid: "CrGecko".into(), name: "Gecko".into() } });
+    h.tick(clock(3.0), 8.0);
+    acts(&mut h);
+    h.emit(Event::Dialogue { who: ann.clone(), topic: "MPFindDone".into(), speaker: sunny });
+    h.tick(clock(4.0), 8.0);
+    let a = acts(&mut h);
+    assert!(a.contains(&Action::Notify { session: 7, text: "Reward: Old key".into() }), "{a:?} {:?}", h.take_log());
+}
+
 /// A quest drawn as nodes (§26.266) by lib/graph.luau: talked through before it is taken,
 /// answers by their conditions, the goals at marked points, another NPC, and the ending.
 #[test]

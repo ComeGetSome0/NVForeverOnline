@@ -840,7 +840,7 @@ impl App {
                     ui.label(RichText::new(format!("{}: {why}", self.t("Its body is not shown", "Тело не показать"))).color(AMBER).small());
                 }
                 if ui.button(self.t("Open its card", "Открыть карточку")).clicked() {
-                    self.npc = Some(key.clone());
+                    (self.npc, self.item) = (Some(key.clone()), None);
                     self.world.on = false;
                     self.world.settle();
                 }
@@ -896,8 +896,8 @@ impl App {
                         continue;
                     }
                     match what {
-                        Thing::Quest(id) => (self.selected, self.npc) = (Some(id), None),
-                        Thing::Npc(key) => self.npc = Some(key),
+                        Thing::Quest(id) => (self.selected, self.npc, self.item) = (Some(id), None, None),
+                        Thing::Npc(key) => (self.npc, self.item) = (Some(key), None),
                         Thing::Row(id) => self.show_rule(&id),
                         _ => {}
                     }
@@ -1107,7 +1107,7 @@ impl App {
     pub fn stands_there(&mut self, key: &str) {
         let Some((at, yaw)) = self.world.spot.take().filter(|_| self.world.on) else { return };
         self.stand_at(key, at, yaw);
-        self.npc = None;
+        (self.npc, self.item) = (None, None);
     }
 
     fn stand_at(&mut self, key: &str, at: Vec3, yaw: f32) {
@@ -1727,7 +1727,7 @@ impl App {
             if self.take_use(quest, node, thing.as_ref()) && !more {
                 // Back to where it was asked for.
                 self.world.tool = Tool::Pick;
-                (self.world.on, self.npc, self.selected) = (false, None, Some(quest.clone()));
+                (self.world.on, self.npc, self.item, self.selected) = (false, None, None, Some(quest.clone()));
                 self.view.go(quest, node);
             }
             return;

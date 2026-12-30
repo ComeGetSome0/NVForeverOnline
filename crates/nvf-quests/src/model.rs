@@ -4,12 +4,14 @@
 //! the fields' names are its own.
 //!
 //! **FormIDs.** Each quest and each NPC keeps eight numbers in a row of the plugin for its
-//! topics and lines (`form` is the first). They are picked once, from the thing's name
+//! topics and lines (`form` is the first), and an item of the authors' own one of them for
+//! its record. They are picked once, from the thing's name
 //! ([`Book::free_form`]), and stay in its file, so taking a quest out moves no other's, and
 //! two people who write quests apart seldom pick the same ones.
 
 use crate::dungeon::Dungeon;
 use crate::graph::{Node, Step};
+use crate::items::{self, Item};
 use crate::points::Point;
 use crate::rows::{self, Row, Sort};
 use crate::chests::Chest;
@@ -143,7 +145,8 @@ pub struct Record {
     pub form: u32,
 }
 
-/// So many of a record.
+/// So many of a record. An item of the authors' own is known by its Editor ID alone
+/// (`crate::items`): its number is the plugin's to give, and is 0 here.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carried {
@@ -231,7 +234,7 @@ impl Npc {
     pub fn plugins(&self) -> Vec<&str> {
         match &self.body {
             None => vec![&self.plugin],
-            Some(b) => std::iter::once(&b.like.plugin).chain(b.items.iter().map(|i| &i.plugin)).map(String::as_str).collect(),
+            Some(b) => std::iter::once(&b.like.plugin).chain(b.items.iter().filter(|i| items::own(&i.edid).is_none()).map(|i| &i.plugin)).map(String::as_str).collect(),
         }
     }
 
@@ -569,6 +572,15 @@ impl Quest {
         [&mut self.giver, &mut self.receiver].into_iter().chain(self.nodes.iter_mut().map(|n| &mut n.npc)).filter(|k| !k.is_empty())
     }
 
+    /// The Editor IDs of the items it asks for, takes and gives.
+    pub fn things(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.item).chain(self.items.iter().map(|i| &i.0)).filter(|e| !e.is_empty()).chain(self.nodes.iter().flat_map(Node::things))
+    }
+
+    pub fn things_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        std::iter::once(&mut self.item).chain(self.items.iter_mut().map(|i| &mut i.0)).chain(self.nodes.iter_mut().flat_map(Node::things_mut))
+    }
+
     /// The numbers it keeps, each the first of [`STEP`] in a row.
     fn forms_mut(&mut self) -> impl Iterator<Item = &mut u32> {
         std::iter::once(&mut self.form).chain(self.nodes.iter_mut().filter(|n| n.kind == Step::Talk).flat_map(|n| std::iter::once(&mut n.form).chain(n.answers.iter_mut().map(|a| &mut a.form))))
@@ -674,6 +686,8 @@ pub struct Book {
     pub sites: BTreeMap<String, Site>,
     /// The containers put into the world (`chests`).
     pub chests: BTreeMap<String, Chest>,
+    /// The items of the authors' own (`items`).
+    pub items: BTreeMap<String, Item>,
     /// The folder of `quests/` each quest is in; one that is in none is not named.
     pub folders: BTreeMap<String, String>,
     /// Ids of quests taken out: characters may still have them, so none is given again.
@@ -683,10 +697,10 @@ pub struct Book {
 }
 
 impl Book {
-    /// The numbers for `what` (`quest:<id>`, `npc:<key>`): picked by its name, the next free
+    /// The numbers for `what` (`quest:<id>`, `npc:<key>`, `item:<id>`): picked by its name, the next free
     /// ones when they are another's.
     pub fn free_form(&self, what: &str) -> u32 {
-        let taken: BTreeSet<u32> = self.quests.values().flat_map(Quest::forms).chain(self.npcs.values().map(|n| n.form)).collect();
+        let taken: BTreeSet<u32> = self.quests.values().flat_map(Quest::forms).chain(self.npcs.values().map(|n| n.form)).chain(self.items.values().map(|i| i.form)).collect();
         free_form(&taken, what)
     }
 
@@ -709,6 +723,11 @@ impl Book {
                     // A quest's own is by its name alone, as it was before there were diagrams.
                     lost.push((id.clone(), if i == 0 { format!("quest:{id}") } else { format!("quest:{id}:{i}") }, f));
                 }
+            }
+        }
+        for (id, i) in &mut self.items {
+            if !good(i.form) || !seen.insert(i.form) {
+                lost.push((id.clone(), format!("item:{id}"), &mut i.form));
             }
         }
         for (name, what, form) in lost {
@@ -779,6 +798,50 @@ impl Book {
     /// The containers the loot preset `name` fills.
     pub fn by_loot<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Chest> {
         self.chests.values().filter(move |c| c.loot.trim().eq_ignore_ascii_case(name))
+    }
+
+    /// Who asks for the item `id` of the authors' own, takes it, gives it or has it: quests,
+    /// NPCs of the editor's own and loot presets.
+    pub fn by_item<'a>(&'a self, id: &'a str) -> impl Iterator<Item = By<'a>> {
+        let is = move |e: &str| items::own(e).is_some_and(|i| i.eq_ignore_ascii_case(id));
+        let quests = self.quests.values().filter(move |q| q.things().any(|e| is(e))).map(By::Quest);
+        let npcs = self.npcs.values().filter(move |n| n.body.as_ref().is_some_and(|b| b.items.iter().any(|i| is(&i.edid)))).map(By::Npc);
+        let rows = self.rows.iter().filter(move |((s, _), r)| *s == Sort::Loot && r.list("items").iter().any(|l| l.split_whitespace().next().is_some_and(is))).map(|(i, _)| By::Row(i));
+        quests.chain(npcs).chain(rows)
+    }
+
+    /// A free id for an item called `name`.
+    pub fn free_item(&self, name: &str) -> String {
+        free_name(&id_of(name), "item", |i| self.items.contains_key(i))
+    }
+
+    /// An item of the authors' own called `name`: its id.
+    pub fn new_item(&mut self, name: Words) -> String {
+        let id = self.free_item(name.shown(Lang::En));
+        let form = self.free_form(&format!("item:{id}"));
+        self.items.insert(id.clone(), Item { id: id.clone(), name, form, ..Default::default() });
+        id
+    }
+
+    /// Give the item `from` an id like `to`, for all who go by it too; its new id. Its Editor
+    /// ID is another then: only for one that is on no server yet.
+    pub fn rename_item(&mut self, from: &str, to: &str) -> String {
+        let Some(mut i) = self.items.remove(from) else { return from.into() };
+        let id = self.free_item(to);
+        let (new, is) = (Item::edid_of(&id), |e: &str| items::own(e).is_some_and(|i| i.eq_ignore_ascii_case(from)));
+        for e in self.quests.values_mut().flat_map(Quest::things_mut).chain(self.npcs.values_mut().filter_map(|n| n.body.as_mut()).flat_map(|b| &mut b.items).map(|i| &mut i.edid)).filter(|e| is(e)) {
+            e.clone_from(&new);
+        }
+        for (_, r) in self.rows.iter_mut().filter(|((s, _), _)| *s == Sort::Loot) {
+            let called = |l: &String| l.split_whitespace().next().filter(|e| is(e)).map(|e| l.replacen(e, &new, 1));
+            if r.list("items").iter().any(|l| called(l).is_some()) {
+                let list = r.list("items").iter().map(|l| called(l).unwrap_or_else(|| l.clone())).collect();
+                r.set_list("items", list);
+            }
+        }
+        i.id.clone_from(&id);
+        self.items.insert(id.clone(), i);
+        id
     }
 
     /// A free id for a point called `name`.
@@ -960,12 +1023,14 @@ pub struct Bundle {
     pub quests: Vec<Quest>,
     pub points: Vec<Point>,
     pub sites: Vec<Site>,
+    pub items: Vec<Item>,
 }
 
 /// 2: diagrams (`graph`), which an editor of 1 cannot read. 3: NPCs of the editor's own.
 /// 4: their level, health and route. 5: a quest's terms (`terms`) and perks as a reward.
 /// 6: closed dungeons and their places (`dungeon`, `sites`). 7: things to use (`use`).
-pub const BUNDLE_VERSION: u32 = 7;
+/// 8: items of the authors' own (`items`).
+pub const BUNDLE_VERSION: u32 = 8;
 
 /// What putting in a quest of a bundle would do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -988,8 +1053,10 @@ impl Bundle {
         let sites: Vec<Site> = places.into_iter().filter_map(|s| book.sites.get(s).cloned()).collect();
         let stands = npcs.iter().filter_map(|n| n.body.as_ref()).flat_map(Body::points).map(String::as_str);
         let points: BTreeSet<&str> = quests.iter().flat_map(|q| &q.nodes).flat_map(Node::points).map(String::as_str).chain(stands).chain(sites.iter().flat_map(Site::points)).collect();
+        let things: BTreeSet<&str> = quests.iter().flat_map(Quest::things).chain(npcs.iter().filter_map(|n| n.body.as_ref()).flat_map(|b| &b.items).map(|i| &i.edid)).filter_map(|e| items::own(e)).collect();
         Bundle {
             nvf_quests: BUNDLE_VERSION,
+            items: things.into_iter().filter_map(|i| book.items.get(i).cloned()).collect(),
             points: points.into_iter().filter_map(|p| book.points.get(p).cloned()).collect(),
             folders: quests.iter().filter_map(|q| Some((q.id.clone(), book.folders.get(&q.id)?.clone()))).collect(),
             npcs,
@@ -1003,7 +1070,7 @@ impl Bundle {
         match b.nvf_quests {
             0 => Err("not a file of quests saved by this editor".into()),
             v if v > BUNDLE_VERSION => Err(format!("made by a newer editor (its form is {v}, this one reads {BUNDLE_VERSION})")),
-            _ => match b.quests.iter().map(|q| &q.id).chain(b.npcs.iter().map(|n| &n.key)).chain(b.points.iter().map(|p| &p.id)).chain(b.sites.iter().map(|s| &s.id)).find(|i| !good_id(i)) {
+            _ => match b.quests.iter().map(|q| &q.id).chain(b.npcs.iter().map(|n| &n.key)).chain(b.points.iter().map(|p| &p.id)).chain(b.sites.iter().map(|s| &s.id)).chain(b.items.iter().map(|i| &i.id)).find(|i| !good_id(i)) {
                 Some(bad) => Err(format!("a name in it cannot be a file's: {bad:?}")),
                 None => Ok(b),
             },
@@ -1068,6 +1135,12 @@ impl Bundle {
         let wanted: BTreeSet<String> = q.nodes.iter().flat_map(Node::points).chain(stands).cloned().chain(places.iter().flat_map(Site::points).map(str::to_string)).collect();
         for p in self.points.iter().filter(|p| p.fits() && wanted.contains(&p.id)) {
             book.points.entry(p.id.clone()).or_insert_with(|| p.clone());
+        }
+        // The same for the items of the authors' own.
+        let carried = q.people().filter_map(|k| book.npcs.get(k)?.body.as_ref()).flat_map(|b| &b.items).map(|i| &i.edid);
+        let things: BTreeSet<String> = q.things().chain(carried).filter_map(|e| items::own(e)).map(str::to_string).collect();
+        for i in self.items.iter().filter(|i| things.contains(&i.id)) {
+            book.items.entry(i.id.clone()).or_insert_with(|| i.clone());
         }
         book.sites.extend(places.into_iter().map(|s| (s.id.clone(), s)));
         book.quests.insert(id.into(), q);

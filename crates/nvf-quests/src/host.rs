@@ -5,7 +5,7 @@
 //! - **Who**: a request signed with a key of `quest-authors.toml`. The word it is signed
 //!   over is the server's own, good for [`NONCE_LIVES`] and once. A wrong signature waits
 //!   [`Host::wrong_wait`] before its refusal.
-//! - **What**: quests, NPCs and points, as their fields, and the server's rules (loot,
+//! - **What**: quests, NPCs, items and points, as their fields, and the server's rules (loot,
 //!   merchants, events, safe zones, respawn points: `rows`) as keys their files may have; the files' names, the plugin and the
 //!   author's name in a quest are the server's own doing, so a key gives no way to write
 //!   anything else here.
@@ -14,7 +14,7 @@
 //! - **Another's work**: each change names what it was made from ([`wire::mark`]); one that
 //!   is something else by now is refused whole, and so is one with an error in it.
 //! - **At once**: the quests and all that is said change as soon as they are kept (§26.276).
-//!   Only the plugin with the NPCs of the authors' own waits beside its place for the
+//!   Only the plugin with the NPCs and items of the authors' own waits beside its place for the
 //!   server's next start ([`Place::aside`]), where there is another than the one loaded.
 
 use crate::chests::{self, Chest};
@@ -22,6 +22,7 @@ use crate::authors::{Author, Authors};
 use crate::folder::{Folder, Place, Saved, Thing};
 use crate::graph::{Node, ANSWERS_MAX, NODES_MAX, USES_MAX};
 use crate::model::{good_folder, good_id, now, Book, Carried, Kind, Lang, Npc, Quest, Record, Words, CARRIED_MAX, HEALTH_MAX, LEVEL_MAX, ROUTE_MAX};
+use crate::items::{self, Item};
 use crate::points::{self, Point};
 use crate::sites::{self, Site};
 use crate::rows::{self, Named, Sort};
@@ -78,7 +79,7 @@ pub struct Then {
     pub reload: bool,
     /// The files of rules that changed, or whose points moved: the server reads them again.
     pub rules: BTreeSet<Sort>,
-    /// The server restarts for the authors' own NPCs: asked by this author.
+    /// The server restarts for the authors' own NPCs and items: asked by this author.
     pub restart: Option<String>,
 }
 
@@ -225,7 +226,7 @@ impl Host {
         folder.package.lang.unwrap_or(Lang::En)
     }
 
-    /// Whether an NPC of the authors' own is new or another than the server runs. One taken
+    /// Whether an NPC or an item of the authors' own is new or another than the server runs. One taken
     /// out waits for nothing: its record is in the plugin until the next start, and that is
     /// all.
     fn waits(&self) -> bool {
@@ -253,6 +254,7 @@ impl Host {
             points: book.points.values().cloned().collect(),
             sites: book.sites.values().cloned().collect(),
             chests: book.chests.values().cloned().collect(),
+            items: book.items.values().cloned().collect(),
             rows: book.rows.iter().map(|(id, r)| Named::of(id, r)).collect(),
         }
     }
@@ -318,11 +320,11 @@ impl Host {
         let names = |l: Vec<String>| if l.is_empty() { "nothing".to_string() } else { l.join(", ") };
         let line = format!(
             "{who} publishes {}{}; {files} files written; {}",
-            names(put.quests.iter().map(|q| q.id.clone()).chain(put.npcs.iter().map(|n| format!("npc {}", n.key))).chain(put.points.iter().map(|p| format!("point {}", p.id))).chain(put.sites.iter().map(|s| format!("place {}", s.id))).chain(put.chests.iter().map(|c| format!("container {}", c.id))).chain(put.rows.iter().map(|r| format!("{} {}", r.sort.word(), r.name))).collect()),
+            names(put.quests.iter().map(|q| q.id.clone()).chain(put.npcs.iter().map(|n| format!("npc {}", n.key))).chain(put.points.iter().map(|p| format!("point {}", p.id))).chain(put.sites.iter().map(|s| format!("place {}", s.id))).chain(put.chests.iter().map(|c| format!("container {}", c.id))).chain(put.items.iter().map(|i| format!("item {}", i.id))).chain(put.rows.iter().map(|r| format!("{} {}", r.sort.word(), r.name))).collect()),
             if put.gone.is_empty() { String::new() } else { format!(", takes out {}", put.gone.join(", ")) },
             match (&then.restart, waits) {
-                (Some(_), _) => "the server restarts for the authors' own NPCs",
-                (None, true) => "at once, but the authors' own NPCs wait for the server's next start",
+                (Some(_), _) => "the server restarts for the authors' own NPCs and items",
+                (None, true) => "at once, but the authors' own NPCs and items wait for the server's next start",
                 (None, false) => "no restart needed",
             }
         );
@@ -369,6 +371,12 @@ impl Host {
                 "Скрипты сервера старее цели «Активировать»: владелец сервера копирует scripts\\quests\\main.luau и lib из новой сборки и перезапускает сервер",
             ));
         }
+        if main.as_ref().is_ok_and(|m| !m.contains("files(\"items\")")) && !book.items.is_empty() {
+            out.push(Words::new(
+                "The server's scripts are older than items of the editor's own: its owner copies scripts\\quests\\main.luau and lib of the new build and restarts it",
+                "Скрипты сервера старее своих предметов: владелец сервера копирует scripts\\quests\\main.luau и lib из новой сборки и перезапускает сервер",
+            ));
+        }
         if main.is_ok_and(|m| !m.contains("lib/people")) && book.npcs.values().any(|n| n.own()) {
             out.push(Words::new(
                 "The server's scripts are older than NPCs of the editor's own: its owner copies scripts\\quests\\main.luau and lib of the new build and restarts it",
@@ -388,6 +396,11 @@ impl Host {
         for c in book.chests.values().filter(|c| !self.order.iter().any(|o| o.eq_ignore_ascii_case(&c.like.plugin))) {
             let p = &c.like.plugin;
             out.push(Words { en: format!("{}: the server has no plugin {p}", c.id), ru: format!("{}: на сервере нет плагина {p}", c.id) });
+        }
+        // An item looks as that plugin's does.
+        for i in book.items.values().filter(|i| !i.like.plugin.is_empty() && !self.order.iter().any(|o| o.eq_ignore_ascii_case(&i.like.plugin))) {
+            let p = &i.like.plugin;
+            out.push(Words { en: format!("{}: the server has no plugin {p}", i.id), ru: format!("{}: на сервере нет плагина {p}", i.id) });
         }
         for q in book.live() {
             let of: BTreeSet<&str> = q.nodes.iter().flat_map(|n| &n.uses).flat_map(|u| [u.thing.plugin.as_str(), u.like.plugin.as_str()]).filter(|p| !p.is_empty()).collect();
@@ -418,6 +431,14 @@ fn changed(kept: &Book, put: &Put, name: &str) -> Book {
     }
     for c in &put.chests {
         book.chests.insert(c.id.clone(), Chest { author: name.into(), made: when.clone(), ..c.clone() });
+    }
+    for i in &put.items {
+        let mut i = i.clone();
+        i.trim();
+        if let Some(old) = kept.items.get(&i.id) {
+            i.form = old.form;
+        }
+        book.items.insert(i.id.clone(), Item { author: name.into(), made: when.clone(), ..i });
     }
     for r in &put.rows {
         book.rows.insert(r.id(), r.row());
@@ -487,7 +508,7 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
     let edid = |s: &str| s.len() <= MOST_NAME && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let short = |s: &str| s.chars().count() <= MOST_NAME && !s.chars().any(char::is_control);
     let text = |w: &Words| [&w.en, &w.ru].iter().all(|t| t.chars().count() <= MOST_TEXT);
-    let ids = put.npcs.iter().map(|n| &n.key).chain(put.quests.iter().map(|q| &q.id)).chain(put.points.iter().map(|p| &p.id)).chain(put.sites.iter().map(|s| &s.id)).chain(put.chests.iter().map(|c| &c.id)).cloned();
+    let ids = put.npcs.iter().map(|n| &n.key).chain(put.quests.iter().map(|q| &q.id)).chain(put.points.iter().map(|p| &p.id)).chain(put.sites.iter().map(|s| &s.id)).chain(put.chests.iter().map(|c| &c.id)).chain(put.items.iter().map(|i| &i.id)).cloned();
     let mut seen = BTreeSet::new();
     for (id, name) in ids.map(|i| (i.clone(), i)).chain(put.gone.iter().filter(|n| !matches!(wire::thing_of(n), Some(Thing::Row(_)))).map(|n| (n.split_once(':').map_or("", |x| x.1).to_string(), n.clone()))) {
         if !good_id(&id) {
@@ -520,7 +541,8 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
     for n in &put.npcs {
         if let Some(b) = &n.body {
             let number = |n: i64| (0..=10_000_000).contains(&n);
-            let item = |i: &Carried| short(&i.edid) && plugin(&i.plugin) && number(i.count);
+            // One of the authors' own is of this very plugin, and known by its name.
+            let item = |i: &Carried| short(&i.edid) && (plugin(&i.plugin) || items::own(&i.edid).is_some_and(good_id)) && number(i.count);
             if !short(&b.point) || !number(b.wander) || !number(b.respawn) || !short(&b.like.edid) || !plugin(&b.like.plugin) || b.items.len() > CARRIED_MAX || !b.items.iter().all(item) || b.route.len() > ROUTE_MAX || !b.route.iter().all(|p| good_id(p)) || !(0..=LEVEL_MAX).contains(&b.level) || !(0..=HEALTH_MAX).contains(&b.health) || !(0..=86_400).contains(&b.wait) {
                 bad(&n.key, "what this NPC is like is not as it should be", "неверное описание своего NPC");
             }
@@ -555,6 +577,14 @@ fn shape(put: &Put, kept: &Book) -> Vec<Words> {
     }
     if kept.chests.keys().chain(put.chests.iter().map(|c| &c.id)).collect::<BTreeSet<_>>().len() > chests::MOST {
         bad("containers", "too many for one server", "слишком много для одного сервера");
+    }
+    for i in &put.items {
+        if !i.fits(&short, &plugin) {
+            bad(&i.id, "this item is not as it should be", "неверное описание предмета");
+        }
+    }
+    if kept.items.keys().chain(put.items.iter().map(|i| &i.id)).collect::<BTreeSet<_>>().len() > items::MOST {
+        bad("items", "too many for one server", "слишком много для одного сервера");
     }
     for q in &put.quests {
         if q.dungeon.as_ref().is_some_and(|d| !d.fits(&short) || !d.tiers.iter().all(|t| text(&t.name))) {
@@ -789,6 +819,50 @@ mod tests {
         assert_eq!(put(&h, &anna, &Put::of(&now, &b)).0, 200);
         let last = all(&h, &anna);
         assert!(last.points.is_empty() && last.chests.is_empty() && !h.place.package.join("chests/crate.toml").exists());
+    }
+
+    #[test]
+    fn an_item_is_put_with_its_quest_and_waits_for_a_restart() {
+        use crate::model::Record;
+        let mut h = host("items");
+        let (anna, bob) = (key(&h, "Anna"), key(&h, "Bob"));
+        let there = all(&h, &anna);
+        let mut b = with_quest(&there, "post");
+        let id = b.new_item(Words::new(" Letter ", ""));
+        let i = b.items.get_mut(&id).unwrap();
+        (i.like, i.mesh, i.author) = (Record { edid: "FakeNote".into(), plugin: "FalloutNV.esm".into(), form: 9 }, "fake\\note.nif".into(), "somebody else".into());
+        b.quests.get_mut("post").unwrap().item = b.items[&id].edid();
+        // Scripts that know no such items would offer the quest before they are there.
+        let (code, text, _) = put(&h, &anna, &Put::of(&there, &b));
+        assert!(code == 422 && text.contains("older than items"), "{text}");
+        std::fs::write(h.place.package.join("main.luau"), "nvf.files files(\"items\")").unwrap();
+        let refused = |f: &dyn Fn(&mut Item)| {
+            let mut bad = b.clone();
+            f(bad.items.get_mut(&id).unwrap());
+            let (code, text, _) = put(&h, &anna, &Put::of(&there, &bad));
+            assert_eq!(code, 422, "{text}");
+            text
+        };
+        assert!(refused(&|i| i.like.plugin = "Other.esp".into()).contains("no plugin Other.esp"));
+        assert!(refused(&|i| i.mesh = "..\\..\\a.nif".into()).contains("not as it should be"));
+        assert!(refused(&|i| i.value = -1).contains("not as it should be"));
+        let (code, text, then) = put(&h, &bob, &Put { restart: true, ..Put::of(&there, &b) });
+        assert_eq!((code, then.reload, then.restart.as_deref()), (200, true, Some("Bob")), "{text}");
+        let one = toml::from_str::<Done>(&text).unwrap().there;
+        assert!(one.waits && h.place.package.join("items/letter.toml").is_file());
+        assert_eq!((one.items[0].author.as_str(), one.items[0].name.en.as_str()), ("Bob", "Letter"));
+        // The server started again with it: nothing waits. While a quest asks for it, it stays.
+        h.place.put_staged().unwrap();
+        h.loaded = h.place.plugin_bytes().map(|b| sha256::digest(&b));
+        let one = all(&h, &anna);
+        assert!(!one.waits);
+        let mut b = one.book();
+        b.items.clear();
+        assert_eq!(put(&h, &anna, &Put::of(&one, &b)).0, 200);
+        assert_eq!(all(&h, &anna).items.len(), 1);
+        b.remove("post");
+        assert_eq!(put(&h, &anna, &Put::of(&all(&h, &anna), &b)).0, 200);
+        assert!(all(&h, &anna).items.is_empty() && !h.place.package.join("items/letter.toml").exists());
     }
 
     #[test]

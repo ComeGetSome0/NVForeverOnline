@@ -1,8 +1,9 @@
 --!nonstrict
 -- Quests, farms and the notice board kept by the server (tools/online/server/scripts/
 -- README.md, online-server.md §26.205, §26.255). This file only reads what there is and
--- hands it to the modules in lib/: each quest, NPC, farm, closed place and container is a file
--- of its own in quests/, npcs/, farms/, places/ and chests/, the notice board's are in board/.
+-- hands it to the modules in lib/: each quest, NPC, item, farm, closed place and container is a
+-- file of its own in quests/, npcs/, items/, farms/, places/ and chests/, the notice board's
+-- are in board/.
 -- Rows of the older layout, all in package.toml, still work beside them.
 
 local quest = require("lib/quest")
@@ -68,6 +69,15 @@ for _, f in files("npcs") do
 		own[key] = f.row
 	end
 end
+
+-- The items made in the editor (§26.310), named as players read them: the game has them by
+-- the Editor ID MPEItem_<id>.
+local items = {}
+for _, f in files("items") do
+	local id = string.match(f.path, "[^/]+$")
+	items[string.lower("MPEItem_" .. id)] = words(f.row, "name") or id
+end
+quest.items(items)
 
 -- The places admins marked in the game (`/point`), for the diagrams' goals.
 local points = {}

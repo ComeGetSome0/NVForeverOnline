@@ -60,6 +60,7 @@ local WORDS = {
 		done_once = "You have done this quest",
 		need_item = "You need %d x %s",
 		need_quest = "Another quest comes first",
+		need_restart = "This quest opens after the server's next restart",
 		need = "You cannot take this quest now",
 		left_behind = "%s stays without the quest: %s",
 		cannot = "%s: %s",
@@ -120,6 +121,7 @@ local WORDS = {
 		done_once = "Ты уже выполнил этот квест",
 		need_item = "Нужно %d x %s",
 		need_quest = "Сначала выполни другой квест",
+		need_restart = "Этот квест откроется после ближайшего restart сервера",
 		need = "Сейчас этот квест взять нельзя",
 		left_behind = "%s остаётся без квеста: %s",
 		cannot = "%s: %s",
@@ -200,10 +202,21 @@ local timer_name = stage_key
 M.level = terms.level
 M.faction = terms.faction
 
+-- The items made in the editor (items/, §26.310): their names by Editor ID in lower case.
+local items = {}
+function M.items(names)
+	items = names
+end
+
+-- An item as players read it: one of the editor's by its name, another by its Editor ID.
+function M.item_name(edid)
+	return items[string.lower(edid)] or edid
+end
+
 function M.has(item, n)
 	n = n or 1
 	return function(p)
-		return p:count(item) >= n, say("need_item", n, item)
+		return p:count(item) >= n, say("need_item", n, M.item_name(item))
 	end
 end
 
@@ -328,7 +341,7 @@ local function reward_words(r, offered)
 		table.insert(parts, say("xp", r.xp))
 	end
 	for _, it in r.items or {} do
-		local n, what = it[2] or it.count or 1, it[1] or it.item
+		local n, what = it[2] or it.count or 1, M.item_name(it[1] or it.item)
 		table.insert(parts, if n == 1 then what else string.format("%d x %s", n, what))
 	end
 	for _, perk in if offered then r.perks or {} else {} do
@@ -462,6 +475,56 @@ function M.state(p, id)
 	return "none"
 end
 
+-- The items of the editor's own that the quest asks for or gives, by Editor ID.
+local function own_items(def)
+	local out, seen_of = {}, {}
+	local function add(what)
+		if type(what) == "string" and items[string.lower(what)] ~= nil and not seen_of[what] then
+			seen_of[what] = true
+			table.insert(out, what)
+		end
+	end
+	local function all(list)
+		for _, it in list or {} do
+			add(it[1] or it.item)
+		end
+	end
+	local function of(t)
+		add(t.item)
+		for _, k in { "items", "has", "take", "give" } do
+			if type(t[k]) == "table" then
+				all(t[k])
+			end
+		end
+	end
+	of(def)
+	if type(def.reward) == "table" then
+		all(def.reward.items)
+	end
+	for _, node in def.nodes or {} do
+		of(node)
+		for _, a in node.answers or {} do
+			of(a)
+		end
+	end
+	return out
+end
+
+-- An item just published is in the game from the server's next start on: until then nobody
+-- takes a quest that needs it. (An answer nobody knows yet, nil, holds nothing back.)
+local function waits_for_restart(def)
+	for _, item in def.own_items or {} do
+		if nvf.world.has_item(item) == false then
+			if not def.waits then
+				def.waits = true
+				nvf.log(string.format("the quest %s waits for the server's restart: %s is not in the game yet", def.id, item))
+			end
+			return true
+		end
+	end
+	return false
+end
+
 -- Whether the player itself may take the quest: true, or false, why, and which of its terms
 -- says so (true for one who has it).
 local function able(p, def)
@@ -470,6 +533,9 @@ local function able(p, def)
 		return false, W.already, true
 	elseif state == "done" then
 		return false, W.done_once
+	end
+	if waits_for_restart(def) then
+		return false, W.need_restart
 	end
 	local ok, why, term = terms.check(p, timer_name(def.id), def)
 	if not ok then
@@ -873,6 +939,7 @@ function M.define(def)
 	if def.own then
 		def.own.define(def)
 	end
+	def.own_items = own_items(def)
 	quests[def.id] = def
 	table.insert(order, def.id)
 	local id = def.id
@@ -970,7 +1037,7 @@ local function goal_words(def)
 	elseif def.own then
 		return def.name
 	elseif def.kind == "fetch" or def.kind == "deliver" then
-		return say("goal_fetch", def.count, def.item_name or def.item)
+		return say("goal_fetch", def.count, def.item_name or M.item_name(def.item))
 	elseif def.kind == "kill" then
 		return say("goal_kill", def.count, def.target_name or def.tag or table.concat(if #def.targets > 0 then def.targets elseif #def.matches > 0 then def.matches else def.names or {}, ", "))
 	end
