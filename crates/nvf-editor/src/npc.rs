@@ -8,6 +8,7 @@ use crate::windows::{For, Picker, Window};
 use eframe::egui::{self, RichText};
 use nvf_quests::data::Entry;
 use nvf_quests::graph::Step;
+use nvf_quests::items::own;
 use nvf_quests::model::{own_key, Body, Carried, Lang, Npc, Record, CARRIED_MAX, HEALTH_MAX, LEVEL_MAX, ROUTE_MAX};
 
 /// How far one walks about that was only told to [design]: a camp's width.
@@ -123,7 +124,7 @@ impl App {
                     if ui.button("x").clicked() {
                         out = Some(i);
                     }
-                    let name = self.game.as_ref().and_then(|g| g.item(&c.plugin, c.form)).map(|e| e.name.as_str()).unwrap_or_default();
+                    let name = self.game.as_ref().and_then(|g| g.carried(c)).map(|e| e.name.as_str()).unwrap_or_default();
                     ui.label(name);
                     ui.label(RichText::new(&c.edid).weak());
                 });
@@ -247,7 +248,7 @@ impl App {
         for (id, name) in of {
             if ui.link(format!("{name} ({id})")).clicked() {
                 self.selected = Some(id);
-                self.npc = None;
+                (self.npc, self.item) = (None, None);
             }
         }
         ui.horizontal(|ui| {
@@ -288,7 +289,7 @@ impl App {
             if self.problems.iter().any(|p| p.error && p.npc.as_ref() == Some(&n.key)) {
                 text = text.color(RED);
             }
-            if ui.push_id(("own npc", &n.key), |ui| ui.selectable_label(self.npc.as_ref() == Some(&n.key), text)).inner.on_hover_text(&n.npc).clicked() {
+            if ui.push_id(("own npc", &n.key), |ui| ui.selectable_label(self.item.is_none() && self.npc.as_ref() == Some(&n.key), text)).inner.on_hover_text(&n.npc).clicked() {
                 pick = Some(n.key.clone());
             }
         }
@@ -308,7 +309,7 @@ impl App {
         // It stands somewhere else: two in one place would be in each other.
         n.body = Some(Body { point: String::new(), route: Vec::new(), wait: 0, ..body });
         (n.greeting, n.status_say, n.status_answer) = (old.greeting, old.status_say, old.status_answer);
-        self.npc = Some(new);
+        (self.npc, self.item) = (Some(new), None);
     }
 
     /// Own NPCs that are in no file yet are called by their names: it is kept for good.
@@ -330,7 +331,7 @@ impl App {
     pub fn picked_npc(&mut self, to: For, e: &Entry) -> bool {
         if to == For::NewNpc {
             let key = self.book.new_npc(record(e), game_words(&e.name));
-            self.npc = Some(key.clone());
+            (self.npc, self.item) = (Some(key.clone()), None);
             self.stands_there(&key);
             return true;
         }
@@ -338,10 +339,12 @@ impl App {
             return false;
         }
         let key = self.shown_npc().unwrap_or_default();
+        // The authors' own items have no number here: each is known by its Editor ID.
+        let own = own(&e.edid).is_some();
         if let Some(b) = self.book.npcs.get_mut(&key).and_then(|n| n.body.as_mut()) {
             if to == For::Like {
                 b.like = record(e);
-            } else if let Some(there) = b.items.iter_mut().find(|i| i.form == e.form && i.plugin.eq_ignore_ascii_case(&e.plugin)) {
+            } else if let Some(there) = b.items.iter_mut().find(|i| i.form == e.form && (!own || i.edid.eq_ignore_ascii_case(&e.edid)) && i.plugin.eq_ignore_ascii_case(&e.plugin)) {
                 there.count += 1;
             } else if b.items.len() < CARRIED_MAX {
                 b.items.push(Carried { edid: e.edid.clone(), plugin: e.plugin.clone(), form: e.form, count: 1 });

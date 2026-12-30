@@ -12,6 +12,7 @@
 //! then written from everything in the folder, the other's new quests too.
 
 use crate::chests::{self, Chest};
+use crate::items::{self, Item};
 use crate::model::{good_id, Book, Lang, Npc, Quest};
 use crate::plugin;
 use crate::points::{self, Point};
@@ -199,6 +200,7 @@ pub enum Thing {
     Point(String),
     Site(String),
     Chest(String),
+    Item(String),
     Row(rows::Id),
     Retired,
 }
@@ -368,6 +370,16 @@ impl Folder {
             f.seen.insert(Thing::Chest(c.id.clone()), Seen { path, text });
             f.kept.chests.insert(c.id.clone(), c);
         }
+        for (_, path) in toml_files(&f.place.package.join(items::FOLDER)) {
+            let Some((text, i)) = one::<Item>(&path, &mut f.problems) else { continue };
+            let i = Item { id: stem(&path), ..i };
+            if !good_id(&i.id) {
+                f.problems.push(format!("{}: this is no item's name", path.display()));
+                continue;
+            }
+            f.seen.insert(Thing::Item(i.id.clone()), Seen { path, text });
+            f.kept.items.insert(i.id.clone(), i);
+        }
         for (folder, path) in toml_files(&f.place.package.join("quests")) {
             let Some((text, mut q)) = one::<Quest>(&path, &mut f.problems) else { continue };
             if q.id.is_empty() {
@@ -484,6 +496,12 @@ impl Folder {
                 out.push((Thing::Chest(id.clone()), Some((path, text(toml::to_string(c))?))));
             }
         }
+        for (id, i) in &book.items {
+            if self.kept.items.get(id) != Some(i) {
+                let path = self.place.package.join(items::FOLDER).join(format!("{id}.toml"));
+                out.push((Thing::Item(id.clone()), Some((path, text(toml::to_string(i))?))));
+            }
+        }
         for (id, q) in &book.quests {
             if self.kept.quests.get(id) != Some(q) || self.kept.folders.get(id) != book.folders.get(id) {
                 out.push((Thing::Quest(id.clone()), Some((self.quest_path(book, id), text(toml::to_string(q))?))));
@@ -493,6 +511,7 @@ impl Folder {
         out.extend(self.kept.quests.keys().filter(|k| !book.quests.contains_key(*k)).map(|k| (Thing::Quest(k.clone()), None)));
         out.extend(self.kept.sites.keys().filter(|k| !book.sites.contains_key(*k)).map(|k| (Thing::Site(k.clone()), None)));
         out.extend(self.kept.chests.keys().filter(|k| !book.chests.contains_key(*k)).map(|k| (Thing::Chest(k.clone()), None)));
+        out.extend(self.kept.items.keys().filter(|k| !book.items.contains_key(*k)).map(|k| (Thing::Item(k.clone()), None)));
         out.extend(self.kept.points.keys().filter(|k| !book.points.contains_key(*k)).map(|k| (Thing::Point(k.clone()), None)));
         Ok(out)
     }
@@ -632,6 +651,12 @@ impl Folder {
                 set(&mut self.kept.chests, k, there.kept.chests.get(k));
                 if !mine {
                     set(&mut book.chests, k, there.kept.chests.get(k));
+                }
+            }
+            Thing::Item(k) => {
+                set(&mut self.kept.items, k, there.kept.items.get(k));
+                if !mine {
+                    set(&mut book.items, k, there.kept.items.get(k));
                 }
             }
             Thing::Quest(k) => {

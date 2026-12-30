@@ -253,6 +253,13 @@ pub fn shown(forms: &FormStore, item: FormId, players: bool) -> bool {
     b.name.as_deref().is_some_and(|n| !n.trim().is_empty()) && forms.item(item).is_none_or(|i| i.listed(players))
 }
 
+/// Whether the item was made in an online server's quest editor: its Editor ID says so
+/// (`nvf_quests::items`, online-server.md §26.310). Such a quest item is for each player who
+/// has the server's quest, not for one host alone.
+pub fn authors_own(forms: &FormStore, item: FormId) -> bool {
+    forms.get(item).and_then(|b| b.edid.as_deref()).and_then(|e| e.get(..8)).is_some_and(|e| e.eq_ignore_ascii_case("MPEItem_"))
+}
+
 /// Display name of a form: its FULL name, else its Editor ID, else its FormID.
 pub fn display_name(forms: &FormStore, id: FormId) -> String {
     match forms.get(id) {
@@ -933,7 +940,8 @@ pub struct MenuModel {
     /// The container menu is picking a living actor's pocket ([`Steal`]).
     pub steal: Option<Steal>,
     /// An online guest's container menu: quest items are the host's (it carries the
-    /// quests) and are not listed (owner, items 123 and 130).
+    /// quests) and are not listed (owner, items 123 and 130), but for an online server's
+    /// own ([`authors_own`]).
     pub guest: bool,
     /// Inventory: the Misc folder open, if any ([`Folder`]).
     pub folder: Option<Folder>,
@@ -1354,7 +1362,7 @@ impl MenuModel {
                 }
                 if side == Side::Container && self.guest {
                     let before = l.rows.len();
-                    l.rows.retain(|r| !r.quest);
+                    l.rows.retain(|r| !r.quest || authors_own(forms, r.item));
                     if l.rows.len() != before {
                         bevy::log::info!("menu: {} quest item row(s) left out: the host's quests' (online guest)", before - l.rows.len());
                     }

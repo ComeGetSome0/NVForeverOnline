@@ -209,6 +209,9 @@ declare nvf: {
 		-- A placed thing whose use by hand is heard as `use(p, what: Used)`: its Editor ID, or
 		-- "Plugin.esm:123456" for one that has none. It does what it does all the same.
 		use: (reference: string) -> (),
+		-- Whether the server's data have an item of this Editor ID; nil: not known yet. One made
+		-- in the editor is there from the server's next start on.
+		has_item: (edid: string) -> boolean?,
 		spawn: (form: string, count: number?, at: Place, tag: string?) -> number,
 		despawn: (tag: string) -> number,
 		alive: (tag: string) -> number?,

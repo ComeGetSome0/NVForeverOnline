@@ -1128,10 +1128,11 @@ pub(crate) fn activate(
         return;
     }
     // An online guest leaves quest items to the host, who carries the quest (owner, item
-    // 130): taking one says to wait for them.
+    // 130): taking one says to wait for them. An item made in the online server's editor is
+    // for whoever has the server's quest (online-server.md §26.310).
     if matches!(t.action, Action::Take { .. }) {
         let host = script.as_deref().and_then(|s| s.rt.as_ref()).filter(|rt| rt.game.is_remote_client).map(|rt| rt.game.online_host_name.clone().unwrap_or_else(|| "the host".into()));
-        if let Some(host) = host.filter(|_| sim.base_of(t.form_id).is_some_and(|b| sim.world.is_quest_item(b))) {
+        if let Some(host) = host.filter(|_| sim.base_of(t.form_id).is_some_and(|b| sim.world.is_quest_item(b) && !crate::menu::model::authors_own(sim.world.forms, b))) {
             info!("activate 0x{:08X} {}: a quest item, left to the host: wait for {host}", t.form_id, t.name);
             hud.show(format!("Wait for {host}"));
             return;

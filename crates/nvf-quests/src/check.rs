@@ -4,6 +4,7 @@
 use crate::data::{Game, What};
 use crate::dungeon::{Dungeon, FOES_MAX, LIMIT, PACKS_MAX, PLACES_MAX, TIERS_MAX};
 use crate::folder::Folder;
+use crate::items::{self, Item, VALUE_MAX, WEIGHT_MAX};
 use crate::graph::{Answer, Node, Step, ANSWERS_MAX, NODES_MAX, SKILLS, USES_MAX};
 use crate::model::{Body, Book, Kind, Lang, Npc, Part, Quest, Words, CARRIED_MAX, HEALTH_MAX, LEVEL_MAX, ROUTE_MAX};
 use crate::rows::{self, Row, Sort};
@@ -38,6 +39,8 @@ pub struct Problem {
     pub site: Option<String>,
     /// The container put into the world it is of.
     pub chest: Option<String>,
+    /// The item of the authors' own it is of.
+    pub item: Option<String>,
     pub error: bool,
     /// In English and in Russian.
     pub text: Words,
@@ -50,6 +53,7 @@ struct Out {
     row: Option<rows::Id>,
     site: Option<String>,
     chest: Option<String>,
+    item: Option<String>,
     list: Vec<Problem>,
     /// This computer lacks a plugin the server has: a record not found may be in it.
     unsure: bool,
@@ -57,7 +61,7 @@ struct Out {
 
 impl Out {
     fn add(&mut self, error: bool, en: String, ru: String) {
-        self.list.push(Problem { quest: self.quest.clone(), node: self.node.clone(), npc: self.npc.clone(), row: self.row.clone(), site: self.site.clone(), chest: self.chest.clone(), error, text: Words { en, ru } });
+        self.list.push(Problem { quest: self.quest.clone(), node: self.node.clone(), npc: self.npc.clone(), row: self.row.clone(), site: self.site.clone(), chest: self.chest.clone(), item: self.item.clone(), error, text: Words { en, ru } });
     }
     fn error(&mut self, en: impl Into<String>, ru: impl Into<String>) {
         self.add(true, en.into(), ru.into());
@@ -69,6 +73,17 @@ impl Out {
     /// The game's data has no such thing.
     fn unknown(&mut self, en: impl Into<String>, ru: impl Into<String>) {
         self.add(!self.unsure, en.into(), ru.into());
+    }
+
+    /// Whether there is the item `edid`: one of the authors' own is in `book`, any other in
+    /// the game's data, once they are read.
+    fn item(&mut self, edid: &str, book: &Book, game: Option<&Game>, en: &str, ru: &str) {
+        match items::own(edid) {
+            Some(id) if book.items.contains_key(id) => {}
+            Some(id) => self.error(format!("{en}: there is no item {id} of your own any more"), format!("{ru}: своего предмета {id} больше нет")),
+            None if game.is_some_and(|g| g.find(edid).is_none_or(|e| e.what != What::Item)) => self.unknown(format!("{en}: no item {edid} in the game"), format!("{ru}: в игре нет предмета {edid}")),
+            None => {}
+        }
     }
 
     /// A text players read: there, in the server's language, and writable in the plugin.
@@ -94,7 +109,7 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
         (Some(_), Some(named), Some(g)) => named.iter().filter(ours).filter(|n| !g.order.iter().any(|o| o.eq_ignore_ascii_case(n))).collect(),
         _ => Vec::new(),
     };
-    let mut out = Out { quest: None, node: None, npc: None, row: None, site: None, chest: None, list: Vec::new(), unsure: !lacks.is_empty() };
+    let mut out = Out { quest: None, node: None, npc: None, row: None, site: None, chest: None, item: None, list: Vec::new(), unsure: !lacks.is_empty() };
     if !lacks.is_empty() {
         let l = lacks.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ");
         out.warn(format!("The server has plugins that are not on this computer, so their NPCs and items cannot be picked or checked here: {l}. The game fetches them when it joins the server"), format!("На сервере есть плагины, которых нет на этом компьютере, их NPC и предметы здесь не выбрать и не проверить: {l}. Игра скачает их, когда зайдёт на сервер"));
@@ -153,6 +168,11 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
         chest(&mut out, c, book, game);
     }
     out.chest = None;
+    for i in book.items.values() {
+        out.item = Some(i.id.clone());
+        thing(&mut out, i, book, lang, game);
+    }
+    out.item = None;
     let rows: usize = folder.package.rows.iter().filter(|(id, _)| !book.quests.contains_key(*id)).map(|(_, n)| n).sum();
     let topics = rows + book.live().map(|q| q.topics().len()).sum::<usize>() + book.npcs.values().filter(|n| !n.status.is_empty()).count();
     if topics > TOPICS_MAX {
@@ -177,13 +197,13 @@ pub fn check(book: &Book, folder: &Folder, lang: Lang, game: Option<&Game>) -> V
         if folder.place.server && !folder.place.scripts {
             out.warn("server.toml names no scripts folder (scripts = 'scripts'): the server runs no quests", "В server.toml не указана папка scripts (scripts = 'scripts'): сервер не запустит квесты");
         }
-        if let Some(named) = folder.place.plugins.as_ref().filter(|_| book.npcs.values().any(|n| n.own())) {
+        if let Some(named) = folder.place.plugins.as_ref().filter(|_| !book.items.is_empty() || book.npcs.values().any(|n| n.own())) {
             // The server loads its own list and nothing else lying in `mods`.
             let has = |n: &str| named.iter().any(|p| p.eq_ignore_ascii_case(n));
             if !has(plugin::NAME) && has("OnlineQuestsSample.esp") {
-                out.warn("server.toml, `plugins`: write 'OnlineQuests.esp' in place of 'OnlineQuestsSample.esp', or the server does not load the NPCs of your own", "server.toml, строка plugins: впиши 'OnlineQuests.esp' вместо 'OnlineQuestsSample.esp', иначе сервер не загрузит своих NPC");
+                out.warn("server.toml, `plugins`: write 'OnlineQuests.esp' in place of 'OnlineQuestsSample.esp', or the server does not load the NPCs and items of your own", "server.toml, строка plugins: впиши 'OnlineQuests.esp' вместо 'OnlineQuestsSample.esp', иначе сервер не загрузит своих NPC и свои предметы");
             } else if !has(plugin::NAME) {
-                out.warn("server.toml, `plugins`: add 'OnlineQuests.esp' at the end of the list, or the server does not load the NPCs of your own", "server.toml, строка plugins: добавь 'OnlineQuests.esp' в конец списка, иначе сервер не загрузит своих NPC");
+                out.warn("server.toml, `plugins`: add 'OnlineQuests.esp' at the end of the list, or the server does not load the NPCs and items of your own", "server.toml, строка plugins: добавь 'OnlineQuests.esp' в конец списка, иначе сервер не загрузит своих NPC и свои предметы");
             }
         }
         if folder.place.mods.join("OnlineQuestsSample.esp").exists() {
@@ -205,7 +225,9 @@ fn own(out: &mut Out, n: &Npc, b: &Body, who: &str, book: &Book, lang: Lang, gam
         out.error(format!("{who} carries {} kinds of things: {CARRIED_MAX} at most", b.items.len()), format!("{who} несёт {} видов предметов, а можно не больше {CARRIED_MAX}", b.items.len()));
     }
     for i in &b.items {
-        if game.is_some_and(|g| g.item(&i.plugin, i.form).is_none()) {
+        if items::own(&i.edid).is_some() {
+            out.item(&i.edid, book, game, who, who);
+        } else if game.is_some_and(|g| g.carried(i).is_none()) {
             out.unknown(format!("{who}: {} has no item {}", i.plugin, i.edid), format!("{who}: в {} нет предмета {}", i.plugin, i.edid));
         }
         if i.count < 1 {
@@ -250,7 +272,7 @@ fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
             out.error("Who gives it is not among the NPCs", "Того, кто даёт данж, нет среди NPC");
         }
         dungeon(out, q, d, book, lang, game);
-        things(out, &q.items, game, "Reward", "Награда");
+        things(out, &q.items, book, game, "Reward", "Награда");
         perks(out, &q.perks, q.terms.cooldown > 0, game);
         after(out, q, &q.terms.after, book);
         lines(out, q, lang);
@@ -264,13 +286,12 @@ fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
         _ if !q.receiver.is_empty() && !person(&q.receiver) => out.error("Who takes it in is not among the NPCs", "Получателя нет среди NPC"),
         _ => {}
     }
-    let known = |edid: &str| game.is_none_or(|g| g.find(edid).is_some_and(|e| e.what == What::Item));
     match q.kind {
         Kind::Fetch | Kind::Deliver => {
             if q.item.is_empty() {
                 out.error("No item chosen", "Не выбран предмет");
-            } else if !known(&q.item) {
-                out.unknown(format!("No item {} in the game", q.item), format!("В игре нет предмета {}", q.item));
+            } else {
+                out.item(&q.item, book, game, "Goal", "Цель");
             }
         }
         Kind::Kill => {
@@ -281,14 +302,7 @@ fn quest(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
         }
         Kind::Talk | Kind::Graph | Kind::Dungeon => {}
     }
-    for (item, n) in &q.items {
-        if !known(item) || item.is_empty() {
-            out.unknown(format!("Reward: no item {item:?} in the game"), format!("Награда: в игре нет предмета {item:?}"));
-        }
-        if *n < 1 {
-            out.error("Reward: a count of 1 at least", "Награда: количество не меньше 1");
-        }
-    }
+    things(out, &q.items, book, game, "Reward", "Награда");
     perks(out, &q.perks, q.terms.cooldown > 0, game);
     if q.caps == 0 && q.xp == 0 && q.items.is_empty() && q.perks.is_empty() {
         out.warn("No reward", "Нет награды");
@@ -374,6 +388,30 @@ fn chest(out: &mut Out, c: &Chest, book: &Book, game: Option<&Game>) {
     }
     if !(0..=REFILL_MAX).contains(&c.refill) {
         out.error(format!("{who}: filled again after 0 to {REFILL_MAX} minutes"), format!("{who}: пополнение через 0–{REFILL_MAX} минут"));
+    }
+}
+
+/// An item of the authors' own.
+fn thing(out: &mut Out, i: &Item, book: &Book, lang: Lang, game: Option<&Game>) {
+    let who = i.called(lang).to_string();
+    out.text(&i.name, lang, &format!("{who}, name"), &format!("{who}, название"));
+    if i.name.shown(lang).lines().count() > 1 {
+        out.error(format!("{who}: its name is one line"), format!("{who}: название должно быть в одну строку"));
+    }
+    if i.like.plugin.is_empty() || i.mesh.is_empty() {
+        out.error(format!("{who}: choose what it looks like"), format!("{who}: выбери, как предмет выглядит"));
+    } else if game.is_some_and(|g| g.item(&i.like.plugin, i.like.form).is_none()) {
+        out.unknown(format!("{who} looks like {}, which {} does not have", i.like.edid, i.like.plugin), format!("{who} похож на {}, а в {} такого предмета нет", i.like.edid, i.like.plugin));
+    }
+    if !(0..=VALUE_MAX).contains(&i.value) || !(0.0..=WEIGHT_MAX).contains(&i.weight) {
+        out.error(format!("{who}: a value up to {VALUE_MAX}, a weight up to {WEIGHT_MAX}"), format!("{who}: цена до {VALUE_MAX}, вес до {WEIGHT_MAX}"));
+    }
+    // Nothing else takes a quest item from a player.
+    let edid = i.edid();
+    let is = |e: &String| e.eq_ignore_ascii_case(&edid);
+    let taken = |q: &Quest| is(&q.item) || q.nodes.iter().any(|n| is(&n.item) || n.take.iter().chain(n.answers.iter().flat_map(|a| &a.take)).any(|t| is(&t.0)));
+    if i.quest && book.by_item(&i.id).next().is_some() && !book.live().any(taken) {
+        out.warn(format!("{who} is a quest item that no quest takes: who has it cannot get rid of it"), format!("{who}: квестовый предмет, который не забирает ни один квест, игрок не сможет от него избавиться"));
     }
 }
 
@@ -488,12 +526,12 @@ fn lines(out: &mut Out, q: &Quest, lang: Lang) {
 }
 
 /// Things with their counts: each known and at least one.
-fn things(out: &mut Out, list: &[(String, i64)], game: Option<&Game>, en: &str, ru: &str) {
+fn things(out: &mut Out, list: &[(String, i64)], book: &Book, game: Option<&Game>, en: &str, ru: &str) {
     for (item, n) in list {
         if item.is_empty() {
             out.error(format!("{en}: no item chosen"), format!("{ru}: не выбран предмет"));
-        } else if game.is_some_and(|g| g.find(item).is_none_or(|e| e.what != What::Item)) {
-            out.unknown(format!("{en}: no item {item} in the game"), format!("{ru}: в игре нет предмета {item}"));
+        } else {
+            out.item(item, book, game, en, ru);
         }
         if *n < 1 {
             out.error(format!("{en}: a count of 1 at least"), format!("{ru}: количество не меньше 1"));
@@ -558,9 +596,9 @@ fn graph(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
         after(out, q, &n.after, book);
         for (k, a) in n.answers.iter().enumerate() {
             let (en, ru) = (format!("Answer {}", k + 1), format!("Ответ {}", k + 1));
-            things(out, &a.has, game, &en, &ru);
-            things(out, &a.take, game, &en, &ru);
-            things(out, &a.give, game, &en, &ru);
+            things(out, &a.has, book, game, &en, &ru);
+            things(out, &a.take, book, game, &en, &ru);
+            things(out, &a.give, book, game, &en, &ru);
             skill(out, &a.skill, &en, &ru);
             after(out, q, &a.after, book);
             if !a.next.is_empty() && q.node(&a.next).is_none() {
@@ -635,7 +673,7 @@ fn uses(out: &mut Out, q: &Quest, n: &Node, book: &Book, game: Option<&Game>) {
         }
     }
     for l in [&n.has, &n.take, &n.give] {
-        things(out, l, game, "Conditions", "Условия");
+        things(out, l, book, game, "Conditions", "Условия");
     }
     skill(out, &n.skill, "Conditions", "Условия");
     if n.asks().asks() && n.refuse.is_empty() {
@@ -669,7 +707,7 @@ fn node(out: &mut Out, q: &Quest, n: &Node, book: &Book, game: Option<&Game>) {
                 out.warn("Every answer has a condition: a player who meets none has nothing to say", "У каждого ответа есть условие: игроку, который не подходит ни под одно, нечего ответить");
             }
         }
-        Step::Fetch => things(out, &[(n.item.clone(), n.count)], game, "The goal", "Цель"),
+        Step::Fetch => things(out, &[(n.item.clone(), n.count)], book, game, "The goal", "Цель"),
         Step::Kill if !n.spawn.is_empty() => {
             point(out);
             for (who, k) in &n.spawn {
@@ -690,7 +728,7 @@ fn node(out: &mut Out, q: &Quest, n: &Node, book: &Book, game: Option<&Game>) {
         Step::Go => point(out),
         Step::Use => uses(out, q, n, book, game),
         Step::End => {
-            things(out, &n.items, game, "Reward", "Награда");
+            things(out, &n.items, book, game, "Reward", "Награда");
             perks(out, &n.perks, q.terms.cooldown > 0, game);
             if n.caps == 0 && n.xp == 0 && n.items.is_empty() && n.perks.is_empty() {
                 out.warn("This ending has no reward", "У этого финала нет награды");
@@ -721,7 +759,7 @@ fn rules(out: &mut Out, book: &Book, game: Option<&Game>) {
     for (id, r) in &book.rows {
         out.row = Some(id.clone());
         match id.0 {
-            Sort::Loot => loot(out, r, known.as_ref()),
+            Sort::Loot => loot(out, r, book, known.as_ref()),
             Sort::Vendor => {
                 let default = id.1.eq_ignore_ascii_case("default");
                 let who = !r.list("merchant").is_empty() || !r.list("merchants").is_empty();
@@ -808,7 +846,7 @@ fn capture(out: &mut Out, r: &Row, book: &Book, has: &dyn Fn(Sort, &str) -> bool
     }
 }
 
-fn loot(out: &mut Out, r: &Row, known: Option<&BTreeSet<String>>) {
+fn loot(out: &mut Out, r: &Row, book: &Book, known: Option<&BTreeSet<String>>) {
     if r.list("items").is_empty() {
         out.error("There is nothing in it: add an item", "Пусто: добавь предмет");
     }
@@ -828,7 +866,9 @@ fn loot(out: &mut Out, r: &Row, known: Option<&BTreeSet<String>>) {
         if !good {
             out.error(format!("{line}: a count is a number or a-b, a chance is 0% to 100%"), format!("{line}: количество пишется числом или a-b, шанс от 0% до 100%"));
         }
-        if known.is_some_and(|k| !k.contains(&form.to_lowercase())) && !by_number(form) {
+        if items::own(form).is_some() {
+            out.item(form, book, None, "Loot", "Лут");
+        } else if known.is_some_and(|k| !k.contains(&form.to_lowercase())) && !by_number(form) {
             out.warn(format!("{form}: no such item in the game's data"), format!("{form}: нет такого предмета в данных игры"));
         }
     }
@@ -904,6 +944,34 @@ mod tests {
     }
 
     #[test]
+    fn what_an_item_of_its_own_lacks() {
+        let mut b = Book::default();
+        let id = b.new_item(Words::new("Letter", ""));
+        let told = |b: &Book| check(b, &Folder::default(), Lang::En, None).into_iter().filter(|p| p.item.is_some()).map(|p| (p.error, p.text.en)).collect::<Vec<_>>();
+        assert!(matches!(&told(&b)[..], [(true, t)] if t.contains("looks like")), "{:?}", told(&b));
+        let i = b.items.get_mut(&id).unwrap();
+        (i.like, i.mesh) = (crate::model::Record { edid: "FakeNote".into(), plugin: "Fake.esm".into(), form: 9 }, "a.nif".into());
+        assert_eq!(told(&b), []);
+        i_is_given(&mut b, &id);
+        // Given and never taken: it stays with the player for good.
+        assert!(matches!(&told(&b)[..], [(false, t)] if t.contains("no quest takes")), "{:?}", told(&b));
+        b.quests.get_mut("q").unwrap().item = Item::edid_of(&id);
+        assert_eq!(told(&b), []);
+        // Gone, whoever asks for it is told.
+        b.items.clear();
+        let gone: Vec<String> = check(&b, &Folder::default(), Lang::En, None).into_iter().filter(|p| p.error && p.text.en.contains("no item letter")).filter_map(|p| p.quest).collect();
+        assert_eq!(gone, ["q", "q"], "the goal and the reward");
+    }
+
+    fn i_is_given(b: &mut Book, id: &str) {
+        let k = b.npc_for("Sunny", "FalloutNV.esm", 1, Words::default());
+        let mut q = Quest::new("q", &k);
+        q.off = false;
+        q.items = vec![(Item::edid_of(id), 1)];
+        b.quests.insert("q".into(), q);
+    }
+
+    #[test]
     fn a_rule_the_server_would_refuse_is_told_here_first() {
         let mut b = Book::default();
         let mut put = |s: Sort, n: &str, r: Row| b.rows.insert((s, n.to_string()), r);
@@ -973,12 +1041,12 @@ mod tests {
         for want in ["Nobody in the game fits the goal", "Choose another NPC to go to", "It comes after other, which can be taken again: only one done once is remembered"] {
             assert!(e.iter().any(|t| t == want), "{want}: {e:#?}");
         }
-        assert!(!e.iter().any(|t| t.starts_with("No item")), "{e:#?}");
+        assert!(!e.iter().any(|t| t.to_lowercase().contains("no item")), "{e:#?}");
         // Perks: none chosen, one the game has not, one that repeats and works by a stage.
         let perk = |edid: &str| Entry { what: What::Perk, sig: *b"PERK", edid: edid.into(), name: String::new(), plugin: "FalloutNV.esm".into(), form: 3, placed: false };
         let game = Game { entries: vec![perk("Tough"), perk("Trained")], stage_perks: ["trained".to_string()].into(), ..Default::default() };
         let told = |list: &[&str], again: bool| {
-            let mut out = Out { quest: None, node: None, npc: None, row: None, site: None, chest: None, list: Vec::new(), unsure: false };
+            let mut out = Out { quest: None, node: None, npc: None, row: None, site: None, chest: None, item: None, list: Vec::new(), unsure: false };
             perks(&mut out, &list.iter().map(|p| p.to_string()).collect::<Vec<_>>(), again, Some(&game));
             out.list.into_iter().map(|p| p.error).collect::<Vec<bool>>()
         };

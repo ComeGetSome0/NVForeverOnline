@@ -328,6 +328,9 @@ pub struct Scripts {
     /// The containers they keep stocked (`nvf.world.stock`).
     stocks: super::stocks::Stocks,
     zones: ZonesFound,
+    /// The Editor IDs of the data's items (`nvf.world.has_item`), read once: the load order
+    /// stands for the server's whole run.
+    items: Option<std::sync::Arc<std::collections::BTreeSet<String>>>,
 }
 
 impl Scripts {
@@ -551,6 +554,7 @@ pub(in crate::online) fn scripts_server(
         scripts.last_view = now;
         let mut view = view(online_state, &sessions, chars, factions.as_deref(), sim, rt, (game_hour, &scripts.uses.lately));
         view.characters = chars.characters.banks.names_shared();
+        view.items = scripts.items.get_or_insert_with(|| std::sync::Arc::new(rt.game.data.edid_of.iter().filter(|(f, _)| sim.forms.item(**f).is_some()).map(|(_, e)| e.to_lowercase()).collect())).clone();
         if host.permitted("bank") {
             view.balances = chars.characters.banks.accounts().filter(|a| a.1 != 0 && chars.characters.banks.known(a.0)).collect();
         }

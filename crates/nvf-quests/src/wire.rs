@@ -13,6 +13,7 @@
 
 use crate::chests::Chest;
 use crate::folder::{Package, Thing};
+use crate::items::Item;
 use crate::model::{Book, Npc, Quest, Words};
 use crate::points::Point;
 use crate::rows::{Named, Sort};
@@ -31,7 +32,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// 11: a capture's one reward, how long it holds and its chest's lock (§26.300).
 /// 12: an answer that is a goodbye (§26.301).
 /// 13: things to use in a diagram (§26.303).
-pub const VERSION: u32 = 13;
+/// 14: items of the authors' own (§26.310).
+pub const VERSION: u32 = 14;
 pub const NONCE: &str = "/quests/nonce";
 pub const ALL: &str = "/quests/all";
 pub const PUT: &str = "/quests/put";
@@ -72,7 +74,7 @@ pub struct There {
     /// The author's name, as the server has it, and whether they may have it restart.
     pub author: String,
     pub restart: bool,
-    /// NPCs of the authors' own on the server are newer than those it runs: they wait for a
+    /// NPCs or items of the authors' own on the server are newer than those it runs: they wait for a
     /// restart.
     pub waits: bool,
     /// Its load order; whether server.toml names it (`plugins`).
@@ -90,6 +92,7 @@ pub struct There {
     pub points: Vec<Point>,
     pub sites: Vec<Site>,
     pub chests: Vec<Chest>,
+    pub items: Vec<Item>,
     pub rows: Vec<Named>,
 }
 
@@ -101,6 +104,7 @@ impl There {
             points: self.points.iter().map(|p| (p.id.clone(), p.clone())).collect(),
             sites: self.sites.iter().map(|s| (s.id.clone(), s.clone())).collect(),
             chests: self.chests.iter().map(|c| (c.id.clone(), c.clone())).collect(),
+            items: self.items.iter().map(|i| (i.id.clone(), i.clone())).collect(),
             folders: self.folders.clone(),
             retired: self.retired.clone(),
             rows: self.rows.iter().map(|r| (r.id(), r.row())).collect(),
@@ -126,6 +130,7 @@ pub struct Put {
     pub points: Vec<Point>,
     pub sites: Vec<Site>,
     pub chests: Vec<Chest>,
+    pub items: Vec<Item>,
     pub rows: Vec<Named>,
 }
 
@@ -159,6 +164,10 @@ impl Put {
                     Some(c) => p.chests.push(c.clone()),
                     None => p.gone.push(name.clone()),
                 },
+                Thing::Item(k) => match book.items.get(k) {
+                    Some(i) => p.items.push(i.clone()),
+                    None => p.gone.push(name.clone()),
+                },
                 Thing::Row(k) => match book.rows.get(k) {
                     Some(r) => p.rows.push(Named::of(k, r)),
                     None => p.gone.push(name.clone()),
@@ -171,13 +180,13 @@ impl Put {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.gone.is_empty() && self.npcs.is_empty() && self.quests.is_empty() && self.points.is_empty() && self.sites.is_empty() && self.chests.is_empty() && self.rows.is_empty()
+        self.gone.is_empty() && self.npcs.is_empty() && self.quests.is_empty() && self.points.is_empty() && self.sites.is_empty() && self.chests.is_empty() && self.items.is_empty() && self.rows.is_empty()
     }
 
     /// Everything it changes.
     pub fn things(&self) -> Vec<Thing> {
         let named = self.npcs.iter().map(|n| Thing::Npc(n.key.clone())).chain(self.quests.iter().map(|q| Thing::Quest(q.id.clone()))).chain(self.points.iter().map(|p| Thing::Point(p.id.clone())));
-        named.chain(self.sites.iter().map(|s| Thing::Site(s.id.clone()))).chain(self.chests.iter().map(|c| Thing::Chest(c.id.clone()))).chain(self.rows.iter().map(|r| Thing::Row(r.id()))).chain(self.gone.iter().filter_map(|n| thing_of(n))).collect()
+        named.chain(self.sites.iter().map(|s| Thing::Site(s.id.clone()))).chain(self.chests.iter().map(|c| Thing::Chest(c.id.clone()))).chain(self.items.iter().map(|i| Thing::Item(i.id.clone()))).chain(self.rows.iter().map(|r| Thing::Row(r.id()))).chain(self.gone.iter().filter_map(|n| thing_of(n))).collect()
     }
 }
 
@@ -203,8 +212,8 @@ pub struct Refused {
     pub why: Vec<Words>,
 }
 
-/// A thing's name in a message: `quest:<id>`, `npc:<key>`, `point:<id>`, `place:<id>`, `chest:<id>`, and
-/// `loot:`, `vendor:`, `event:`, `zone:`, `respawn:` with a rule's name.
+/// A thing's name in a message: `quest:<id>`, `npc:<key>`, `point:<id>`, `place:<id>`, `chest:<id>`,
+/// `item:<id>`, and `loot:`, `vendor:`, `event:`, `zone:`, `respawn:` with a rule's name.
 pub fn name_of(t: &Thing) -> String {
     match t {
         Thing::Npc(k) => format!("npc:{k}"),
@@ -212,6 +221,7 @@ pub fn name_of(t: &Thing) -> String {
         Thing::Point(k) => format!("point:{k}"),
         Thing::Site(k) => format!("place:{k}"),
         Thing::Chest(k) => format!("chest:{k}"),
+        Thing::Item(k) => format!("item:{k}"),
         Thing::Row((s, k)) => format!("{}:{k}", s.word()),
         Thing::Retired => "retired".into(),
     }
@@ -224,6 +234,7 @@ pub fn thing_of(name: &str) -> Option<Thing> {
         ("point", k) => Some(Thing::Point(k.into())),
         ("place", k) => Some(Thing::Site(k.into())),
         ("chest", k) => Some(Thing::Chest(k.into())),
+        ("item", k) => Some(Thing::Item(k.into())),
         (w, k) => Sort::of_word(w).map(|s| Thing::Row((s, k.into()))),
     }
 }
@@ -236,6 +247,7 @@ pub fn mark(book: &Book, thing: &Thing) -> Option<String> {
         Thing::Point(k) => toml::to_string(book.points.get(k)?).ok()?,
         Thing::Site(k) => toml::to_string(book.sites.get(k)?).ok()?,
         Thing::Chest(k) => toml::to_string(book.chests.get(k)?).ok()?,
+        Thing::Item(k) => toml::to_string(book.items.get(k)?).ok()?,
         Thing::Row(k) => toml::to_string(book.rows.get(k)?).ok()?,
         Thing::Retired => return None,
     };
@@ -244,7 +256,7 @@ pub fn mark(book: &Book, thing: &Thing) -> Option<String> {
 
 /// The marks of everything in `book`.
 pub fn marks(book: &Book) -> BTreeMap<String, String> {
-    let all = book.npcs.keys().cloned().map(Thing::Npc).chain(book.quests.keys().cloned().map(Thing::Quest)).chain(book.points.keys().cloned().map(Thing::Point)).chain(book.sites.keys().cloned().map(Thing::Site)).chain(book.chests.keys().cloned().map(Thing::Chest)).chain(book.rows.keys().cloned().map(Thing::Row));
+    let all = book.npcs.keys().cloned().map(Thing::Npc).chain(book.quests.keys().cloned().map(Thing::Quest)).chain(book.points.keys().cloned().map(Thing::Point)).chain(book.sites.keys().cloned().map(Thing::Site)).chain(book.chests.keys().cloned().map(Thing::Chest)).chain(book.items.keys().cloned().map(Thing::Item)).chain(book.rows.keys().cloned().map(Thing::Row));
     all.filter_map(|t| Some((name_of(&t), mark(book, &t)?))).collect()
 }
 

@@ -66,8 +66,8 @@ pub fn put_staged(scripts: Option<&Path>, mods: Option<&PathBuf>) -> Option<Stri
     let place = place(scripts?, mods?);
     match place.put_staged() {
         Ok(false) => None,
-        Ok(true) => Some(format!("quests: the authors' own NPCs published since the last start are in {}", place.plugin().display())),
-        Err(e) => Some(format!("quests: the authors' own NPCs published since the last start are not in their place, the old ones are loaded: {e}")),
+        Ok(true) => Some(format!("quests: the authors' own NPCs and items published since the last start are in {}", place.plugin().display())),
+        Err(e) => Some(format!("quests: the authors' own NPCs and items published since the last start are not in their place, the old ones are loaded: {e}")),
     }
 }
 

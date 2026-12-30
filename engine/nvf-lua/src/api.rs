@@ -1565,6 +1565,16 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
+    // Whether the server's data have an item of this Editor ID: nil while the server has not
+    // said which it has. One an author made in the editor is there from the server's next
+    // start on (online-server.md §26.310).
+    world.set(
+        "has_item",
+        lua.create_function(|lua, edid: String| {
+            let v = view(lua);
+            Ok((!v.items.is_empty()).then(|| v.items.contains(&edid.trim().to_lowercase())))
+        })?,
+    )?;
     world.set(
         "spawn",
         lua.create_function(|lua, (form, count, at, tag): (String, Option<u32>, Value, Option<String>)| {

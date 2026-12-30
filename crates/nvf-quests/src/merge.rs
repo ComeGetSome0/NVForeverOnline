@@ -3,12 +3,13 @@
 //! [`Clash`] for the author to settle.
 
 use crate::folder::{Clash, Thing};
+use crate::items::Item;
 use crate::model::{Book, Npc};
 use std::collections::BTreeSet;
 
 /// Everything with a file of its own in any of `books`.
 fn things(books: &[&Book]) -> BTreeSet<Thing> {
-    books.iter().flat_map(|b| b.npcs.keys().cloned().map(Thing::Npc).chain(b.quests.keys().cloned().map(Thing::Quest)).chain(b.points.keys().cloned().map(Thing::Point)).chain(b.sites.keys().cloned().map(Thing::Site)).chain(b.chests.keys().cloned().map(Thing::Chest)).chain(b.rows.keys().cloned().map(Thing::Row))).collect()
+    books.iter().flat_map(|b| b.npcs.keys().cloned().map(Thing::Npc).chain(b.quests.keys().cloned().map(Thing::Quest)).chain(b.points.keys().cloned().map(Thing::Point)).chain(b.sites.keys().cloned().map(Thing::Site)).chain(b.chests.keys().cloned().map(Thing::Chest)).chain(b.items.keys().cloned().map(Thing::Item)).chain(b.rows.keys().cloned().map(Thing::Row))).collect()
 }
 
 /// `thing` is the same in both, but for who changed it, when, and its numbers.
@@ -31,6 +32,10 @@ pub fn same(a: &Book, b: &Book, thing: &Thing) -> bool {
             (x, y) => x.is_none() && y.is_none(),
         },
         Thing::Chest(k) => match (a.chests.get(k), b.chests.get(k)) {
+            (Some(x), Some(y)) => x.same_as(y),
+            (x, y) => x.is_none() && y.is_none(),
+        },
+        Thing::Item(k) => match (a.items.get(k), b.items.get(k)) {
             (Some(x), Some(y)) => x.same_as(y),
             (x, y) => x.is_none() && y.is_none(),
         },
@@ -103,6 +108,17 @@ pub fn take(book: &mut Book, from: &Book, thing: &Thing) {
                 book.chests.remove(k);
             }
         },
+        Thing::Item(k) => match from.items.get(k) {
+            Some(i) => {
+                let form = book.items.get(k).map_or(i.form, |old| old.form);
+                book.items.insert(k.clone(), Item { form, ..i.clone() });
+            }
+            // Someone's quest may still ask for it or give it.
+            None if book.by_item(k).next().is_some() => {}
+            None => {
+                book.items.remove(k);
+            }
+        },
         Thing::Row(k) => match from.rows.get(k) {
             Some(r) => {
                 book.rows.insert(k.clone(), r.clone());
@@ -120,7 +136,7 @@ pub fn last(t: &Thing) -> u8 {
     match t {
         Thing::Quest(_) => 0,
         Thing::Npc(_) | Thing::Row(_) | Thing::Site(_) | Thing::Chest(_) => 1,
-        Thing::Point(_) | Thing::Retired => 2,
+        Thing::Point(_) | Thing::Item(_) | Thing::Retired => 2,
     }
 }
 
@@ -129,7 +145,7 @@ pub fn last(t: &Thing) -> u8 {
 pub fn merge(base: &Book, mine: &Book, theirs: &Book) -> (Book, Vec<Clash>) {
     let mut out = theirs.clone();
     let mut clashes = Vec::new();
-    // Quests before NPCs, and points last: whether one is still someone's is known then.
+    // Quests before NPCs, points and items last: whether one is still someone's is known then.
     let mut all: Vec<Thing> = things(&[base, mine, theirs]).into_iter().collect();
     all.sort_by_key(last);
     for t in all {
@@ -146,6 +162,7 @@ pub fn merge(base: &Book, mine: &Book, theirs: &Book) -> (Book, Vec<Clash>) {
             Thing::Point(k) => theirs.points.get(k).map(|p| p.author.clone()),
             Thing::Site(k) => theirs.sites.get(k).map(|s| s.author.clone()),
             Thing::Chest(k) => theirs.chests.get(k).map(|c| c.author.clone()),
+            Thing::Item(k) => theirs.items.get(k).map(|i| i.author.clone()),
             Thing::Row(k) => theirs.rows.get(k).map(|_| String::new()),
             Thing::Retired => None,
         };
@@ -203,6 +220,49 @@ mod tests {
         let mut third = Book::default();
         crate::model::Bundle::of(&out, ["a"]).put(&mut third, "a");
         assert!(third.points["lager"].x == 1.0 && third.points.contains_key("well"));
+    }
+
+    #[test]
+    fn an_item_stays_while_it_is_asked_for_and_goes_with_its_quest() {
+        use crate::rows::{Row, Sort};
+        let mut base = book(&["a"]);
+        let id = base.new_item(Words::new("Letter", "Письмо"));
+        let edid = base.items[&id].edid();
+        assert_eq!((id.as_str(), edid.as_str()), ("letter", "MPEItem_letter"));
+        let (mut mine, mut theirs) = (base.clone(), base.clone());
+        // Taken out here, while there a quest came to ask for it: it stays.
+        mine.items.clear();
+        theirs.quests.get_mut("a").unwrap().item.clone_from(&edid);
+        let (out, clashes) = merge(&base, &mine, &theirs);
+        assert!(clashes.is_empty() && out.items.contains_key(&id));
+        // Its number is no change of it, and stays the server's; changed by both, it is asked.
+        let mut mine = base.clone();
+        theirs.items.get_mut(&id).unwrap().form += 8;
+        mine.items.get_mut(&id).unwrap().value = 5;
+        let (out, clashes) = merge(&base, &mine, &theirs);
+        assert!(clashes.is_empty());
+        assert_eq!((out.items[&id].value, out.items[&id].form), (5, theirs.items[&id].form));
+        let i = theirs.items.get_mut(&id).unwrap();
+        (i.value, i.author) = (9, "Ann".into());
+        assert_eq!(merge(&base, &mine, &theirs).1, [Clash { thing: Thing::Item(id.clone()), theirs: Some("Ann".into()) }]);
+        // Called otherwise before it is on a server, all who go by it call it so.
+        let k = theirs.new_npc(crate::model::Record { plugin: "FalloutNV.esm".into(), form: 5, ..Default::default() }, Words::new("Ivan", ""));
+        theirs.npcs.get_mut(&k).unwrap().body.as_mut().unwrap().items = vec![crate::model::Carried { edid: edid.clone(), plugin: crate::plugin::NAME.into(), form: 0, count: 1 }];
+        theirs.rows.insert((Sort::Loot, "box".into()), Row::with(&[("items", &["MPEItem_letter 1-2 50%", "Caps001 5"])]));
+        assert_eq!(theirs.by_item(&id).count(), 3);
+        assert_eq!(theirs.rename_item(&id, "Старое письмо"), "staroe_pismo");
+        assert_eq!((theirs.by_item(&id).count(), theirs.by_item("staroe_pismo").count()), (0, 3));
+        assert_eq!(theirs.rows.values().next().unwrap().list("items"), ["MPEItem_staroe_pismo 1-2 50%", "Caps001 5"]);
+        // Sent in a file with the quest that asks for it.
+        let sent = toml::to_string(&crate::model::Bundle::of(&theirs, ["a"])).unwrap();
+        let mut third = Book::default();
+        crate::model::Bundle::read(&sent).unwrap().put(&mut third, "a");
+        assert!(third.items["staroe_pismo"].same_as(&theirs.items["staroe_pismo"]));
+        // Two authors' items with one number get their own.
+        let form = third.items["staroe_pismo"].form;
+        third.quests.get_mut("a").unwrap().form = form;
+        assert_eq!(third.settle_forms(), ["staroe_pismo"]);
+        assert_ne!(third.items["staroe_pismo"].form, form);
     }
 
     #[test]

@@ -370,6 +370,17 @@ impl Node {
         std::iter::once(&mut self.point).chain(self.uses.iter_mut().map(|u| &mut u.point))
     }
 
+    /// The Editor IDs of the items it asks for, takes and gives.
+    pub fn things(&self) -> impl Iterator<Item = &String> {
+        let own = [&self.has, &self.take, &self.give, &self.items].into_iter();
+        std::iter::once(&self.item).chain(own.chain(self.answers.iter().flat_map(|a| [&a.has, &a.take, &a.give])).flatten().map(|i| &i.0)).filter(|e| !e.is_empty())
+    }
+
+    pub fn things_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        let own = [&mut self.has, &mut self.take, &mut self.give, &mut self.items].into_iter();
+        std::iter::once(&mut self.item).chain(own.chain(self.answers.iter_mut().flat_map(|a| [&mut a.has, &mut a.take, &mut a.give])).flatten().map(|i| &mut i.0))
+    }
+
     /// Every text of it.
     pub fn texts(&self) -> impl Iterator<Item = &Words> {
         [&self.text, &self.item_name, &self.target_name, &self.ask, &self.line, &self.refuse].into_iter().chain(self.uses.iter().map(|u| &u.name)).chain(self.answers.iter().flat_map(|a| [&a.say, &a.reply]))

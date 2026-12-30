@@ -176,7 +176,8 @@ nil for a window without a list.
 **World** `nvf.world.terminal(reference)` (a placed terminal, by Editor ID: its use no
 longer opens its own screen but is heard as `activate`, within the player's reach),
 `nvf.world.use(reference)` (a placed switch, door, container, terminal: its use is heard as
-`use`, and it does what it does all the same; below),
+`use`, and it does what it does all the same; below), `nvf.world.has_item(edid)` (whether the
+server's data have such an item; nil in the first moments, while that is not known),
 `nvf.world.spawn(form, count, place, tag?)`, `despawn(tag)`, `alive(tag)`,
 `reset_cell(cell)` (below), `lock(reference, level)`,
 `unlock(reference)`, `respawn(reference)`, `run(line, p?)`, `hour()`, `days()`;
@@ -286,6 +287,7 @@ the server.
 |---|---|
 | `quests\quests\` | a `.toml` file a quest, in folders of your choice (`quests\goodsprings\gecko_hides.toml`); a `.luau` file there is a quest written in Lua (`quest.define`, below) |
 | `quests\npcs\` | who gives and takes them, a file each; one with a `[body]` is made in the editor and put in the world by the server ("NPCs of your own", below) |
+| `quests\items\` | the items made in the editor, a file each ("Items of your own", below) |
 | `quests\farms\` | a file a farm |
 | `quests\board\` | the notice board: `board.toml`, `courier.toml`, `bring.toml`, `warehouses.toml` |
 | `quests\points\` | places an admin marked in the game, a file each: `/point` writes them ("Points", below) |
@@ -302,14 +304,14 @@ row over a file for a farm and the notice board.
 **The editor.** `nvf-editor.exe`, beside `nvf-server.exe`, is a window with a form for each
 quest: bring, deliver, kill or talk; who gives it, the goal, the terms, the pay and the lines
 in both languages, the NPCs, creatures and items picked from the game's own data. It writes the
-files of `quests\` and `npcs\` and says what is wrong before the server would. Turn the package on
+files of `quests\`, `npcs\` and `items\` and says what is wrong before the server would. Turn the package on
 in its Settings. After a save `lua reload quests` is enough: the server reads what is said from
 the same files, in its own language, and sends each player the words of its talk, so new lines
-need no plugin and no restart. Only NPCs of your own are records of a plugin,
+need no plugin and no restart. Only NPCs and items of your own are records of a plugin,
 `home-server\mods\OnlineQuests.esp`, and wait for a restart; without one there is no such file.
 
 A server whose server.toml has a `plugins` line loads what that line names and nothing else:
-with NPCs of your own write `OnlineQuests.esp` at its end (or in place of
+with NPCs or items of your own write `OnlineQuests.esp` at its end (or in place of
 `OnlineQuestsSample.esp`, where it stood).
 The editor says so while the name is missing, and offers the NPCs, creatures and items of the
 plugins named there.
@@ -336,18 +338,18 @@ carried by hand and nobody gets the server's `update-key`.
 1. In the server's console: `quests add Anna`. The key is in `quest-authors.toml`, beside this
    scripts folder (`server\quest-authors.toml`); give it to Anna alone. `quests` lists the
    authors, `quests remove Anna` takes the key back at once, `quests restarts Anna on` lets Anna
-   have the server restart for new NPCs of your own (off at first).
+   have the server restart for new NPCs and items of your own (off at first).
 2. Anna writes the server's address, as players join it, and the key in the editor's Settings.
    The server's quests come into a copy beside the editor (`quests-editor\<address>`), and Save
    keeps the work there.
 3. **Publish** first brings in what others have published, asks where both changed the same, shows
    the list of what goes, and sends it. It is there for the players at once, new lines too; a
-   talk under way whose line was taken out ends. NPCs of your own that are new or changed are in
-   the plugin, which waits for the server's next start: the players' games fetch it as they join.
+   talk under way whose line was taken out ends. NPCs and items of your own that are new or changed
+   are in the plugin, which waits for the server's next start: the players' games fetch it as they join.
 
 It goes over the server's HTTP port (the game's port + 1, the one the launcher uses), which must be open. The
 server checks everything again and writes the files and the plugin itself; an author can put
-nothing but quests, their NPCs and the rules below there. Once the server has a `quests\quests` folder, a new
+nothing but quests, their NPCs and items and the rules below there. Once the server has a `quests\quests` folder, a new
 build put with `nvfo-publish.exe` adds no quests or NPCs to it.
 
 **Quests of steps and dialogues, drawn as nodes.** In the editor, "+ New" offers a quest of steps
@@ -380,6 +382,17 @@ back, and its greeting. It gives and takes quests as any other. Its record is in
 `OnlineQuests.esp`, so a new one is in the world after the server's next restart; one moved to
 another point goes there at once. The server keeps one of each (`lib/people.luau`, the tag
 `npc:<key>`); the fields of `[body]`: `crates/nvf-quests/src/model.rs`.
+
+**Items of your own.** "+ New", "An item of your own (a quest item)" in the editor, or "+ An item of
+your own" where a quest, an answer or an NPC takes an item: choose the item of the game it looks
+like, then its name in both languages, its value and weight. "Quest item" is on at first: the
+player can then neither drop, sell nor trade it, nor lose it by dying, and gives it up only to the
+quest that takes it; without it the item is a thing like any other. A quest hands it out and asks
+for it as any item: what to bring, what an answer or a used thing takes and gives, the pay; an NPC
+of your own may carry it. Its record is in `OnlineQuests.esp` under the Editor ID `MPEItem_<id>`,
+so it is in the game after the server's next restart; until then a quest that needs it is not
+offered, and the log says so. A file each, `quests\items\<id>.toml`; its fields:
+`crates/nvf-quests/src/items.rs`.
 
 **Containers.** "+ Container" on the editor's page "World": click where it stands, choose which
 container of the game (or of a plugin) it is, then on the right its loot preset, one of the
@@ -478,7 +491,7 @@ names a file of `npcs\`: `name`, where the player is told to take the goods, and
 topic of that NPC listed once one of its quests is taken or waiting, which tells how they stand
 (a giver with no topic to offer closes the conversation after its greeting).
 
-The plugin of the NPCs of your own is written by a save of the editor; so does
+The plugin of the NPCs and items of your own is written by a save of the editor; so does
 
 ```
 nvf-editor --write <server>/scripts/quests <server's mods folder>/OnlineQuests.esp [en|ru]

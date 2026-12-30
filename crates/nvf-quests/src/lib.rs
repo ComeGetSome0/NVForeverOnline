@@ -9,9 +9,10 @@
 //! - `terms`: who may take a quest, alone or with a party, and when again.
 //! - `dungeon`: a closed dungeon, a quest's kind. `sites`: the places they are in.
 //! - `chests`: containers put into the world, and the loot preset each is filled by.
+//! - `items`: items of the authors' own, for quests to ask for and give.
 //! - `folder`: the files, and saving beside another author.
-//! - `talk`: what their people say. `plugin`: the bytes of the plugin with the NPCs of the
-//!   editor's own. `check`: what is wrong.
+//! - `talk`: what their people say. `plugin`: the bytes of the plugin with the NPCs and
+//!   the items of the editor's own. `check`: what is wrong.
 //! - `data`: the game's NPCs, creatures and items to pick from (the editor's: it sets the
 //!   process's code page, so the server never calls it).
 //! - `wire`: what the editor and the server say to each other, and how it is signed.
@@ -26,6 +27,7 @@ pub mod dungeon;
 pub mod folder;
 pub mod graph;
 pub mod host;
+pub mod items;
 pub mod merge;
 pub mod model;
 pub mod plugin;

@@ -1,13 +1,14 @@
-//! `OnlineQuests.esp`: the records of the NPCs of the editor's own (§26.269), written from
-//! the [`Book`]. What they say, as what everyone else says, is in no plugin: the server has it
+//! `OnlineQuests.esp`: the records of the NPCs (§26.269) and the items (§26.310) of the
+//! editor's own, written from the [`Book`]. What they say, as what everyone else says, is in no plugin: the server has it
 //! from the quests' files (`talk`, §26.276), so a plugin is written only where there is such
-//! an NPC, and changes only when one does.
+//! an NPC or item, and changes only when one does.
 //!
 //! An NPC is an NPC_ record here and the one AI package it has. What it does not say itself
 //! it takes from the NPC it looks like by the record's template flags, so none of that NPC's
 //! data is copied (actors.md §1.1): only names and numbers of the game's own records are
-//! written. The records' layouts are docs/spec-notes/esm.md's.
+//! written. An item is a MISC record with the model and the icon of one there is. The records' layouts are docs/spec-notes/esm.md's.
 
+use crate::items::{self, Item, VALUE_MAX, WEIGHT_MAX};
 use crate::model::{Body, Book, Lang, Npc, CARRIED_MAX};
 use fnv_util::text::CodePage;
 
@@ -20,6 +21,9 @@ const FORM_VERSION: u16 = 15;
 
 /// Where in its row of numbers an own NPC's record is; its package is the next one.
 pub const BODY: u32 = 3;
+
+/// A record's flag "Quest Item" [documented: docs/spec-notes/esm.md, bit 10].
+const QUEST_ITEM: u32 = 1 << 10;
 
 /// The code page a plugin's text in `l` is written in.
 pub fn page(l: Lang) -> CodePage {
@@ -55,9 +59,13 @@ impl Writer {
     }
 
     fn record(&mut self, sig: &[u8; 4], form: u32, body: &[u8]) -> Vec<u8> {
+        self.flagged(sig, 0, form, body)
+    }
+
+    fn flagged(&mut self, sig: &[u8; 4], flags: u32, form: u32, body: &[u8]) -> Vec<u8> {
         self.count += 1;
         let mut out = sig.to_vec();
-        for n in [body.len() as u32, 0, form, 0] {
+        for n in [body.len() as u32, flags, form, 0] {
             out.extend_from_slice(&n.to_le_bytes());
         }
         out.extend_from_slice(&FORM_VERSION.to_le_bytes());
@@ -78,8 +86,33 @@ impl Writer {
     }
 }
 
-/// An own NPC's record and its package. `at`: a record's FormID by its plugin and number.
-fn person(w: &mut Writer, n: &Npc, b: &Body, at: &dyn Fn(&str, u32) -> u32) -> Result<(Vec<u8>, Vec<u8>), String> {
+/// An item's record.
+fn item(w: &mut Writer, i: &Item) -> Result<Vec<u8>, String> {
+    let name = match i.name.shown(w.lang) {
+        "" => return Err(format!("the item {} has no name", i.id)),
+        t => t.to_string(),
+    };
+    if i.mesh.is_empty() {
+        return Err(format!("the item {} looks like nothing", i.id));
+    }
+    let mut d = Vec::new();
+    sub(&mut d, b"EDID", &w.text(&i.edid())?);
+    sub(&mut d, b"FULL", &w.text(&name)?);
+    sub(&mut d, b"MODL", &w.text(&i.mesh)?);
+    if !i.icon.is_empty() {
+        sub(&mut d, b"ICON", &w.text(&i.icon)?);
+    }
+    // Value and weight.
+    let mut data = (i.value.clamp(0, VALUE_MAX) as i32).to_le_bytes().to_vec();
+    data.extend_from_slice(&if i.weight.is_nan() { 0.0 } else { i.weight.clamp(0.0, WEIGHT_MAX) }.to_le_bytes());
+    sub(&mut d, b"DATA", &data);
+    let form = w.own << 24 | i.form;
+    Ok(w.flagged(b"MISC", if i.quest { QUEST_ITEM } else { 0 }, form, &d))
+}
+
+/// An own NPC's record and its package. `at`: a record's FormID by its plugin and number,
+/// `own`: an own item's by its Editor ID.
+fn person(w: &mut Writer, n: &Npc, b: &Body, at: &dyn Fn(&str, u32) -> u32, own: &dyn Fn(&str) -> Option<Result<u32, String>>) -> Result<(Vec<u8>, Vec<u8>), String> {
     let form = w.own << 24 | n.npc_form;
     let name = match n.name.shown(w.lang) {
         "" => return Err(format!("the NPC {} has no name", n.key)),
@@ -106,7 +139,8 @@ fn person(w: &mut Writer, n: &Npc, b: &Body, at: &dyn Fn(&str, u32) -> u32) -> R
     sub(&mut d, b"ACBS", &acbs);
     sub(&mut d, b"TPLT", &at(&b.like.plugin, b.like.form).to_le_bytes());
     for i in b.items.iter().take(CARRIED_MAX) {
-        let mut c = at(&i.plugin, i.form).to_le_bytes().to_vec();
+        let form = own(&i.edid).unwrap_or_else(|| Ok(at(&i.plugin, i.form)))?;
+        let mut c = form.to_le_bytes().to_vec();
         c.extend_from_slice(&(i.count.clamp(1, 30_000) as i32).to_le_bytes());
         sub(&mut d, b"CNTO", &c);
     }
@@ -142,13 +176,13 @@ fn person(w: &mut Writer, n: &Npc, b: &Body, at: &dyn Fn(&str, u32) -> u32) -> R
     Ok((npc, w.record(b"PACK", form + 1, &p)))
 }
 
-/// The plugin of `book`'s own NPCs in `lang`; `None`: it has none. `order` is the load
+/// The plugin of `book`'s own NPCs and items in `lang`; `None`: it has none. `order` is the load
 /// order's plugins, by which its masters are put. What is said is checked with it, so that a
 /// book with a plugin is one that can be served ([`crate::talk`]).
 pub fn write(book: &Book, lang: Lang, order: &[String]) -> Result<Option<Vec<u8>>, String> {
     crate::talk::Talk::of(book, lang)?;
     let people: Vec<(&Npc, &Body)> = book.npcs.values().filter(|n| n.own()).filter_map(|n| Some((n, n.body.as_ref()?))).collect();
-    if people.is_empty() {
+    if people.is_empty() && book.items.is_empty() {
         return Ok(None);
     }
     // The masters: the game, and the plugins its people are of, in the load order.
@@ -165,17 +199,25 @@ pub fn write(book: &Book, lang: Lang, order: &[String]) -> Result<Option<Vec<u8>
     let mut w = Writer { page: page(lang), lang, own: masters.len() as u32, count: 0 };
     // Past the masters is this plugin itself.
     let at = |plugin: &str, form: u32| (masters.iter().position(|m| m.eq_ignore_ascii_case(plugin)).unwrap_or(masters.len()) as u32) << 24 | (form & 0xFF_FFFF);
-    let (mut bodies, mut packs) = (Vec::new(), Vec::new());
+    let own = |edid: &str| items::own(edid).map(|id| book.items.get(id).map(|i| (masters.len() as u32) << 24 | i.form).ok_or_else(|| format!("there is no item {edid}")));
+    let (mut things, mut bodies, mut packs) = (Vec::new(), Vec::new(), Vec::new());
+    for i in book.items.values() {
+        things.extend(item(&mut w, i)?);
+    }
     for (n, b) in &people {
-        let (npc, pack) = person(&mut w, n, b, &at)?;
+        let (npc, pack) = person(&mut w, n, b, &at, &own)?;
         bodies.extend(npc);
         packs.extend(pack);
     }
-    let mut body = w.group(*b"NPC_", 0, &bodies);
-    body.extend(w.group(*b"PACK", 0, &packs));
+    let mut body = Vec::new();
+    for (label, records) in [(*b"MISC", &things), (*b"NPC_", &bodies), (*b"PACK", &packs)] {
+        if !records.is_empty() {
+            body.extend(w.group(label, 0, records));
+        }
+    }
 
     // HEDR counts the records and groups after it [observed: esm.md].
-    let next = people.iter().map(|(n, _)| n.form).max().unwrap_or(FIRST) + 8;
+    let next = people.iter().map(|(n, _)| n.form).chain(book.items.values().map(|i| i.form)).max().unwrap_or(FIRST) + 8;
     let mut h = Vec::new();
     let mut hedr = 1.34f32.to_le_bytes().to_vec();
     hedr.extend_from_slice(&w.count.to_le_bytes());
@@ -250,6 +292,42 @@ mod tests {
         assert!(all.iter().all(|r| matches!(&r.header.sig, b"NPC_" | b"PACK")));
         b.npcs.get_mut(&ivan).unwrap().name = Words::default();
         assert!(write(&b, Lang::Ru, &order).unwrap_err().contains("own_ivan has no name"));
+    }
+
+    #[test]
+    fn an_item_of_its_own_is_a_record_and_who_carries_it_has_its_number() {
+        let mut b = Book::default();
+        let letter = b.new_item(Words::new("Old letter", "Старое письмо"));
+        let scrap = b.new_item(Words::new("Scrap", ""));
+        assert!(write(&b, Lang::Ru, &[]).unwrap_err().contains("looks like nothing"));
+        for (id, mesh) in [(&letter, "Clutter\\Fake\\Letter.NIF"), (&scrap, "a.nif")] {
+            b.items.get_mut(id).unwrap().mesh = mesh.into();
+        }
+        let i = b.items.get_mut(&letter).unwrap();
+        (i.icon, i.value, i.weight) = ("Fake\\letter.dds".into(), 12, 0.5);
+        b.items.get_mut(&scrap).unwrap().quest = false;
+        let get = |r: &Record, sig: &[u8; 4]| r.subrecords().unwrap().iter().find(|s| &s.sig == sig).map(|s| s.data.to_vec());
+        // Items alone are a plugin too.
+        let p = Plugin::parse(&write(&b, Lang::Ru, &[]).unwrap().unwrap(), NAME.into()).unwrap();
+        let all = records(&p);
+        assert_eq!(all.iter().map(|r| r.sig_str()).collect::<Vec<_>>(), ["MISC", "MISC"]);
+        assert_eq!(fnv_esm::inventory::stats_json(&p)["hedr_matches_records_plus_groups_minus_one"], true);
+        let one = |id: &str| *all.iter().find(|r| r.header.form_id == 1 << 24 | b.items[id].form).unwrap();
+        let (l, s) = (one(&letter), one(&scrap));
+        assert_eq!((l.header.flags & QUEST_ITEM != 0, s.header.flags & QUEST_ITEM != 0), (true, false));
+        assert_eq!((texts(l, b"EDID", page(Lang::Ru)), texts(l, b"FULL", page(Lang::Ru))), (vec!["MPEItem_old_letter".to_string()], vec!["Старое письмо".to_string()]));
+        assert_eq!((texts(l, b"MODL", page(Lang::Ru)), texts(l, b"ICON", page(Lang::Ru))), (vec!["Clutter\\Fake\\Letter.NIF".to_string()], vec!["Fake\\letter.dds".to_string()]));
+        assert_eq!(get(l, b"DATA").unwrap(), [&12i32.to_le_bytes()[..], &0.5f32.to_le_bytes()].concat());
+        assert_eq!((get(s, b"ICON"), get(s, b"DATA").unwrap()), (None, vec![0; 8]));
+        // One an NPC carries is told by its Editor ID, whatever number it is given.
+        let k = b.new_npc(crate::model::Record { edid: "Like".into(), plugin: "FalloutNV.esm".into(), form: 9 }, Words::new("Ivan", ""));
+        b.npcs.get_mut(&k).unwrap().body.as_mut().unwrap().items = vec![crate::model::Carried { edid: b.items[&letter].edid(), plugin: NAME.into(), form: 0, count: 2 }];
+        let p = Plugin::parse(&write(&b, Lang::En, &[]).unwrap().unwrap(), NAME.into()).unwrap();
+        assert_eq!(p.header.masters.len(), 1, "it is no master of itself");
+        let c = get(records(&p).iter().find(|r| &r.header.sig == b"NPC_").unwrap(), b"CNTO").unwrap();
+        assert_eq!(c, [(1u32 << 24 | b.items[&letter].form).to_le_bytes(), 2u32.to_le_bytes()].concat());
+        b.items.remove(&letter);
+        assert!(write(&b, Lang::En, &[]).unwrap_err().contains("no item MPEItem_old_letter"));
     }
 
     #[test]

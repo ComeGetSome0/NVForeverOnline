@@ -16381,3 +16381,28 @@ The owner, 2026-12-30: "полоски хп над головой во врем�
 - **Unchanged**: no bar through walls, over the dead, over a sneaking or cloaked player, or with the name tags off. A cloaked NPC (a nightkin) has one only once struck, so the bar does not give it away. At most 12 NPC bars, the nearest.
 - **Where**: `nvf_play::world_marks` (`OverheadHealth`, `fights_player`) and `nvf_play::hud_target`. Client only: the server, the protocol and the database are untouched.
 - **Batch live check**: hostile NPCs run at the player: red bars before the first shot, none over townspeople beside; aim at a peaceful NPC and at a player outside any fight: a bar at once, gone about 1 s after; aim through a scope at an NPC past 4000 units; two players and a third beside: one shoots another, and both see the bars of all in sight until the red crosshair goes (whom one struck: 20 s from the last hit). Logs: `world marks: in combat: ...`, `world marks: combat over: ...`, `world marks: health bars over N NPC(s)`.
+
+### 26.310 Items of the authors' own, quest items first, in the quest editor (2026-12-30, claude/project-thread-k941eo)
+
+The owner asked that quest items can be made in the editor. Until now a quest could only name items the game's data, or a plugin made in GECK, already had.
+
+- **In the editor**: "+ New", "An item of your own (a quest item)", or "+ An item of your own" in the list where a quest, an answer or an NPC of the authors' own takes an item. The author picks the item of the game it looks like, then writes its name in both languages, its value and
+  weight. The form says what uses it; one that is used cannot be deleted. The box "Quest item" is on at first; without it the item is a thing like any other.
+- **What it is**: a `MISC` record in `OnlineQuests.esp`, Editor ID `MPEItem_<id>`, with its name, the model and icon of the item it looks like, value and weight. A quest item has the record flag 0x400 ("Quest Item") [documented: docs/spec-notes/esm.md]. The engine knew the flag before:
+  such a thing cannot be dropped, sold, traded or put into the bank's vault, and stays with a dead player. The author's file is `quests\items\<id>.toml`.
+- **Where a quest may name it**: wherever it names an item: to bring or to deliver, what an answer or a used thing asks for, takes and gives, the pay, a closed dungeon's pay, a loot preset, the things an NPC of the authors' own carries. It is known by its Editor ID everywhere.
+- **A restart**: a new or changed item is in the game after the server's next start, as an NPC of the authors' own. Until then no quest that needs it can be taken (`nvf.world.has_item`, new for every script), and the log says which waits. What else is published works at once.
+- **Players see its name** in the words of a reward and a goal, where another item without a name given shows its Editor ID, as before.
+- **Taken from the world**: the rule of co-op, that a guest leaves quest items to the host, hid such things in containers and on bodies on a server too. It no longer holds for `MPEItem_*`; for the game's own quest items it stays as it was.
+- **Checks**: the editor and the server refuse an item with no name, no model, a value or weight out of bounds, or a look from a plugin the server does not load; the editor warns of a quest item no quest takes, which its player could never be rid of. The server refuses items while its `scripts\quests` are older than this.
+- **Versions**: the editor and the server speak version **14**, a quest file sent to another author is of version 8. The game's protocol and the database's schema are as they were. The server, its `scripts\quests`, every client and every author's editor are updated together.
+
+[design] The limits (500 items, value 100000, weight 1000), the Editor ID's prefix and the words are ours.
+
+**Not made**: a note to read and a key for a lock (`NOTE`, `KEYM`); an item lying on the ground at a point (a container with a loot preset, 26.295, can hold it); the swapped textures of an item that shares another's model. A quest item given by a quest that was dropped stays with the player unless the quest takes it.
+
+**Checked**: clippy (`-D warnings`, all targets, release) of `nvf-quests`, `nvf-editor`, `nvf-lua`, `nvf-play` and `nvforever`.
+**Not checked**: the new tests (in `nvf-quests`, `nvf-editor` and `nvf-lua`, `a_quest_with_an_item_of_the_editor_s_waits_for_the_restart` there) are written and not run (the owner: unit tests only in a batch); no game, server or editor was run.
+
+**For the batch's live check**: the tests of `nvf-quests`, `nvf-editor` and `nvf-lua`. In the editor: an item made from a picker and one from "+ New", saved, opened again, copied, one in use not deleted; publish. In the game before the restart: the quest is not offered. After it: a client fetches the plugin,
+the item has its name, icon and model; it is given by an answer, cannot be dropped, sold, traded or put into the vault, stays after a death and a restart, and is taken at the end. One in a container and one on a killed NPC are taken by a client.

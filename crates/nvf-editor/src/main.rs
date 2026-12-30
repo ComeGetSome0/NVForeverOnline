@@ -1,13 +1,13 @@
 //! NVForever Online's quest editor (docs/design/online-server.md §26.255): a window with a
 //! form for each quest of the server's `quests` package. It writes the quest's own file,
 //! which the server reads (its Lua the rules, its game what is said, §26.276), and the plugin
-//! with the NPCs of the editor's own (`OnlineQuests.esp`), and says what is wrong before the
+//! with the NPCs and items of the editor's own (`OnlineQuests.esp`), and says what is wrong before the
 //! server would.
 //!
 //! The quests themselves, their files, their checks and their plugin are the `nvf-quests`
 //! crate's, which the server has too. Here are the window (`app`, `form`, `windows`), the
 //! diagram of a quest or a dialogue drawn as nodes (`canvas`, §26.266), the form of an NPC
-//! of the editor's own (`npc`, §26.269), the game's world with the
+//! of the editor's own (`npc`, §26.269) and of an item (`item`, §26.310), the game's world with the
 //! points and the NPCs in it (`view`, §26.270) and
 //! `remote`: a server reached by its address, whose quests are taken and published with the
 //! author's own key (§26.264).
@@ -16,11 +16,11 @@
 //! never writes there.
 //!
 //! `nvf-editor --write <package folder> <plugin> [en|ru]` writes the plugin of a package's
-//! own NPCs without a window (exit code 1: what is wrong is told).
+//! own NPCs and items without a window (exit code 1: what is wrong is told).
 //!
 //! Test aid: `NVF_EDITOR_TEST="<seconds>:<what>;…"`, each at its time after the window
 //! opens: `shot <file.png>`, `quest <id>`, `open settings|export|import|pick`, `add [quest|dialogue|dungeon]`,
-//! `npc <key>`, `npc new`, `node <id>`, `world [place]`, `site <id>`, `play`, `save`, `take`,
+//! `npc <key>`, `npc new`, `item <id>`, `item new`, `node <id>`, `world [place]`, `site <id>`, `play`, `save`, `take`,
 //! `publish`, `send [restart]`, `close`.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -29,6 +29,7 @@ mod app;
 mod canvas;
 mod dungeon;
 mod form;
+mod item;
 mod npc;
 mod remote;
 mod rules;
@@ -60,9 +61,9 @@ fn write(args: &[String]) -> Result<(), String> {
     if !wrong.is_empty() {
         return Err(wrong.join("\n"));
     }
-    let bytes = plugin::write(&folder.kept, lang, &[])?.ok_or("no NPC of the editor's own: these quests need no plugin")?;
+    let bytes = plugin::write(&folder.kept, lang, &[])?.ok_or("no NPC and no item of the editor's own: these quests need no plugin")?;
     folder::put(Path::new(out), &bytes)?;
-    println!("{out}: {} NPCs, {}", folder.kept.npcs.values().filter(|n| n.own()).count(), lang.code());
+    println!("{out}: {} NPCs, {} items, {}", folder.kept.npcs.values().filter(|n| n.own()).count(), folder.kept.items.len(), lang.code());
     Ok(())
 }
 
