@@ -3326,8 +3326,10 @@ impl CombatWorld for PhysView<'_> {
         if !other_shoots {
             f.exclude.extend(self.player);
         }
-        // The shooter's own hit volume and character.
-        f.exclude.extend(ignore.iter().filter(|&&a| a != PLAYER).flat_map(|&a| [Key::Actor(a as u32), Key::Character(a as u32)]));
+        // The shooter's own hit volume and character, or a thing's own body: a rigged
+        // shotgun's centre and muzzle both lie inside it, and its shot struck the gun
+        // itself and nobody else (online-server.md §26.308).
+        f.exclude.extend(ignore.iter().filter(|&&a| a != PLAYER).flat_map(|&a| [Key::Actor(a as u32), Key::Character(a as u32), Key::Ref(a as u32)]));
         // An actor's character (the capsule that walks it) is not its body: its hit
         // volumes are. A shot or a swing that met the character first struck it as a
         // wall, dust and no damage, and one past a flying or low creature's capsule
