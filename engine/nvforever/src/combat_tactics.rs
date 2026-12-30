@@ -614,6 +614,11 @@ pub const HIDE_LOOK_EVERY: f32 = 0.25;
 /// It moves on at most this often, seconds [design: a fighter hit on its way does not
 /// turn about at every hit].
 pub const HIDE_MOVE_GAP: f32 = 2.0;
+/// Hiding places in a row it finds no way to before it waits [`COVER_RETRY`] and looks for
+/// another; the first ones it tries one straight after the other [design,
+/// online-server.md §26.318: each is a path search, and a fighter that asked again at once
+/// every time did so at every frame for as long as its target stood out of reach].
+pub const HIDE_NO_WAY_TRIES: u32 = 3;
 /// With nowhere to hide it moves this far away from its target, game units [design: out
 /// of a thrown weapon's or a pistol's reach, and out of sight behind the ground's lie].
 pub const WITHDRAW_STEP: f32 = 1024.0;
@@ -645,9 +650,11 @@ pub fn find_hide(nav: &NavGraph, space: Space, feet: [f32; 3], from: [f32; 3], r
 
 /// With nowhere to hide from a target at `from` out of its reach, where a fighter at `feet`
 /// goes (docs/design/combat-ai.md §24) [design]: `step` units straight away from it,
-/// turning up to 90° either way where the navmesh does not go on, on the navmesh and
-/// farther from the target than it is (as a flight's last try, `fnv_ai::alert`).
-pub fn withdraw_point(nav: &NavGraph, space: Space, feet: [f32; 3], from: [f32; 3], step: f32) -> Option<[f32; 3]> {
+/// turning up to 90° either way where the navmesh does not go on or the place is within
+/// [`TAKEN_RADIUS`] of one it gave up (`given_up`: it had no way there, or was hurt or seen
+/// there), on the navmesh and farther from the target than it is (as a flight's last try,
+/// `fnv_ai::alert`).
+pub fn withdraw_point(nav: &NavGraph, space: Space, feet: [f32; 3], from: [f32; 3], step: f32, given_up: &[[f32; 3]]) -> Option<[f32; 3]> {
     let (dx, dy) = (feet[0] - from[0], feet[1] - from[1]);
     let base = if dx.hypot(dy) > 1.0 { dy.atan2(dx) } else { 0.0 };
     let now = flat(feet, from);
@@ -655,7 +662,8 @@ pub fn withdraw_point(nav: &NavGraph, space: Space, feet: [f32; 3], from: [f32; 
         let h = base + turn.to_radians();
         let want = [feet[0] + step * h.cos(), feet[1] + step * h.sin(), feet[2]];
         let (_, p) = nav.nearest(space, want, 512.0)?;
-        (flat(p, from) > now + step * 0.25 && flat(p, feet) > AT_POST).then_some(p)
+        let again = given_up.iter().any(|g| flat(*g, p) < TAKEN_RADIUS);
+        (!again && flat(p, from) > now + step * 0.25 && flat(p, feet) > AT_POST).then_some(p)
     })
 }
 
@@ -1029,16 +1037,34 @@ mod tests {
         let nav = rock_nav();
         let target = [550.0, 950.0, 60.0];
         let feet = [250.0, 450.0, 0.0];
-        let p = withdraw_point(&nav, W, feet, target, 400.0).expect("away");
+        let p = withdraw_point(&nav, W, feet, target, 400.0, &[]).expect("away");
         assert!(flat(p, target) > flat(feet, target) + 100.0, "{p:?}");
         assert!(nav.nearest(W, p, 1.0).is_some(), "on the navmesh: {p:?}");
         // Against the navmesh's south edge: straight on is off it, so it turns.
         let edge = [550.0, 20.0, 0.0];
-        let q = withdraw_point(&nav, W, edge, [550.0, 400.0, 60.0], 400.0).expect("turned");
+        let q = withdraw_point(&nav, W, edge, [550.0, 400.0, 60.0], 400.0, &[]).expect("turned");
         assert!(flat(q, [550.0, 400.0, 0.0]) > flat(edge, [550.0, 400.0, 0.0]), "{q:?}");
         assert!((q[0] - edge[0]).abs() > 100.0, "sideways: {q:?}");
         // On the far side already, nothing farther: none.
-        assert_eq!(withdraw_point(&nav, W, [990.0, 10.0, 0.0], [10.0, 990.0, 60.0], 400.0), None);
+        assert_eq!(withdraw_point(&nav, W, [990.0, 10.0, 0.0], [10.0, 990.0, 60.0], 400.0, &[]), None);
+    }
+
+    /// No way to the place it was to go to: the same place is not chosen again, it turns to
+    /// another, and with all of them given up there is nowhere to go
+    /// (docs/design/online-server.md §26.318).
+    #[test]
+    fn a_fighter_moving_away_never_takes_a_place_it_gave_up() {
+        let nav = rock_nav();
+        let target = [550.0, 950.0, 60.0];
+        let feet = [550.0, 700.0, 0.0];
+        let mut given_up: Vec<[f32; 3]> = Vec::new();
+        while let Some(p) = withdraw_point(&nav, W, feet, target, 400.0, &given_up) {
+            assert!(given_up.iter().all(|g| flat(*g, p) >= TAKEN_RADIUS), "{p:?} again: {given_up:?}");
+            assert!(flat(p, target) > flat(feet, target) + 100.0, "{p:?}");
+            given_up.push(p);
+            assert!(given_up.len() <= 7, "one for each direction at most: {given_up:?}");
+        }
+        assert!(given_up.len() > 1, "only one direction tried: {given_up:?}");
     }
 
     #[test]

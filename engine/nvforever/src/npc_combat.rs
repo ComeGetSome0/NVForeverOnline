@@ -365,6 +365,8 @@ pub struct ReachHide {
     pub moved_at: f32,
     /// Places given up, not taken again (the latest [`REACH_GIVEN_UP`]).
     pub given_up: Vec<V3>,
+    /// Places in a row it had no way to ([`tactics::HIDE_NO_WAY_TRIES`]).
+    pub no_way: u32,
 }
 
 /// Hiding places given up that a fighter keeps away from (§24) [design].
@@ -414,7 +416,7 @@ impl LeaveWhy {
 impl ReachHide {
     /// Out of reach from now (`clock`), its health `health`: it looks for a place at once.
     pub fn new(health: f64, clock: f32) -> Self {
-        Self { post: None, health, seen: false, seen_for: 0.0, look_in: 0.0, search_in: 0.0, moved_at: clock - tactics::HIDE_MOVE_GAP, given_up: Vec::new() }
+        Self { post: None, health, seen: false, seen_for: 0.0, look_in: 0.0, search_in: 0.0, moved_at: clock - tactics::HIDE_MOVE_GAP, given_up: Vec::new(), no_way: 0 }
     }
 
     /// One frame (`dt` seconds, at `clock`): whether it gives its place up now, and why
@@ -422,13 +424,19 @@ impl ReachHide {
     /// is not its own: no way there); or, at most every [`tactics::HIDE_MOVE_GAP`], it was
     /// hurt (`health` lower than last frame), or at its place (`at_spot`) its target has had
     /// a line of fire on it ([`ReachHide::seen`]) for [`tactics::HIDE_SEEN_FOR`]. The place
-    /// given up is not taken again.
+    /// given up is not taken again. It looks for the next one at once, except after
+    /// [`tactics::HIDE_NO_WAY_TRIES`] in a row it had no way to: then it waits as after a
+    /// search that found nothing (online-server.md §26.318).
     pub fn leave(&mut self, health: f64, posted: Option<PostKind>, at_spot: bool, clock: f32, dt: f32) -> Option<LeaveWhy> {
         let hurt = health < self.health - 0.5;
         self.health = health;
         self.seen_for = if at_spot && self.seen { self.seen_for + dt } else { 0.0 };
         let p = self.post?;
-        let why = if posted != Some(p.kind) {
+        let held = posted == Some(p.kind);
+        if held && at_spot {
+            self.no_way = 0;
+        }
+        let why = if !held {
             LeaveWhy::NoWay
         } else if clock - self.moved_at < tactics::HIDE_MOVE_GAP {
             return None;
@@ -444,7 +452,12 @@ impl ReachHide {
         if self.given_up.len() > REACH_GIVEN_UP {
             self.given_up.remove(0);
         }
-        (self.moved_at, self.seen, self.seen_for, self.search_in) = (clock, false, 0.0, 0.0);
+        self.no_way = if why == LeaveWhy::NoWay { self.no_way + 1 } else { 0 };
+        self.search_in = 0.0;
+        if self.no_way >= tactics::HIDE_NO_WAY_TRIES {
+            (self.no_way, self.search_in) = (0, tactics::COVER_RETRY);
+        }
+        (self.moved_at, self.seen, self.seen_for) = (clock, false, 0.0);
         Some(why)
     }
 }
@@ -2375,7 +2388,7 @@ pub(crate) fn fight(
                                 (!crate::detection::clear_sight(phys.as_deref_mut(), teyes, [spot[0], spot[1], spot[2] + chest])).then_some(spot)
                             })
                             .map(|at| (at, PostKind::Hide))
-                            .or_else(|| tactics::withdraw_point(nav, space, feet, tfeet, tactics::WITHDRAW_STEP).map(|at| (at, PostKind::Withdraw))),
+                            .or_else(|| tactics::withdraw_point(nav, space, feet, tfeet, tactics::WITHDRAW_STEP, &rh.given_up).map(|at| (at, PostKind::Withdraw))),
                             _ => None,
                         };
                         match found {
@@ -4564,6 +4577,35 @@ mod tests {
         }
         assert_eq!(rh.given_up.len(), REACH_GIVEN_UP);
         assert_eq!(rh.given_up[0], [3.0, 0.0, 0.0]);
+    }
+
+    /// No way to its hiding places: it tries a few straight after each other, then waits
+    /// before it looks again, not at every frame (docs/design/online-server.md §26.318).
+    #[test]
+    fn a_fighter_with_no_way_to_its_hiding_places_waits_before_it_looks_again() {
+        // A search sets its wait, as the game does, and the AI drops the post it gave.
+        let no_way = |rh: &mut ReachHide| {
+            rh.search_in = tactics::COVER_RETRY;
+            rh.post = Some(Post { at: [100.0, 0.0, 0.0], kind: PostKind::Withdraw, run: true });
+            assert_eq!(rh.leave(100.0, None, false, 0.0, 0.1), Some(LeaveWhy::NoWay));
+            rh.search_in
+        };
+        let mut rh = ReachHide::new(100.0, 0.0);
+        for round in 0..3 {
+            for i in 1..tactics::HIDE_NO_WAY_TRIES {
+                assert_eq!(no_way(&mut rh), 0.0, "round {round}, try {i}: the next at once");
+            }
+            assert_eq!(no_way(&mut rh), tactics::COVER_RETRY, "round {round}: it waits");
+        }
+        // One it reached, or left because it was hurt there, begins the count again.
+        assert_eq!(no_way(&mut rh), 0.0);
+        rh.post = Some(Post { at: [300.0, 0.0, 0.0], kind: PostKind::Hide, run: true });
+        assert_eq!(rh.leave(100.0, Some(PostKind::Hide), true, 1.0, 0.1), None);
+        assert_eq!(rh.no_way, 0);
+        assert_eq!(no_way(&mut rh), 0.0);
+        rh.post = Some(Post { at: [500.0, 0.0, 0.0], kind: PostKind::Hide, run: true });
+        assert_eq!(rh.leave(50.0, Some(PostKind::Hide), false, 10.0, 0.1), Some(LeaveWhy::Hurt));
+        assert_eq!((rh.no_way, rh.search_in), (0, 0.0));
     }
 
     #[test]

@@ -16527,3 +16527,52 @@ Older than the batch: `fnv-game`'s `player_ref_guard` and `save_pairs` (`care_li
 **Not checked**: the log's line about the table taken out (26.313), not seen at the first start either, though the table was gone; a dealer of the Tops that opened no game when used at his table (blackjack was opened by a test command; not compared with batch 47); a quest farm's reset with a pile lying; a world saved by an older build with piles in it; an item of one's own lying in the world; a heavy gun's hit on a player beyond 10,000 units (its spread is too wide to try for); the pictures of a dead one without its bar through the scope.
 
 **Open**, older than the batch: a member of the crew that puts on faction armour after it has joined leaves the notice open; the word "Search" of the prompt is English in a Russian game; a pile among rocks may fall through the ground or lie inside one, a killed one's blast throws it 100 to 200 units; one blast over more than six bodies loses the rest to the limit of hits a second.
+
+### 26.318 A fighter with no way to its hiding place does not ask for it at every frame (2026-12-31, claude/project-thread-zlucdq-no-way-loop)
+
+The third of the three tasks on performance (26.316, 26.317): the owner's idea "cache failed path searches".
+
+**The cache was there already**: a search that found no way is answered from memory for 5 s since 2026-12-02 (P8 in §25); since 2026-12-13 a goal that cannot be reached is found out from its own side, and a fighter with no way to its target waits 2 to 16 s (26.120). With 30 bots there were 0.6 searches a second, none of them failed (26.78). A larger cache would gain nothing, so none was made.
+
+**What the logs still showed** [observed in the owner's logs]: NPCs that asked for the same place again at every frame, 33.6 ms apart, each time with no way there.
+
+| log | who | how often |
+| --- | --- | --- |
+| 2026-12-23 | giant rats, goodspringstrail | one 2,273 times in 76 s without a pause; two more 437 and 176 times |
+| 2026-12-21 | cazadores, MPfarm | one 714 times in 24 s, another 522 in 17.5 s, and more |
+
+Of 5,264 such tries in the two logs 5,251 failed at the next frame. All of it is one behaviour: a fighter whose target it cannot reach (a player on a rock, say) hides, and with nowhere to hide moves away from it.
+
+**The cause** [in the code]:
+
+- The place to move away to (`tactics::withdraw_point`) did not take account of the places the fighter had given up: the same one came out each time, though other directions were there to try.
+- A place given up for want of a way had it look for the next at once (`ReachHide::leave`). Every other post the combat AI hands out waits after that, 3 s for a gunman's (`Tactic::post_dropped`).
+
+So the creature stood in the open for as long as its target was out of reach.
+
+**Now**:
+
+- A place given up is not taken again for moving away either: the fighter turns to the next direction, as it already did for hiding places.
+- After three places in a row with no way (`HIDE_NO_WAY_TRIES` [design]) it waits 2 s, as after a search that found nothing. Hurt or seen at its place it still moves on at once.
+
+**What it gains**: little in a frame. By the log's own times one round took 0.15 ms for the place, and the search for the way on top (not measured apart; at most about 1 ms), for each creature stuck so; a few were at a time. What it mends is the creature that stands still, and three lines of log a frame. In a program of its own with the same code, 76 s at 30 frames a second:
+
+| | before | now |
+| --- | --- | --- |
+| no way in any direction | 2,293 tries | 5 tries, then only a look every 2 s |
+| the same, the target circling it | 2,293 | 111 |
+| a way 30° or 60° to one side | never found | found after 0.03 and 2.1 s |
+
+**Looked over**: every other place that starts a path search (`fnv-ai`, the combat AI). Each waits after a failure or gives up: chases, followers, talks and finds 2 to 16 s, a door pursuit 2 s, a search 4 s, a sandbox 5 s, a flee package and a weapon looked for 1 s, a package set aside.
+
+**For threads, the step after these** (nothing done):
+
+- First a new profile: the last ones are of 2026-12-10 and 12-11 (26.78, 26.98), and much came after them. A `--features profile` build with 40 netbots, with a fight and without, `NVF_PLAY_TEST_PROFILE_COUNTS` for the counts.
+- The AI, the physics step, the scripts and replication each hold the whole game for writing, so running the systems side by side gained nothing (26.98). Splitting them by place is weeks of work.
+- What can leave the main loop without that [design]: a path search only reads the navmesh and keeps its own notes for each thread, so it could be asked for in one frame and answered in the next. It takes away the spike of a search that runs to the limit, not the average. The copy of the world for the save (20 ms every 5 minutes in the log of 12-23) is the other one.
+
+No protocol or database change. The server alone needs the build; a game without a server behaves the same way.
+
+**Checked**: Clippy (`-D warnings`, all targets) of `nvforever`. Tests written: `a_fighter_moving_away_never_takes_a_place_it_gave_up` and `a_fighter_with_no_way_to_its_hiding_places_waits_before_it_looks_again`; their steps were run in the program above and pass, the tests themselves were not run.
+
+**For the batch**: a creature that fights only with its own attack (the rats of goodspringstrail, the cazadores of MPfarm) and a player on a rock or a roof it cannot get to. The log says `leaves its hiding place ... no way there` at most three times, then nothing for 2 s; the creature runs off to another side where there is a way. The player comes down: it attacks again within some 2 s. At the server's stop `npc combat summary` says `hid from a target out of reach (N moved to a new spot, ...)` in tens, not thousands.
