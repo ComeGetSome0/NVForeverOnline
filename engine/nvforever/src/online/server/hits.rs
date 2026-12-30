@@ -9,10 +9,13 @@
 //!   walls, rocks and the ground; doors, clutter and props left out, as `authority`'s moves:
 //!   the server's copies of those may stand otherwise): to the target's body now or where it
 //!   stood over the last moments (lag compensation), from standing or crouching height.
+//!   From where the shooter stands now, or stood when the shot must have left (its way
+//!   over its projectile's speed, [`Hits::shot_from`], §26.309): a far shot flies for
+//!   seconds, and a player who had stepped behind cover meanwhile lost its hit.
 //!   A blow is the same at its short range. A blast's hit (location -1) carries where it
 //!   went off (§26.37): the target near it (its explosion's radius) and not walled off
 //!   from it; a shot's blast (not a throw's or a mine's) where the shooter's shot could
-//!   reach from where it stood over the last moments. A thing (a car, a barrel) is looked
+//!   reach from where it stood lately or when it fired. A thing (a car, a barrel) is looked
 //!   for all over its collision and is no wall before itself ([`aims`], §26.283).
 //! - **Ammunition.** A shot's hit (a gun's: not a blow, not a throw) costs its share of the
 //!   weapon's Ammo Use (its rounds over its projectiles). It is paid out of what the player
@@ -60,7 +63,7 @@ use bevy::prelude::*;
 use fnv_sim::FormId;
 use nvf_play::combat::RelayedHit;
 use nvf_net::sessions::SessionId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// A shooter's eyes above its feet, standing and crouching, and a target's body above its
 /// feet (units) [design: about a person's; a ray to any of them is enough].
@@ -92,9 +95,16 @@ const BLAST_REACH_SLACK: f32 = 96.0;
 /// A blast's point is moved this far towards what it looks at before its ray, off the
 /// surface it went off on (units) [design].
 const BLAST_NUDGE: f32 = 24.0;
-/// How long a shot may fly before it goes off: the shooter's places this far back are
-/// looked from (seconds) [design: a rocket's flight].
-const BLAST_FLIGHT: f32 = 4.0;
+/// How long a player's places are kept, for its shots still in flight (seconds) [design:
+/// the slowest rocket, 1,550 units a second, over `ONLINE_SHOT_RANGE`: 11.6 s], and how
+/// often one is noted.
+const STOOD_FOR: f32 = 13.0;
+const STOOD_EVERY: f32 = 0.25;
+/// How far off the reckoned time of a shot a place may be (seconds) [design: the link's
+/// delay, the clip's own].
+const SHOT_AGE_SLACK: f32 = 0.5;
+/// Places nearer to each other than this are one to look from (units) [design].
+const SAME_SPOT: f32 = 32.0;
 /// A sneak attack: sneaking at least this long before it (seconds) [design: not crouched
 /// for the one hit].
 pub const SNEAK_SETTLE: f32 = 0.5;
@@ -111,6 +121,9 @@ const SAME_SHOT: f32 = 0.15;
 const SAME_SWING: f32 = 1.0;
 pub const POWER_GAP: f32 = 0.8;
 const POWER_FRESH: f32 = 2.5;
+
+/// Where someone stood, and when.
+type Trail = VecDeque<(f32, [f32; 3])>;
 
 /// Each player's paid rounds and the server's critical rolls (module notes).
 #[derive(Default)]
@@ -136,6 +149,9 @@ pub struct Hits {
     struck: BTreeMap<(u32, u32), f32>,
     /// Sneak attacks taken, by (attacker, target) actor: when the last began ([`SAME_SHOT`]).
     sneaked: BTreeMap<(u32, u32), f32>,
+    /// Where each player stood over the last [`STOOD_FOR`] seconds, as the server took its
+    /// moves (oldest first; [`Hits::stood`]).
+    stood: BTreeMap<SessionId, (nvf_net::net::Place, Trail)>,
 }
 
 impl Hits {
@@ -148,6 +164,38 @@ impl Hits {
         self.swings.retain(|id, _| here(*id));
         self.reloads.retain(|id, _| here(*id));
         self.power.retain(|id, _| here(*id));
+        self.stood.retain(|id, _| here(*id));
+    }
+
+    /// Player `id` stands at `feet` in `place` at `now`: a move the server took (one refused
+    /// is no place to shoot from). Another place starts over.
+    pub(in crate::online) fn stood(&mut self, id: SessionId, place: nvf_net::net::Place, feet: [f32; 3], now: f32) {
+        let (was, list) = self.stood.entry(id).or_insert_with(|| (place, VecDeque::new()));
+        if *was != place {
+            *was = place;
+            list.clear();
+        }
+        if list.back().is_none_or(|(t, _)| now - t >= STOOD_EVERY) {
+            list.push_back((now, feet));
+        }
+        while list.front().is_some_and(|(t, _)| now - t > STOOD_FOR) {
+            list.pop_front();
+        }
+    }
+
+    /// Where player `id` stood when a shot of `speeds` (slowest and fastest, units a second)
+    /// that reached `point` at `now` left it, newest first: each place its way from which
+    /// takes about the time since it was there. None for a shot of no known speed.
+    fn shot_from(&self, id: SessionId, point: [f32; 3], speeds: Option<(f32, f32)>, now: f32) -> Vec<[f32; 3]> {
+        let (Some((slow, fast)), Some((_, list))) = (speeds, self.stood.get(&id)) else { return Vec::new() };
+        list.iter()
+            .rev()
+            .filter(|(t, p)| {
+                let (age, way) = (now - t, dist(*p, point));
+                age >= way / fast - SHOT_AGE_SLACK && age <= way / slow + SHOT_AGE_SLACK
+            })
+            .map(|(_, p)| *p)
+            .collect()
     }
 
     /// Player `id`'s state as it came (§26.37): when it began sneaking, its newest attack
@@ -372,7 +420,9 @@ pub(in crate::online) fn judge(
                 return Err(("hit", format!("blast of {name} on {}: a wall between the blast and it", h.target)));
             }
             if !thrown {
-                let from: Vec<[f32; 3]> = history.iter().filter(|(t, _)| now - t <= BLAST_FLIGHT).map(|(_, s)| s.feet).chain(shooter_at).collect();
+                let mut from: Vec<[f32; 3]> = shooter_at.into_iter().chain(history.iter().rev().map(|(_, s)| s.feet)).collect();
+                from.extend(hits.shot_from(session, point, shot_speeds(&c.forms, &ws), now));
+                let from = spots(from);
                 let reached = from.iter().any(|f| EYES.iter().any(|e| !super::authority::walled(phys, space, [f[0], f[1], f[2] + e], point, SIGHT_SLACK, false, Some(h.target))));
                 if !from.is_empty() && !reached {
                     return Err(("hit", format!("blast of {name} on {}: it went off where the player's shot could not reach", h.target)));
@@ -380,8 +430,13 @@ pub(in crate::online) fn judge(
             }
         }
     } else if let (Some(phys), Some(space), Some(from)) = (phys, space, shooter_at) {
-        // Sight: from its eyes to the target's body, now or lately.
-        if !places.is_empty() && out_of_sight(phys, space, from, h.target, &places) {
+        // Sight: from its eyes to the target's body, now or lately; a shot at an actor also
+        // from where it stood when it fired.
+        let mut from = vec![from];
+        if let (false, false, Some(t)) = (melee, object, places.last()) {
+            from.extend(hits.shot_from(session, *t, shot_speeds(&c.forms, &ws), now));
+        }
+        if !places.is_empty() && spots(from).into_iter().all(|f| out_of_sight(phys, space, f, h.target, &places)) {
             return Err(("hit", format!("{} with {name}: a wall between the player and it", h.target)));
         }
     }
@@ -542,6 +597,27 @@ pub(in crate::online) fn judge(
 
 fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// `all` without those within [`SAME_SPOT`] of one before them: no ray is cast twice from
+/// where a player stood still.
+fn spots(all: Vec<[f32; 3]>) -> Vec<[f32; 3]> {
+    let mut out: Vec<[f32; 3]> = Vec::new();
+    for p in all {
+        if out.iter().all(|o| dist(*o, p) >= SAME_SPOT) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The slowest and the fastest (units a second) a shot of `w` flies, with any ammunition it
+/// takes and its mods; `None` when it fires nothing of a known speed.
+fn shot_speeds(forms: &fnv_combat::data::CombatForms, w: &fnv_combat::data::WeaponStats) -> Option<(f32, f32)> {
+    let of = |ammo| forms.chain_with(FormId(0), w, ammo).projectile.and_then(|p| forms.projectiles.get(&p)).map(|p| p.speed).filter(|s| *s > 0.0);
+    let (slow, fast) = forms.ammo_choices(w).into_iter().map(Some).chain([None]).filter_map(of).fold((f32::INFINITY, 0.0f32), |(a, b), s| (a.min(s), b.max(s)));
+    let mult = w.projectile_speed_mult.unwrap_or(1.0);
+    (fast > 0.0).then_some((slow * mult.min(1.0), fast * mult.max(1.0)))
 }
 
 /// The widest explosion of what `w` fires or throws, with any ammunition it takes.
@@ -854,6 +930,31 @@ mod tests {
         assert_eq!(h.foes(by, 25.0).collect::<Vec<_>>(), [npc]);
         assert_eq!(h.foes(npc, 25.0).collect::<Vec<_>>(), [by], "whoever struck");
         assert_eq!(h.foes(by, 31.0).count(), 0);
+    }
+
+    /// A far shot is judged from where the player stood when it left (§26.309), not from
+    /// anywhere it has been since.
+    #[test]
+    fn a_far_shot_is_looked_at_from_where_it_was_fired() {
+        use nvf_net::net::Place;
+        let (mut h, p) = (Hits::default(), Place::Exterior(1));
+        // Stood at 0 until 2 s, then ran aside at 400 units a second.
+        for i in 0..=100 {
+            let t = i as f32 * 0.1;
+            h.stood(who(1), p, [0.0, (t - 2.0).max(0.0) * 400.0, 0.0], t);
+        }
+        // A rocket over 9,300 units flies 6 s: come at 8 s, it left at 2 s.
+        let from = h.shot_from(who(1), [9300.0, 0.0, 0.0], Some((1550.0, 1550.0)), 8.0);
+        assert!(from.iter().any(|f| f[1] < 1.0), "where it fired: {from:?}");
+        assert!(from.iter().all(|f| f[1] < 400.0), "not where it ran to since: {from:?}");
+        // A bullet's way takes no time to speak of: the last moment alone.
+        let from = h.shot_from(who(1), [9300.0, 3200.0, 0.0], Some((53_000.0, 53_000.0)), 10.0);
+        assert!(!from.is_empty() && from.iter().all(|f| f[1] > 2800.0), "{from:?}");
+        assert!(h.shot_from(who(1), [9300.0, 0.0, 0.0], None, 8.0).is_empty(), "no known speed");
+        // Another place starts over.
+        h.stood(who(1), Place::Interior(7), [0.0; 3], 10.5);
+        assert!(h.shot_from(who(1), [9300.0, 0.0, 0.0], Some((1550.0, 1550.0)), 12.0).is_empty());
+        assert_eq!(spots(vec![[0.0; 3], [10.0, 0.0, 0.0], [100.0, 0.0, 0.0]]).len(), 2);
     }
 
     /// The kind loaded: the one spent last, unknown after a reload since (§26.37).

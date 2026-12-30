@@ -6,6 +6,15 @@ pub(super) struct Launch {
     pub projectile: Option<ProjectileStats>,
 }
 
+impl Launch {
+    /// A player's shot on an online server flies on to [`super::ONLINE_SHOT_RANGE`].
+    pub fn fly_far(&mut self) {
+        if let Some(p) = self.projectile.as_mut() {
+            p.range = super::online_range(p.range);
+        }
+    }
+}
+
 pub(super) fn resolve(forms: &CombatForms, chain: &ShotChain, game: Option<&fnv_game::Game<'_>>) -> Launch {
     let mut chain = chain.clone();
     if let Some(game) = game {
