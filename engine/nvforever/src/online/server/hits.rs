@@ -10,7 +10,7 @@
 //!   the server's copies of those may stand otherwise): to the target's body now or where it
 //!   stood over the last moments (lag compensation), from standing or crouching height.
 //!   From where the shooter stands now, or stood when the shot must have left (its way
-//!   over its projectile's speed, [`Hits::shot_from`], §26.309): a far shot flies for
+//!   over its projectile's speed, [`Hits::shot_from`], §26.314): a far shot flies for
 //!   seconds, and a player who had stepped behind cover meanwhile lost its hit.
 //!   A blow is the same at its short range. A blast's hit (location -1) carries where it
 //!   went off (§26.37): the target near it (its explosion's radius) and not walled off
@@ -932,7 +932,7 @@ mod tests {
         assert_eq!(h.foes(by, 31.0).count(), 0);
     }
 
-    /// A far shot is judged from where the player stood when it left (§26.309), not from
+    /// A far shot is judged from where the player stood when it left (§26.314), not from
     /// anywhere it has been since.
     #[test]
     fn a_far_shot_is_looked_at_from_where_it_was_fired() {

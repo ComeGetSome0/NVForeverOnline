@@ -1322,7 +1322,7 @@ const AIM_REACH: f32 = 100_000.0;
 /// How far a player's long shots fly on an online server, units (some 257 m): to the far
 /// corner of the 5 x 5 cells whose actors a player's game draws and the server sends it
 /// (17,378), so whoever is seen can be hit [design: the owner, 2026-12-30: a longer range
-/// for the damage; online-server.md §26.309].
+/// for the damage; online-server.md §26.314].
 pub const ONLINE_SHOT_RANGE: f32 = 18_000.0;
 /// The PROJ Range from which a projectile is a long shot: a plain bullet's, bolt's or
 /// rocket's own [observed: 10,000 in 115 of the 144 PROJ of FalloutNV.esm and its five
@@ -7889,7 +7889,7 @@ mod tests {
         assert!(!keeps_condition(FormId(0x000F5704), true));
     }
 
-    /// §26.309: online a plain bullet's or rocket's Range is lengthened, no other's.
+    /// §26.314: online a plain bullet's or rocket's Range is lengthened, no other's.
     #[test]
     fn long_shots_alone_fly_far_online() {
         assert_eq!(online_range(10_000.0), ONLINE_SHOT_RANGE, "a bullet, a missile");

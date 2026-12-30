@@ -16413,8 +16413,6 @@ the item has its name, icon and model; it is given by an answer, cannot be dropp
 
 ### 26.311 Ash and goo piles go, and no body lies beside one (2026-12-30, claude/project-thread-guz4fj)
 
-(The number is provisional: sibling branches of the same day may have it too.)
-
 **Reported** (the owner, 2026-12-30): piles of ash are not removed. The same day, told that a body is still drawn beside its pile: where there is a pile, there must be no body.
 
 **Cause** [from the code]: the pile an energy weapon's critical kill leaves (`AttachAshPile`) had no time of its own. It went only when its NPC was made anew, so after `npc-hours` or `unique-hours` (72 game hours, 2.4 real ones at the server's time scale of 30), and never when
@@ -16478,7 +16476,7 @@ the call is no longer read from the save.
 For the live check: in the saloon of an existing world the back hall's east end is empty and the log says once for each piece `drink table: the arm-wrestling .. of before is taken away`; a second start does not say it again; the settler sits at the bar; the bottle on the counter still
 starts the drinking contest; a slot machine and a blackjack table still end in their end views; name tags are drawn; Space stands a seated player up.
 
-### 26.309 A player's shots reach 18,000 units (2026-12-30)
+### 26.314 A player's shots reach 18,000 units (2026-12-30, claude/project-thread-6b7g6m)
 
 The owner asked for a longer range at which damage registers. The same day's client log has players trading rockets over 5,000 to 9,700 units.
 
