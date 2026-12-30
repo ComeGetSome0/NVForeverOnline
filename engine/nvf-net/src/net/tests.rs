@@ -1643,6 +1643,65 @@ fn items_come_once_and_in_order_through_loss_copies_and_reordering() {
     assert!(!heard[0].iter().any(|e| matches!(e, Event::Left(_) | Event::Overflow { .. })));
 }
 
+/// A guest that does not hear its host sends it none of its reliable items (before, all
+/// that waited went again every `RESEND`, more with each one queued: 350 KB/s by the end
+/// of a 2-minute drop): its Hello and its states go on as in play. Once the host is heard
+/// again, what waited comes, once and in order (online-server.md §26.317).
+#[test]
+fn a_lost_host_is_sent_no_reliable_items() {
+    let net = SimNet::new();
+    let (mut host, mut guests) = sim_world(&net, 1, &[], Noise::default());
+    let id = guests[0].id().unwrap();
+    guests[0].set_state(state(1.0));
+    let ends = [host.local_addr().unwrap(), host.peer_addr(id).unwrap()];
+    for end in ends {
+        net.set_noise(Some(end), Noise { loss: 1.0, ..Noise::default() });
+    }
+    // An item of 1000 bytes a second, for 65 s with the link cut.
+    let mut at_loss = None;
+    for second in 0..65u32 {
+        guests[0].send_reliable(None, state_item(second, 1000));
+        let heard = step_all(&net, &mut host, &mut guests, 100);
+        assert!(state_numbers(&heard[0], id).is_empty());
+        if heard[1].contains(&Event::HostLost) {
+            at_loss = Some((second, guests[0].traffic()[0]));
+        }
+    }
+    let (second, before) = at_loss.expect("the host was never lost");
+    let after = guests[0].traffic()[0];
+    assert_eq!(after.resent, before.resent, "nothing goes again to a host not heard");
+    let a_second = (after.sent - before.sent) / u64::from(64 - second);
+    assert!((500..8_000).contains(&a_second), "{a_second} bytes a second");
+    assert_eq!(after.pending, 65);
+    for end in ends {
+        net.set_noise(Some(end), Noise::default());
+    }
+    let heard = step_all(&net, &mut host, &mut guests, 100);
+    assert!(heard[1].contains(&Event::HostBack));
+    assert_eq!(state_numbers(&heard[0], id), (0..65).collect::<Vec<_>>());
+    assert_eq!(guests[0].traffic()[0].pending, 0);
+}
+
+/// A host that is heard but takes nothing (only the way to it is cut) is not lost: the
+/// guest sees how long its items have waited, and nothing once they are taken
+/// (online-server.md §26.317).
+#[test]
+fn a_host_that_takes_nothing_is_seen() {
+    let net = SimNet::new();
+    let (mut host, mut guests) = sim_world(&net, 1, &[], Noise::default());
+    let end = host.local_addr().unwrap();
+    assert_eq!(guests[0].unanswered(net.now()), None);
+    net.set_noise(Some(end), Noise { loss: 1.0, ..Noise::default() });
+    guests[0].send_reliable(None, state_item(0, 100));
+    let heard = step_all(&net, &mut host, &mut guests, 300);
+    assert!(!heard[1].contains(&Event::HostLost));
+    assert!(guests[0].unanswered(net.now()).is_some_and(|w| w >= Duration::from_millis(2900)));
+    net.set_noise(Some(end), Noise::default());
+    let heard = step_all(&net, &mut host, &mut guests, 50);
+    assert_eq!(state_numbers(&heard[0], guests[0].id().unwrap()), vec![0]);
+    assert_eq!(guests[0].unanswered(net.now()), None);
+}
+
 /// A large first state (1.2 MB, 12,000 items) to a player that just joined, while
 /// twenty more join at once on a lossy network: it all comes, the queue empties.
 #[test]

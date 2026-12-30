@@ -15,7 +15,9 @@
 //! *lost*: its slot, id and player stay, and it is dropped only after [`GRACE`]. A guest
 //! that stops hearing the host keeps sending Hello with its session token, and the host
 //! gives a known token its old id back, from whatever address it now comes from (a
-//! Wi-Fi blip, a router that changed the port). Only a deliberate Bye drops a peer at once,
+//! Wi-Fi blip, a router that changed the port). Neither side sends the other's reliable
+//! items (`crate::rel`) while it is lost: they wait, and go once it is heard again
+//! (online-server.md §26.317). Only a deliberate Bye drops a peer at once,
 //! or its game started again: a Hello that follows no stream (`epoch` 0) from another
 //! address than a guest's that had spoken is a new game with the old one's token (a crash,
 //! a stopped process), and what the old one was in the middle of went with it. The old one
@@ -1339,6 +1341,13 @@ impl Session {
         }
     }
 
+    /// How long a guest's reliable items have waited with none of them acknowledged (`None`:
+    /// nothing waits, or the host is lost and nothing goes). A host that is heard but takes
+    /// nothing (its game's frame stands still, only the way there is cut) shows here.
+    pub fn unanswered(&self, now: Instant) -> Option<Duration> {
+        self.rel.stalled_for(now)
+    }
+
     /// Ticks whose receiving stopped short so far (module notes: [`EVENTS_HELD`],
     /// [`RECEIVE_BUDGET`]).
     pub fn deferred_ticks(&self) -> u64 {
@@ -1666,7 +1675,11 @@ impl Session {
             for (msg, addr) in out {
                 self.sock_send(&msg, addr);
             }
-        } else if let (Some(epoch), Role::Guest { host: Some(host), id: Some(_), .. }) = (self.host_epoch, &self.role) {
+        } else if let (Some(epoch), Role::Guest { host: Some(host), id: Some(_), host_lost: false, .. }) = (self.host_epoch, &self.role) {
+            // Not to a host it does not hear, as the host's go to no lost guest: all that
+            // waited went again every `RESEND`, 350 KB/s by the end of a 2-minute drop
+            // (online-server.md §26.317). Its Hello and its states go on, and what waited
+            // goes at once when the host is heard.
             let host = *host;
             for (lane, frame) in self.rel.frames(now, REL_PACKETS) {
                 self.sock_send(&Msg::Rel { epoch, lane: lane as u8, frame }, host);
@@ -2928,6 +2941,11 @@ impl Link {
     /// [`Session::queues`], now.
     pub fn queues(&self) -> Vec<Queues> {
         self.with(|s| s.queues(Instant::now()))
+    }
+
+    /// [`Session::unanswered`], now.
+    pub fn unanswered(&self) -> Option<Duration> {
+        self.with(|s| s.unanswered(Instant::now()))
     }
 
     /// [`Session::set_limits`].

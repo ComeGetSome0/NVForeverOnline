@@ -16527,3 +16527,36 @@ Older than the batch: `fnv-game`'s `player_ref_guard` and `save_pairs` (`care_li
 **Not checked**: the log's line about the table taken out (26.313), not seen at the first start either, though the table was gone; a dealer of the Tops that opened no game when used at his table (blackjack was opened by a test command; not compared with batch 47); a quest farm's reset with a pile lying; a world saved by an older build with piles in it; an item of one's own lying in the world; a heavy gun's hit on a player beyond 10,000 units (its spread is too wide to try for); the pictures of a dead one without its bar through the scope.
 
 **Open**, older than the batch: a member of the crew that puts on faction armour after it has joined leaves the notice open; the word "Search" of the prompt is English in a Russian game; a pile among rocks may fall through the ground or lie inside one, a killed one's blast throws it 100 to 200 units; one blast over more than six bodies loses the rest to the limit of hits a second.
+
+### 26.317 A client that lost its server does not flood it (2026-12-31, claude/project-thread-zlucdq-silent-link)
+
+The second of the three tasks on performance (the first: 26.316). The review of the logs had found a client sending 350 KB/s while its connection was down.
+
+**What happened** [observed in the client's log of 2026-12-30; the cause in the code]: the server went silent and the client counted it lost after 4 s. In play this client sends about 5 KB/s. In the next two minutes it sent more and more, 18.8 KB/s at first and 350 KB/s at the end, until it gave up.
+
+- What waits for an acknowledgement goes again every 150 ms (`rel::RESEND`), all of it. The server stops that for a player it does not hear; a client went on for a server it did not hear.
+- Every 3 s the client put another digest of what it holds round its player on the same stream, 1 to 2 KB, though the ones before it had not gone through. After two minutes some 40 of them went again seven times a second.
+
+It matters most when a server is started again: every client that waits for it does the same at once.
+
+**Now**:
+
+- A client sends none of its reliable items to a server it does not hear (`Session::tick`). Its Hello twice a second and its states 20 times a second go on, and by them it is found again; what waited then goes at once, in order. Chat, trades and the like are not lost, as before.
+- It makes no digest while the server is lost, and none while its items have waited a second with nothing acknowledged (`Session::unanswered`; the server is heard but takes nothing: its frame stands still, or only the way to it is cut). The next goes 3 s after that ends. One an arrival asks for goes still, for the arrival's ask follows it on the stream (`replication::digest_due`).
+
+**Measured** on the simulated network (`SimNet`), a client with 160 references in its digest, not live:
+
+| | before | now |
+| --- | --- | --- |
+| link cut both ways for 110 s, at the end | 285 KB/s | 2.7 KB/s, as in play |
+| the same, the first 5 s (4 of them not yet counted as lost) | 16 KB/s | 10 KB/s |
+| only the way to the server cut | 285 KB/s | 12 KB/s |
+| 20 clients, their server away for a minute, together | 3.7 MB/s | 54 KB/s |
+
+**Not changed**: the resend time itself stays 150 ms whatever the way takes, so a player whose round trip is longer than that has everything sent twice in ordinary play, both ways. A resend time that follows the measured round trip would mend that [design, not done].
+
+No protocol or database change. The clients need the build; an old client floods as before.
+
+**Checked**: Clippy (`-D warnings`, all targets) of `nvf-net` and `nvforever`. Tests written: `a_lost_host_is_sent_no_reliable_items` and `a_host_that_takes_nothing_is_seen` (nvf-net), whose steps were run in a program of their own and pass (the first fails on the code before), and `a_lost_server_is_told_no_digest` (nvforever), not run.
+
+**For the batch**: a client in the world, the server's process stopped for a minute and started again: `replication perf` of the client says `sent` of a few KB/s all the while, the player is back by itself and stands where it stood. The same with the client's network cut for 20 s and put back: a chat line written meanwhile comes to the others once.
