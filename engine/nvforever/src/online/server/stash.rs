@@ -254,6 +254,11 @@ pub fn share_containers_server(
             if !orphans.is_empty() {
                 warn!("stash: {} containers' rows name a run-time number no container has now (kept in the database, not used): {}", orphans.len(), orphans.join(" "));
             }
+            // The mines players had put down are not kept (§26.306).
+            let mines = nvf_play::mines::clear_laid(sim);
+            if mines > 0 {
+                info!("mines: {mines} put down by players before the restart taken away");
+            }
             // And the loose references the players' hands changed (§26.45).
             if let Some((rows, seeded)) = chars.characters.take_kept_loose() {
                 let out = super::server::loose::restore(&mut super::server::loose::Live { world: &mut sim.world }, &rows, seeded);

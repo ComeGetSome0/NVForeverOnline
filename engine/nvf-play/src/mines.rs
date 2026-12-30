@@ -144,6 +144,19 @@ pub fn put_down(sim: &mut SimState, owner: FormId, cell: Option<FormId>, l: Laid
     Ok(id)
 }
 
+/// Take away the mines and charges players put down before the server's world came back
+/// from its file: their owners' stand-ins are gone with that run, so they would be nobody's
+/// and hurt whomever they meet, their own player too. Gives how many.
+pub fn clear_laid(sim: &mut SimState) -> usize {
+    let world = &sim.world;
+    let laid: Vec<FormId> = world
+        .changed()
+        .filter(|(id, s)| id.is_dynamic() && !s.deleted() && s.extra.owner.is_some_and(|o| o.is_dynamic()) && world.forms.sig(s.base) == Some(*b"PROJ"))
+        .map(|(id, _)| id)
+        .collect();
+    laid.into_iter().filter(|&id| sim.world.set_deleted(id, true).is_ok()).count()
+}
+
 /// A point's distance from an actor's upright body, feet to head.
 /// The Contact Mines tweak: a mine this close to an actor's upright axis (game units)
 /// is stood on, and goes off with no fuse [design: docs/design/tweaks.md]; about a body's half width, our choice.
@@ -315,7 +328,8 @@ pub(crate) fn tick(
             let owner = sim.world.peek(id).and_then(|r| r.extra.owner).or_else(|| sim.refs.get(id).and_then(|r| r.owner));
             let radius = m.rules.trigger_radius(&p, exterior);
             let rt = script.as_deref().and_then(|s| s.rt.as_ref());
-            let spared = |rt: &crate::script::Runtime, a: FormId| m.players_spared && rt.game.is_online_actor(a) && owner.is_some_and(|o| rt.game.is_online_actor(o));
+            // (One whose player left has an owner no game knows any more: still a player's.)
+            let spared = |rt: &crate::script::Runtime, a: FormId| m.players_spared && rt.game.is_online_actor(a) && owner.is_some_and(|o| rt.game.is_online_actor(o) || (id.is_dynamic() && o.is_dynamic()));
             let near: Vec<(FormId, f32)> = bodies
                 .iter()
                 .filter(|b| !server || places.get(&b.0).copied() == place.map(|p| p.0))
