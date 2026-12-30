@@ -107,6 +107,7 @@ pub(super) fn add(app: &mut App) {
         // A player's movement run on the server (`predict`, §18.2), before its stand-in is
         // put where the server holds it.
         .add_systems(Update, predict_server.after(take_events).before(stand_ins))
+        .add_systems(Update, stand_in_spaces.after(stand_ins))
         .add_systems(Update, server_setup.before(nvf_play::PlaySet::Scripts))
         // Persisted: the operations' writes that came back from the database's thread and
         // their answers sent, the gifts waiting for a character given (`ops`, stage 4).

@@ -289,6 +289,23 @@ fn predict_server(time: Res<Time>, mut online_state: ResMut<OnlineState>, sessio
     predict::server(&mut online_state, &sessions, phys, time.elapsed_secs(), |phys, place| space_for(phys, here, place));
 }
 
+/// A server's stand-ins' bodies in the physics space of the place each one is in, as every
+/// other actor's are (`PhysState::add_npc_in`): a shot flies in one space and meets nobody
+/// of another, so while they were left in the played one no bullet of an NPC or a trap
+/// ever hit a player inside a building (online-server.md §26.308). One whose steps this
+/// server runs has it from there (`predict`).
+fn stand_in_spaces(online_state: Res<OnlineState>, sessions: Res<crate::online::Sessions>, phys: Option<ResMut<nvf_play::phys::PhysState>>, sim: Option<Res<nvf_play::sim::SimState>>, script: Option<Res<nvf_play::script::ScriptState>>) {
+    let (Some(mut phys), Some(sim), Some(rt)) = (phys, sim, script.as_deref().and_then(|s| s.rt.as_ref())) else { return };
+    let run_here: Vec<FormId> = online_state.peers.slots().filter(|(id, _)| sessions.session(*id).is_some_and(|s| phys.remote.contains_key(&s.key()))).filter_map(|(_, p)| p.actor).collect();
+    for &r in rt.game.online_actors.keys().filter(|r| !run_here.contains(r)) {
+        let space = phys.space_of_reference(&sim.world, r);
+        if phys.world.actor_space(r.0) != space {
+            debug!("online: the body of {r} is in space {space} now");
+            phys.world.set_actor_space(r.0, space);
+        }
+    }
+}
+
 /// A player's steps sent and the server's answers taken (`predict`, §18.2). A predicting
 /// player's physics runs at the server's rate (`predict::RATE`).
 fn predict_client(mut commands: Commands, time: Res<Time>, mut online_state: ResMut<OnlineState>, mut phys: Option<ResMut<nvf_play::phys::PhysState>>, loc: Option<Res<Location>>, forced: Option<Res<nvf_play::phys_rate::ForcedRate>>) {
