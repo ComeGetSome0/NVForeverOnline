@@ -1,0 +1,4 @@
+# Accounts and passwords of the members, and a run's own files.
+members/
+orders.txt
+__pycache__/

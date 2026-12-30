@@ -842,6 +842,10 @@ pub(crate) struct SeenPlayer {
     pub name: String,
     pub place: Place,
     pub feet: [f32; 3],
+    /// Its view (radians; 0 north, clockwise) and its flags (`nvf_net::net::flag`).
+    pub yaw: f32,
+    pub pitch: f32,
+    pub flags: u8,
     /// Its actor in this game's world (a server's stand-in, else its puppet's reference).
     pub actor: Option<FormId>,
 }
@@ -1164,7 +1168,7 @@ impl OnlineState {
             .peers
             .values()
             .filter(|p| !p.lost)
-            .filter_map(|p| p.samples.back().map(|(_, s)| SeenPlayer { name: p.name.clone(), place: s.place, feet: s.feet, actor: p.actor.or(Some(FormId(p.reference()))) }))
+            .filter_map(|p| p.samples.back().map(|(_, s)| SeenPlayer { name: p.name.clone(), place: s.place, feet: s.feet, yaw: s.yaw, pitch: s.pitch, flags: s.flags, actor: p.actor.or(Some(FormId(p.reference()))) }))
             .collect();
         (self.server_name.clone(), self.server_heard(), others)
     }
