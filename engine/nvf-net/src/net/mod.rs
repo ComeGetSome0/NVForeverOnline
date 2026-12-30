@@ -276,10 +276,11 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// 217 (26.305, one fall for every game): bodies as they fall, the server's NPCs' and the
 /// players' own (`Msg::Falls`, kind 33). A game before it would drop them and go on with
 /// falls of its own.
-/// 218 (26.306, mines and traps): mines, charges, traps and gas clouds are the
-/// server's: a player's game tells the ones it lays, its detonator, its hand on a rigged thing and its shots at gas (`repl::Effect::MineLaid`,
-/// `Detonate`, `RigTouched`, `GasHit`), and is told the fuses, the trap's words and the harm
-/// (`MineLit`, `RigSays`, `Harmed`). A side of 217 would drop them.
+/// 218 (26.306, mines and traps): mines, charges, traps and gas clouds are the server's: a
+/// player's game tells the ones it lays, its detonator, its hand on a rigged thing and its
+/// shots at gas (`repl::Effect::MineLaid`, `Detonate`, `RigTouched`, `GasHit`), and is told
+/// the fuses, the trap's words and the harm (`MineLit`, `RigSays`, `Harmed`). A side of 217
+/// would drop them.
 pub const VERSION: u16 = 218;
 /// A game's state sent for this long with none newer is its last again: it is behind a
 /// loading screen, or stalled ([`more_flag::STILL`]) [design: longer than a slow frame].

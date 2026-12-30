@@ -16247,7 +16247,7 @@ Protocol **217** (216 is pull request 88's): the server and every player's game 
 
 ### 26.306 Mines, charges and rigged traps are the server's (2026-12-29, claude/project-thread-8v5fxn)
 
-Owner, 2026-12-29: "mines and traps must be synchronised too". Protocol **218** (216 is §26.303's, 217 §26.305's; the number and this note's are to be agreed in the batch), schema 17 as before. Server and players update together.
+Owner, 2026-12-29: "mines and traps must be synchronised too". Protocol **218** (216 is §26.303's, 217 §26.305's), schema 17 as before. Server and players update together.
 
 **What was wrong** [observed in the code]:
 
