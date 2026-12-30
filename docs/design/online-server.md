@@ -16329,3 +16329,43 @@ address, so five new members take two goes. Each member takes about 2 GB of memo
 
 **The first filming** (2026-12-30, live server): four members and four agents for some 45 minutes. One who came later ran in a crew of their own beside the first (`orders`, `others` and `first-place` in the settings keep the two apart, `orders` of a member tells
 `play.py` which file). That start emptied the shared `orders.txt` under the first crew, which then heard no more lines from it: fixed, checked only on a file.
+
+### 26.308 Batch 47: the goal "Use", vault doors and lifts, one fall for everybody, the server's mines and traps, the crew, live (2026-12-30, online/batch-47)
+
+Pull requests 88 to 92 in one branch (26.303 to 26.307). Protocol **218** (215 before), database schema **17** as before; the editor and the server speak version **13**. The server, every player's game and every author's editor are updated together.
+
+**Changed in the batch**:
+
+- **A skill asked for by a goal "Use" is read** (`94193f31e4`). The server gave the scripts a player's skills only within a talk, so a thing that asked for a skill refused everybody.
+- **A terminal counts as used once its menu is open** (`2d0d83a2dd`). One that turned the player away for Science counted too.
+- **A rigged trap knows who touched it** (`f09f0d4a79`). `IsActionRef player` compared the player's own number with the stand-in's and was never true: a bear trap said nothing, offered no button and hurt nobody (`Game::who_acts`).
+- **Mines players laid go with a restart** (`ff48a107ee`). They came back with the snapshot, against 26.306, with an owner nobody knew: they hurt their own player, and others with `pvp = off` too. They are taken away when the world comes back now; with `pvp = off`
+  a mine whose player has left is no player's trigger either.
+- **A follower goes on past a door that stays shut** (`79eb4a21d3`). A member of the crew stood for good at a hatch of a plugin at Goodsprings that the server did not open for it. After 7 s it walks on as if the door were open, and tries it again half a minute later.
+
+Two older bugs stood in the way of 26.306's rigged guns and are mended here:
+
+- **A thing's shot passes its own body** (`633b16dd87`). A rigged gun's first shot starts at its middle and hit the gun itself.
+- **Bullets hit players inside buildings** (`bf6018e011`). A stand-in's hit volumes stayed in the played physics space while a shot indoors flies in its building's own, so no bullet of an NPC, a turret or a trap had hurt a player indoors on a server; blows did. The
+  volumes follow the player's place now (`stand_in_spaces`). **This changes play: buildings with armed enemies are more dangerous than before.** The owner has not chosen it. The commit stands alone: `git revert bf6018e011` gives the old behaviour back, and rigged guns
+  indoors miss again.
+
+**Checked**: Clippy (`-D warnings`, all targets) of `nvf-play`, `nvforever`, `fnv-game`, `nvf-quests` and `nvf-editor`. In the cloud, before the fixes above: the tests of `nvf-net`, `nvf-lua`, `nvf-quests`, `nvf-editor`, `fnv-phys` and `fnv-script`, `nvforever`'s `online::` (320) and
+`nvf-play`'s of mines, combat, activation, physics, quick loot, triggers and pickpocketing (245) pass; `fnv-game` has two failures older than the batch (`player_ref_guard`, `save_pairs` `care_line`). Live, a server and two clients, restarted on the way:
+
+- **88** Things picked in the editor's "World" and published without a restart; a skill asked for refuses below and lets through above; a locked door counts once unlocked, a container by its window and by Quick Loot, the server's own switch and crate; each thing once, three quick presses too; a
+  party of two; the place kept over a restart.
+- **89** Vault 3 in and out by its panels, refused for 10 s after a hit; the gear doors of Vaults 19 and 11 seen by both; the lifts of Vault 22 and the Gomorrah, two floors each.
+- **90** Killed by a rifle, a shotgun, a hammer and a mini nuke (ten at once), outdoors, indoors and in another worldspace: the same pose at the same spot on both screens, also for a player who joins later. A corpse shot or blown again comes to rest at one spot. A player knocked down
+  by a blast, and a dead one, are seen so by the other.
+- **92** All ten items of 26.306's list: a mine laid by one is seen, ticks and blows once for both, spares its owner, takes an NPC with the XP to its owner, is disarmed by the other; with `pvp = off` the other walks over it. C-4; the mine field on the road to Nipton, walked on and shot; a bear trap
+  (box, disarming, refusal, the teeth's damage kept); a tripwire with its shotgun; the gas of Vault 11; a mine in one house of Nipton spares the player at the same spot in its twin. 21 mines laid at once: 14.8 ms of work a frame, 16.4 before them. No `mine`, `trap` or `gas` refusal.
+- **Bullets indoors** A robot's flamer and a rigged gun hurt the player once a hit, on its own screen too; a player outdoors at the same coordinates is hit by none of three shots, and is hit again once back inside; another player's shot indoors counts once.
+- **91** Two members and a third in a second crew beside: login and character making, following on foot and through a load door, orders by chat, by name, from the console and from `orders.txt`, which the first crew still hears once the second has started; geckos killed without an order; past the shut hatch after 7 s.
+- **Together** A vault's panel, a tripwire and a bear trap are the things of a "Use" goal, each counted once and the quest paid; a mine by a corpse in a house throws it to one spot on both screens; a client of protocol 215 is turned away. Ten netbots with both clients and the owner's plugins: 14.4 ms of work a frame, 13 to 16 in batch 46;
+  on a bare world, side by side with batch 46's program, 7.4 ms against 7.6. No panic, no new error.
+
+**Not checked**: a safe zone indoors under fire; the crew's numpad; an empty container by its own window; the tests written for 26.306 after the fix of `IsActionRef` (`online_rigs`).
+
+**Open**: `tools/terms/tests` finds 18 old names of online play, all from before the batch. The player's own C-4, mines and gas are the server's blasts now, so they no longer knock the player down. A crew member called with "ко мне" on ground its navmesh does not join takes the long way round. A client of an older protocol reads only "No answer from the server". Older than the batch: a
+destroyed thing's explosion is drawn twice by the clients (since 26.284); one blast over more than six bodies loses the rest to the limit of hits a second; a spawned ganger holds another gun on each client; the camera of a knocked-down player dips under the ground.
