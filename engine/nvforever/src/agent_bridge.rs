@@ -75,6 +75,10 @@ const REPLAN_SECS: f64 = 0.5;
 const REPLAN_UNITS: f32 = 48.0;
 /// A door is tried again after this long.
 const DOOR_SECS: f64 = 2.5;
+/// A follower tries a door that stays shut (a lock, or the server says so) this long, then
+/// goes on as if it were open, and tries it again only after the second time.
+const DOOR_GIVE_UP_SECS: f64 = 7.0;
+const DOOR_FORGET_SECS: f64 = 30.0;
 /// An emote that is left has this long for its getting up before the feet move.
 const EMOTE_EXIT_SECS: f64 = 1.7;
 /// A step that waits (a dialogue step, a screenshot) answers with an error after this long.
@@ -250,6 +254,8 @@ struct Follow {
     /// Stepping aside until then, to this side.
     dodge: Option<(f64, f32)>,
     door_tried: Option<(u32, f64)>,
+    /// The shut door it stands at, and since when.
+    door_held: Option<(u32, f64)>,
 }
 
 /// What the last task (a walk) came to.
@@ -583,6 +589,7 @@ fn run(r: &Incoming, now: f64, bridge: &mut AgentBridge, here: &mut Here, screen
                 caught: 0,
                 dodge: None,
                 door_tried: None,
+                door_held: None,
             });
             ok(json!({ "following": true }))
         }
@@ -1062,7 +1069,9 @@ fn follow_step(now: f64, dt: f32, w: &mut Follow, bridge: &mut AgentBridge, here
     let dir = match w.follower.as_mut().map(|f| f.steer(feet)) {
         Some(Steer::Walk { dir, .. }) => dir,
         Some(Steer::OpenDoor { door, .. }) => {
-            if out.doors.as_ref().and_then(|d| d.is_open(door)) == Some(true) {
+            let since = w.door_held.filter(|&(d, t)| d == door && now - t < DOOR_FORGET_SECS).map_or(now, |(_, t)| t);
+            w.door_held = Some((door, since));
+            if out.doors.as_ref().and_then(|d| d.is_open(door)) == Some(true) || now - since > DOOR_GIVE_UP_SECS {
                 if let Some(f) = w.follower.as_mut() {
                     f.door_opened();
                 }
