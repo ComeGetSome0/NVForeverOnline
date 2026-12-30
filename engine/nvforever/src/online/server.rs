@@ -57,6 +57,7 @@ pub(super) mod party;
 pub(super) mod plugin_sync;
 pub(super) mod stash;
 pub(super) mod terminals;
+pub(super) mod traps;
 pub(super) mod voice;
 pub(super) mod chat;
 pub(super) mod gm;
@@ -155,6 +156,9 @@ pub(super) fn add(app: &mut App) {
                 zones::safe_zones_server,
                 standing::standing_server.before(nvf_play::PlaySet::Scripts),
                 replication::loose_server,
+                // Mines, charges, rigged traps and gas clouds (`traps`, §26.306), after the
+                // drops (a mine's item taken before it is laid).
+                traps::traps_server.after(replication::loose_server).before(nvf_play::PlaySet::Scripts),
                 // Its operator's commands and its status line (`admin`, §26).
                 admin::admin,
             )
@@ -175,7 +179,7 @@ pub(super) fn add(app: &mut App) {
         // (`progress`, after this) are kept by the next frame's commit.
         .add_systems(Update, (characters::keep_characters, (placed::placed_server, snapshot::take_snapshots)).chain().in_set(Commit))
         // Replicate: what the stream carries of this frame, before it is written.
-        .add_systems(Update, (replication::dismember_out, replication::broken_out, replication::grass_fire_out, replication::corpses_out, replication::falls_out).before(replication::replicate).in_set(Replicate))
+        .add_systems(Update, (replication::dismember_out, replication::broken_out, replication::grass_fire_out, replication::corpses_out, replication::falls_out, traps::traps_out).before(replication::replicate).in_set(Replicate))
         // §26.63: the server's Lua scripts, after the world's frame and before it is kept.
         .add_systems(Update, scripting::scripts_server.after(Simulate).before(Commit))
         .add_systems(Last, leave::host_ends);

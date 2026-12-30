@@ -247,10 +247,10 @@ fn blasts(mut sim: ResMut<SimState>, mut script: Option<ResMut<ScriptState>>, mu
         } else {
             "it lives, the explosion does not hurt its kind"
         };
-        let at = sim.world.peek(b.victim).map(|s| s.pos);
+        let (at, cell) = sim.world.peek(b.victim).map(|s| (s.pos, s.cell)).unzip();
         match (live_explosive(&c, b.item), at) {
             (Some(e), Some(p)) => {
-                c.mine_explodes(e, [p[0], p[1], p[2] + DESTRUCTION_BLAST_HEIGHT], Some((FormId::PLAYER_REF, b.item)));
+                c.mine_explodes(e, [p[0], p[1], p[2] + DESTRUCTION_BLAST_HEIGHT], cell.flatten(), Some((FormId::PLAYER_REF, b.item)));
                 info!("pickpocket: {} explodes in {}'s pocket: {fate}", item_name(&sim, b.item), b.victim);
             }
             _ => info!("pickpocket: {} explodes in {}'s pocket: {fate} (no explosion drawn)", item_name(&sim, b.item), b.victim),

@@ -34,6 +34,12 @@
 //!   it blinks once set off; hypothesis: which part shows when].
 //! - **DisableAllMines** (Fallout 3's): the live mines of the player's cell are disabled
 //!   at once, a burning fuse with them (`fnv_game::functions::fo3`).
+//! - **Online** (docs/design/online-server.md §26.306): the mines are the server's. A
+//!   player's game (`Mines::guest`) sets none off and places none: those its player threw
+//!   go to the server ([`Laid`]), which puts them in its world, watches every place its
+//!   players are in (each mine only the actors of its own) and tells each fuse that starts
+//!   ([`Lit`]). The players' games tick and blink it; the mine goes when the server's does,
+//!   with the server's blast.
 //! - Not built: NPCs putting mines down, NPCs seeing and avoiding mines, the HUD's mine
 //!   marker, mines owned by an actor base (XOWN naming an NPC_).
 
@@ -69,9 +75,19 @@ pub struct Mines {
     /// The weapons that are mines (their projectile is one).
     items: HashSet<FormId>,
     placed: Vec<FormId>,
-    /// Mines to set off at once (a failed disarm under the player's Disarm Requires
-    /// Skill tweak) [design: docs/design/tweaks.md].
-    pub set_off: Vec<FormId>,
+    /// Mines to set off at once, and by whom (a failed disarm under the player's Disarm
+    /// Requires Skill tweak) [design: docs/design/tweaks.md].
+    pub set_off: Vec<(FormId, FormId)>,
+    /// This game is an online server's player's: its mines are the server's (module notes).
+    pub guest: bool,
+    /// An online server's with Friendly Fire off: no player sets off another's mine, which
+    /// would do it no harm.
+    pub players_spared: bool,
+    /// A guest's: the mines and charges its player put down, for the server.
+    pub laid: Vec<Laid>,
+    /// Fuses: those started here since the last look (an online server's, for its
+    /// players), or the server's to burn here (a guest's).
+    pub fuses: Vec<Lit>,
     rules: MineRules,
     /// Mines whose fuse burns.
     burning: HashMap<FormId, Burning>,
@@ -84,6 +100,24 @@ pub struct Mines {
     /// The game's DisableAllMines count last acted on.
     disabled_count: u64,
 }
+
+/// A mine or a charge a player's throw put down: its PROJ, where, and its heading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Laid {
+    pub proj: FormId,
+    pub at: V3,
+    pub heading: f32,
+}
+
+/// A mine whose fuse burns from now, `secs` long.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lit {
+    pub mine: FormId,
+    pub secs: f32,
+}
+
+/// The fuses kept for nobody at most (a server with no player to tell).
+const FUSES_MAX: usize = 256;
 
 struct Burning {
     fuse: Fuse,
@@ -101,6 +135,13 @@ impl Mines {
     pub fn is_live(&self, mine: FormId) -> bool {
         self.live.contains_key(&mine)
     }
+}
+
+/// Put mine or charge `l` of `owner` in the world in `cell`: a reference, armed at once.
+pub fn put_down(sim: &mut SimState, owner: FormId, cell: Option<FormId>, l: Laid) -> Result<FormId, String> {
+    let id = sim.world.place(l.proj, cell, l.at, [0.0, 0.0, l.heading], 1).map_err(|e| e.to_string())?;
+    sim.world.get(id).map_err(|e| e.to_string())?.extra.owner = Some(owner);
+    Ok(id)
 }
 
 /// A point's distance from an actor's upright body, feet to head.
@@ -142,9 +183,9 @@ pub(crate) fn tick(
 ) {
     let dt = time.delta_secs();
     let m = &mut *mines;
-    for id in std::mem::take(&mut m.set_off) {
-        info!("mines: mine {id} set off by a failed disarm (tweak)");
-        m.burning.insert(id, Burning { fuse: Fuse::new(0.0), by: Some(FormId::PLAYER_REF) });
+    for (id, by) in std::mem::take(&mut m.set_off) {
+        info!("mines: mine {id} set off by {by}'s failed disarm (tweak)");
+        m.burning.insert(id, Burning { fuse: Fuse::new(0.0), by: Some(by) });
     }
     if m.kinds.is_none() {
         let kinds: HashSet<FormId> = c.forms.projectiles.iter().filter(|(_, p)| is_mine(p)).map(|(&id, _)| id).collect();
@@ -158,12 +199,18 @@ pub(crate) fn tick(
 
     // Thrown mines that came to rest: in the world, owned by who put them down.
     for s in c.take_settled() {
+        let put = Laid { proj: s.proj, at: s.point, heading: heading(s.dir) };
+        if m.guest {
+            // The server puts it down, and it comes back as any reference of its world.
+            if s.actor == FormId::PLAYER_REF {
+                info!("mines: this player's {} came to rest at ({:.0}, {:.0}, {:.0}): the server puts it down", s.proj, s.point[0], s.point[1], s.point[2]);
+                m.laid.push(put);
+            }
+            continue;
+        }
         let cell = sim.world.peek(s.actor).and_then(|a| a.cell).or_else(|| sim.world.peek(FormId::PLAYER_REF).and_then(|a| a.cell));
-        match sim.world.place(s.proj, cell, s.point, [0.0, 0.0, heading(s.dir)], 1) {
+        match put_down(&mut sim, s.actor, cell, put) {
             Ok(id) => {
-                if let Ok(r) = sim.world.get(id) {
-                    r.extra.owner = Some(s.actor);
-                }
                 changed.write(RefChanged::new(id.0));
                 // A charge that waits for its detonator (C-4, #1986): a reference too, so
                 // it is saved and stays in its cell; `crate::combat` sets it off.
@@ -192,7 +239,7 @@ pub(crate) fn tick(
     // Fallout 3's DisableAllMines (`fnv_game::functions::fo3`): the live mines of the
     // player's cell are disabled, fuses and all.
     let asked = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.ui.mines_disabled);
-    if let Some(n) = asked.filter(|&n| n != m.disabled_count) {
+    if let Some(n) = asked.filter(|&n| n != m.disabled_count && !m.guest && !crate::no_own_player()) {
         m.disabled_count = n;
         let here = sim.world.peek(FormId::PLAYER_REF).and_then(|a| a.cell);
         let cell_of = |id: FormId| sim.world.peek(id).and_then(|r| r.cell).or_else(|| sim.refs.get(id).and_then(|p| p.cell));
@@ -214,7 +261,15 @@ pub(crate) fn tick(
             continue;
         }
         m.burning.remove(&id);
-        if sim.world.peek(id).is_some_and(|r| r.deleted()) {
+        // Gone off on an online server, one a player put down: nothing is left of it to keep
+        // or to tell a player who comes later (the plugins' own stay, disabled).
+        if crate::no_own_player() && id.is_dynamic() && sim.world.peek(id).is_some_and(|r| !r.enabled() && !r.deleted()) {
+            if let Err(e) = sim.world.set_deleted(id, true) {
+                warn!("mines: mine {id} could not be removed: {e}");
+            }
+            continue;
+        }
+        if sim.world.peek(id).is_some_and(|r| r.deleted() && r.enabled()) {
             let sound = sim.base_of(id.0).and_then(|b| sfx.as_deref()?.forms.projectiles.get(&b)?.sound_disable);
             if let Some(sound) = sound {
                 sounds.write(PlaySound { sound, at: Some(pos) });
@@ -222,32 +277,52 @@ pub(crate) fn tick(
             info!("mines: mine {id} disarmed");
         }
     }
+    // A guest's: the fuses the server lit.
+    if m.guest {
+        for l in std::mem::take(&mut m.fuses) {
+            info!("mines: mine {} set off in the server's world: fuse {:.2} s", l.mine, l.secs);
+            m.burning.insert(l.mine, Burning { fuse: Fuse::new(l.secs), by: None });
+        }
+    }
     m.burning.retain(|id, _| live.contains_key(id));
 
-    // Who is near: the actors' bodies (not the dead) and the player's.
+    // Who is near: the actors' bodies (not the dead) and the player's; nobody for a guest.
     let mut bodies: Vec<(FormId, V3, f32)> = phys
         .world
         .actor_volumes()
         .filter_map(|id| phys.world.actor_volume(id).filter(|v| !v.dead).map(|v| (FormId(id), v.feet, v.height)))
         .collect();
-    if let Some(p) = player.as_deref() {
+    let server = crate::no_own_player();
+    if m.guest {
+        bodies.clear();
+    } else if let Some(p) = player.as_deref().filter(|_| !server) {
         bodies.push((FormId::PLAYER_REF, p.feet, p.eye_height));
     }
-    let exterior = phys.space == Space::Exterior;
+    // An online server's places share coordinates: a mine sees the actors of its own only,
+    // and is outdoors by its own cell.
+    let place_of = |sim: &SimState, id: FormId| {
+        let cell = sim.world.peek(id).map(|r| r.cell).or_else(|| sim.refs.get(id).map(|p| p.cell)).flatten();
+        cell.map(|c| sim.world.placed.world_of(c).map_or((c, false), |w| (w, true)))
+    };
+    let places: HashMap<FormId, FormId> = if server { bodies.iter().filter_map(|b| Some((b.0, place_of(&sim, b.0)?.0))).collect() } else { HashMap::new() };
     let mut lit: HashMap<u32, bool> = HashMap::new();
     for (&id, &pos) in &live {
         let Some(base) = sim.base_of(id.0) else { continue };
         let Some(p) = c.forms.projectiles.get(&base).cloned() else { continue };
-        if !m.burning.contains_key(&id) {
+        if !m.burning.contains_key(&id) && !m.guest {
+            let place = if server { place_of(&sim, id) } else { None };
+            let exterior = place.map_or(phys.space == Space::Exterior, |p| p.1);
             let owner = sim.world.peek(id).and_then(|r| r.extra.owner).or_else(|| sim.refs.get(id).and_then(|r| r.owner));
             let radius = m.rules.trigger_radius(&p, exterior);
             let rt = script.as_deref().and_then(|s| s.rt.as_ref());
+            let spared = |rt: &crate::script::Runtime, a: FormId| m.players_spared && rt.game.is_online_actor(a) && owner.is_some_and(|o| rt.game.is_online_actor(o));
             let near: Vec<(FormId, f32)> = bodies
                 .iter()
+                .filter(|b| !server || places.get(&b.0).copied() == place.map(|p| p.0))
                 .map(|&(a, feet, h)| (a, body_distance(pos, feet, h)))
                 .filter(|&(_, d)| d <= radius)
                 .filter(|&(a, _)| match rt {
-                    Some(rt) => !rt.game.is_dead(a) && !fnv_game::functions::mine_spares(&rt.game, owner, a),
+                    Some(rt) => !rt.game.is_dead(a) && !spared(rt, a) && !fnv_game::functions::mine_spares(&rt.game, owner, a),
                     None => owner != Some(a),
                 })
                 .collect();
@@ -277,10 +352,13 @@ pub(crate) fn tick(
                 // Without scripts there are no actor values: a middling skill [design].
                 let skill = actor_av(script.as_deref_mut(), &mut sim, a, fnv_game::actor_values::EXPLOSIVES).unwrap_or(50.0);
                 // The player's tweak: a mine stood on goes off at once [design: docs/design/tweaks.md].
-                let contact = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| if a == FormId::PLAYER_REF { rt.game.tweaks.contact_mines_player } else { rt.game.tweaks.contact_mines_npcs });
+                let contact = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| if a == FormId::PLAYER_REF || rt.game.is_online_actor(a) { rt.game.tweaks.contact_mines_player } else { rt.game.tweaks.contact_mines_npcs });
                 let secs = if contact && d <= CONTACT_DISTANCE { 0.0 } else { m.rules.fuse(&p, skill) };
                 info!("mines: {a} sets off mine {id} at {d:.0} units (trigger radius {radius:.0}): fuse {secs:.2} s at Explosives {skill:.0}");
                 m.burning.insert(id, Burning { fuse: Fuse::new(secs), by: Some(a) });
+                if server && m.fuses.len() < FUSES_MAX {
+                    m.fuses.push(Lit { mine: id, secs });
+                }
             }
         }
         let Some(b) = m.burning.get_mut(&id) else {
@@ -294,6 +372,11 @@ pub(crate) fn tick(
                     sounds.write(PlaySound { sound, at: Some(pos) });
                 }
             }
+            // The server's word ends it: lit until the mine is gone.
+            FuseStep::Done if m.guest => {
+                lit.insert(id.0, true);
+                continue;
+            }
             FuseStep::Done => {
                 let by = m.burning.remove(&id).and_then(|b| b.by);
                 if let Err(e) = sim.world.set_enabled(id, false) {
@@ -303,9 +386,10 @@ pub(crate) fn tick(
                 // The blast is the hits of whoever put it down (an actor reference).
                 let owner = sim.world.peek(id).and_then(|r| r.extra.owner).filter(|o| sim.world.peek(*o).is_some() && (sim.is_actor(o.0) || *o == FormId::PLAYER_REF));
                 let weapon = p.default_weapon;
+                let cell = sim.world.peek(id).map(|r| r.cell).or_else(|| sim.refs.get(id).map(|p| p.cell)).flatten();
                 match p.explodes() {
                     Some(e) => {
-                        c.mine_explodes(e, [pos[0], pos[1], pos[2] + DESTRUCTION_BLAST_HEIGHT], owner.zip(weapon));
+                        c.mine_explodes(e, [pos[0], pos[1], pos[2] + DESTRUCTION_BLAST_HEIGHT], cell, owner.zip(weapon));
                         info!("mines: mine {id} goes off");
                         // The player's tweak: the blast is an explosion event the actors
                         // near measure as any other, its owner whoever put the mine down,

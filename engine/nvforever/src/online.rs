@@ -2897,7 +2897,7 @@ fn stand_ins(
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
     combat: Option<Res<nvf_play::combat::Combat>>,
     mut drained: Local<HashMap<(FormId, FormId), f32>>,
-    (mut scripts, play): (Option<NonSendMut<server::scripting::Scripts>>, Option<Res<nvf_play::PlayWorld>>),
+    (mut scripts, play, mut zones): (Option<NonSendMut<server::scripting::Scripts>>, Option<Res<nvf_play::PlayWorld>>, ResMut<zones::Zones>),
 ) {
     let vet = &mut *vet;
     let srepl = &mut *srepl;
@@ -2995,9 +2995,30 @@ fn stand_ins(
             let Some((id, _)) = online_state.peers.slots().find(|(_, p)| p.actor == Some(h.target)) else { continue };
             // Friendly Fire off (item 122): a player's hit, or a player's companion's, hurts
             // no other player.
-            if !online_state.friendly_fire && by.is_some_and(|b| b == FormId::PLAYER_REF || rt.game.is_online_actor(b) || rt.game.is_teammate(b)) {
+            // Its own mine or charge hurts it all the same (§26.306).
+            let own = by == Some(h.target);
+            if !online_state.friendly_fire && !own && by.is_some_and(|b| b == FormId::PLAYER_REF || rt.game.is_online_actor(b) || rt.game.is_teammate(b)) {
                 info!("online: a hit on player {} by {} dropped: friendly fire is off", id + 1, by.map_or(String::new(), |b| b.to_string()));
                 continue;
+            }
+            // A blast of another player's that went off in the server's own world (a mine, a
+            // charge, a car it shot, §26.306) was no hit of its game's, which `take_events`
+            // checks: the safe zones and the scripts' `can_damage` hook are asked here.
+            if let (true, true, Some(b)) = (server() && !own, h.blast_at.is_some(), by.filter(|b| rt.game.is_online_actor(*b))) {
+                if zones.zone_of_hit(&sim.world, b, h.target, time.elapsed_secs()).is_some() {
+                    continue;
+                }
+                if let Some(sc) = scripts.as_deref_mut().filter(|s| s.hooks("can_damage")) {
+                    let ins = online_state.peers.stand_ins(&sessions);
+                    let of = |r: FormId| ins.iter().find(|(_, (a, _))| *a == Some(r)).map(|(s, _)| *s);
+                    if let (Some(attacker), Some(victim)) = (of(b), of(h.target)) {
+                        let (aw, vw) = (server::scripting::who(online_state, &sessions, attacker), server::scripting::who(online_state, &sessions, victim));
+                        if let Some(nvf_lua::Answer::Allow(Err(why))) = sc.hook(&nvf_lua::Hook::CanDamage { attacker: aw.clone(), victim: vw.clone() }) {
+                            info!("online: {}'s blast on {} refused by a script: {why}", aw.name, vw.name);
+                            continue;
+                        }
+                    }
+                }
             }
             info!("online: {} hit player {} for {:.1}", by.map_or("something".to_string(), |b| b.to_string()), id + 1, h.dealt);
             // Another player's hit: its player is told what it dealt, for its damage number
@@ -3005,7 +3026,7 @@ fn stand_ins(
             // player's stand-in goes this way, not through the game's own hit, so it gives
             // no hit credit of its own.
             if server() {
-                let shooter = by.and_then(|b| online_state.peers.slots().find(|(_, p)| p.actor == Some(b)).map(|(to, _)| to));
+                let shooter = by.filter(|_| !own).and_then(|b| online_state.peers.slots().find(|(_, p)| p.actor == Some(b)).map(|(to, _)| to));
                 let player = sessions.session(id).and_then(|s| chars.characters.public_of(s));
                 if let (Some(to), Some(player)) = (shooter, player) {
                     let dealt = h.dealt.max(0.0).round() as u32;
@@ -3028,7 +3049,7 @@ fn stand_ins(
                 if let Some(s) = sessions.session(id).filter(|s| !roles::is_god(&sessions, *s)) {
                     server::combat_lock::engaged(s, "hurt");
                     // Another player's: who killed it, should it die of it (§26.293).
-                    if let Some(foe) = by.and_then(|b| online_state.peers.slots().find(|(_, p)| p.actor == Some(b))).and_then(|(to, _)| sessions.session(to)) {
+                    if let Some(foe) = by.filter(|_| !own).and_then(|b| online_state.peers.slots().find(|(_, p)| p.actor == Some(b))).and_then(|(to, _)| sessions.session(to)) {
                         server::combat_lock::struck_by(s, foe);
                     }
                 }
@@ -3042,7 +3063,7 @@ fn stand_ins(
         if server() {
             for e in &effects {
                 let Some((id, _)) = online_state.peers.slots().find(|(_, p)| p.actor == Some(e.target)) else { continue };
-                if !online_state.friendly_fire && e.attacker.is_some_and(|b| b == FormId::PLAYER_REF || rt.game.is_online_actor(b) || rt.game.is_teammate(b)) {
+                if !online_state.friendly_fire && e.attacker != Some(e.target) && e.attacker.is_some_and(|b| b == FormId::PLAYER_REF || rt.game.is_online_actor(b) || rt.game.is_teammate(b)) {
                     continue;
                 }
                 if sessions.session(id).is_some_and(|s| roles::is_god(&sessions, s)) {

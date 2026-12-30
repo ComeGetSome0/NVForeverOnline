@@ -1969,6 +1969,9 @@ pub struct Game<'a> {
     /// An online server: the poisons its players put on their weapons, by (stand-in,
     /// weapon) (`crate::weapon_poison`, online-server.md §26.182).
     pub online_weapon_poisons: BTreeMap<(FormId, FormId), crate::weapon_poison::WeaponPoison>,
+    /// The rigged traps of an online game: what a player asks of the server and what the
+    /// server's scripts did to it (`crate::online::rigs`, online-server.md §26.306).
+    pub rigs: crate::online::rigs::Rigs,
     /// An online server's `npc-health` (online-server.md §26.36): every actor that is not
     /// a player's (nor a teammate) has its full Health times this ([`Game::max_health`]).
     /// Changed only by [`Game::set_npc_health_mult`], which keeps each actor's share of
@@ -3194,6 +3197,7 @@ impl<'a> Game<'a> {
             online_talking: BTreeSet::new(),
             online_gods: BTreeSet::new(),
             online_weapon_poisons: BTreeMap::new(),
+            rigs: Default::default(),
             npc_health_mult: 1.0,
             npc_damage_mult: 1.0,
             online_talk_kill: true,

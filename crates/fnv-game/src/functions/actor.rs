@@ -472,6 +472,8 @@ pub fn damage_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     let limb_before = if crate::actor_values::LIMB_CONDITIONS.contains(&code) { Some(actor_value(g, r, code)?) } else { None };
     let d = damage(g, r, code) + amount;
     set_damage(g, r, code, d);
+    // On an online server, a player hurt so is told (`crate::online::rigs`).
+    g.note_harm(r, ctx.self_ref, code, amount);
     // JIP's health-damage handlers see DamageAV too, with no source [documented:
     // SetOnHealthDamageEventHandler; observed: ev.amount -1, ev.source.type].
     if code == crate::actor_values::HEALTH && amount > 0.0 {
@@ -1137,6 +1139,10 @@ pub fn mine_spares(g: &Game, owner: Option<FormId>, actor: FormId) -> bool {
         return true;
     }
     if owner == FormId::PLAYER_REF {
+        return g.is_teammate(actor);
+    }
+    // A mine a player of an online server put down spares its player's companions alike.
+    if g.is_online_actor(owner) {
         return g.is_teammate(actor);
     }
     let theirs = factions_of(g, actor);

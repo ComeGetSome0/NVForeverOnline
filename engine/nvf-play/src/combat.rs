@@ -1020,6 +1020,12 @@ pub struct CombatStats {
     /// Where the explosion about to hit went off ([`RelayedHit::blast_at`]), taken by the
     /// next hit applied (`hit_actor`).
     pub relay_blast: Option<[f32; 3]>,
+    /// An online player's: the gas clouds its own shots and blasts reached, by which weapon
+    /// and whether they spark ([`gas_hit`]), for the server, whose clouds they are
+    /// (online-server.md §26.306).
+    pub gas_reached: Vec<(FormId, FormId, bool)>,
+    /// An online player's: its detonator was pressed ([`CombatRequest::Detonate`]).
+    pub detonated: bool,
     /// The player's shots that rolled for their ammo's spent item (a case, hull or
     /// drained cell), and the items given, by item.
     pub spent_rolls: u32,
@@ -1369,7 +1375,7 @@ pub struct Combat {
     blows: u32,
     /// Explosions to set off this frame (impacts, detonations, destruction stages), with
     /// who set each off and an optional impact normal for blast visibility.
-    boom: Vec<(FormId, V3, Option<Cause>, Option<V3>)>,
+    boom: Vec<Boom>,
     /// The explosions this game set off, for the other online players' games
     /// (`online_social` sends them; at most [`SENT_BOOMS_MAX`] wait).
     pub sent_booms: Vec<(FormId, V3)>,
@@ -1596,9 +1602,9 @@ impl Combat {
     pub fn shoot_down(&mut self, id: u64, by: (FormId, FormId)) -> Option<bool> {
         let f = self.flying.iter_mut().find(|f| f.id == id && f.p.alive)?;
         f.p.alive = false;
-        let (explosion, at) = (f.p.explosion, f.p.pos);
+        let (explosion, at, space) = (f.p.explosion, f.p.pos, BlastIn::Space(f.space));
         if let Some(x) = explosion {
-            self.boom.push((x, at, Some(Cause { actor: by.0, weapon: by.1 }), None));
+            self.boom.push((x, at, Some(Cause { actor: by.0, weapon: by.1 }), None, space));
         }
         Some(explosion.is_some())
     }
@@ -1619,11 +1625,37 @@ impl Combat {
         std::mem::take(&mut self.fire_landed)
     }
 
-    /// A mine goes off (`crate::mines`): its explosion at `at`, its blast the hits of
-    /// `by` (the actor who put it down and that weapon), when someone did.
-    pub(crate) fn mine_explodes(&mut self, explosion: FormId, at: V3, by: Option<(FormId, FormId)>) {
-        self.boom.push((explosion, at, by.map(|(actor, weapon)| Cause { actor, weapon }), None));
+    /// A mine goes off (`crate::mines`): its explosion at `at` in `cell`, its blast the
+    /// hits of `by` (the actor who put it down and that weapon), when someone did.
+    pub(crate) fn mine_explodes(&mut self, explosion: FormId, at: V3, cell: Option<FormId>, by: Option<(FormId, FormId)>) {
+        self.boom.push((explosion, at, by.map(|(actor, weapon)| Cause { actor, weapon }), None, BlastIn::Cell(cell)));
     }
+}
+
+/// An explosion waiting to go off: its EXPL, where, whose it is, the normal of the surface it
+/// goes off on, and in which place.
+type Boom = (FormId, V3, Option<Cause>, Option<V3>, BlastIn);
+
+/// The place an explosion goes off in, for an online server, whose loaded interiors and
+/// worldspaces share coordinates (`PhysState::space_of_place`): nobody in another place is
+/// reached by it (online-server.md §26.306).
+#[derive(Clone, Copy, Debug)]
+enum BlastIn {
+    /// A physics space, as its shot flew in.
+    Space(u8),
+    /// The place of a cell.
+    Cell(Option<FormId>),
+}
+
+/// The cell reference `r` is in.
+fn ref_cell(sim: &SimState, r: FormId) -> Option<FormId> {
+    sim.world.peek(r).map(|s| s.cell).or_else(|| sim.refs.get(r).map(|p| p.cell)).flatten()
+}
+
+/// Whether the damage an online player does to thing `r` is the server's to take: a placed
+/// one, or a mine or charge the server made (this game makes none of its own online).
+fn servers_thing(sim: &SimState, r: FormId) -> bool {
+    !r.is_dynamic() || sim.world.peek(r).is_some_and(|s| !s.shot && matches!(sim.forms.get(s.base).map(|b| &b.data), Some(fnv_sim::forms::BaseData::Projectile { .. })))
 }
 
 /// A thrown weapon whose projectile ended (`crate::thrown`): the weapon it was, its PROJ,
@@ -2349,7 +2381,8 @@ fn meltdown(mut c: ResMut<Combat>, mut hits: MessageReader<ActorHit>, mut script
         done.insert(victim);
         info!("combat: Meltdown: {} gives off {} ({by}'s kill with {})", FormId(victim), c.forms.explosions.get(&explosion).and_then(|x| x.edid.as_deref()).unwrap_or("?"), c.forms.weapons.get(&weapon).and_then(|w| w.edid.as_deref()).unwrap_or("?"));
         c.meltdowns.insert(explosion);
-        c.mine_explodes(explosion, at, Some((by, weapon)));
+        let cell = ref_cell(&sim, FormId(victim));
+        c.mine_explodes(explosion, at, cell, Some((by, weapon)));
     }
 }
 
@@ -5000,7 +5033,8 @@ fn remote_hits(
         // do it; no hit block runs for one.
         if hit.location == -1 && hit.blast_at.is_some() && hit.target != FormId::PLAYER_REF && !sim.is_actor(hit.target.0) {
             if let Some(c) = combat.as_deref_mut() {
-                damage_destructible(c, &mut sim, script.as_deref_mut(), hit.target, hit.dealt, None);
+                let cause = hit.weapon.map(|weapon| Cause { actor: by, weapon });
+                damage_destructible(c, &mut sim, script.as_deref_mut(), hit.target, hit.dealt, cause);
             }
             info!("combat: {by}'s blast (another game's) reaches {}: {:.1} damage", hit.target, hit.dealt);
             continue;
@@ -5012,7 +5046,8 @@ fn remote_hits(
             let r = hit.target;
             let ran = script.as_deref_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| with_world(rt, &mut sim, |rt| rt.game.hit_object(r, info)));
             if let Some(c) = combat.as_deref_mut() {
-                damage_destructible(c, &mut sim, script.as_deref_mut(), r, hit.dealt, None);
+                let cause = hit.weapon.map(|weapon| Cause { actor: by, weapon });
+                damage_destructible(c, &mut sim, script.as_deref_mut(), r, hit.dealt, cause);
             }
             // Knocked here too: the other players' copies of a loose object follow this
             // world's (a guest's physics does not write back what the host moves), so a
@@ -5074,7 +5109,18 @@ fn remote_hits(
             let names: Vec<String> = script.as_deref().and_then(|s| s.rt.as_ref()).map_or_else(Vec::new, |rt| items.iter().map(|i| rt.game.data.name(*i).to_string()).collect());
             info!("combat: {by}'s hit (another game's) on {} carries {}", hit.target, names.join(", "));
         }
-        let r = apply_hit(script.as_deref_mut(), &mut sim, hit.target, dealt, info, &mut stats, &mut feedback, None, &mut messages, &items, false, crit);
+        // The server's blast on this player: its limbs too, as this game's own blasts hurt
+        // them (a mine's on the legs, crippled-limbs.md §5; online-server.md §26.306).
+        let limbs = match (combat.as_deref(), parts.as_deref()) {
+            (Some(c), Some(parts)) if hit.target == FormId::PLAYER_REF && hit.location == -1 && hit.blast_at.is_some() => blast_limb_hits(c, parts, hit.target, dealt, hit.weapon.and_then(|w| c.forms.weapons.get(&w))),
+            _ => Vec::new(),
+        };
+        let r = hit_actor(script.as_deref_mut(), &mut sim, hit.target, dealt, info, &mut stats, &mut feedback, None, &items, false, crit, &limbs).map(|(r, h)| {
+            if let Some(h) = h {
+                messages.write(h);
+            }
+            r
+        });
         // The Knockdown Chance perks of the player whose hit it is (And Stay Back a pellet,
         // Super Slam, Elijah's Last Words), as this game's own hits roll them: its game
         // relays the hit and rolls nothing, so online nobody was ever knocked down by one
@@ -5922,7 +5968,8 @@ fn queue_destruction(c: &mut Combat, sim: &SimState, r: FormId, ch: &Destruction
         if ch.explosions.is_empty() { String::new() } else { format!(", {} explosion(s)", ch.explosions.len()) }
     );
     if let Some(at) = at {
-        c.boom.extend(ch.explosions.iter().map(|&e| (e, at, cause, None)));
+        let place = BlastIn::Cell(ref_cell(sim, r));
+        c.boom.extend(ch.explosions.iter().map(|&e| (e, at, cause, None, place)));
         // Its stages' debris, thrown by the engine (nvforever `dismember.rs`).
         c.debris.extend(ch.debris.iter().map(|&(d, n)| ObjectDebris { reference: r, at, debris: d, count: n }));
     }
@@ -5955,7 +6002,7 @@ fn damage_destructible(c: &mut Combat, sim: &mut SimState, script: Option<&mut S
 /// `GasTrapDummy` too when none of those ran a block. Its scripts damage it, and its
 /// destruction stages burn it and set off its explosion (`Game::destruction_changes`).
 #[allow(clippy::too_many_arguments)]
-fn gas_hit(c: &Combat, sim: &mut SimState, script: Option<&mut ScriptState>, r: FormId, attacker: Option<FormId>, weapon: Option<FormId>, spark: bool, what: &str) {
+pub(crate) fn gas_hit(c: &Combat, sim: &mut SimState, script: Option<&mut ScriptState>, r: FormId, attacker: Option<FormId>, weapon: Option<FormId>, spark: bool, what: &str) {
     let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return };
     let attacker = attacker.filter(|a| *a != FormId(0));
     let weapon = weapon.filter(|w| *w != FormId(0));
@@ -5976,13 +6023,26 @@ fn gas_hit(c: &Combat, sim: &mut SimState, script: Option<&mut ScriptState>, r: 
     );
 }
 
-/// Destructible references whose collision overlaps a sphere, with their distance.
-fn destructibles_near(phys: &mut PhysState, sim: &SimState, script: Option<&ScriptState>, at: V3, radius: f32) -> Vec<(FormId, f32)> {
+/// An online server's: a gas cloud reached by a player's own shot or blast, told by its game
+/// ([`CombatStats::gas_reached`], online-server.md §26.306): [`gas_hit`] as `by`'s.
+pub fn remote_gas_hit(c: &Combat, sim: &mut SimState, script: &mut ScriptState, r: FormId, by: FormId, weapon: FormId, spark: bool) {
+    gas_hit(c, sim, Some(script), r, Some(by), Some(weapon), spark, "a player's attack");
+}
+
+/// Whether PROJ `p` is one that waits in the world where it was thrown: a mine, or a charge
+/// that waits for its detonator.
+pub fn waits_in_world(p: &fnv_combat::data::ProjectileStats) -> bool {
+    fnv_combat::mine::is_mine(p) || p.has("Detonates")
+}
+
+/// Destructible references whose collision overlaps a sphere, with their distance
+/// (in physics space `space`: 0 but on an online server).
+fn destructibles_near(phys: &mut PhysState, sim: &SimState, script: Option<&ScriptState>, at: V3, radius: f32, space: u8) -> Vec<(FormId, f32)> {
     let Some(rt) = script.and_then(|s| s.rt.as_ref()) else { return Vec::new() };
     phys.world.update_queries();
     let shape = fnv_collide::Shape::Sphere { radius };
     let pose = fnv_collide::Iso { translation: at, ..fnv_collide::Iso::IDENTITY };
-    let owners = phys.world.queries().overlap(&shape, &pose, &Filter::default()).unwrap_or_default();
+    let owners = phys.world.queries().overlap(&shape, &pose, &Filter { space, ..Filter::default() }).unwrap_or_default();
     let mut out: Vec<(FormId, f32)> = Vec::new();
     for o in owners {
         let Owner::Ref { form_id, .. } = o else { continue };
@@ -6052,7 +6112,8 @@ fn actor_attacks(
         let range = projectile.map_or(0.0, |p| p.range);
         let reach = if range > 0.0 { range } else { AIM_REACH };
         // In the shooter's physics space (P8: an online server's other players' interiors).
-        let shot_space = phys.npcs.get(&s.shooter.0).map_or(0, |b| b.ch.space);
+        // A trap's (FireWeapon on a rigged gun) is its cell's.
+        let shot_space = phys.npcs.get(&s.shooter.0).map_or_else(|| phys.space_of_reference(&sim.world, s.shooter), |b| b.ch.space);
         let leaving = {
             let world = view(&mut phys, script.as_deref(), Some(&sim));
             world.space.set(shot_space);
@@ -6448,8 +6509,8 @@ fn fly(
                     }
                     continue;
                 }
-                CombatRequest::Explode { explosion, at } => {
-                    c.boom.push((explosion, at, None, None));
+                CombatRequest::Explode { explosion, at, cell } => {
+                    c.boom.push((explosion, at, None, None, BlastIn::Cell(cell)));
                     continue;
                 }
                 CombatRequest::Dismember { actor, location, by, explode } => {
@@ -6464,11 +6525,18 @@ fn fly(
             let mut n = 0;
             for f in c.flying.iter_mut().filter(|f| f.p.shooter == shooter && !f.remote()) {
                 if let Some(ProjEvent::Explode { explosion, point, normal }) = f.p.detonate() {
-                    c.boom.push((explosion, point, Some(Cause::of(&f.by)), normal));
+                    c.boom.push((explosion, point, Some(Cause::of(&f.by)), normal, BlastIn::Space(f.space)));
                     n += 1;
                 }
             }
             c.flying.retain(|f| f.p.alive);
+            // On an online server the player's charges at rest are the server's: asked of it
+            // ([`CombatStats::detonated`], §26.306).
+            if stats.relay.is_some() {
+                stats.detonated |= actor == FormId::PLAYER_REF;
+                info!("combat: {actor} detonates placed explosives: {n} in flight here, the ones at rest are the server's");
+                continue;
+            }
             // Charges at rest are references ([`placed_charges`], #1986).
             for (id, pos, explosion, weapon) in placed_charges(&c.forms, &sim, &phys, actor) {
                 if let Err(e) = sim.world.set_deleted(id, true) {
@@ -6476,7 +6544,7 @@ fn fly(
                     continue;
                 }
                 effects.5.write(crate::RefChanged::new(id.0));
-                c.boom.push((explosion, pos, Some(Cause { actor, weapon }), None));
+                c.boom.push((explosion, pos, Some(Cause { actor, weapon }), None, BlastIn::Cell(ref_cell(&sim, id))));
                 n += 1;
             }
             info!("combat: {actor} detonates placed explosives: {n}");
@@ -6635,6 +6703,7 @@ fn fly(
     // cloud, the shot's source, whether the gun was fired inside it.
     // Read with the world in the runtime (`with_world`): outside it, nothing is present.
     let gas = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| with_world(rt, &mut sim, |rt| crate::gas_traps::volumes(rt))).unwrap_or_default();
+    let gas_space: std::collections::HashMap<FormId, u8> = gas.iter().map(|(r, _)| (*r, phys.space_of_reference(&sim.world, *r))).collect();
     let mut gas_hits: Vec<(FormId, By, bool)> = Vec::new();
     {
         let world = view(&mut phys, script.as_deref(), Some(&sim));
@@ -6691,7 +6760,7 @@ fn fly(
                 let from = if first { f.origin } else { before };
                 let inside = if first { crate::gas_traps::around(&gas, f.origin) } else { Vec::new() };
                 for r in crate::gas_traps::crossed(&gas, from, to) {
-                    if !f.gassed.contains(&r) {
+                    if !f.gassed.contains(&r) && gas_space.get(&r) == Some(&f.space) {
                         f.gassed.push(r);
                         gas_hits.push((r, f.by, inside.contains(&r)));
                     }
@@ -6773,7 +6842,7 @@ fn fly(
                         }
                     }
                     // A harmless shot sets nothing off [design].
-                    ProjEvent::Explode { explosion, point, normal } if !f.by.harmless => c.boom.push((explosion, point, Some(Cause::of(&f.by)), normal)),
+                    ProjEvent::Explode { explosion, point, normal } if !f.by.harmless => c.boom.push((explosion, point, Some(Cause::of(&f.by)), normal, BlastIn::Space(f.space))),
                     ProjEvent::Explode { .. } => {}
                     ProjEvent::Settled { .. } if remote => {}
                     ProjEvent::Settled { point, .. } => c.settled.push(SettledMine { proj: f.proj, point, dir: f.dir, actor: f.by.actor }),
@@ -6820,6 +6889,12 @@ fn fly(
     }
     for (r, by, inside) in gas_hits {
         let what = if inside { "a shot fired inside it" } else { "a shot through it" };
+        if stats.relay.is_some() {
+            if by.actor == FormId::PLAYER_REF {
+                stats.gas_reached.push((r, by.weapon, inside));
+            }
+            continue;
+        }
         gas_hit(c, &mut sim, script.as_deref_mut(), r, Some(by.actor), Some(by.weapon), inside, what);
     }
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).filter(|_| !over.is_empty()) {
@@ -6861,19 +6936,24 @@ fn fly(
     }));
     // Explosions, with those they set off, a bounded number per frame.
     let mut n = 0;
-    while let Some((id, at, cause, normal)) = c.boom.pop() {
+    while let Some((id, at, cause, normal, place)) = c.boom.pop() {
         n += 1;
         if n > MAX_EXPLOSIONS_PER_FRAME {
             warn!("combat: more than {MAX_EXPLOSIONS_PER_FRAME} explosions in one frame; {} left for the next", c.boom.len() + 1);
-            c.boom.push((id, at, cause, normal));
+            c.boom.push((id, at, cause, normal, place));
             break;
         }
+        // The place it goes off in: 0 but on an online server ([`BlastIn`]).
+        let space = match place {
+            BlastIn::Space(s) => s,
+            BlastIn::Cell(cell) => phys.space_of_place(&sim.world, cell),
+        };
         stats.explosions += 1;
         if c.sent_booms.len() < SENT_BOOMS_MAX {
             c.sent_booms.push((id, at));
         }
         let Some(mut x) = c.forms.explosions.get(&id).cloned() else { continue };
-        let ground = phys.ground_below(at, EXPLOSION_GROUND_UP, EXPLOSION_GROUND_REACH);
+        let ground = phys.ground_below_in(at, EXPLOSION_GROUND_UP, EXPLOSION_GROUND_REACH, space);
         // Splash Damage's Adjust Explosion Radius, for the cause's blasts (the player's
         // and its teammates'; perk-entry-points.md §8).
         if let Some(cause) = cause {
@@ -6936,6 +7016,7 @@ fn fly(
             .and_then(|rt| crate::script::with_world(rt, &mut sim, |rt| rt.game.explosion_placed(id, cause.map(|c| c.actor), at, x.radius)));
         let hits = {
             let world = view(&mut phys, script.as_deref(), Some(&sim));
+            world.space.set(space);
             blast(&world, &c.tuning, &x, at, normal)
         };
         let always = x.flags.iter().any(|f| f == "Knock Down - Always");
@@ -6943,6 +7024,11 @@ fn fly(
         let player_blast = cause.is_some_and(|c| c.actor == FormId::PLAYER_REF);
         for b in hits {
             let target = if b.actor == PLAYER { FormId::PLAYER_REF } else { FormId(b.actor as u32) };
+            // On an online server: nobody of another place that shares these coordinates, and
+            // no player of its own at its start place.
+            if crate::no_own_player() && (target == FormId::PLAYER_REF || phys.space_of_reference(&sim.world, target) != space) {
+                continue;
+            }
             // The player's tweak: the player's own blast spares the player (and optionally non-hostiles) [design: docs/design/tweaks.md].
             if player_blast && script.as_deref_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| crate::script::with_world(rt, &mut sim, |rt| rt.game.own_explosion_spares(target))) {
                 continue;
@@ -6951,7 +7037,10 @@ fn fly(
             if c.meltdowns.contains(&id) && script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.no_self_meltdown && (target == FormId::PLAYER_REF || rt.game.is_teammate(target))) {
                 continue;
             }
-            let (dt_v, dr) = target_armor(c, script.as_deref_mut(), &mut sim, target);
+            // A player's on an online server: the armour step is taken on its stand-in with the
+            // hit's others (nvforever `online::stand_ins`), so not here too (§26.306).
+            let players = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_online_actor(target));
+            let (dt_v, dr) = if players { (0.0, 0.0) } else { target_armor(c, script.as_deref_mut(), &mut sim, target) };
             // ShowOff:OnExplosionHit's handlers may change the blast's damage first.
             let raw = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map_or(b.damage, |rt| rt.game.explosion_hit(target, f64::from(b.damage)) as f32);
             let (ap, tp) = blast_perks(script.as_deref_mut(), &mut sim, cause, target);
@@ -7054,12 +7143,12 @@ fn fly(
         }
         // Not one gone from the world this frame: a mine that went off is disabled
         // before its explosion, so its blast does not set off its destruction stage too.
-        for (r, d) in destructibles_near(&mut phys, &sim, script.as_deref(), at, x.radius).into_iter().filter(|(r, _)| sim.present(r.0)).collect::<Vec<_>>() {
+        for (r, d) in destructibles_near(&mut phys, &sim, script.as_deref(), at, x.radius, space).into_iter().filter(|(r, _)| sim.present(r.0)).collect::<Vec<_>>() {
             let dmg = damage::explosion_damage(&c.tuning, x.damage, x.radius, d);
             // An online player's blast: the server's world takes the damage, as a shot's on
             // an object, and tells what comes of it ([`remote_hits`], §26.284).
             if let (Some(out), Some(cause)) = (stats.relay.as_mut(), cause.filter(|k| k.actor == FormId::PLAYER_REF)) {
-                if dmg > 0.0 && !r.is_dynamic() {
+                if dmg > 0.0 && servers_thing(&sim, r) {
                     out.push(RelayedHit { target: r, dealt: dmg, weapon: Some(cause.weapon), location: -1, critical: false, limb: None, armour: None, taken: false, blast_at: Some(at) });
                 }
                 continue;
@@ -7070,6 +7159,16 @@ fn fly(
         // explosion sets off the clouds beside it this way.
         let gas = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| with_world(rt, &mut sim, |rt| crate::gas_traps::in_blast(&crate::gas_traps::volumes(rt), at, x.radius))).unwrap_or_default();
         for r in gas {
+            if phys.space_of_reference(&sim.world, r) != space {
+                continue;
+            }
+            // An online player's own blast: the server's cloud goes off (§26.306).
+            if stats.relay.is_some() {
+                if let Some(k) = cause.filter(|k| k.actor == FormId::PLAYER_REF) {
+                    stats.gas_reached.push((r, k.weapon, true));
+                }
+                continue;
+            }
             gas_hit(c, &mut sim, script.as_deref_mut(), r, cause.map(|c| c.actor), cause.map(|c| c.weapon), true, "a blast");
         }
         // The player's tweak: things that can be taken stay where they lie [design: docs/design/tweaks.md].
@@ -7291,7 +7390,7 @@ fn fly(
                 // ([`remote_hits`]; Sunny's bottles count for the host's quest, queue
                 // 2026-11-07 item 22); what that changes comes back as the host's world
                 // does. The object is still knocked here, where it is seen.
-                if shooter == FormId::PLAYER_REF && !r.is_dynamic() {
+                if shooter == FormId::PLAYER_REF && servers_thing(&sim, r) {
                     if let Some(out) = stats.relay.as_mut() {
                         let (ap, _) = hit_perks(script.as_deref_mut(), &mut sim, shooter, id, None);
                         let d = damage::hit(&c.rules, &c.tuning, &h, &a, &Target::default(), &ap, &NoPerks, roll);

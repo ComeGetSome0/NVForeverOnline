@@ -200,6 +200,7 @@ mod worldspace_climate_imagespace;
 
 // ship23 (the fork) test files.
 mod online_doctor;
+mod online_rigs;
 mod online_guest_dialogue;
 mod online_events;
 mod online_trips;

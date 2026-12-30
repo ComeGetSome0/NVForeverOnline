@@ -89,7 +89,8 @@ pub fn item(k: u8) -> Option<Flow> {
     Some(match k {
         kind::CHANGES => flow("world changes", Server, Mine),
         kind::DIGEST => flow("digest", Client, Mine),
-        // The server's script effects; a client's syncing ask and grass fire it saw land.
+        // The server's script effects; a client's syncing ask, the grass fire it saw land,
+        // and what its player did with mines, traps and gas clouds.
         kind::EFFECTS => flow("effects", Both, Mine),
         kind::CARRY => flow("object carried", Client, Mine),
         kind::LOOSE => flow("item dropped or taken", Both, Mine),
