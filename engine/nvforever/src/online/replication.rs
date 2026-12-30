@@ -2273,6 +2273,28 @@ mod tests {
         assert_eq!(snapshot_lag(&mut floor, 4_003, 1_005), 3.0);
     }
 
+    /// A guest's digest goes every few seconds and at once when asked for; while its server
+    /// is lost none goes by itself, and the next a whole turn after it is heard again
+    /// (online-server.md §26.317).
+    #[test]
+    fn a_lost_server_is_told_no_digest() {
+        let mut last = 0.0;
+        assert!(!digest_due(&mut last, false, DIGEST_EVERY - 0.1));
+        assert!(digest_due(&mut last, false, DIGEST_EVERY));
+        assert_eq!(last, DIGEST_EVERY);
+        // Lost for two minutes, a frame every 0.1 s: none.
+        let lost_from = DIGEST_EVERY + 0.1;
+        assert!((0..1200).all(|i| !digest_due(&mut last, true, lost_from + i as f32 * 0.1)));
+        let back = lost_from + 120.0;
+        assert!(!digest_due(&mut last, false, back));
+        assert!(!digest_due(&mut last, false, back + DIGEST_EVERY - 0.2));
+        assert!(digest_due(&mut last, false, back + DIGEST_EVERY));
+        // Asked for while it is lost (an arrival's): it goes, once.
+        last = f32::MIN;
+        assert!(digest_due(&mut last, true, back + 10.0));
+        assert!(!digest_due(&mut last, true, back + 20.0));
+    }
+
     fn change(reference: u32, value: Value) -> Change {
         Change { reference, value }
     }
@@ -2353,28 +2375,6 @@ mod tests {
         assert!(!left_behind(&world, &shadow, made, there, [0.0; 3]), "never told of it");
         assert!(shadow.take(made.0, &at(inside)));
         assert!(left_behind(&world, &shadow, made, there, [0.0; 3]));
-    }
-
-    /// A guest's digest goes every few seconds and at once when asked for; while its server
-    /// is lost none goes by itself, and the next a whole turn after it is heard again
-    /// (online-server.md §26.317).
-    #[test]
-    fn a_lost_server_is_told_no_digest() {
-        let mut last = 0.0;
-        assert!(!digest_due(&mut last, false, DIGEST_EVERY - 0.1));
-        assert!(digest_due(&mut last, false, DIGEST_EVERY));
-        assert_eq!(last, DIGEST_EVERY);
-        // Lost for two minutes, a frame every 0.1 s: none.
-        let lost_from = DIGEST_EVERY + 0.1;
-        assert!((0..1200).all(|i| !digest_due(&mut last, true, lost_from + i as f32 * 0.1)));
-        let back = lost_from + 120.0;
-        assert!(!digest_due(&mut last, false, back));
-        assert!(!digest_due(&mut last, false, back + DIGEST_EVERY - 0.2));
-        assert!(digest_due(&mut last, false, back + DIGEST_EVERY));
-        // Asked for while it is lost (an arrival's): it goes, once.
-        last = f32::MIN;
-        assert!(digest_due(&mut last, true, back + 10.0));
-        assert!(!digest_due(&mut last, true, back + 20.0));
     }
 
     /// Made and deleted before a guest's first snapshot: nothing of it goes to that guest
