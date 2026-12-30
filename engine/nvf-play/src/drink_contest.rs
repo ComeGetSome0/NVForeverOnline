@@ -44,7 +44,7 @@ use bevy::prelude::*;
 use fnv_game::drink_contest::{self as dc, Contest, Drinker, Event, Who, Why};
 use fnv_sim::FormId;
 
-/// Seconds the result shows before the screen closes [design, as arm wrestling].
+/// Seconds the result shows before the screen closes [design].
 pub const RESULT_HOLD: f32 = 3.0;
 /// Interface units a second of mouse movement that steer at full speed [design].
 pub const MOUSE_FULL: f32 = 420.0;
@@ -213,7 +213,7 @@ pub fn standings(c: &Contest) -> Vec<usize> {
 }
 
 /// Seconds after the end before the leaderboard: the highlight plays out first after a
-/// win [owner 2026-11-11, as arm wrestling].
+/// win [owner 2026-11-11].
 pub fn board_after(won: bool) -> f32 {
     if won {
         crate::flourish::LIFE

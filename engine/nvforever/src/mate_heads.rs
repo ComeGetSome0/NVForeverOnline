@@ -1,7 +1,7 @@
 //! Where the other players' heads are, for their name tags (`nvf_play::world_marks`): the
 //! head bone of each other player's puppet in this player's place, every frame, whatever
 //! the body does: standing, in an emote, seated on furniture (a chair, a slot machine's
-//! stool), at an arm-wrestling table. The tag stands over the drawn head, so it stays on
+//! stool). The tag stands over the drawn head, so it stays on
 //! the body when the body is not where the player's reported feet are (a seated puppet is
 //! moved onto the furniture's marker) [design: the parity session's ship6 check, a slot
 //! player's tag left over the floor].

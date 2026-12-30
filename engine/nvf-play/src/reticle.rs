@@ -642,7 +642,7 @@ fn draw(
         Query<(&Cross, &mut Visibility, &mut Node, Option<&mut ImageNode>), Without<Root>>,
         Query<(&Bar, &mut Visibility, &mut Node, &mut ImageNode), (Without<Root>, Without<Cross>)>,
     ),
-    (texts, pipboy, glance, menu, modded, no_prompt, campfires, arm, arm_seat, (roots, mut rebuild, building)): (Query<Entity, With<Texts>>, Option<Res<crate::pipboy::PipBoy>>, Option<Res<crate::pipboy::glance::Glance>>, Option<Res<crate::menu::ActiveMenu>>, Option<Res<ScriptHidesReticle>>, Option<Res<ScriptHidesPrompt>>, Option<Res<crate::campfire::Campfires>>, Option<Res<crate::armwrestle::ArmScreen>>, Option<Res<crate::online::minigames::armwrestle::ArmSeat>>, (Query<Entity, With<Root>>, crate::interface::HudRebuild, Option<Res<crate::online::build::Build>>)),
+    (texts, pipboy, glance, menu, modded, no_prompt, campfires, (roots, mut rebuild, building)): (Query<Entity, With<Texts>>, Option<Res<crate::pipboy::PipBoy>>, Option<Res<crate::pipboy::glance::Glance>>, Option<Res<crate::menu::ActiveMenu>>, Option<Res<ScriptHidesReticle>>, Option<Res<ScriptHidesPrompt>>, Option<Res<crate::campfire::Campfires>>, (Query<Entity, With<Root>>, crate::interface::HudRebuild, Option<Res<crate::online::build::Build>>)),
 ) {
     // Record only what this drawing pass shows, including early hidden returns
     // [design: #2528, test_aid/activation_sweep.rs].
@@ -732,16 +732,9 @@ fn draw(
         }
         logged.7 = Some(pip_up);
     }
-    // Nor over an arm-wrestling match: its card holds the keys (in online play it stays up
-    // while playing) [owner (via the lead, 2026-11-11): "E) Interact P2" over the bout].
-    let wrestling = arm.is_some_and(|a| a.0.is_some());
-    let menu_up = pipboy.as_deref().is_some_and(|p| p.shown()) || trading || wrestling;
+    let menu_up = pipboy.as_deref().is_some_and(|p| p.shown()) || trading;
     let mut locks = locks.as_deref().copied().unwrap_or_default();
-    // Nor is the crosshair itself over the bout and its result, drawn by the table's own
-    // HUD (`ArmSeat::hud`): it sat on the clasped hands (armwrestle-a desktop runs
-    // 2026-11-12) [design].
-    let bout = arm_seat.is_some_and(|a| a.hud);
-    locks.movement |= pip_up || bout;
+    locks.movement |= pip_up;
     locks.rollover |= menu_up;
     let aimed = target.0.as_ref().is_some_and(Targeted::prompted);
     let foe = hostile.is_some_and(|h| h.0);

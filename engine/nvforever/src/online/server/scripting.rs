@@ -635,7 +635,7 @@ pub(in crate::online) fn scripts_server(
                 let from = sim.world.next_created();
                 let r = act(online_state, chars, &mut persist, &mut sessions, &mut vet, sim, rt, &package, &a, &mut scripts.windows, now);
                 // Below the counter too: the tables of the minigames have fixed numbers above
-                // it (`fnv_game::armwrestle_table::REFS`), and one of them never dies.
+                // it (`fnv_game::drink_table::Bar::refs`), and one of them never dies.
                 let made = from..sim.world.next_created();
                 let made: Vec<u32> = sim.world.created().filter(|(id, s)| made.contains(&id.0) && !s.deleted()).map(|(id, _)| id.0).collect();
                 if !made.is_empty() {

@@ -292,8 +292,8 @@ pub(crate) fn held(panel_open: bool, state: Option<crate::PlayState>, driven: bo
 /// One of NVForever's own mini-games in the world holds the controls (an Alt lock under
 /// `fnv_game::nvse_other::ENGINE_GAME_LOCK_PREFIX`): the corner messages
 /// and the quest lines wait (hidden, their clocks stopped) until it is over, as they do
-/// behind the mini-games that are menus (arm wrestling, slots, cards) [owner 2026-11-12,
-/// on the drinking contest's screen: "These messages need to stop showing up during
+/// behind the mini-games that are menus (slots, cards) [owner 2026-11-12, on the
+/// drinking contest's screen: "These messages need to stop showing up during
 /// games! And quest messages too"].
 pub(crate) fn in_world_game(script: Option<&crate::script::ScriptState>) -> bool {
     script.and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.other.alt_locks.keys().any(|k| k.starts_with(fnv_game::nvse_other::ENGINE_GAME_LOCK_PREFIX)))

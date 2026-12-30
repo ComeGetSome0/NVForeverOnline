@@ -33,5 +33,5 @@ pub mod sync_screen;
 pub type PlayerId = u32;
 
 /// The server's own id on the wire (nvf-net's `net::NOBODY`): what its table views and
-/// actions carry (the arm wrestling matches it decides, §26.60). It is no player.
+/// actions carry (the blackjack it deals, §26.177). It is no player.
 pub const SERVER: PlayerId = 0;

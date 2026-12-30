@@ -330,7 +330,7 @@ pub const SECTIONS: &[Section] = &[
             "controls:bind:Decline",
         ],
     ),
-    // Darts, pool, fillet (and its race), arm wrestling and the drink contest:
+    // Darts, pool, fillet (and its race) and the drink contest:
     section(
         "Controls",
         Some("Minigames"),

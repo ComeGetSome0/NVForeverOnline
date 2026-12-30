@@ -276,7 +276,7 @@ pub struct HudView {
     pub armor: Option<f32>,
     /// A kill camera has the view, which hides the HUD (`crate::kill_cam`).
     pub kill_cam: bool,
-    /// A card game's, slot machine's or arm-wrestling table's end view has the view
+    /// A card game's or slot machine's end view has the view
     /// (`PlayerControl::end_view`), which hides the HUD as the kill camera does: the bars,
     /// the compass, the crosshair and its prompt, the corner and quest notices (they wait)
     /// [owner 2026-11-12 via parity, ship 14: "an end view is a cutscene-style shot"].
@@ -603,7 +603,6 @@ fn gather(
     (vats, wheel, pipboy): MenusUp,
     driven: Option<Res<crate::player::ViewDriven>>,
     kill_cam: Option<Res<crate::kill_cam::KillCam>>,
-    arm: Option<Res<crate::online::minigames::armwrestle::ArmSeat>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     location: Option<Res<crate::Location>>,
     // The last interior looked up for a slideshow's room, and whether it is one.
@@ -622,10 +621,6 @@ fn gather(
     let posed = driven.is_some_and(|d| d.0);
     let wheel_open = wheel.is_some_and(|w| w.is_open());
     // Nor while a kill camera plays (`crate::kill_cam`) [owner's playtest request #1034].
-    // Nor over an arm-wrestling bout and its result, which the table's own HUD draws
-    // (`ArmSeat::hud`): play runs under the match (script.rs hold_player), and Health, AP
-    // and the compass sat under the meter (armwrestle-a desktop runs 2026-11-12) [design].
-    let wrestling = arm.is_some_and(|a| a.hud);
     // Nor while the classic VATS style plays its queued attacks (`VatsMode::playing_back`).
     let playback = vats.as_ref().is_some_and(|v| v.playing_back());
     let camera = kill_cam.is_some_and(|k| k.active());
@@ -659,7 +654,7 @@ fn gather(
     if slideshow != view.slideshow {
         info!("hud: {}", if slideshow { "hidden: a slideshow has the view" } else { "back after the slideshow" });
     }
-    let mut now = HudView { shown: *state.get() == PlayState::Playing && !held && !creating && !posed && !wheel_open && !killcam && !wrestling && !end_view && !pipboy_up && !slideshow, kill_cam: killcam, end_view, pipboy_up, slideshow, ..view.clone() };
+    let mut now = HudView { shown: *state.get() == PlayState::Playing && !held && !creating && !posed && !wheel_open && !killcam && !end_view && !pipboy_up && !slideshow, kill_cam: killcam, end_view, pipboy_up, slideshow, ..view.clone() };
     // [design, #2659] Only the classic enemy piece survives playback, including its
     // attack camera. All other HUD visibility rules keep using `shown`.
     now.enemy_shown = *state.get() == PlayState::Playing && !held && !creating && !posed && !wheel_open && !slideshow

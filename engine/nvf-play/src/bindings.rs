@@ -190,8 +190,8 @@ pub enum Control {
     Accept,
     /// An online question's no.
     Decline,
-    /// A minigame's start, drink or next turn (darts, pool, the fillet race, arm wrestling,
-    /// the drinking contest).
+    /// A minigame's start, drink or next turn (darts, pool, the fillet race, the drinking
+    /// contest).
     GameConfirm,
     /// A minigame's leave or back.
     GameLeave,

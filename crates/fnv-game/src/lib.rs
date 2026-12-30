@@ -86,7 +86,6 @@ pub mod connections;
 pub mod crafting;
 pub mod ghost_people;
 pub mod crime;
-pub mod armwrestle;
 pub mod darts;
 pub mod drink_contest;
 pub mod door_pursuit;
@@ -290,7 +289,6 @@ pub mod vats;
 pub mod voice;
 pub mod weather;
 pub mod zones;
-pub mod armwrestle_table;
 
 pub use data::GameData;
 pub use game::{Game, GameConfig, InstKey};

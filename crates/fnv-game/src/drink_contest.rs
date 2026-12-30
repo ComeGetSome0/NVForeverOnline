@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 pub const TICK_HZ: u32 = 20;
 /// One tick, seconds.
 pub const DT: f32 = 1.0 / TICK_HZ as f32;
-/// Ticks of "get ready" before anything moves [design: 3 s, as arm wrestling].
+/// Ticks of "get ready" before anything moves [design: 3 s].
 pub const COUNTDOWN: u32 = 3 * TICK_HZ;
 /// The small circle's radius (of the first target's 1) [design].
 pub const BALL: f32 = 0.14;

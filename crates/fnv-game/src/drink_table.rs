@@ -23,11 +23,12 @@
 //! - **Saves from before the move** ([`ensure`]): a piece made under a bar's number at
 //!   another spot is moved to its spot, and a table made under the table number of a bar
 //!   that has none now is taken away (marked deleted), so a game saved with the saloon's
-//!   old round table loads with the props on the counter and no table.
+//!   old round table loads with the props on the counter and no table. The arm-wrestling
+//!   table and chairs of before go too ([`retire_arm_wrestling`]).
 //! - **Fixed numbers** ([`Bar::refs`]): every piece is made under the same number in
-//!   every game, as arm wrestling's table (`crate::armwrestle_table::REFS`), so that in
-//!   online the bottle a player activates is the same reference on every screen. A number
-//!   already taken is not replaced by another: the piece is then not made (logged).
+//!   every game, so that in online the bottle a player activates is the same reference on
+//!   every screen. A number already taken is not replaced by another: the piece is then
+//!   not made (logged).
 //! - **The stand marks** ([`mark`]): slot `i` of the contest stands at mark `i`, on the
 //!   floor at the counter, facing it [design: up to four drinkers; standing, as at a bar].
 //!
@@ -99,6 +100,8 @@ pub enum Piece {
     Bottle,
 }
 
+/// GSProspectorSaloonInterior [observed: FalloutNV.esm CELL 0x00106185].
+pub const SALOON_EDID: &str = "GSProspectorSaloonInterior";
 /// The Prospector Saloon's floor [observed: `fnvtool phys cell`, rays down in the main
 /// room hit 3456; the saloon's own tables and stools stand on 3456].
 const SALOON_FLOOR: f32 = 3456.0;
@@ -115,7 +118,7 @@ const SALOON_COUNTER_TOP: [f32; 3] = [-38.0, -515.0, 3528.1];
 /// The bars, in the order their fixed numbers are given.
 pub const BARS: &[Bar] = &[Bar {
     key: "goodsprings",
-    cell: crate::armwrestle_table::SALOON_EDID,
+    cell: SALOON_EDID,
     table: None,
     top: SALOON_COUNTER_TOP,
     heading: 0.6,
@@ -296,6 +299,7 @@ fn wanted(g: &Game, bar: &Bar) -> Vec<(FormId, FormId, [f32; 3], f32, f32)> {
 /// same numbers as the host's. Nothing with a load order lacking the cell or the bases.
 /// Returns what was made.
 pub fn ensure(g: &mut Game) -> Vec<FormId> {
+    retire_arm_wrestling(g);
     let mut made = Vec::new();
     for bar in BARS {
         let Some(cell) = g.data.by_edid(bar.cell) else { continue };
@@ -356,6 +360,23 @@ fn retire_table(g: &mut Game, bar: &Bar, cell: FormId) {
     }
     if g.world.set_deleted(id, true).is_ok() {
         tracing::info!("drink table: {}: the table {id} of before is taken away", bar.key);
+    }
+}
+
+/// The arm-wrestling table and its two chairs, which games made in the saloon under these
+/// numbers until 2026-12-30 (docs/design/online-server.md §26.313), by base [observed:
+/// FalloutNV.esm STAT 0x00127B85, FURN 0x0006F8C3 and 0x0006F8C2]. The numbers stay
+/// theirs: a world kept from before still has them.
+const RETIRED_ARM_WRESTLING: [(FormId, &str); 3] = [(FormId(0xFF7F_A000), "NVGrinderWorkbench"), (FormId(0xFF7F_A001), "Chair01TableR"), (FormId(0xFF7F_A002), "Chair01TableL")];
+
+/// Take the arm-wrestling table and chairs away where a saved world still has them: the
+/// mini-game is gone.
+fn retire_arm_wrestling(g: &mut Game) {
+    for (id, edid) in RETIRED_ARM_WRESTLING {
+        let Some(base) = g.data.by_edid(edid) else { continue };
+        if g.world.peek(id).is_some_and(|s| s.base == base && !s.deleted()) && g.world.set_deleted(id, true).is_ok() {
+            tracing::info!("drink table: the arm-wrestling {edid} {id} of before is taken away");
+        }
     }
 }
 
@@ -478,9 +499,9 @@ mod tests {
     }
 
     #[test]
-    fn the_fixed_numbers_are_dynamic_distinct_and_apart_from_arm_wrestling() {
+    fn the_fixed_numbers_are_dynamic_distinct_and_apart_from_the_retired_ones() {
         let mut all: Vec<FormId> = BARS.iter().flat_map(|b| b.refs).collect();
-        all.extend(crate::armwrestle_table::REFS);
+        all.extend(RETIRED_ARM_WRESTLING.map(|(id, _)| id));
         let n = all.len();
         all.sort();
         all.dedup();

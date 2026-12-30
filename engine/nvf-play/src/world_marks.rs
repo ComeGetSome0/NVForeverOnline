@@ -138,11 +138,6 @@ pub struct NameTags {
     pub far: f32,
 }
 
-/// The other players whose name tag is not drawn (their references): a body a camera shot
-/// leaves out is not marked there either (the arm-wrestling end view, `match_end`).
-#[derive(Resource, Debug, Clone, Default)]
-pub struct HiddenTags(pub Vec<u32>);
-
 /// An online server's word on how far the other players' name tags are seen at most (game
 /// units; `None` off a server): their fade ends there whatever the setting says
 /// ([`mate_tag_range`], online-server.md §26.38).
@@ -631,7 +626,7 @@ pub struct WorldMarksPlugin;
 
 impl Plugin for WorldMarksPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<NameTags>().init_resource::<ServerTagRange>().init_resource::<HiddenTags>().init_resource::<Pings>().add_systems(Update, ping_input.in_set(PlaySet::Input).after(crate::control::read_controls)).add_systems(
+        app.init_resource::<NameTags>().init_resource::<ServerTagRange>().init_resource::<Pings>().add_systems(Update, ping_input.in_set(PlaySet::Input).after(crate::control::read_controls)).add_systems(
             Update,
             (take_pings, ping_sound, overhead_health, draw, trace_tags).chain().in_set(PlaySet::Ui),
         );
@@ -865,9 +860,9 @@ type BarSight<'w> = (Option<ResMut<'w, crate::combat::HitFeedback>>, Option<ResM
 
 type PlayAndPipBoy<'w> = (Res<'w, State<PlayState>>, Option<Res<'w, crate::pipboy::PipBoy>>, Option<Res<'w, crate::pipboy::glance::Glance>>);
 
-/// The name tags' switches: on, the hidden ones, and the drinking contest's screen and
-/// win shot, which hide them.
-type TagParams<'w> = (Res<'w, NameTags>, Res<'w, ServerTagRange>, Res<'w, HiddenTags>, Option<Res<'w, crate::drink_contest::DrinkScreen>>, Option<Res<'w, crate::drink_world::DrinkWorld>>, ChatSaid<'w>, Option<Res<'w, crate::online::factions::Factions>>);
+/// The name tags' switches: on, and the drinking contest's screen and win shot, which
+/// hide them.
+type TagParams<'w> = (Res<'w, NameTags>, Res<'w, ServerTagRange>, Option<Res<'w, crate::drink_contest::DrinkScreen>>, Option<Res<'w, crate::drink_world::DrinkWorld>>, ChatSaid<'w>, Option<Res<'w, crate::online::factions::Factions>>);
 
 /// What the chat bubbles read: the chat's lines and the clock they are timed by, and this
 /// player's own view and body (its own bubble, in third person).
@@ -876,7 +871,7 @@ type ChatSaid<'w> = (Option<Res<'w, crate::chat::ChatBox>>, Res<'w, Time<Real>>,
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
-    (tags, range, hidden, drink, stage, (chat, real, control, body), factions): TagParams,
+    (tags, range, drink, stage, (chat, real, control, body), factions): TagParams,
     (pings, bars, bodies): MarkSources,
     mates: Res<SocialMates>,
     heads: Res<crate::emotes::MateHeads>,
@@ -923,7 +918,7 @@ fn draw(
             // Only the players this one sees (not through walls, not sneaking,
             // `overhead_health`), out to the server's range at most.
             let (near, far) = mate_tag_range(&tags, *range);
-            for m in mates.mates.iter().filter(|m| m.here && !m.lost && !m.cloaked && !hidden.0.contains(&m.reference) && bars.mates_seen.contains(&m.reference)) {
+            for m in mates.mates.iter().filter(|m| m.here && !m.lost && !m.cloaked && bars.mates_seen.contains(&m.reference)) {
                 // Over its drawn head (queue item 137; seated on furniture too); its feet
                 // until its puppet is drawn.
                 let top = head_top(heads.0.get(&m.reference), m.feet);

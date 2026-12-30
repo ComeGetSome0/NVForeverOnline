@@ -175,7 +175,6 @@ pub(in crate::online) fn follow_npcs(
     solo: Option<Res<nvf_play::save::JoinedServer>>,
     mut knocked: Local<HashSet<u32>>,
     mut streamed_since: Local<Option<f32>>,
-    arm: Option<Res<nvf_play::online::minigames::armwrestle::ArmBodies>>,
 ) {
     let pres = &mut *pres;
     let crepl = &mut *crepl;
@@ -407,7 +406,7 @@ pub(in crate::online) fn follow_npcs(
             // Its furniture as the host has it now (a chair, a bed, a cross: module notes).
             // Not a dead one's: Chet, killed on the host, sat down on his chair again on a
             // guest (desktop run for item 195).
-            let heard = t.samples.back().map(|(_, s)| s).filter(|s| s.furniture != 0 && !s.has(npc_flag::DEAD)).map(|s| (arm.as_deref().map_or(s.furniture, |a| a.npc_furniture(r, s.furniture)), s.has(npc_flag::SEATED)));
+            let heard = t.samples.back().map(|(_, s)| s).filter(|s| s.furniture != 0 && !s.has(npc_flag::DEAD)).map(|s| (s.furniture, s.has(npc_flag::SEATED)));
             // A new host's first states (after a load) keep it on the furniture it is on
             // here until it says so too (item 204d).
             let dead = t.samples.back().is_some_and(|(_, s)| s.has(npc_flag::DEAD));

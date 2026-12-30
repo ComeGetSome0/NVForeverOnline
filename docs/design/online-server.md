@@ -5825,7 +5825,8 @@ phase G each game ran its own); a player alone runs its own NPC bouts (the serve
 player in the saloon to seat the opponent). The drinking contest is decided by the lowest
 id's game near the bottle (it runs on that game's screen). Blackjack's cards, poker,
 darts, pool, fillet and caravan are still the client's within `wagers`' limits: next.
-(The owner asked to cut arm wrestling and the drinking contest too, then kept them.)
+(The owner asked to cut arm wrestling and the drinking contest too, then kept them; arm
+wrestling went on 2026-12-30, 26.313.)
 
 ### 26.61 A headless server keeps no mesh data (2026-12-09)
 
@@ -16454,3 +16455,22 @@ the bone it really hung the weapon from. No change of the protocol or the schema
 
 **For the batch's live check**: a second player takes up a minigun, a gatling laser and a plasma caster after bare fists, after a holstered 9mm and after a rifle, and again after a death: seen from the first client the gun is in both hands, standing and crouched. In the first client's log
 `weapon grip` of those shots gives a left hand near its grip, and `muzzle flash` a few degrees off the shot. A 9mm, a rifle and the fists look as before.
+
+### 26.313 No arm wrestling (2026-12-30, claude/project-thread-1by8zc)
+
+The owner, 2026-12-30: cut arm wrestling. (26.60 had kept it.) No protocol or schema change; the server and the players update together all the same: a game of an older build still sets up the table by itself.
+
+**What is gone**: the bout, its card, meter and leaderboard, the match sent between games (table game number 15, which stays unused), the bout against the Goodsprings Settler, the posed arms, the match's camera, the pair's end view with its watchers, the table and its two
+chairs in the back hall of the Prospector Saloon, the "YOU WIN" stamp of a won bout, and four smoke scenarios. With them went what only arm wrestling used: an actor sent to a seat over its package (`RefExtra::seat_override`), a seat whose game keeps Space from standing the
+player up (`PlayerSeat::game`), name tags hidden by a camera shot (`HiddenTags`). Single play has none either: it is the same code.
+
+**A world kept from before** has the table and the chairs in its snapshot (0xFF7FA000 to 0xFF7FA002). `drink_table::ensure` takes them away when cells load, and the three numbers are not given to anything else. A settler who had been called to the table goes back to his package:
+the call is no longer read from the save.
+
+**Kept**: the drinking contest, darts, pool, the knife game and the card tables, with their end views. The camera of the darts, pool and card end views is as it was.
+
+**Checked**: Clippy, all targets, of `fnv-game`, `fnv-ai`, `nvf-settings-layout`, `nvf-play` and `nvforever`: nothing in what was changed. The clippy of the cloud (1.101) is newer than the repository's and names older lines elsewhere (`unnecessary_lazy_evaluations`,
+`items_after_test_module`). No build, no unit test and no live check: the batch's.
+
+For the live check: in the saloon of an existing world the back hall's east end is empty and the log says once for each piece `drink table: the arm-wrestling .. of before is taken away`; a second start does not say it again; the settler sits at the bar; the bottle on the counter still
+starts the drinking contest; a slot machine and a blackjack table still end in their end views; name tags are drawn; Space stands a seated player up.
