@@ -74,7 +74,13 @@ impl PhysWorld {
     }
 
     /// The share of a body's height under water (0 to 1), and none out of water.
+    ///
+    /// A ragdoll in a space of its own ([`PhysWorld::set_actor_space`]) is never in water:
+    /// the water known is the played space's, whose coordinates its own overlap.
     fn submerged(&self, h: RigidBodyHandle) -> Option<f32> {
+        if self.ragdoll_of.get(&h).is_some_and(|o| self.actor_space(o.0) != 0) {
+            return None;
+        }
         let (lo, hi) = self.body_height(h)?;
         let c = self.w.bodies.get(h)?.center_of_mass() / self.k;
         let surface = self.water_surface_for([c.x, c.y, c.z])?;

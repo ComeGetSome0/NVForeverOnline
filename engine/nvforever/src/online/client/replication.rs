@@ -104,14 +104,18 @@ pub(super) fn broken_in(
 /// so every one was put where the host's had come to rest, some seconds after it died
 /// (online-server.md §26.243). Its own fall is kept only within [`OWN_FALL_FAR`] of the
 /// host's body, looked at once it lies here (`Repl::poses_waiting`): farther off it could
-/// not be looted, so it takes the host's pose after all (§26.274).
+/// not be looted, so it takes the host's pose after all (§26.274). That is for a body whose
+/// fall was not heard: one that fell here as the host's did ([`super::falls`], §26.305) is
+/// laid in the host's pose at the end of its fall.
 pub(super) fn corpses_in(
     mut online_state: ResMut<OnlineState>,
     mut ragdolls: ResMut<crate::ragdoll::Ragdolls>,
     phys: Option<ResMut<nvf_play::phys::PhysState>>,
     mut corpses: Query<(&crate::limbs::ActorRig, &mut crate::ragdoll::Corpse)>,
+    mut falls: ResMut<super::falls::Falls>,
 ) {
-    if online_state.repl.poses_in.is_empty() && online_state.repl.poses_waiting.is_empty() {
+    let landed = std::mem::take(&mut falls.landed);
+    if online_state.repl.poses_in.is_empty() && online_state.repl.poses_waiting.is_empty() && landed.is_empty() {
         return;
     }
     let repl = &mut online_state.repl;
@@ -121,7 +125,19 @@ pub(super) fn corpses_in(
     let mut poses = std::mem::take(&mut repl.poses_waiting);
     let yet_to_fall = |c: &crate::ragdoll::Corpse| c.far.is_some() && !c.laid_out;
     poses.retain(|id, _| ragdolls.keeps_own_fall(*id, phys.as_deref()) || corpses.iter().any(|(rig, c)| rig.reference == *id && yet_to_fall(c)));
-    poses.extend(std::mem::take(&mut repl.poses_in));
+    for (id, bones) in std::mem::take(&mut repl.poses_in) {
+        // Its fall is played here as the server had it: it is laid down at the end of it.
+        if falls.rests(id, &bones) {
+            poses.remove(&id);
+        } else {
+            poses.insert(id, bones);
+        }
+    }
+    // Those that fell here as the host's did lie as the host's lie: no fall of their own.
+    for (id, bones) in landed {
+        ragdolls.fell_here.remove(&id);
+        poses.insert(id, bones);
+    }
     let first = |p: &[Option<fnv_collide::Iso>]| p.iter().flatten().next().map(|i| i.translation);
     for (id, bones) in poses {
         let pose: Vec<Option<fnv_collide::Iso>> = bones.iter().map(|b| b.as_ref().map(iso_of_bone)).collect();
@@ -179,10 +195,14 @@ fn own_fall_too_far(off: f32) -> bool {
 }
 
 pub(crate) fn iso_of_bone(b: &PoseBone) -> fnv_collide::Iso {
-    let [x, y, z, w] = b.quat();
-    let m = Mat3::from_quat(Quat::from_xyzw(x, y, z, w));
+    iso_at(b.at.into(), Quat::from_array(b.quat()))
+}
+
+/// The pose of a bone at `at` turned by `q`.
+pub(super) fn iso_at(at: Vec3, q: Quat) -> fnv_collide::Iso {
+    let m = Mat3::from_quat(q);
     let (c0, c1, c2) = (m.x_axis, m.y_axis, m.z_axis);
-    fnv_collide::Iso { translation: b.at, rotation: [c0.x, c1.x, c2.x, c0.y, c1.y, c2.y, c0.z, c1.z, c2.z] }
+    fnv_collide::Iso { translation: at.to_array(), rotation: [c0.x, c1.x, c2.x, c0.y, c1.y, c2.y, c0.z, c1.z, c2.z] }
 }
 
 #[cfg(test)]

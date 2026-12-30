@@ -1923,15 +1923,16 @@ impl Residents {
         Some((a.walker.space, a.walker.feet, a.walker.heading))
     }
 
-    /// Whether resident `id` is in another player's interior or worldspace on an online
-    /// server, whose collision has a space of its own (`PhysState::extra_interiors`,
-    /// `extra_worlds`): its place says nothing of the played space's cells
-    /// (`PhysState::ready_at`), whose coordinates overlap. Never on any other game.
-    pub(crate) fn in_other_space(&self, id: u32, phys: &PhysState) -> bool {
+    /// The physics space resident `id`'s body falls in (`PhysState::ground_loaded`): on an
+    /// online server a player's other interior or worldspace has one of its own
+    /// (`PhysState::extra_interiors`, `extra_worlds`), whose coordinates the played space's
+    /// overlap; 0, the played space, on any other game. An actor that is no resident is
+    /// where its collision was put.
+    pub(crate) fn body_space(&self, id: u32, phys: &PhysState) -> u8 {
         match self.walker_of(id) {
-            Some((Space::Interior(c), ..)) => phys.extra_interiors.contains_key(&c),
-            Some((Space::World(w), ..)) => phys.extra_worlds.contains_key(&w),
-            None => false,
+            Some((Space::Interior(c), ..)) => phys.extra_interiors.get(&c).copied().unwrap_or(0),
+            Some((Space::World(w), ..)) => phys.extra_worlds.get(&w).map_or(0, |e| e.0),
+            None => phys.world.actor_space(id),
         }
     }
 

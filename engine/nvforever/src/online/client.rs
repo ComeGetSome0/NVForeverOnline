@@ -8,6 +8,7 @@ pub(super) mod revive;
 pub(super) mod syncing;
 pub(super) mod world;
 pub(super) mod replication;
+pub(super) mod falls;
 pub(super) mod content_http;
 pub(super) mod plugins;
 pub(super) mod leave;
@@ -51,7 +52,12 @@ pub(super) fn add(app: &mut App) {
         // The server's NPCs that came back are made anew here (`respawned_npcs`, §26.28).
         .add_systems(Update, respawned_npcs.after(replication::replicate))
         .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
-        .add_systems(Update, (replication::dismember_in, replication::broken_in, replication::grass_fire_in, replication::corpses_in).after(replication::replicate))
+        .add_systems(Update, (replication::dismember_in, replication::broken_in, replication::grass_fire_in).after(replication::replicate))
+        // The bodies that fall in the server's world and in the other players' games fall
+        // here as there, and lie as they lie there; this player's own is told
+        // (`falls`, §26.305).
+        .init_resource::<falls::Falls>()
+        .add_systems(Update, (falls::falls_in, replication::corpses_in, falls::own_fall_out).chain().after(replication::replicate))
         // On the slide marker before the camera is placed, so the frame shows its view.
         .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
         // The chat box's lines sent and shown (`chat`).

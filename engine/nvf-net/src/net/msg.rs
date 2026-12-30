@@ -254,6 +254,30 @@ pub struct VoiceFrame {
     pub frame: Vec<u8>,
 }
 
+/// Falling bodies one packet carries at most ([`super::Session::send_falls`]).
+pub const FALLS_MAX: usize = 32;
+/// Bytes of falling bodies put in one packet (with its header under the 1200 of the
+/// others); a body bigger than that goes alone.
+pub const FALLS_BYTES: usize = 1120;
+/// Packets of its own body a player may send a second, on average, and at once above that
+/// ([`super::Session::send_own_fall`]); the server drops those past it [design].
+pub const FALLS_RATE: f32 = 25.0;
+pub const FALLS_BURST: f32 = 10.0;
+/// How far (game units) a bone of a player's own body may be from the feet it last told: a
+/// farther one is not passed on [design: a body thrown by a blast is some hundreds off].
+pub const FALL_REACH: f32 = 3000.0;
+/// Packets of falling bodies heard and not yet taken by the game, at most.
+pub const FALLS_HELD: usize = 256;
+
+/// Falling bodies as heard (online-server.md §26.305): the server's (`id` 0) or player
+/// `id`'s own; `ms` the sender's clock.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FallsHeard {
+    pub id: PlayerId,
+    pub ms: u32,
+    pub falls: Vec<Fall>,
+}
+
 /// Each hit is sent this many times (the host takes it once, by its id).
 pub(super) const HIT_COPIES: usize = 3;
 /// A goodbye is sent this many times ([`Session::bye`]) [design: as [`HIT_COPIES`]].

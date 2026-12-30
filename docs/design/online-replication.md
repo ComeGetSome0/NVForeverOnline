@@ -106,7 +106,8 @@ Still local on the guest:
 | Script side effects: sounds, music, speech, fades, messages, imagespace, camera shakes | Host runs the script | Plays the replicated event |
 | The guest's own player: movement, look, weapon, its own inventory, perks, AVs, Pip-Boy, menus | Guest | Local; the host gets the state (today's `State`) |
 | The guest's actions on the world: activate, take, open, pick lock, hit, talk, sit | Requested by the guest, decided by the host | Shows the result when the host confirms |
-| Cosmetics: particles, debris, ragdoll settle, footsteps, ambient loops from replicated state | Each game | Local, never replicated |
+| A falling body (online-server.md §26.305) | The host its actors', each player's game its own player's | Draws its own ragdoll after the poses heard (`net::Msg::Falls`), then lays it in the resting pose |
+| Cosmetics: particles, debris, footsteps, ambient loops from replicated state | Each game | Local, never replicated |
 
 Scripts that name `player` still mean the host's player, as now. A guest's action that runs
 a script reaches it as its stand-in actor (`online_actors`, `as_player`), which the AI and
@@ -163,7 +164,7 @@ Add a dirty set to `fnv_sim::World`: each mutation of a ref's replicated fields 
 | `Inventory` | **not replicated** for containers and corpses (per-player loot, §6.4); only the host-script and quest-item exceptions |
 | `Owner` | ownership and crime flags |
 | `Anim` | the furniture the actor sits in, the idle playing, the current package's visible state (sitting, sleeping, leaning) |
-| `Pose` | a dead actor's body as it lies at rest on the host: per ragdoll body, its bone's place and turn (protocol 130). Sent with the actors the host draws or simulates, so a guest that comes by later lays the body down there at rest instead of dropping it from a death pose of its own (playtest 119 items 145, 161) |
+| `Pose` | a dead actor's body as it lies at rest on the host: per ragdoll body, its bone's place and turn (protocol 130). Sent with the actors the host draws or simulates, so a guest that comes by later lays the body down there at rest instead of dropping it from a death pose of its own (playtest 119 items 145, 161). While it falls its poses go unreliably (`net::Msg::Falls`, protocol 217), and this one is where the fall ends |
 
 The mutation points are the setters in fnv-sim and the existing `emit` sites. A test walks
 every `World` setter and fails if one doesn't mark dirty. That turns today's gap

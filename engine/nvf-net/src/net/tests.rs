@@ -457,6 +457,62 @@ fn voice_reaches_only_the_listed_players() {
     assert!(at_b.len() < VOICE_BURST as usize + 10 && at_b.len() >= VOICE_BURST as usize - 1, "{}", at_b.len());
 }
 
+/// Falling bodies (online-server.md §26.305): the server's reach the player they are for; a
+/// player's own body goes to the others by its public id, only while it is dead or knocked
+/// down, near where it is, and within its allowance.
+#[test]
+fn falling_bodies_reach_the_others() {
+    use crate::repl::{Fall, PoseBone};
+    let (mut host, mut g, _) = host_and(2);
+    let mut b = g.pop().unwrap();
+    let mut a = g.pop().unwrap();
+    let mut clock = Instant::now();
+    let step = Duration::from_millis(10);
+    run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| seen[1..].iter().all(|s| s.iter().any(|e| matches!(e, Event::Welcomed(_)))));
+    let (ida, idb) = (a.id().unwrap(), b.id().unwrap());
+    let settle = |host: &mut Session, a: &mut Session, b: &mut Session, clock: &mut Instant| {
+        let mut heard = (Vec::new(), Vec::new());
+        for _ in 0..40 {
+            *clock += step;
+            for s in [&mut *host, &mut *a, &mut *b] {
+                s.tick(*clock);
+                s.take_events();
+            }
+            heard.0.extend(a.take_falls());
+            heard.1.extend(b.take_falls());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        heard
+    };
+    let at = |x: f32| Some(PoseBone::new([x, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]));
+    // More than one packet holds: all of them come.
+    let many: Vec<Fall> = (1..=12).map(|i| Fall { reference: i, rest: false, bones: vec![at(0.0); 18] }).collect();
+    host.send_falls(idb, &many);
+    let (at_a, at_b) = settle(&mut host, &mut a, &mut b, &mut clock);
+    assert!(at_a.is_empty());
+    assert!(at_b.len() > 1 && at_b.iter().all(|f| f.id == NOBODY));
+    assert_eq!(at_b.into_iter().flat_map(|f| f.falls).collect::<Vec<_>>(), many);
+    // Standing: nothing of its own body is passed on.
+    let own = |x: f32| Fall { reference: 0, rest: false, bones: vec![at(x), None] };
+    a.set_state(PlayerState { flags: 0, ..state(10.0) });
+    settle(&mut host, &mut a, &mut b, &mut clock);
+    a.send_own_fall(own(20.0));
+    assert!(settle(&mut host, &mut a, &mut b, &mut clock).1.is_empty());
+    // Dead: near its place yes, across the map no.
+    a.set_state(PlayerState { flags: flag::DOWN, ..state(10.0) });
+    settle(&mut host, &mut a, &mut b, &mut clock);
+    a.send_own_fall(own(20.0));
+    a.send_own_fall(own(10.0 + FALL_REACH * 2.0));
+    let (back, at_b) = settle(&mut host, &mut a, &mut b, &mut clock);
+    assert!(back.is_empty(), "not back to its sender");
+    assert_eq!(at_b.iter().map(|f| (f.id, f.falls.clone())).collect::<Vec<_>>(), vec![(PlayerId::from(ida), vec![own(20.0)])]);
+    for _ in 0..(FALLS_BURST as usize * 3) {
+        a.send_own_fall(own(20.0));
+    }
+    let n = settle(&mut host, &mut a, &mut b, &mut clock).1.len();
+    assert!(n >= FALLS_BURST as usize - 1 && n < FALLS_BURST as usize * 3, "{n}");
+}
+
 /// Each guest is welcomed, the host relays one guest's state to the other, and a guest
 /// that leaves is dropped at once.
 #[test]

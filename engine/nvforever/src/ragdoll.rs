@@ -715,10 +715,16 @@ fn start(
         let lift = if stored { 0.0 } else { phys.drawn_sink_of(rig.reference) };
         let nodes = nodes.map(|n| n.into_iter().map(|mut i| { i.translation[2] += lift; i }).collect::<Vec<_>>());
         let Some(nodes) = nodes.filter(|n| !n.is_empty()) else { continue };
-        if !phys.ready_at(nodes[0].translation) || residents.as_deref().is_some_and(|r| r.in_other_space(rig.reference, &phys)) {
+        // In the physics space it is in (another than the played one only on an online
+        // server, `Residents::body_space`).
+        let space = residents.as_deref().map_or(0, |r| r.body_space(rig.reference, &phys));
+        if !phys.ground_loaded(space, nodes[0].translation) {
             continue;
         }
-        let (nodes, lifted) = out_of_terrain(&mut phys, rig.reference, &c, nodes, stored);
+        if phys.world.actor_space(rig.reference) != space {
+            phys.world.set_actor_space(rig.reference, space);
+        }
+        let (nodes, lifted) = if space == 0 { out_of_terrain(&mut phys, rig.reference, &c, nodes, stored) } else { (nodes, false) };
         let parts = body_parts(rig, &c, limbs);
         // A saved pose lifted out of the ground starts awake, to come down onto it: held at
         // rest it would hover where it was lifted to. One taken from a ragdoll that was
@@ -938,7 +944,8 @@ pub(crate) fn pose(
         };
         let Some(first) = nodes.iter().flatten().next().map(|b| b.translation) else { continue };
         let rest = || nodes.iter().map(|b| b.as_ref().map(iso_of)).collect::<Vec<_>>();
-        if !phys.ready_at(first) {
+        let space = phys.world.actor_space(id);
+        if !phys.ground_loaded(space, first) {
             // The ground under it is gone: keep the pose for when it is back.
             ragdolls.rest.insert(id, rest());
             if !phys.world.ragdoll_asleep(id) {
@@ -949,17 +956,17 @@ pub(crate) fn pose(
             continue;
         }
         let lowest = nodes.iter().flatten().map(|b| b.translation[2]).fold(f32::INFINITY, f32::min);
-        if !ragdolls.sank.contains(&id) && !phys.world.ragdoll_asleep(id) {
+        if space == 0 && !ragdolls.sank.contains(&id) && !phys.world.ragdoll_asleep(id) {
             note_sinking(&mut phys, &mut ragdolls, id, &c, &nodes, first);
         }
-        if let Some(t) = phys.terrain_z(first[0], first[1]).filter(|t| lowest < t - FELL_THROUGH) {
+        if let Some(t) = phys.terrain_z_in(space, first[0], first[1]).filter(|t| lowest < t - FELL_THROUGH) {
             warn!("ragdoll: actor {id:08X} fell through at ({:.0}, {:.0}, {lowest:.0}), terrain z {t:.0}: back above the ground", first[0], first[1]);
             // From where it last lay when that is known (its pose now may be torn), else
             // from its pose now; lifted so that its lowest bone is above the terrain.
             let from = ragdolls.rest.remove(&id).filter(|r| r.len() == nodes.len()).unwrap_or_else(rest);
             let low = from.iter().flatten().map(|i| i.translation[2]).fold(f32::INFINITY, f32::min);
             let at = from.iter().flatten().next().map_or(first, |i| i.translation);
-            let up = phys.terrain_z(at[0], at[1]).unwrap_or(t) + LIFT_ABOVE - low;
+            let up = phys.terrain_z_in(space, at[0], at[1]).unwrap_or(t) + LIFT_ABOVE - low;
             let lifted: Vec<Option<Iso>> = from.into_iter().map(|i| i.map(|mut i| { i.translation[2] += up; i })).collect();
             phys.world.remove_ragdoll(id);
             ragdolls.lifted += 1;
@@ -976,10 +983,11 @@ pub(crate) fn pose(
         }
         seen.insert(id);
         let now = rest();
-        if phys.world.ragdoll_held(id) {
+        if phys.world.ragdoll_held(id) || phys.world.ragdoll_steered(id) {
             // Carried by the player's grab: never held at rest (its held body would stop
             // following the crosshair), nor settling; calm and the time limit count again
-            // from the drop.
+            // from the drop. As one that falls after another game's fall
+            // (`online::client::falls`): it rests when that one does.
             if c.settle.take().is_some() {
                 phys.world.unsettle_ragdoll(id);
             }

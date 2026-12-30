@@ -562,7 +562,7 @@ fn in_square(feet: [f32; 3], at: [f32; 3]) -> bool {
 /// the square of cells round it the server simulates ([`AREA_CELLS`], the cells the
 /// player's game draws: within [`REACH`] alone, those 9,000 to 12,000 units off were drawn
 /// where the player's own game had them, §26.144). One whose space is not said is sent.
-fn npc_near(n: &nvf_net::net::NpcState, place: Place, feet: [f32; 3]) -> bool {
+pub(in crate::online) fn npc_near(n: &nvf_net::net::NpcState, place: Place, feet: [f32; 3]) -> bool {
     match place {
         _ if n.space == 0 => true,
         Place::Interior(c) => n.space == c,

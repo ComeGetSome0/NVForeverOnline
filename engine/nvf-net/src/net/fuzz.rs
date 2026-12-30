@@ -45,6 +45,15 @@ pub(super) fn samples() -> Vec<Msg> {
     Msg::Anim { id: 0, seq: 0, cue: AnimCue::default() },
     Msg::Voice { id: 70_001, seq: 65_535, level: 200, frame: vec![0x78, 1, 2, 3, 4] },
     Msg::Voice { id: 0, seq: 0, level: 0, frame: vec![0xAB; VOICE_MAX] },
+    Msg::Falls { id: 70_001, ms: 123_456, falls: vec![crate::repl::Fall { reference: 0, rest: true, bones: vec![Some(crate::repl::PoseBone::new([-70_000.5, 1_250.0, 8_000.25], [0.0, 0.0, 0.0, 1.0]))] }] },
+    Msg::Falls {
+        id: 0,
+        ms: 7,
+        falls: vec![
+            crate::repl::Fall { reference: 0x0010_4C3A, rest: false, bones: vec![None, Some(crate::repl::PoseBone::new([1.0, 2.0, 3.0], [1.0, 0.0, 0.0, 0.0])), Some(crate::repl::PoseBone::new([-19.0, 42.5, 3.0], [0.0, 0.0, 1.0, 0.0]))] },
+            crate::repl::Fall { reference: 7, rest: false, bones: Vec::new() },
+        ],
+    },
     Msg::Progress { id: 1, seq: 19, what: Progress::TalkStart { npc: 0x0100_0C30 } },
     Msg::Progress { id: 1, seq: 20, what: Progress::TalkChoose { index: 3 } },
     Msg::Progress { id: 1, seq: 21, what: Progress::TalkLeave },

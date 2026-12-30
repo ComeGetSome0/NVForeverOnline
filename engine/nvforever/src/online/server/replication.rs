@@ -301,6 +301,43 @@ pub(super) fn corpses_out(mut online_state: ResMut<OnlineState>, ragdolls: Res<c
     }
 }
 
+/// How often the falling bodies are told (seconds), and how many of them each player at
+/// most, the nearest first [design: a body of 18 bones is about 200 bytes, so ten are 30 KB
+/// a second for the few seconds they fall].
+const FALLS_EVERY: f32 = 1.0 / 15.0;
+const FALLS_NEAR: usize = 10;
+
+/// The server's: its actors' bodies falling now, for the players near them, whose games
+/// have their own fall after these (`client::falls`, online-server.md §26.305). Where each
+/// comes to rest goes by [`corpses_out`].
+pub(super) fn falls_out(time: Res<Time>, online_state: Res<OnlineState>, srepl: Res<crate::online::ServerReplication>, sessions: Res<super::Sessions>, phys: Option<Res<nvf_play::phys::PhysState>>, mut last: Local<f32>) {
+    let (Some(link), Some(phys)) = (online_state.link.as_ref().filter(|l| l.is_host()), phys) else { return };
+    let now = time.elapsed_secs();
+    if now - *last < FALLS_EVERY {
+        return;
+    }
+    *last = now;
+    let world = &phys.world;
+    let falling: HashMap<u32, repl::Fall> = world
+        .ragdolls()
+        .filter(|&id| id != FormId::PLAYER_REF.0 && !world.is_object_ragdoll(id) && !world.ragdoll_asleep(id))
+        .filter_map(|id| {
+            let bones = world.ragdoll_nodes(id)?.iter().map(|n| n.as_ref().map(|n| pose_bone(&fnv_collide::Iso { translation: n.translation, rotation: n.rotation }))).collect();
+            Some((id, repl::Fall { reference: id, rest: false, bones }))
+        })
+        .collect();
+    if falling.is_empty() {
+        return;
+    }
+    for (id, place, feet, _) in online_state.peers.guests(&sessions) {
+        let off = |f: &repl::Fall| f.bones.iter().flatten().next().map_or(f32::MAX, |b| Vec3::from(b.at).distance_squared(Vec3::from(feet)));
+        let mut near: Vec<(f32, &repl::Fall)> = srepl.stream.host_npcs.iter().filter(|n| n.space != 0 && npc_near(n, place, feet)).filter_map(|n| falling.get(&n.reference)).map(|f| (off(f), f)).collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let near: Vec<repl::Fall> = near.into_iter().take(FALLS_NEAR).map(|(_, f)| f.clone()).collect();
+        link.send_falls(id.slot(), &near);
+    }
+}
+
 pub(crate) fn pose_bone(i: &fnv_collide::Iso) -> PoseBone {
     let r = &i.rotation;
     let m = Mat3::from_cols(Vec3::new(r[0], r[3], r[6]), Vec3::new(r[1], r[4], r[7]), Vec3::new(r[2], r[5], r[8]));
