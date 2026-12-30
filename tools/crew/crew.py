@@ -148,6 +148,9 @@ class Member:
                     self.keys("enter")
             elif kind.startswith("tag"):
                 self.keys("enter", "down", "enter", "down", "enter", "a")
+            elif kind == "message":
+                # A notice (faction armour worn at the last leaving, say): read and closed.
+                self.keys("enter")
             elif kind == "traits":
                 self.made = True
                 self.keys("a")

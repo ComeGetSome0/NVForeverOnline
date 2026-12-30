@@ -16330,6 +16330,9 @@ address, so five new members take two goes. Each member takes about 2 GB of memo
 **The first filming** (2026-12-30, live server): four members and four agents for some 45 minutes. One who came later ran in a crew of their own beside the first (`orders`, `others` and `first-place` in the settings keep the two apart, `orders` of a member tells
 `play.py` which file). That start emptied the shared `orders.txt` under the first crew, which then heard no more lines from it: fixed, checked only on a file.
 
+**Later filmings** (2026-12-30): seven members at once beside the player's own game worked at one time and left 0.5 GB of memory at another (the game itself had 10 GB), so five stay the safe number on 32 GB. A member that joins with a notice on the screen
+(faction armour it wore when it left) closes it with Enter; before, it waited there and was never in.
+
 ### 26.308 Batch 47: the goal "Use", vault doors and lifts, one fall for everybody, the server's mines and traps, the crew, live (2026-12-30, online/batch-47)
 
 Pull requests 88 to 92 in one branch (26.303 to 26.307). Protocol **218** (215 before), database schema **17** as before; the editor and the server speak version **13**. The server, every player's game and every author's editor are updated together.
