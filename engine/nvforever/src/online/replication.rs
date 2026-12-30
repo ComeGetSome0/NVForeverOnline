@@ -11,7 +11,8 @@
 //! - **Desync detector.** Every [`DIGEST_EVERY`] a guest hashes what it holds of the
 //!   references it has made in its area; the host compares with its own, logs each one
 //!   that differs (`replication desync:`) and sends it whole again. That also takes
-//!   back what the guest's own save had changed there.
+//!   back what the guest's own save had changed there. None is made while the host is lost
+//!   or takes nothing ([`digest_due`]).
 //! - **Looks (phase 1).** For every actor the host draws: its base, the level and rolls of
 //!   its leveled picks, and the items it wears and holds (`World::wear_as` on the guest).
 //!   Worn items come from the actor's inventory, rolled with the world's sequential
@@ -53,6 +54,9 @@ const DIGEST_EVERY: f32 = 3.0;
 /// A reference changed this recently is in flight, not out of step (`Repl::sent_at`)
 /// [engineering choice: two digests].
 const SETTLE: f32 = 2.0 * DIGEST_EVERY;
+/// A guest whose reliable items have waited this long with none acknowledged makes no digest:
+/// the host takes nothing [design: well past a round trip and a few resends].
+const UNANSWERED: std::time::Duration = std::time::Duration::from_secs(1);
 /// The server's players' mines and traps waiting to be judged at most (a world loading).
 const TRAPS_ASKED_MAX: usize = 512;
 /// How often each side writes its perf line.
@@ -1415,6 +1419,25 @@ fn snapshot_lag(floor: &mut Option<i64>, here_ms: u32, host_ms: u32) -> f32 {
     (off - low) as f32
 }
 
+/// Whether a guest's digest goes now; `last`: when the one before went (`f32::MIN`: one is
+/// asked for at once, [`Repl::digest_now`]). None goes by itself while it is `held` (the host
+/// is lost, or takes nothing: [`UNANSWERED`]): each would wait on the stream behind the ones
+/// before it and tell the host of a moment long past (40 of them after a 2-minute drop), each
+/// difference counted as a desync. The next goes a whole [`DIGEST_EVERY`] later, when the
+/// changes that waited at the host have come. One asked for goes still: the ask it is made
+/// for follows it on the stream (online-server.md §26.317).
+fn digest_due(last: &mut f32, held: bool, now: f32) -> bool {
+    if held && *last > f32::MIN {
+        *last = now;
+        return false;
+    }
+    if now - *last < DIGEST_EVERY {
+        return false;
+    }
+    *last = now;
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Talk<'_>, pres: &mut crate::online::ClientPresentation, crepl: &mut crate::online::ClientReplication, sim: &mut nvf_play::sim::SimState, mut script: Option<&mut nvf_play::script::ScriptState>, mut residents: Option<&mut Residents>, (loc, player, phys): (Option<&Location>, Option<&Player>, Option<&nvf_play::phys::PhysState>), now: f32) -> Vec<u32> {
     // Which locks open for anyone, as the rules say (kept over a world loaded anew).
@@ -1721,8 +1744,9 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
     }
     guest_drops(link, r, sim, phys, now);
     // The digest of what this game holds near its player.
-    if now - r.last_digest >= DIGEST_EVERY {
-        r.last_digest = now;
+    let turn = now - r.last_digest >= DIGEST_EVERY;
+    let held = crepl.host_lost || (turn && link.unanswered().is_some_and(|w| w >= UNANSWERED));
+    if digest_due(&mut r.last_digest, held, now) {
         let (Some(loc), Some(player)) = (loc, player) else { return moved };
         let place = place_of(loc);
         let feet = player.feet;
@@ -2329,6 +2353,28 @@ mod tests {
         assert!(!left_behind(&world, &shadow, made, there, [0.0; 3]), "never told of it");
         assert!(shadow.take(made.0, &at(inside)));
         assert!(left_behind(&world, &shadow, made, there, [0.0; 3]));
+    }
+
+    /// A guest's digest goes every few seconds and at once when asked for; while its server
+    /// is lost none goes by itself, and the next a whole turn after it is heard again
+    /// (online-server.md §26.317).
+    #[test]
+    fn a_lost_server_is_told_no_digest() {
+        let mut last = 0.0;
+        assert!(!digest_due(&mut last, false, DIGEST_EVERY - 0.1));
+        assert!(digest_due(&mut last, false, DIGEST_EVERY));
+        assert_eq!(last, DIGEST_EVERY);
+        // Lost for two minutes, a frame every 0.1 s: none.
+        let lost_from = DIGEST_EVERY + 0.1;
+        assert!((0..1200).all(|i| !digest_due(&mut last, true, lost_from + i as f32 * 0.1)));
+        let back = lost_from + 120.0;
+        assert!(!digest_due(&mut last, false, back));
+        assert!(!digest_due(&mut last, false, back + DIGEST_EVERY - 0.2));
+        assert!(digest_due(&mut last, false, back + DIGEST_EVERY));
+        // Asked for while it is lost (an arrival's): it goes, once.
+        last = f32::MIN;
+        assert!(digest_due(&mut last, true, back + 10.0));
+        assert!(!digest_due(&mut last, true, back + 20.0));
     }
 
     /// Made and deleted before a guest's first snapshot: nothing of it goes to that guest
