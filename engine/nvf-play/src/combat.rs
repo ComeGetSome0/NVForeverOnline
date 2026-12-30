@@ -1319,6 +1319,22 @@ fn instant(p: &Projectile) -> bool {
 /// of its own, units [design].
 const AIM_REACH: f32 = 100_000.0;
 
+/// How far a player's long shots fly on an online server, units (some 257 m): to the far
+/// corner of the 5 x 5 cells whose actors a player's game draws and the server sends it
+/// (17,378), so whoever is seen can be hit [design: the owner, 2026-12-30: a longer range
+/// for the damage; online-server.md §26.309].
+pub const ONLINE_SHOT_RANGE: f32 = 18_000.0;
+/// The PROJ Range from which a projectile is a long shot: a plain bullet's, bolt's or
+/// rocket's own [observed: 10,000 in 115 of the 144 PROJ of FalloutNV.esm and its five
+/// add-ons; flames, arcs, sonic waves and thrown blades have 6,000 or less].
+const LONG_SHOT_RANGE: f32 = 10_000.0;
+
+/// A player's projectile's Range on an online server: a long shot's no less than
+/// [`ONLINE_SHOT_RANGE`], any other's its own.
+fn online_range(range: f32) -> f32 {
+    if range >= LONG_SHOT_RANGE { range.max(ONLINE_SHOT_RANGE) } else { range }
+}
+
 /// The player's combat state.
 /// What the real-time VATS lock (`crate::rt_vats`, docs/spec-notes/realtime-vats.md) asks
 /// of the player's shots and hits, set by it each frame, and what they did, for it to
@@ -4206,7 +4222,10 @@ pub(crate) fn fire(
                     }
                     with_world(rt, &mut sim, |rt| rt.game.attack_line(FormId::PLAYER_REF, None, false, c.self_ammo));
                 }
-                let launch = projectile_launch::resolve(&c.forms, &chain, script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game));
+                let mut launch = projectile_launch::resolve(&c.forms, &chain, script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game));
+                if stats.relay.is_some() {
+                    launch.fly_far();
+                }
                 let chain = launch.chain;
                 let projectile = launch.projectile.as_ref();
                 let Some(proj) = chain.projectile else {
@@ -6106,7 +6125,11 @@ fn actor_attacks(
         let carried = |a: FormId| sim.world.peek(s.shooter).and_then(|st| st.inventory.as_ref()).is_some_and(|i| i.count(a) > 0);
         let ammo = c.forms.ammo_for(s.weapon, carried);
         let Some(chain) = c.forms.chain(s.weapon, ammo) else { grenade_probe.finish_request(probe_request, 0); continue };
-        let launch = projectile_launch::resolve(&c.forms, &chain, script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game));
+        let mut launch = projectile_launch::resolve(&c.forms, &chain, script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game));
+        // Another player's shot, drawn here: as far as it flies in that player's game.
+        if stats.relay.is_some() && crate::hitvol::is_player_puppet(s.shooter.0) {
+            launch.fly_far();
+        }
         let chain = launch.chain;
         let projectile = launch.projectile.as_ref();
         let Some(proj) = chain.projectile else { grenade_probe.finish_request(probe_request, 0); continue };
@@ -6642,6 +6665,9 @@ fn fly(
         let own = if shooter == FormId::PLAYER_REF { PLAYER } else { shooter.0 as ActorId };
         let mut p = Projectile::spawn(stats, stats.explodes(), from, vel, Some(own), phys.world.params.gravity, &c.tuning);
         (p.vel, p.speed) = (vel, vec::len(vel));
+        if crate::hitvol::is_player_puppet(shooter.0) {
+            p.range = online_range(p.range);
+        }
         let edid = stats.edid.clone();
         c.remote_shot_serial += 1;
         let id = REMOTE_SHOT_IDS | c.remote_shot_serial;
@@ -7861,6 +7887,16 @@ mod tests {
         assert!(keeps_condition(FormId::PLAYER_REF, true));
         assert!(!keeps_condition(FormId::PLAYER_REF, false));
         assert!(!keeps_condition(FormId(0x000F5704), true));
+    }
+
+    /// §26.309: online a plain bullet's or rocket's Range is lengthened, no other's.
+    #[test]
+    fn long_shots_alone_fly_far_online() {
+        assert_eq!(online_range(10_000.0), ONLINE_SHOT_RANGE, "a bullet, a missile");
+        assert_eq!(online_range(53_000.0), 53_000.0, "a .308's own is longer");
+        assert_eq!(online_range(640.0), 640.0, "a flame");
+        assert_eq!(online_range(6000.0), 6000.0, "a thrown spear");
+        assert_eq!(online_range(0.0), 0.0, "no Range: no end, as before");
     }
 
     #[test]

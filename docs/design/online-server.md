@@ -16474,3 +16474,29 @@ the call is no longer read from the save.
 
 For the live check: in the saloon of an existing world the back hall's east end is empty and the log says once for each piece `drink table: the arm-wrestling .. of before is taken away`; a second start does not say it again; the settler sits at the bar; the bottle on the counter still
 starts the drinking contest; a slot machine and a blackjack table still end in their end views; name tags are drawn; Space stands a seated player up.
+
+### 26.309 A player's shots reach 18,000 units (2026-12-30)
+
+The owner asked for a longer range at which damage registers. The same day's client log has players trading rockets over 5,000 to 9,700 units.
+
+**What limited it** [observed in the code and in the load order]: four limits, one after another.
+
+- The projectile's own Range: 10,000 units (143 m) in 115 of the 144 PROJ of FalloutNV.esm and its five add-ons, 5 mm, 5.56 mm and missiles among them. The shooter's game ended the shot there and told the server of no hit.
+- `HEARING`, 9,000: a player farther off had no body on the shooter's screen, so nothing could be hit.
+- The server's own check (`authority`, `GUN_RANGE`): 12,000, or twice the weapon's range where that is more.
+- The line of sight (`hits`): looked from where the shooter stands when the hit comes, and for a blast from its last sixteen states too (under a second). A rocket over 5,000 units flies 3 s, so a player who had stepped behind cover meanwhile lost its hit. The nearer the fight, the less it showed.
+
+**Now** (`nvf_play::combat::ONLINE_SHOT_RANGE`, 18,000 units, some 257 m: the far corner of the 5 x 5 cells whose actors a player's game draws is 17,378 away):
+
+- A player's projectile with a Range of 10,000 or more flies at least 18,000 on an online server; a shorter one (flames, arcs, sonic waves, thrown blades) and one that flies farther already keep their own. The other players' games draw it as far. NPCs' shots and a game without a server are as before.
+- Players hear each other, and so have a body, within 18,000.
+- The server takes a gun's hit within 21,000: the shot's range and what the two may have moved apart while it flew.
+- The server keeps where each player stood over the last 13 s, four times a second, from the moves it took. A shot at an actor and a shot's blast are looked at from where the player stands now and from where it stood when the shot must have left, by the way and the projectile's speed (`Hits::shot_from`, half a second either way). Anywhere else it has been does not count, nor a move refused.
+
+What a wall stops is as before. NPCs are still those of the 5 x 5 cells: between 8,192 and 17,378 units, by where in its cell the player stands.
+
+**Cost**: players between 9,000 and 18,000 units apart in one worldspace now get each other's states and draw each other. A refused shot casts up to about five times the rays it did when the shooter has been moving.
+
+No protocol or database change; the server and the clients are updated together, else the old limit of either still holds.
+
+**Checked**: Clippy of `nvf-play` and `nvforever`. **For the batch**: a rifle and a rocket at another player and at an NPC 10,000 to 17,000 units off (`hits:` and `authority:` say no refusal, the number shows); a rocket fired over 5,000 units and the shooter behind a wall before it lands; a shot at a player behind a hill still refused; the players' frame and traffic with netbots 9,000 to 18,000 apart.

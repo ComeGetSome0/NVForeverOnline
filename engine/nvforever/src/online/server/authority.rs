@@ -162,9 +162,11 @@ const DAMAGE_FLOOR: f32 = 50.0;
 /// may take off a target [design: generous; the load order's are a few and tens].
 const PART_MULT_MAX: f32 = 10.0;
 const ARMOUR_TAKEN_MAX: f32 = 200.0;
-/// A melee hit's reach margin and a gun's range floor (units).
+/// A melee hit's reach margin and a gun's range floor (units): as far as a player's shot
+/// flies ([`nvf_play::combat::ONLINE_SHOT_RANGE`]), and what the two may have moved apart
+/// while it did [design, §26.309; it was 12,000].
 const REACH_MARGIN: f32 = 300.0;
-const GUN_RANGE: f32 = 12000.0;
+const GUN_RANGE: f32 = nvf_play::combat::ONLINE_SHOT_RANGE + 3000.0;
 /// The hits a second a weapon whose shots explode may make besides its shots': one blast
 /// strikes everyone near it [design].
 const BLAST_TARGETS: f32 = 20.0;

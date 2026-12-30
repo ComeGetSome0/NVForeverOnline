@@ -344,8 +344,9 @@ fn player_jumped(a: &PlayerState, b: &PlayerState, dt: f32) -> bool {
 /// out of hearing, and its body goes [design].
 const OUT_OF_HEARING: f32 = 2.0;
 /// An online server's players hear those within this distance (game units, the same
-/// place) [design: as far as the NPCs' changes reach a player, `replication::REACH`].
-pub(crate) const HEARING: f32 = 9000.0;
+/// place) [design: as far as a player's shot flies, §26.309: at 9,000, as it was, a player
+/// farther off had no body here and could not be hit].
+pub(crate) const HEARING: f32 = nvf_play::combat::ONLINE_SHOT_RANGE;
 /// How often an online server works out who hears whom (seconds).
 const HEARING_EVERY: f32 = 0.5;
 /// The puppets' references: plugin index FE, which no FNV load order uses.
@@ -3319,6 +3320,10 @@ fn stand_ins(
             s.rot = [0.0, 0.0, yaw];
             // A server keeps the cell it had rather than take its start place's (§20).
             s.cell = own_cell.or(if server() { s.cell } else { cell });
+            // Where its shots leave from (`hits`, §26.309).
+            if let Some(session) = u8::try_from(id).ok().and_then(|slot| sessions.session(slot)).filter(|_| server()) {
+                vet.hits.stood(session, place, feet, now);
+            }
         }
         let _ = sim.world.set_enabled(r, (place == here || own_cell.is_some()) && !p.lost && !newest.has(flag::DOWN));
         if let Some(n) = rt.game.online_actors.get_mut(&r).filter(|n| **n != p.name && !p.name.is_empty()) {
