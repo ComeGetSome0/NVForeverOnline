@@ -16347,7 +16347,7 @@ Two older bugs stood in the way of 26.306's rigged guns and are mended here:
 
 - **A thing's shot passes its own body** (`633b16dd87`). A rigged gun's first shot starts at its middle and hit the gun itself.
 - **Bullets hit players inside buildings** (`bf6018e011`). A stand-in's hit volumes stayed in the played physics space while a shot indoors flies in its building's own, so no bullet of an NPC, a turret or a trap had hurt a player indoors on a server; blows did. The
-  volumes follow the player's place now (`stand_in_spaces`). **This changes play: buildings with armed enemies are more dangerous than before.** The owner has not chosen it. The commit stands alone: `git revert bf6018e011` gives the old behaviour back, and rigged guns
+  volumes follow the player's place now (`stand_in_spaces`). **This changes play: buildings with armed enemies are more dangerous than before.** The owner chose it (2026-12-30). The commit stands alone: `git revert bf6018e011` gives the old behaviour back, and rigged guns
   indoors miss again.
 
 **Checked**: Clippy (`-D warnings`, all targets) of `nvf-play`, `nvforever`, `fnv-game`, `nvf-quests` and `nvf-editor`. In the cloud, before the fixes above: the tests of `nvf-net`, `nvf-lua`, `nvf-quests`, `nvf-editor`, `fnv-phys` and `fnv-script`, `nvforever`'s `online::` (320) and
