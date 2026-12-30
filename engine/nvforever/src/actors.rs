@@ -1043,8 +1043,7 @@ pub(crate) fn arm(
     let held = if world.weapon_mode == WeaponMode::None { None } else { arm_weapon(commands, spawned, skel, &a.skeleton, a.weapon, a.weapon_mods, reference, world, ctx, player, stats) };
     held.or_else(|| {
         let stance = world.anims.stance(ctx, &a.skeleton, skel, AnimType::HandToHand.prefix()).filter(|s| !s.no_weapon_node)?;
-        let skel_parent = skel.parents[stance.weapon_node].unwrap_or(0);
-        let mut hold = WeaponHold::new(stance, world.weapon_mode == WeaponMode::Drawn, skel_parent);
+        let mut hold = WeaponHold::new(stance, world.weapon_mode == WeaponMode::Drawn);
         if let Some(period) = world.weapon_test {
             hold.test = Some((period, clip_phase(reference) * 2.0 * period));
         }
@@ -1105,8 +1104,7 @@ pub(crate) fn arm_weapon(
     }
     // Where its shots leave (`npc_combat`): the part's `ProjectileNode`.
     crate::weapons::spawn_muzzle(commands, spawned, stance.weapon_node, &part, reference);
-    let skel_parent = skel.parents[stance.weapon_node].unwrap_or(0);
-    let mut hold = WeaponHold::new(stance, world.weapon_mode == WeaponMode::Drawn, skel_parent);
+    let mut hold = WeaponHold::new(stance, world.weapon_mode == WeaponMode::Drawn);
     if !shapes.back.is_empty() || !shapes.gun.is_empty() {
         info!("actor weapons: {reference:08X} {path}: {} shape(s) on the back, {} gun shape(s) the clips show and hide", shapes.back.len(), shapes.gun.len());
     }
