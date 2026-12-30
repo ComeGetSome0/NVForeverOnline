@@ -13,7 +13,8 @@
 //!   the top of its drawn head, at most [`TAG_GAP_MAX`] of the view above it); not through
 //!   walls (the owner, 2026-12-06: a ray from the eye to its head against the static
 //!   collision, as the NPCs' bars); not drawn while it is off screen. Its health bar shows
-//!   only after this player struck it, for [`BAR_AFTER_HIT`], as an NPC's does.
+//!   while this player is in combat, while it aims at that player, and after it struck
+//!   that player ([`OverheadHealth`]).
 //!   None for a player in another interior or worldspace (its `here`), so none through a
 //!   door. In full up to the setting `name-tag-near` ([`NEAR_DEFAULT`]), then smaller and
 //!   fainter, gone at `name-tag-far` ([`FAR_DEFAULT`]) [design: owner 2026-11-09, queue
@@ -368,8 +369,17 @@ fn bubble_size(lines: &[fnv_font::Line], line_h: f32) -> Vec2 {
 /// [`BARS_MAX`], out to the name tags' far distance; the dead and the other players'
 /// puppets (their name tags carry theirs) have none. Read every [`BARS_EVERY`] seconds.
 ///
-/// Only over an NPC this player struck in the last [`BAR_AFTER_HIT`] seconds, and only
-/// while nothing solid stands between the eye and its head (a ray against the static
+/// Over an NPC (the owner, 2026-12-30: "during a fight, and when you look through the right
+/// mouse button"; online-server.md §26.309):
+/// - that fights this player: hostile, and it knows of this player ([`fights_player`]);
+/// - this player struck in the last [`BAR_AFTER_HIT`] seconds, or in this combat
+///   (`crate::online::combat_lock`), however long that lasts;
+/// - under the crosshair while this player aims (Block held), and [`AIM_LINGER`] more.
+///
+/// Over another player the same, but that in combat every one in sight has its bar, friend
+/// or foe. A cloaked NPC has one only once struck.
+///
+/// Only while nothing solid stands between the eye and its head (a ray against the static
 /// collision); drawn each frame over the actor's drawn body, not over the position read
 /// with the bars (the owner, 2026-12-01: bars over every NPC, through walls, jerky).
 ///
@@ -381,9 +391,20 @@ pub struct OverheadHealth {
     next: f32,
     /// The NPCs (and other players) this player struck, and when (this run's seconds).
     attacked: std::collections::HashMap<u32, f32>,
+    /// The actors this player aimed at with Block held, and when last.
+    aimed: std::collections::HashMap<u32, f32>,
+    /// This player is in combat (`crate::online::combat_lock`).
+    fighting: bool,
     /// The other players (their puppets' references) whose heads this player's eye sees
     /// now: only these get a name tag (not through walls).
     mates_seen: std::collections::HashSet<u32>,
+}
+
+impl OverheadHealth {
+    /// Whether another player's bar is shown (its puppet's reference).
+    fn over_player(&self, reference: u32) -> bool {
+        self.fighting || self.attacked.contains_key(&reference) || self.aimed.contains_key(&reference)
+    }
 }
 
 /// One NPC's bar ([`OverheadHealth`]).
@@ -408,6 +429,10 @@ fn bar_label(level: f64, name: &str) -> String {
 
 /// How long a bar stays over an NPC after this player's last hit on it, seconds [design].
 pub const BAR_AFTER_HIT: f32 = 20.0;
+
+/// How long a bar stays after this player's aim left its actor, seconds: the crosshair's ray
+/// slips between a moving body's parts [design].
+pub const AIM_LINGER: f32 = 1.0;
 
 /// How short of the head a ray's hit may be and still count as seeing it (its own head's
 /// collision and the bar's height over it), game units [design].
@@ -835,8 +860,8 @@ pub(crate) fn on_screen(cam: &Camera, t: &GlobalTransform, size: Vec2, p: [f32; 
 type MarkSources<'w, 's> = (Res<'w, Pings>, Res<'w, OverheadHealth>, Query<'w, 's, (&'static crate::RefVisual, &'static GlobalTransform), With<crate::hitvol::ActorBoundsCandidate>>);
 
 /// What [`overhead_health`] reads for whom a bar goes over and whether it is seen: the
-/// player's hits, the collision, the player's eye.
-type BarSight<'w> = (Option<ResMut<'w, crate::combat::HitFeedback>>, Option<ResMut<'w, crate::phys::PhysState>>, Option<Res<'w, crate::player::Player>>);
+/// player's hits, the collision, the player's eye, and what it aims at.
+type BarSight<'w> = (Option<ResMut<'w, crate::combat::HitFeedback>>, Option<ResMut<'w, crate::phys::PhysState>>, Option<Res<'w, crate::player::Player>>, (Option<Res<'w, crate::control::PlayerControl>>, Option<Res<'w, crate::hud_target::AimedActor>>));
 
 type PlayAndPipBoy<'w> = (Res<'w, State<PlayState>>, Option<Res<'w, crate::pipboy::PipBoy>>, Option<Res<'w, crate::pipboy::glance::Glance>>);
 
@@ -907,9 +932,8 @@ fn draw(
                 if !(0.0..=1.0).contains(&s.x) || !(0.0..=1.0).contains(&s.y) {
                     continue;
                 }
-                // Its bar only after this player struck it (as an NPC's).
-                // None over a dead player (§26.115).
-                let health = mate_bar(m, bars.attacked.contains_key(&m.reference));
+                // Its bar in combat, aimed at or struck; none over a dead player (§26.115).
+                let health = mate_bar(m, bars.over_player(m.reference));
                 let bar = if health.is_some() { BarPx::at(ppu * fade.1) } else { BarPx::default() };
                 // What it just wrote in the chat, over its name.
                 let said = chat.and_then(|c| c.said_by(&m.name)).and_then(|line| bubble(now, line));
@@ -935,7 +959,9 @@ fn draw(
             // a quarter second old: drawn there, they jerked behind it).
             for bar in &bars.actors {
                 let top = bodies.iter().find(|(v, _)| v.0 == bar.reference).map_or(bar.top, |(_, t)| body_top(t));
-                let Some(fade) = tag_fade(space::to_bevy(top).distance(eye), tags.near, tags.far) else { continue };
+                // One aimed at in full however far: a scope reaches past the tags' range.
+                let fade = if bars.aimed.contains_key(&bar.reference) { Some((1.0, 1.0)) } else { tag_fade(space::to_bevy(top).distance(eye), tags.near, tags.far) };
+                let Some(fade) = fade else { continue };
                 let Some((s, true)) = tag_point(cam, ct, size, top) else { continue };
                 if !(0.0..=1.0).contains(&s.x) || !(0.0..=1.0).contains(&s.y) {
                     continue;
@@ -1080,11 +1106,29 @@ fn draw(
     }
 }
 
-/// The health on another player's bar: only after this player struck it (as an NPC's),
-/// only while its health is known, and never while it is dead (its body lies there with
-/// its name alone; owner, 2026-12-12, online-server.md §26.115).
-fn mate_bar(m: &crate::online::social::Mate, attacked: bool) -> Option<u8> {
-    Some(m.health).filter(|&h| h <= 100 && attacked && !m.down)
+/// Whether an NPC fights this player. A player's game runs no actor's AI, so there it is the
+/// server's word: the NPC is hostile (`Game::online_hostile`) and knows of this player
+/// (`Detections::server_word`, online-server.md §26.252). A game that runs its own world
+/// asks its combat target.
+fn fights_player(g: &fnv_game::Game, id: fnv_sim::FormId) -> bool {
+    match &g.detection.server_word {
+        Some(knows) => knows.contains(&id) && g.online_hostile.contains(&id),
+        None => !g.is_remote_client && g.awareness.get(id).and_then(|a| a.combat_target()).is_some_and(|(t, _)| t == fnv_sim::FormId::PLAYER_REF),
+    }
+}
+
+/// Cloaked (a Stealth Boy, a nightkin): the test of the red crosshair's tweak
+/// (`crate::hud_target`).
+fn cloaked(g: &mut fnv_game::Game, id: fnv_sim::FormId) -> bool {
+    [fnv_game::detection::INVISIBILITY, fnv_game::detection::CHAMELEON].iter().any(|&v| fnv_game::functions::actor_value_capped(g, id, v) >= 1.0)
+}
+
+/// The health on another player's bar: only when it is to be `shown`
+/// ([`OverheadHealth::over_player`]), only while its health is known, and never while it is
+/// dead (its body lies there with its name alone; owner, 2026-12-12, online-server.md
+/// §26.115).
+fn mate_bar(m: &crate::online::social::Mate, shown: bool) -> Option<u8> {
+    Some(m.health).filter(|&h| h <= 100 && shown && !m.down)
 }
 
 /// [`OverheadHealth`] read again (module notes): in an online or online game, with the name
@@ -1101,7 +1145,7 @@ pub(crate) fn overhead_health(
     drawn: Query<&crate::RefVisual, (With<crate::hitvol::ActorBoundsCandidate>, Without<crate::DrawOnly>)>,
     mut told: Local<Vec<(PlayerId, u8)>>,
     heads: Res<crate::emotes::MateHeads>,
-    (feedback, mut phys, player): BarSight,
+    (feedback, mut phys, player, (control, crosshair)): BarSight,
 ) {
     let now = time.elapsed_secs();
     // The NPCs this player struck (`crate::combat`), each frame so none is missed.
@@ -1110,7 +1154,20 @@ pub(crate) fn overhead_health(
             bars.attacked.insert(t.0, now);
         }
     }
-    bars.attacked.retain(|_, at| now - *at <= BAR_AFTER_HIT);
+    // In combat its bars stay to the end of it (§26.309).
+    let fighting = mates.me.is_some() && crate::online::combat_lock::left().is_some();
+    if fighting != bars.fighting {
+        info!("world marks: {}", if fighting { "in combat: bars over the other players in sight" } else { "combat over: bars only over whom this player struck lately or aims at" });
+        bars.fighting = fighting;
+    }
+    bars.attacked.retain(|_, at| fighting || now - *at <= BAR_AFTER_HIT);
+    bars.aimed.retain(|_, at| now - *at <= AIM_LINGER);
+    if let Some(r) = crosshair.and_then(|c| c.0).filter(|_| control.is_some_and(|c| c.aiming)) {
+        // One newly aimed at has its bar at once, not at the next read.
+        if bars.aimed.insert(r, now).is_none() {
+            bars.next = 0.0;
+        }
+    }
     // A dead player's attacker starts anew: no bar over it as it respawns (§26.115).
     for m in mates.mates.iter().filter(|m| m.down) {
         bars.attacked.remove(&m.reference);
@@ -1165,16 +1222,19 @@ pub(crate) fn overhead_health(
         let mut v: Vec<(u32, [f32; 3], u8, f32, f64)> = refs
             .iter()
             .filter(|&&r| r != fnv_sim::FormId::PLAYER_REF.0 && !crate::hitvol::is_player_puppet(r) && !mates.mates.iter().any(|m| m.reference == r))
-            // Only over an NPC this player attacked lately.
-            .filter(|&&r| bars.attacked.contains_key(&r))
             .filter_map(|&r| {
                 let id = fnv_sim::FormId(r);
+                // Struck, else in a fight with this player or aimed at, and not cloaked.
+                let aimed = bars.aimed.contains_key(&r);
+                if !bars.attacked.contains_key(&r) && (!(aimed || fights_player(g, id)) || cloaked(g, id)) {
+                    return None;
+                }
                 if g.is_dead(id) || g.is_online_actor(id) {
                     return None;
                 }
                 let feet = g.world.peek(id)?.pos;
                 let d = ((feet[0] - me[0]).powi(2) + (feet[1] - me[1]).powi(2) + (feet[2] - me[2]).powi(2)).sqrt();
-                if d > far {
+                if d > far && !aimed {
                     return None;
                 }
                 let top = [feet[0], feet[1], feet[2] + HEAD_HEIGHT];
@@ -1365,11 +1425,25 @@ mod tests {
     fn a_dead_player_has_no_bar() {
         use crate::online::social::Mate;
         let mate = |down: bool, health: u8| Mate { id: 1, name: "Doug".into(), reference: 7, here: true, feet: [0.0; 3], yaw: 0.0, down, lost: false, weapon: 0, attacks: 0, sights: false, pitch: 0.0, health, cloaked: false, sneaking: false };
-        assert_eq!(mate_bar(&mate(false, 40), true), Some(40), "struck and alive: its bar");
-        assert_eq!(mate_bar(&mate(false, 40), false), None, "not struck: none");
+        assert_eq!(mate_bar(&mate(false, 40), true), Some(40), "to be shown and alive: its bar");
+        assert_eq!(mate_bar(&mate(false, 40), false), None, "not to be shown: none");
         assert_eq!(mate_bar(&mate(true, 0), true), None, "dead: none");
         assert_eq!(mate_bar(&mate(true, 100), true), None, "dead with a full health told: none");
         assert_eq!(mate_bar(&mate(false, 255), true), None, "health not known: none");
+    }
+
+    #[test]
+    fn a_players_bar_shows_in_combat_aimed_at_or_struck() {
+        let mut bars = OverheadHealth::default();
+        assert!(!bars.over_player(7), "no fight, not aimed at, not struck");
+        bars.aimed.insert(7, 0.0);
+        assert!(bars.over_player(7) && !bars.over_player(8), "only the one aimed at");
+        bars.aimed.clear();
+        bars.attacked.insert(8, 0.0);
+        assert!(!bars.over_player(7) && bars.over_player(8), "only the one struck");
+        bars.attacked.clear();
+        bars.fighting = true;
+        assert!(bars.over_player(7) && bars.over_player(8), "in combat: everyone");
     }
 
     #[test]

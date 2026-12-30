@@ -74,6 +74,12 @@ pub struct HudTarget(pub Option<TargetHealth>);
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
 pub struct AimHostile(pub bool);
 
+/// The actor the crosshair's ray meets this frame, another player's puppet too (its
+/// reference), whatever the bar shows: for the bars over heads while the player aims
+/// (`crate::world_marks`, online-server.md §26.309).
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AimedActor(pub Option<u32>);
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TargetHealth {
     pub form_id: u32,
@@ -233,7 +239,7 @@ pub struct HudTargetPlugin;
 
 impl Plugin for HudTargetPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<HudTarget>().init_resource::<AimHostile>().add_systems(Update, aim.in_set(PlaySet::Ui).before(crate::hud::HudSet));
+        app.init_resource::<HudTarget>().init_resource::<AimHostile>().init_resource::<AimedActor>().add_systems(Update, aim.in_set(PlaySet::Ui).before(crate::hud::HudSet));
     }
 }
 
@@ -248,7 +254,7 @@ fn aim(
     mut sim: ResMut<SimState>,
     mut hits: MessageReader<ActorHit>,
     mut target: ResMut<HudTarget>,
-    mut aim_hostile: ResMut<AimHostile>,
+    (mut aim_hostile, mut aimed_actor): (ResMut<AimHostile>, ResMut<AimedActor>),
     combat: Option<Res<Combat>>,
     (pick, locks, tweaks, vats): (Option<Res<crate::activate::Target>>, Option<Res<crate::control::ControlLocks>>, Option<Res<crate::tweaks::TweakSettings>>, Option<Res<crate::vats_mode::VatsMode>>),
     mut memory: Local<Memory>,
@@ -276,6 +282,7 @@ fn aim(
     }
     if *state.get() != PlayState::Playing {
         aim_hostile.set_if_neq(AimHostile(false));
+        aimed_actor.set_if_neq(AimedActor(None));
         return;
     }
     let Some(player) = player else { return };
@@ -289,6 +296,7 @@ fn aim(
             _ => None,
         }
     });
+    aimed_actor.set_if_neq(AimedActor(aimed));
     *held = held_age(*held, aimed, dt);
     let kept = *held;
     // The pick, and whether a prompt is up: `crate::reticle` draws one for any pick unless
