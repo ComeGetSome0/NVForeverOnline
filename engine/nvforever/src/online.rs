@@ -1554,7 +1554,7 @@ fn tables(online_state: Res<OnlineState>, sessions: Option<Res<crate::online::Se
     tables.me = link.me();
     tables.host = link.is_host();
     tables.names = online_state.peers.iter().map(|(&id, p)| (id, p.name.clone())).collect();
-    // This player's own name too, for lines about a game it plays in (arm wrestling).
+    // This player's own name too, for lines about a game it plays in.
     if let Some(me) = tables.me.filter(|_| !online_state.name.is_empty()) {
         tables.names.insert(me, online_state.name.clone());
     }
@@ -2776,7 +2776,7 @@ fn draw(
     mut holds: Query<&mut WeaponHold>,
     dressed: Query<Dressed>,
     (mut fighters, mut attacks, main_menu, mut shots): (ResMut<Fighters>, MessageWriter<PlayAttack>, Option<Res<nvf_play::main_menu::MainMenu>>, MessageWriter<PuppetShot>),
-    (sfx, listener, mut sounds, lying, seats, arm): (Option<Res<Sfx>>, Option<Res<Player>>, MessageWriter<PlaySound>, Query<(), Or<(With<Dying>, With<crate::ragdoll::Corpse>)>>, Query<(Has<crate::furniture::SitOn>, Has<crate::furniture::OnFurniture>, Has<crate::furniture::GetUp>)>, Option<Res<nvf_play::online::minigames::armwrestle::ArmBodies>>),
+    (sfx, listener, mut sounds, lying, seats): (Option<Res<Sfx>>, Option<Res<Player>>, MessageWriter<PlaySound>, Query<(), Or<(With<Dying>, With<crate::ragdoll::Corpse>)>>, Query<(Has<crate::furniture::SitOn>, Has<crate::furniture::OnFurniture>, Has<crate::furniture::GetUp>)>),
 ) {
     let (Ok(world_root), Some(loc)) = (root.single(), loc) else { return };
     if at_main_menu(main_menu.as_deref()) {
@@ -2874,9 +2874,7 @@ fn draw(
         // were seen standing on beds, chairs and couches). Meanwhile the furniture, not
         // the network, places the body (`actors` leaves it out).
         if let Ok((sitting, on, leaving)) = seats.get(e) {
-            // At the arm wrestling table: this game's stool of its side, its game's own
-            // stool numbered apart (`nvf_play::online::minigames::armwrestle::ArmBodies`).
-            match arm.as_deref().map_or(newest.furniture, |a| a.player_furniture(id, newest.furniture)) {
+            match newest.furniture {
                 0 if on && !leaving => {
                     commands.entity(e).insert(crate::furniture::GetUp);
                     info!("online: {} gets off its furniture", label(id, &p.name));

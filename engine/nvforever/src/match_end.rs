@@ -13,14 +13,9 @@
 //!   visit, and looks beaten otherwise ([`timed_end`]). At a slot machine with a stool the
 //!   player stays seated for it (`nvf_play::slots::seat::SeatPhase::Ending`): the reaction
 //!   plays on the upper body over the sitting clip, and the getting-off clip follows the
-//!   end view, with no fade ([`on_close`], `slots_seat.rs`) [owner 2026-11-11: "it should be in the seat"]. Arm wrestling (item 199) once
-//!   both are up from the stools ([`arm_hold`]: the opponent's chair exit clip runs longer
-//!   than the player's, the camera holds the bout's last frame meanwhile): a timed end view
-//!   with the stranger, or the other player's puppet, reacting too ([`arm_end`]); a player
-//!   near the table who watched gets the pair's end view on its own screen
-//!   ([`arm_watch`]). Card games ([`cards`]): each
-//!   player who won the hand (blackjack, poker) or the game (Caravan) cheers once and each
-//!   who lost looks beaten, with no end view or fade (the round goes on).
+//!   end view, with no fade ([`on_close`], `slots_seat.rs`) [owner 2026-11-11: "it should be in the seat"].
+//!   Card games ([`cards`]): each player who won the hand (blackjack, poker) or the game
+//!   (Caravan) cheers once and each who lost looks beaten, with no end view or fade (the round goes on).
 //! - **Where they stand** ([`stand`]): a moment after the result each player steps to its
 //!   seat's spot in the row picked for the table (`nvf_play::table_spots`), facing away
 //!   from it, so the camera in front of each sees them with the table behind.
@@ -160,7 +155,6 @@ pub enum Kind {
     Slots,
     Poker,
     Caravan,
-    ArmWrestle,
 }
 
 impl Kind {
@@ -178,17 +172,6 @@ pub const TIMED: f32 = 3.5;
 /// cheering when `won` (item 166).
 pub fn timed_end(kind: Kind, table: u32, won: bool) -> Ended {
     Ended { kind, table, winner: 0, sides: vec![(Who::Me, usize::from(!won))], seat: (0, 1) }
-}
-
-/// The end of an arm-wrestling bout: this player side 0, the stranger (when there is
-/// one) side 1.
-pub fn arm_end(e: &nvf_play::armwrestle::ArmEnded) -> Ended {
-    let mut sides = vec![(Who::Me, 0)];
-    sides.extend(e.opponent.map(|r| (Who::Npc(r), 1)));
-    // Another player: its puppet reacts on this screen as it does on its own [the lead,
-    // ship14 laptop run: each screen animated only its own player].
-    sides.extend(e.peer.map(|p| (Who::Peer(p), 1)));
-    Ended { kind: Kind::ArmWrestle, table: e.table, winner: usize::from(!e.won), seat: (0, sides.len()), sides }
 }
 
 /// A body at the match.
@@ -377,288 +360,6 @@ pub fn end_camera_of(view: Portrait, eye: [f32; 3], heading: f32) -> ([f32; 3], 
     (at, [eye[0], eye[1], eye[2] - view.drop])
 }
 
-/// The heading the player turns to for the arm-wrestling end view (game space, x and y,
-/// 0 faces +y): the one that stands [`END_VIEW`]'s camera straight across the line through
-/// the two chairs (`seats`), on the player's side of the table, so the player and the
-/// opponent standing up from the far chair are side by side in the shot with the table
-/// between them behind [design]. Along the line out from the table to the player the camera
-/// stood inside the cheering opponent [observed: the night pass's lost match, 2026-11-11
-/// 23:56], and turned half a radian off it he still stood straight behind the player, the
-/// raised fist across his head [observed: slots-seat's end view on ship 14, 2026-11-12;
-/// c-night-5 r9 play-56.5s]: he stands up beside his chair, on the chairs' line. `None`
-/// when the chairs share a spot.
-pub fn arm_heading(table: [f32; 2], seats: [[f32; 2]; 2], feet: [f32; 2]) -> Option<f32> {
-    let (ax, ay) = (seats[1][0] - seats[0][0], seats[1][1] - seats[0][1]);
-    let len = ax.hypot(ay);
-    if len < 1.0 {
-        return None;
-    }
-    // Square to the chairs' line, toward the player's side.
-    let (mut px, mut py) = (-ay / len, ax / len);
-    if px * (feet[0] - table[0]) + py * (feet[1] - table[1]) < 0.0 {
-        (px, py) = (-px, -py);
-    }
-    Some(px.atan2(py) - END_VIEW.yaw)
-}
-
-/// The arm-wrestling end view: [`END_VIEW`] a little further back and aimed a little
-/// higher, so both the player and the opponent beside them fit, the winner's fists up to
-/// the feet [observed: c-night-6 r3 play-55.5s, the Settler's cheering fists past the top
-/// of the frame at END_VIEW's distance and drop]. Not much further: at 185 the camera stood
-/// behind the doorframe south of the saloon's table [observed: c-night-7 r3 play-55s, the
-/// post across the left fifth of the shot] [design].
-pub const ARM_VIEW: Portrait = Portrait { distance: 160.0, drop: 20.0, ..END_VIEW };
-/// How much higher the arm-wrestling end view aims for each unit nearer than [`ARM_VIEW`]
-/// it stands, so the top of the frame stays over the raised fists [design: tan of half the
-/// upright field of view, about 60 at the game's FOV setting 75 (free_cam::vertical_fov);
-/// c-night-14 wide play-49s, the fists past the top at 100 with ARM_VIEW's drop].
-pub const ARM_RAISE: f32 = 0.58;
-
-/// [`ARM_VIEW`] at `distance`, aimed higher the nearer it stands ([`ARM_RAISE`]).
-pub fn arm_view(distance: f32) -> Portrait {
-    Portrait { distance, drop: ARM_VIEW.drop - (ARM_VIEW.distance - distance) * ARM_RAISE, ..ARM_VIEW }
-}
-
-/// How far the arm-wrestling end view's aim moves from the player toward the far chair
-/// (game units): the opponent stands up beside it, about twice that from the player, so
-/// the aim is near the pair's middle [design].
-pub const ARM_CENTER: f32 = 35.0;
-
-/// The point the arm-wrestling end view aims at in place of the player's eye: moved
-/// [`ARM_CENTER`] along the chairs' line toward the chair further from `feet`.
-fn arm_middle(eye: [f32; 3], seats: [[f32; 2]; 2], feet: [f32; 2]) -> [f32; 3] {
-    let d = |s: [f32; 2]| (s[0] - feet[0]).hypot(s[1] - feet[1]);
-    let (near, far) = if d(seats[0]) <= d(seats[1]) { (seats[0], seats[1]) } else { (seats[1], seats[0]) };
-    let (ax, ay) = (far[0] - near[0], far[1] - near[1]);
-    let len = ax.hypot(ay);
-    if len < 1.0 {
-        return eye;
-    }
-    [eye[0] + ax / len * ARM_CENTER, eye[1] + ay / len * ARM_CENTER, eye[2]]
-}
-
-/// The sides the arm-wrestling end view tries, radians off [`arm_heading`]'s (square to
-/// the chairs' line), nearest first: out to near profile, for an onlooker standing in front
-/// of the pair [design: c-night-15, the south-west spot of the laptop's ship14 watch runs
-/// is out of the frame from 0.45 off; the close one, 42 in front of the pair's middle, from
-/// none].
-pub const ARM_YAWS: [f32; 9] = [0.0, 0.45, -0.45, 0.9, -0.9, 1.2, -1.2, 1.4, -1.4];
-/// The distances it tries at each side, furthest first: a camera nearer the pair stands in
-/// front of an onlooker the further one would see past [design].
-pub const ARM_DISTANCES: [f32; 4] = [160.0, 140.0, 120.0, 100.0];
-/// How close to the camera an onlooker's head, chest or hips may come (game units)
-/// [design: a body's half width and the near plane].
-pub const ARM_NEAR: f32 = 45.0;
-/// A body's half width, as the camera sees it (game units) [design: shoulders; a raised
-/// fist's reach is left to the margin of [`ARM_VIEW`]'s frame].
-pub const ARM_BODY: f32 = 22.0;
-/// Half the end view's width across (radians): a body nearer the camera than either of the
-/// pair is kept out of it [design: the game's FOV setting 75 across 4:3 kept upright, about 91
-/// across at 16:9 (free_cam::vertical_fov); the lead: a spectator anywhere between the
-/// camera and the pair rules that spot out].
-pub const ARM_FRAME: f32 = 0.8;
-/// How near the far chair the opponent's head stands once up (game units) [observed:
-/// c-night-8, the Settler up beside his chair] [design: margin].
-pub const ARM_OPPONENT: f32 = 70.0;
-/// A head this near the player's feet (level) is the player's own [design].
-const ARM_SELF: f32 = 30.0;
-/// Heads further than this from the player's feet (level) are not near enough to be in
-/// the end view (game units) [design: past [`ARM_DISTANCES`]' furthest camera; the
-/// saloon's other room counted two at 800, c-night-10].
-const ARM_CROWD: f32 = 400.0;
-
-/// The arm-wrestling end view's heading and distance: the first of [`ARM_YAWS`] off
-/// `base` at the furthest of [`ARM_DISTANCES`] whose camera, aimed at `aim`, the walls
-/// leave clear (`walls` is how far the line from the look point to the camera is free) and
-/// that sees the two of the `pair` (heads) apart with no onlooker (`crowd`, heads) over
-/// them ([`crowd_margin`] not below 0), and `true`. None so: of those the walls leave
-/// clear (an onlooker right in front of the pair covers one of them from every side), the
-/// view the pair alone would have, [`hide_blockers`] taking the onlookers out of it, and
-/// `false`; `base` at [`ARM_VIEW`]'s distance when the walls leave none.
-pub fn pick_arm(aim: [f32; 3], base: f32, pair: [[f32; 3]; 2], crowd: &[[f32; 3]], mut walls: impl FnMut([f32; 3], [f32; 3]) -> f32) -> (f32, f32, bool) {
-    let mut walled = true;
-    for d in ARM_DISTANCES {
-        for dy in ARM_YAWS {
-            let view = arm_view(d);
-            let (at, look) = end_camera_of(view, aim, base + dy);
-            let free = walls(at, look);
-            let m = crowd_margin(at, look, pair, crowd);
-            debug!("match end: arm end view candidate yaw {dy:+.2} distance {d:.0}: walls leave {free:.0}, margin {m:.2}");
-            if free < SEATED_CLEAR * d {
-                continue;
-            }
-            if m >= 0.0 {
-                return (base + dy, d, true);
-            }
-            walled = false;
-        }
-    }
-    // Nowhere clear: the onlookers in the way are not drawn for it ([`hide_blockers`]), so
-    // the view the pair alone would have.
-    if walled || crowd.is_empty() {
-        return (base, ARM_VIEW.distance, false);
-    }
-    let (h, d, _) = pick_arm(aim, base, pair, &[], walls);
-    (h, d, false)
-}
-
-/// A point as a camera at `cam` looking along `fwd` sees it: how far ahead, the angle
-/// across from the middle (radians) and the half width of a body there.
-fn seen(cam: Vec3, fwd: Vec3, right: Vec3, p: Vec3) -> (f32, f32, f32) {
-    let v = p - cam;
-    let ahead = v.dot(fwd);
-    (ahead, v.dot(right).atan2(ahead.max(1e-3)), ARM_BODY.atan2(ahead.max(1e-3)))
-}
-
-/// How clear a camera at `at` looking at `look` (game space, z up) leaves the pair, in
-/// radians across the shot (below 0: covered by that much): the gap between the two of the
-/// `pair` (heads), bodies' widths taken off, and how far out of the frame ([`ARM_FRAME`])
-/// any of `heads` (an onlooker; its chest and hips below it) stands that is nearer the
-/// camera than either of the pair; -1 when an onlooker comes within [`ARM_NEAR`] of the
-/// camera; and how far clear of half of one of the pair an onlooker nearer the camera than
-/// that one stands. An onlooker beside them (no nearer), or behind, is left in the shot.
-/// [`f32::MAX`] for a pair seen apart and nobody about.
-pub fn crowd_margin(at: [f32; 3], look: [f32; 3], pair: [[f32; 3]; 2], heads: &[[f32; 3]]) -> f32 {
-    let cam = Vec3::from(at);
-    let fwd = (Vec3::from(look) - cam).normalize_or_zero();
-    let right = fwd.cross(Vec3::Z).normalize_or_zero();
-    let [a, b] = pair.map(|q| seen(cam, fwd, right, Vec3::from(q)));
-    let mut m = (a.1 - b.1).abs() - a.2 - b.2;
-    for &h in heads {
-        let h = Vec3::from(h);
-        for p in [h, h - Vec3::Z * MATE_CHEST, h - Vec3::Z * 2.0 * MATE_CHEST] {
-            if p.distance(cam) < ARM_NEAR {
-                return -1.0;
-            }
-            let (ahead, x, w) = seen(cam, fwd, right, p);
-            if ahead > 0.0 && ahead < a.0.min(b.0) {
-                m = m.min(x.abs() - w - ARM_FRAME);
-            }
-            // Nearer than one of the pair only, yet over half of that one or more: it covers
-            // him [observed: c-ship15-fix run 2, close P2 play-68s, the watcher's own back 1
-            // unit further than P1 but over the Settler, 55 beyond it]. Only touching his
-            // edge is left in the shot [observed: the same run's sw P1 play-73s, the watcher
-            // apart from the player at the frame's left] [design: half].
-            for q in [a, b] {
-                if ahead > 0.0 && ahead < q.0 {
-                    m = m.min((x - q.1).abs() - w - 0.5 * q.2);
-                }
-            }
-        }
-    }
-    if m >= 0.0 && heads.is_empty() {
-        f32::MAX
-    } else {
-        m
-    }
-}
-
-/// Which of the `crowd` (heads) still cover the pair in the view `(at, look)`: each on its
-/// own, the margin below 0 and below what the pair alone leaves ([`crowd_margin`]; a view
-/// that sees the two a little over each other counts nobody for that).
-pub fn blockers(at: [f32; 3], look: [f32; 3], pair: [[f32; 3]; 2], crowd: &[[f32; 3]]) -> Vec<usize> {
-    let alone = crowd_margin(at, look, pair, &[]);
-    (0..crowd.len())
-        .filter(|&k| {
-            let m = crowd_margin(at, look, pair, &crowd[k..k + 1]);
-            m < 0.0 && m < alone
-        })
-        .collect()
-}
-
-/// Whether a camera at `at` looking at `look` fails the pair ([`crowd_margin`] below 0).
-#[cfg(test)]
-pub fn crowd_blocks(at: [f32; 3], look: [f32; 3], pair: [[f32; 3]; 2], heads: &[[f32; 3]]) -> bool {
-    crowd_margin(at, look, pair, heads) < 0.0
-}
-
-/// Where the opponent's head stands for the arm-wrestling end view: as far again past
-/// `aim` from the player's `eye` (he stands up beside the far chair) [design].
-fn arm_opponent(eye: [f32; 3], aim: [f32; 3]) -> [f32; 3] {
-    [2.0 * aim[0] - eye[0], 2.0 * aim[1] - eye[1], eye[2]]
-}
-
-/// The heads in `crowd` that are onlookers: not the player (up at `feet`) nor the
-/// opponent, the head nearest the far chair within [`ARM_OPPONENT`] of it (he stands up
-/// beside it).
-pub fn onlookers(crowd: &[[f32; 3]], seats: [[f32; 2]; 2], feet: [f32; 2]) -> Vec<[f32; 3]> {
-    let flat = |h: [f32; 2], q: [f32; 2]| (h[0] - q[0]).hypot(h[1] - q[1]);
-    let far = if flat(seats[0], feet) >= flat(seats[1], feet) { seats[0] } else { seats[1] };
-    let level = |h: &[f32; 3]| [h[0], h[1]];
-    let opponent = crowd
-        .iter()
-        .enumerate()
-        .filter(|(_, h)| flat(level(h), far) < ARM_OPPONENT)
-        .min_by(|a, b| flat(level(a.1), far).total_cmp(&flat(level(b.1), far)))
-        .map(|(i, _)| i);
-    crowd
-        .iter()
-        .enumerate()
-        .filter(|&(i, h)| Some(i) != opponent && (ARM_SELF..ARM_CROWD).contains(&flat(level(h), feet)))
-        .map(|(_, h)| *h)
-        .collect()
-}
-
-/// The heads of the actors near the arm-wrestling table, for its end view's pick: every
-/// drawn body but this player's own (game space), while an arm-wrestling result shows.
-fn crowd(mut st: ResMut<MatchEnd>, rigs: Query<(Entity, &ActorRig)>, globals: Query<&GlobalTransform>, body: Option<Res<crate::player_body::PlayerBody>>) {
-    if !matches!(st.phase, Phase::Result { kind: Kind::ArmWrestle, .. }) || st.arm_pick.is_some() {
-        if !st.crowd.is_empty() {
-            st.crowd.clear();
-        }
-        return;
-    }
-    // A watcher's own third-person body (not an `ActorRig` entity of its own) is in its
-    // end view's shot like any onlooker's [observed: c-ship15-fix close P2 play-67.5s, its
-    // back between the pair while the pick counted no onlookers].
-    let me_too = st.watching.is_some().then(|| body.as_deref().and_then(|b| b.third_rig())).flatten();
-    let own = me_too.as_ref().map(|(e, r)| (*e, r));
-    st.crowd = rigs
-        .iter()
-        .filter(|(_, r)| r.reference != fnv_sim::FormId::PLAYER_REF.0)
-        .chain(own)
-        .filter_map(|(e, r)| crate::knockouts::bone(r, &globals, "Bip01 Head").map(|b| (e, r.reference, b)))
-        .map(|(e, r, b)| {
-            let g = space::to_game(b);
-            (e, r, [g[0], g[1], g[2]])
-        })
-        .collect();
-}
-
-/// A watcher's shot: aim, heading, the pair's heads, the onlookers ([`watch_shot`]).
-pub type WatchShot = ([f32; 3], f32, [[f32; 3]; 2], Vec<[f32; 3]>);
-
-/// A watcher's arm-wrestling end view: the point it aims at, the heading it is taken
-/// along (as [`arm_heading`] for a player standing at the pair's middle), the pair's heads
-/// and the onlookers (the other heads within [`ARM_CROWD`], this watcher's own among
-/// them). `heads` are (reference, head); the pair, `pair`'s references, side 0 and 1; one
-/// not drawn stands as far past the middle of the chairs as the other is before it (both
-/// missing: beside the chairs at `eye_z`).
-pub fn watch_shot(heads: &[(u32, [f32; 3])], pair: [u32; 2], seats: [[f32; 2]; 2], eye_z: f32) -> Option<WatchShot> {
-    let mid = [(seats[0][0] + seats[1][0]) * 0.5, (seats[0][1] + seats[1][1]) * 0.5];
-    let find = |r: u32| heads.iter().find(|h| h.0 == r).map(|h| h.1);
-    let (a, b) = match (find(pair[0]), find(pair[1])) {
-        (Some(a), Some(b)) => (a, b),
-        (Some(a), None) => (a, [2.0 * mid[0] - a[0], 2.0 * mid[1] - a[1], a[2]]),
-        (None, Some(b)) => ([2.0 * mid[0] - b[0], 2.0 * mid[1] - b[1], b[2]], b),
-        (None, None) => ([seats[0][0], seats[0][1], eye_z], [seats[1][0], seats[1][1], eye_z]),
-    };
-    let aim = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5];
-    let base = arm_heading(mid, seats, [aim[0], aim[1]])?;
-    let crowd = heads.iter().filter(|h| !pair.contains(&h.0) && (h.1[0] - aim[0]).hypot(h.1[1] - aim[1]) < ARM_CROWD).map(|h| h.1).collect();
-    Some((aim, base, [a, b], crowd))
-}
-
-/// The two chairs of the arm-wrestling table where they are placed
-/// (`fnv_game::armwrestle_table::stool_spot`), game x and y.
-fn arm_seats() -> [[f32; 2]; 2] {
-    let at = |k| {
-        let (p, _) = fnv_game::armwrestle_table::stool_spot(k);
-        [p[0], p[1]]
-    };
-    [at(0), at(1)]
-}
-
 /// The seated end camera's side ([`SEATED_YAWS`]): the first whose line from the look
 /// point is clear, else the one clear furthest. `reach` is how far the line from the look
 /// point to the camera is free (game units), for a camera at `at` looking at `look`.
@@ -766,54 +467,9 @@ pub struct MatchEnd {
     /// the upper body over the sitting clip, the legs left on the stool [owner 2026-11-11:
     /// "it should be in the seat"].
     pub seated: bool,
-    /// The heading the end view is taken along instead of the player's (arm wrestling: out
-    /// from the table, [`arm_heading`]); kept for the fade out.
-    face: Option<f32>,
     /// The seated end camera's side was picked for this result ([`pick_seated`]).
     picked: bool,
-    /// The arm-wrestling end view picked for this result ([`pick_arm`]): the heading the
-    /// player turns to and the camera's distance.
-    arm_pick: Option<(f32, f32)>,
-    /// The heads of the actors near the arm-wrestling table but this player (game space),
-    /// this frame ([`crowd`]).
-    crowd: Vec<(Entity, u32, [f32; 3])>,
-    /// The onlookers the arm-wrestling end view could not keep out of the pair's way
-    /// ([`blockers`]): not drawn on this screen while it shows ([`hide_blockers`]).
-    arm_hide: Vec<Entity>,
-    /// An arm-wrestling end view waiting for the pair to be up from the chairs
-    /// ([`arm_hold`]).
-    hold: Option<Hold>,
-    /// This player watched the match (it did not wrestle): the pair's references, side 0
-    /// and 1, for its end view of them ([`arm_watch`]).
-    watching: Option<[u32; 2]>,
-    /// The point a watcher's end view aims at (the pair's middle), picked with it.
-    arm_aim: Option<[f32; 3]>,
-    /// The reference of this player's opponent's body (the stranger, or the other
-    /// player's puppet), for its own end view to aim at the pair's own heads
-    /// ([`arm_hold`]).
-    arm_mate: Option<u32>,
 }
-
-/// An arm-wrestling result waiting for its pair to stand: the end view starts once no
-/// body of it is on its chair any more, at most [`ARM_HOLD`] s on [design: the lineup
-/// showed the Settler still bent over the table for its first 1.8 s; his chair's exit clip
-/// takes 3.3 s, the player's 1.5 s (the laptop's ship15 watch runs, close P1 play-68s)].
-#[derive(Debug, Clone)]
-struct Hold {
-    ended: Ended,
-    since: f32,
-    /// A watcher's hold: the pair's references (side 0, side 1).
-    watcher: Option<[u32; 2]>,
-    /// The camera held meanwhile on a wrestler's screen: the bout's last frame.
-    freeze: Option<GlobalTransform>,
-}
-
-/// The longest an arm-wrestling end view waits for the pair to stand (seconds) [design:
-/// past the chair exit clips' 3.3 s].
-const ARM_HOLD: f32 = 5.0;
-/// How long after a watched match was won its pair may still get up into a watcher's end
-/// view (seconds) [design: the result shows about 5 s before they rise].
-const WATCH_AFTER: f32 = 20.0;
 
 impl MatchEnd {
     fn view(&self) -> Portrait {
@@ -837,9 +493,8 @@ impl Plugin for MatchEndPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MatchEnd>()
             .add_systems(Startup, spawn_blackout)
-            .add_systems(Update, (ends, arm_watch, arm_hold, watch, end_view_flag, stand, cards, react).chain().before(nvf_play::player::BodySet).before(crate::idles::drive))
-            .add_systems(PostUpdate, (crowd.before(camera), camera, blackout, arms_clear).after(TransformSystems::Propagate).before(VisibilitySystems::UpdateFrusta))
-            .add_systems(PostUpdate, hide_blockers.after(camera).before(VisibilitySystems::VisibilityPropagate));
+            .add_systems(Update, (ends, watch, end_view_flag, stand, cards, react).chain().before(nvf_play::player::BodySet).before(crate::idles::drive))
+            .add_systems(PostUpdate, (camera, blackout, arms_clear).after(TransformSystems::Propagate).before(VisibilitySystems::UpdateFrusta));
     }
 }
 
@@ -894,9 +549,6 @@ fn watch(
             st.stood = false;
             st.view = st.seated.then_some(SEATED_VIEW);
             st.picked = false;
-            st.arm_pick = None;
-            st.arm_aim = None;
-            st.arm_hide.clear();
         }
         if st.shown != Some((e.kind, e.table, e.winner)) {
             st.shown = Some((e.kind, e.table, e.winner));
@@ -913,7 +565,6 @@ fn watch(
                 // A new match at the same board: its own camera again.
                 info!("match end: a new match; the game's camera again");
                 st.phase = Phase::Off;
-                st.watching = None;
                 stop_own(st, pi.as_deref_mut());
             } else {
                 st.phase = on_close(kind, now);
@@ -921,7 +572,6 @@ fn watch(
                     // A slot machine cuts straight back ([`on_close`]).
                     stop_own(st, pi.as_deref_mut());
                     st.seated = false;
-                    st.watching = None;
                     info!("match end: the end view is over; back to the player's view (no fade at a slot machine)");
                 } else {
                     info!("match end: the menu closed; fading to black");
@@ -938,7 +588,6 @@ fn watch(
         Phase::FadeIn { since } if now - since >= HOLD + FADE_IN => {
             st.phase = Phase::Off;
             st.seated = false;
-            st.watching = None;
         }
         _ => {}
     }
@@ -949,8 +598,7 @@ fn watch(
 /// first person draws it, without its head, the arms rig beside it.
 fn end_view_flag(st: Res<MatchEnd>, control: Option<ResMut<PlayerControl>>) {
     let Some(mut c) = control else { return };
-    // Also while an arm-wrestling result waits for its pair to stand ([`arm_hold`]).
-    let want = matches!(st.phase, Phase::Result { .. } | Phase::FadeOut { .. }) || st.hold.is_some();
+    let want = matches!(st.phase, Phase::Result { .. } | Phase::FadeOut { .. });
     if c.end_view != want {
         c.end_view = want;
         info!("match end: the view counts as third person: {want}");
@@ -985,23 +633,6 @@ fn stand(
     }
     st.stood = true;
     let (Some(phys), Some(player)) = (phys.as_deref_mut(), player.as_deref_mut()) else { return };
-    // Arm wrestling: up where the chair's getting-off clip left it, turned out from the
-    // table to face the end view ([`arm_heading`]).
-    if kind == Kind::ArmWrestle {
-        // A watcher stays where it stood.
-        if st.watching.is_some() {
-            return;
-        }
-        if let Some(t) = sim.world.peek(fnv_sim::FormId(table)) {
-            // The end view's own pick ([`pick_arm`]) when it has made it.
-            let h = st.arm_pick.map(|(h, ..)| h).or_else(|| arm_heading([t.pos[0], t.pos[1]], arm_seats(), [player.feet[0], player.feet[1]]));
-            if let Some(h) = h {
-                player.heading = h;
-                info!("match end: this player turns out from the arm-wrestling table, heading {:.0} deg", h.to_degrees());
-            }
-        }
-        return;
-    }
     let Some(f) = nvf_play::table_spots::frame_of(&sim, table) else { return };
     let lo =script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.data.load_order.clone()).unwrap_or_default();
     let tkind = match kind {
@@ -1066,15 +697,8 @@ fn ends(
     (pk, cv, slots_seat): (Option<Res<nvf_play::poker::PokerScreen>>, Option<Res<nvf_play::caravan::CaravanScreen>>, Option<Res<nvf_play::slots::SlotsSeat>>),
     mut fillet_seen: Local<Option<(u32, bool)>>,
     mut visit: Local<Option<Visit>>,
-    mut arm: MessageReader<nvf_play::armwrestle::ArmEnded>,
 ) {
     let now = real.elapsed_secs();
-    // Arm wrestling (item 199): both up after a bout; the winner cheers, the loser is
-    // beaten, the stranger too.
-    for e in arm.read() {
-        info!("match end: arm wrestling at {:08X} {}; the end view once both are up", e.table, if e.won { "won" } else { "lost" });
-        st.hold = Some(Hold { ended: arm_end(e), since: now, watcher: None, freeze: None });
-    }
     // Fillet: a game or a race settled (its result line up).
     let f = fillet.as_deref().and_then(|f| f.0.as_ref());
     let settled = f.and_then(|f| {
@@ -1138,119 +762,6 @@ fn ends(
         }
         (None, None) => {}
     }
-}
-
-/// A watched arm-wrestling match's end on a watcher's screen: the pair as the bodies there
-/// (another player's puppet, the NPC), side 0 and 1, and the winning side; `None` when
-/// this player (`me`) wrestled in it.
-pub fn watched_end(table: u32, who: [nvf_play::online::minigames::armwrestle::Wrestler; 2], winner: u8, me: Option<nvf_net::net::PlayerId>) -> Option<Ended> {
-    use nvf_play::online::minigames::armwrestle::Wrestler;
-    let as_who = |w: Wrestler| match w {
-        Wrestler::Player(p) if Some(p) == me => None,
-        Wrestler::Player(p) => Some(Who::Peer(p)),
-        Wrestler::Npc(r) => Some(Who::Npc(r)),
-    };
-    let sides = vec![(as_who(who[0])?, 0), (as_who(who[1])?, 1)];
-    Some(Ended { kind: Kind::ArmWrestle, table, winner: usize::from(winner.min(1)), sides, seat: (0, 2) })
-}
-
-/// The arm-wrestling screens [`arm_watch`] reads: the watched match, this player's own
-/// table screen, the table.
-type ArmScreens<'w> = (Option<Res<'w, nvf_play::online::minigames::armwrestle::ArmWatch>>, Option<Res<'w, nvf_play::armwrestle::ArmScreen>>, Option<Res<'w, nvf_play::armwrestle::ArmTable>>);
-/// A watched match seen won: its table key, round, winning side, pair and when.
-type WonSeen = (u32, u32, u8, [nvf_play::online::minigames::armwrestle::Wrestler; 2], f32);
-
-/// A player near the arm-wrestling table who did not wrestle (item 199, the laptop's ship15
-/// watch runs): when the pair it watched get up, it gets the end view too, so they do not
-/// rise into its own camera [observed: close P2 play-65s, P1's shoulder across the left
-/// third and the Settler's face across the right from 42 in front of the table]. While
-/// they rise its camera is its own third-person one, behind it; once both stand, the
-/// pair's lineup from the side its pick finds clear, the winner cheering and the loser
-/// beaten on its screen too, then the fade back [design].
-#[allow(clippy::too_many_arguments)]
-fn arm_watch(
-    real: Res<Time<Real>>,
-    mut st: ResMut<MatchEnd>,
-    (watch, screen, table): ArmScreens,
-    (tables, online_state): (Option<Res<nvf_play::online::minigames::tables::Tables>>, Option<Res<crate::online::OnlineState>>),
-    player: Option<Res<Player>>,
-    menu: Option<Res<nvf_play::menu::ActiveMenu>>,
-    mut seen: Local<Option<WonSeen>>,
-) {
-    use nvf_play::online::minigames::armwrestle::ArmPhase;
-    let now = real.elapsed_secs();
-    let shown = watch.as_deref().and_then(|w| w.0);
-    if let Some((key, v)) = shown {
-        if let ArmPhase::Won(s) = v.phase {
-            if seen.is_none_or(|x| (x.0, x.1) != (key, v.round)) {
-                *seen = Some((key, v.round, s, [v.sides[0].who, v.sides[1].who], now));
-            }
-            return;
-        }
-    }
-    // The won match left the watch: its pair got up (a new round at the table keeps them
-    // seated, and is not this).
-    let Some((key, round, winner, who, at)) = *seen else { return };
-    if shown.is_some_and(|(k, v)| k == key && v.round != round) {
-        *seen = None;
-        return;
-    }
-    *seen = None;
-    let me = tables.as_deref().and_then(|t| t.me);
-    let busy = st.phase != Phase::Off || st.hold.is_some() || screen.as_deref().is_some_and(|s| s.0.is_some()) || menu.as_deref().is_some_and(|m| m.0.is_some());
-    let near = player.as_deref().is_some_and(|p| {
-        let [a, b] = arm_seats();
-        let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
-        (p.feet[0] - mid[0]).hypot(p.feet[1] - mid[1]) < ARM_CROWD
-    });
-    if busy || !near || now - at > WATCH_AFTER {
-        return;
-    }
-    let table = table.as_deref().and_then(|t| t.table).map_or(key, |t| t.0);
-    let Some(ended) = watched_end(table, who, winner, me) else { return };
-    let refs = [0, 1].map(|k| match ended.sides[k].0 {
-        Who::Peer(p) => online_state.as_deref().map_or(0, |c| c.puppet_reference(p)),
-        Who::Npc(r) => r,
-        Who::Me => 0,
-    });
-    info!("match end: the watched arm-wrestling pair get up ({:?}); this watcher's end view once both are up", ended.sides);
-    st.hold = Some(Hold { ended, since: now, watcher: Some(refs), freeze: None });
-}
-
-/// The arm-wrestling end view starts once no body of its pair is on its chair any more
-/// (or [`ARM_HOLD`] s on) [design: the lead, ship15: hold the lineup until both of the
-/// pair are standing].
-fn arm_hold(real: Res<Time<Real>>, mut st: ResMut<MatchEnd>, online_state: Option<Res<crate::online::OnlineState>>, rigs: Query<(&ActorRig, Has<crate::furniture::OnFurniture>)>) {
-    let now = real.elapsed_secs();
-    let Some(h) = st.hold.as_ref() else { return };
-    let seated = h.ended.sides.iter().find_map(|&(who, _)| {
-        let r = match who {
-            Who::Me => return None,
-            Who::Peer(p) => online_state.as_deref()?.puppet_reference(p),
-            Who::Npc(r) => r,
-        };
-        rigs.iter().any(|(g, on)| g.reference == r && on).then_some(r)
-    });
-    let waited = now - h.since;
-    if seated.is_some() && waited < ARM_HOLD {
-        return;
-    }
-    let Some(h) = st.hold.take() else { return };
-    match seated {
-        Some(r) => info!("match end: {r:08X} still on its chair after {waited:.1} s; the end view anyway"),
-        None => info!("match end: the pair are up after {waited:.1} s; the end view"),
-    }
-    st.watching = h.watcher;
-    st.arm_mate = if h.watcher.is_some() {
-        None
-    } else {
-        h.ended.sides.iter().find_map(|&(who, _)| match who {
-            Who::Me => None,
-            Who::Peer(p) => online_state.as_deref().map(|c| c.puppet_reference(p)),
-            Who::Npc(r) => Some(r),
-        })
-    };
-    st.timed = Some((h.ended, now));
 }
 
 /// Card games (item 127): each player who won the hand (blackjack, poker) or the game
@@ -1344,8 +855,8 @@ fn react(
                 // before the walk, and never showed).
                 let walking = opponent.as_deref().and_then(|o| o.0.as_ref()).is_some_and(|o| o.actor.0 == r && !npc_settled(o, st.stood));
                 // Nor while it gets up from its chair: over the getting-off clip the
-                // standing clip popped it upright and slid it (the arm-wrestling Settler,
-                // armwrestle-c's desktop run 2026-11-12).
+                // standing clip popped it upright and slid it [observed: a desktop run,
+                // 2026-11-12].
                 let seated = rigs.iter().any(|(_, g, _, on)| g.reference == r && on);
                 let cap = if walking { SEAT_WAIT } else { BODY_WAIT };
                 if (walking || seated) && now - p.since < cap {
@@ -1399,25 +910,10 @@ fn camera(
     player: Option<Res<Player>>,
     body: Option<Res<BodyView>>,
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
-    (heads, sim): (Option<Res<nvf_play::emotes::MateHeads>>, Option<Res<nvf_play::sim::SimState>>),
+    heads: Option<Res<nvf_play::emotes::MateHeads>>,
     mut cams: Query<(&mut Transform, &mut GlobalTransform, Has<ChildOf>), With<PlayerCamera>>,
-    mut last: Local<Option<GlobalTransform>>,
 ) {
     let Ok((mut t, mut g, parented)) = cams.single_mut() else { return };
-    // An arm-wrestling result waiting for its pair to stand ([`arm_hold`]): a wrestler's
-    // camera holds the bout's last frame (its getting-up view, the frame before the table's
-    // screen closed); a watcher's is its own third-person one.
-    if let Some(h) = st.hold.as_mut() {
-        if h.watcher.is_none() {
-            let f = *h.freeze.get_or_insert_with(|| last.unwrap_or(*g));
-            *g = f;
-            if !parented {
-                *t = f.compute_transform();
-            }
-        }
-        return;
-    }
-    *last = Some(*g);
     let since = match st.phase {
         Phase::Result { since, .. } => since,
         Phase::FadeOut { .. } => 0.0,
@@ -1425,69 +921,7 @@ fn camera(
     };
     let Some(p) = player else { return };
     let eye = body.as_deref().and_then(BodyView::portrait_eye).unwrap_or_else(|| p.eye());
-    let arm = matches!(st.phase, Phase::Result { kind: Kind::ArmWrestle, .. }) || (st.arm_pick.is_some() && matches!(st.phase, Phase::FadeOut { .. }));
-    // Arm wrestling: the pair framed, not the player alone ([`ARM_VIEW`]), from a side no
-    // onlooker stands in, picked once ([`pick_arm`]); a watcher's aimed at the pair's own
-    // heads ([`watch_shot`]).
-    let feet = [p.feet[0], p.feet[1]];
-    let aim = st.arm_aim.unwrap_or_else(|| arm_middle(eye, arm_seats(), feet));
-    if let (Phase::Result { kind: Kind::ArmWrestle, table, .. }, None) = (st.phase, st.arm_pick) {
-        let shot = match st.watching {
-            Some(pair) => {
-                let heads: Vec<(u32, [f32; 3])> = st.crowd.iter().map(|c| (c.1, c.2)).collect();
-                watch_shot(&heads, pair, arm_seats(), eye[2])
-            }
-            None => sim.as_deref().and_then(|s| s.world.peek(fnv_sim::FormId(table))).and_then(|t| arm_heading([t.pos[0], t.pos[1]], arm_seats(), feet)).map(|base| {
-                // The opponent's own head when it is drawn: up from the chair clear of
-                // the players ([`crate::furniture::clear_exit`]) he may stand further off
-                // than beside his chair [observed: c-ship15-fix run 5, close P1
-                // play-70s, the Settler 35 further east cut by the frame's edge].
-                let mate = st.arm_mate.and_then(|r| st.crowd.iter().find(|c| c.1 == r)).map(|c| (c.1, c.2));
-                match mate {
-                    Some((r, o)) => {
-                        let level = |h: &[f32; 3]| (h[0] - feet[0]).hypot(h[1] - feet[1]);
-                        let crowd = st.crowd.iter().filter(|c| c.1 != r).map(|c| c.2).filter(|h| (ARM_SELF..ARM_CROWD).contains(&level(h))).collect();
-                        let mid = [(eye[0] + o[0]) * 0.5, (eye[1] + o[1]) * 0.5, (eye[2] + o[2]) * 0.5];
-                        (mid, base, [eye, o], crowd)
-                    }
-                    None => {
-                        let heads: Vec<[f32; 3]> = st.crowd.iter().map(|c| c.2).collect();
-                        (aim, base, [eye, arm_opponent(eye, aim)], onlookers(&heads, arm_seats(), feet))
-                    }
-                }
-            }),
-        };
-        if let Some((aim, base, pair, crowd)) = shot {
-            st.arm_aim = Some(aim);
-            let (h, d, clear) = pick_arm(aim, base, pair, &crowd, |at, look| match phys.as_deref_mut() {
-                Some(phys) => crate::death_cam::clear(phys, space::to_bevy(look), space::to_bevy(at)).distance(space::to_bevy(look)),
-                None => f32::INFINITY,
-            });
-            info!(
-                "match end: the arm-wrestling end view stands {d:.0} out at heading {:.0} deg, onlookers {:?}{}",
-                h.to_degrees(),
-                crowd.iter().map(|h| [h[0].round(), h[1].round()]).collect::<Vec<_>>(),
-                if clear { "" } else { "; no side clear of them, the pair's own view kept" }
-            );
-            // Nowhere clear: the onlookers still in the way are taken out of the shot.
-            st.arm_hide = if clear {
-                Vec::new()
-            } else {
-                let (at, look) = end_camera_of(arm_view(d), aim, h);
-                let hide: Vec<Entity> = blockers(at, look, pair, &crowd).into_iter().filter_map(|k| st.crowd.iter().find(|c| c.2 == crowd[k]).map(|c| c.0)).collect();
-                info!("match end: {} onlooker(s) in the pair's way not drawn for the end view", hide.len());
-                hide
-            };
-            st.arm_pick = Some((h, d));
-        }
-    }
-    let aim = st.arm_aim.unwrap_or(aim);
-    st.face = if arm { st.arm_pick.map(|(h, ..)| h) } else { None };
-    let heading = st.face.unwrap_or(p.heading);
-    let (eye, arm_view) = match (arm, st.arm_pick) {
-        (true, Some((_, d))) => (aim, Some(arm_view(d))),
-        _ => (eye, None),
-    };
+    let heading = p.heading;
     if st.seated && !st.picked {
         st.picked = true;
         let mates: Vec<[f32; 3]> = heads.as_deref().map(|h| h.0.values().copied().collect()).unwrap_or_default();
@@ -1501,20 +935,17 @@ fn camera(
         info!("match end: the seated end view stands at yaw {:.1} ({:.0}% of its distance clear)", view.yaw, free * 100.0);
         st.view = Some(view);
     }
-    let (at, look) = end_camera_of(arm_view.unwrap_or(st.view()), eye, heading);
+    let (at, look) = end_camera_of(st.view(), eye, heading);
     let (at, look) = (space::to_bevy(at), space::to_bevy(look));
     let at = match phys.as_deref_mut() {
         Some(phys) => crate::death_cam::clear(phys, look, at),
         None => at,
     };
     let want = Transform::from_translation(at).looking_at(look, Vec3::Y);
-    // Arm wrestling cuts straight to its view: eased from the game's own camera, the first
-    // frames showed a high corner view of the player getting up [observed: the laptop's
-    // ship14 armwrestle-watch-close, P1 play-67.5s, then the pair at 68s].
-    // So does the seated end view (slots): eased, its first frames showed the machine's
-    // own win camera, a mate's back in the corner [observed: ship15 slots-coop-2p-exit,
-    // host play-64s].
-    let first = if arm_view.is_some() || st.seated { want } else { *t };
+    // The seated end view (slots) cuts straight to its place: eased from the game's own
+    // camera, its first frames showed the machine's own win camera, a mate's back in the
+    // corner [observed: ship15 slots-coop-2p-exit, host play-64s].
+    let first = if st.seated { want } else { *t };
     let from = *st.from.get_or_insert(first);
     let out = ease(from, want, (real.elapsed_secs() - since) / EASE_IN);
     if !out.translation.is_finite() || !out.rotation.is_finite() {
@@ -1564,38 +995,6 @@ fn arms_clear(
             // `clear` stops WALL_MARGIN short of a hit; a free segment comes back whole.
             if s.0.is_none() && crate::death_cam::clear(phys, a, b).distance(b) > 0.5 {
                 s.0 = Some(chain[k + 1]);
-            }
-        }
-    }
-}
-
-/// The onlookers the arm-wrestling end view could not see past ([`MatchEnd`]'s
-/// `arm_hide`) are not drawn on this screen from its first frame (it cuts in) to the end
-/// of its fade, then drawn as they were [design: a third-person camera keeps a body
-/// standing in its line out of the shot; the laptop's ship14 watch run's close spot, 42 in
-/// front of the pair, covers one of them from every side].
-fn hide_blockers(st: Res<MatchEnd>, mut vis: Query<(&mut Visibility, Option<&ActorRig>)>, mut tags: Option<ResMut<nvf_play::world_marks::HiddenTags>>, mut kept: Local<Vec<(Entity, Visibility)>>) {
-    let showing = st.arm_pick.is_some() && matches!(st.phase, Phase::Result { kind: Kind::ArmWrestle, .. } | Phase::FadeOut { .. });
-    if showing {
-        for &e in &st.arm_hide {
-            let Ok((mut v, rig)) = vis.get_mut(e) else { continue };
-            if !kept.iter().any(|k| k.0 == e) {
-                kept.push((e, *v));
-                // Nor its name tag over the empty spot.
-                if let (Some(r), Some(t)) = (rig, tags.as_deref_mut()) {
-                    t.0.push(r.reference);
-                }
-            }
-            // Set every frame: the online scene's hiding sets other players' bodies too.
-            v.set_if_neq(Visibility::Hidden);
-        }
-    } else {
-        for (e, was) in kept.drain(..) {
-            if let Ok((mut v, rig)) = vis.get_mut(e) {
-                v.set_if_neq(was);
-                if let (Some(r), Some(t)) = (rig, tags.as_deref_mut()) {
-                    t.0.retain(|&x| x != r.reference);
-                }
             }
         }
     }
@@ -1664,85 +1063,6 @@ mod tests {
         o.moving = false;
         o.feet = [97.0, -16.0, 0.0];
         assert!(npc_settled(&o, true));
-    }
-
-    #[test]
-    fn the_arm_wrestling_end_view_looks_from_the_open_side() {
-        // The saloon's table (chairs west and east of it, the wall north), the player up
-        // south-west of it: the camera stands straight south of the player, square to the
-        // chairs' line, so the opponent up by the east chair is beside the player, not
-        // behind them.
-        let (table, seats) = ([350.0, 337.7], [[315.0, 337.7], [385.0, 337.7]]);
-        let eye = [300.0, 290.0, 3560.0];
-        let h = arm_heading(table, seats, [eye[0], eye[1]]).unwrap();
-        let (at, _) = end_camera_of(END_VIEW, eye, h);
-        let (dx, dy) = (at[0] - eye[0], at[1] - eye[1]);
-        assert!(dx.abs() < 1.0 && dy < -0.9 * END_VIEW.distance * END_VIEW.pitch.cos(), "camera at {at:?}");
-        // From the north side the camera goes north; the chairs' order does not matter.
-        let h = arm_heading(table, [seats[1], seats[0]], [340.0, 380.0]).unwrap();
-        let (at, _) = end_camera_of(END_VIEW, [340.0, 380.0, 3560.0], h);
-        assert!((at[0] - 340.0).abs() < 1.0 && at[1] > 380.0 + 100.0, "camera at {at:?}");
-        assert!(arm_heading(table, [seats[0], seats[0]], [300.0, 290.0]).is_none());
-        // The aim moves toward the far chair (east of the player up by the west one).
-        let m = arm_middle(eye, seats, [eye[0], eye[1]]);
-        assert!((m[0] - eye[0] - ARM_CENTER).abs() < 1e-3 && (m[1] - eye[1]).abs() < 1e-3 && m[2] == eye[2], "{m:?}");
-        // The placed chairs are the ones it is given in the game.
-        let s = arm_seats();
-        assert!((s[0][0] - s[1][0]).hypot(s[0][1] - s[1][1]) > 1.0);
-    }
-
-    #[test]
-    fn the_arm_wrestling_end_view_keeps_onlookers_out_of_the_shot() {
-        // The saloon's table, the player up south-west of it, a watcher at the close, the
-        // south-west and the wide spots (the laptop's ship14 watch runs).
-        let (table, seats) = ([350.0, 337.7], [[315.0, 337.7], [385.0, 337.7]]);
-        let feet = [305.0, 295.0];
-        let eye = [feet[0], feet[1], 3577.0];
-        let base = arm_heading(table, seats, feet).unwrap();
-        let aim = arm_middle(eye, seats, feet);
-        let pair = [eye, arm_opponent(eye, aim)];
-        let head = |x: f32, y: f32| [x, y, 3577.0];
-        let free = |_: [f32; 3], _: [f32; 3]| f32::INFINITY;
-        // Unchecked, the close and the wide watcher spoil the square view.
-        let (at, look) = end_camera_of(ARM_VIEW, aim, base);
-        assert!(!crowd_blocks(at, look, pair, &[]), "the pair alone");
-        assert!(crowd_blocks(at, look, pair, &[head(350.0, 250.0)]), "close");
-        assert!(crowd_blocks(at, look, pair, &[head(340.0, 140.0)]), "wide");
-        for (name, spot) in [("south-west", head(270.0, 260.0)), ("wide", head(350.0, 140.0))] {
-            let (h, d, clear) = pick_arm(aim, base, pair, &[spot], free);
-            assert!(clear, "{name}: no side clear");
-            let (at, look) = end_camera_of(arm_view(d), aim, h);
-            assert!(!crowd_blocks(at, look, pair, &[spot]), "{name}: at {at:?}");
-        }
-        // Right in front of the pair's middle the watcher covers one of them from every
-        // side: the pair's own view is kept and the watcher is the one taken out of it.
-        let spot = head(350.0, 250.0);
-        for dy in ARM_YAWS {
-            for d in ARM_DISTANCES {
-                let (at, look) = end_camera_of(arm_view(d), aim, base + dy);
-                assert!(crowd_blocks(at, look, pair, &[spot]), "close, level: yaw {dy} distance {d}");
-            }
-        }
-        let (h, d, clear) = pick_arm(aim, base, pair, &[spot], free);
-        let (at2, look2) = end_camera_of(arm_view(d), aim, h);
-        assert_eq!((h, d, clear), (base, ARM_VIEW.distance, false), "the pair's own view, the watcher not drawn");
-        let behind = head(340.0, 420.0);
-        assert_eq!(blockers(at2, look2, pair, &[behind, spot]), vec![1], "only the watcher in the way");
-        // Nobody about: the square view, at its full distance.
-        assert_eq!(pick_arm(aim, base, pair, &[], free), (base, ARM_VIEW.distance, true));
-        // Walls everywhere: the square view all the same, said not clear.
-        assert_eq!(pick_arm(aim, base, pair, &[], |_, _| 0.0), (base, ARM_VIEW.distance, false));
-        // Beside the pair (no nearer the camera than they are) or behind it, a watcher is
-        // left in the shot.
-        assert!(!crowd_blocks(at, look, pair, &[head(200.0, 320.0)]), "beside");
-        assert!(!crowd_blocks(at, look, pair, &[head(340.0, 420.0)]), "behind");
-        // Seen end on, the pair covers itself.
-        let (at, look) = end_camera_of(ARM_VIEW, aim, base - std::f32::consts::FRAC_PI_2);
-        assert!(crowd_blocks(at, look, pair, &[]), "end on");
-        // The player's own head and the opponent's (up beside the far chair) are not
-        // onlookers; the watcher is.
-        let crowd = [head(306.0, 296.0), head(392.0, 320.0), head(350.0, 250.0), head(235.0, -493.0)];
-        assert_eq!(onlookers(&crowd, seats, feet), vec![head(350.0, 250.0)]);
     }
 
     #[test]
@@ -1855,7 +1175,7 @@ mod tests {
             assert_eq!(black(after, t), 0.0);
         }
         // The other tables keep the fade through black (item 127).
-        for kind in [Kind::Darts, Kind::Pool, Kind::Fillet, Kind::Blackjack, Kind::Roulette, Kind::Poker, Kind::Caravan, Kind::ArmWrestle] {
+        for kind in [Kind::Darts, Kind::Pool, Kind::Fillet, Kind::Blackjack, Kind::Roulette, Kind::Poker, Kind::Caravan] {
             assert_eq!(on_close(kind, 10.0), Phase::FadeOut { since: 10.0 }, "{kind:?}");
         }
     }
@@ -1934,73 +1254,5 @@ mod tests {
     fn the_clips_are_tried_in_order() {
         assert_eq!(Mood::Cheer.clips()[0], CHEER);
         assert_eq!(Mood::Defeat.clips(), [DEFEAT, DEFEAT_FALLBACK]);
-    }
-
-    #[test]
-    fn a_watcher_sees_the_pair_it_watched_react() {
-        use nvf_play::online::minigames::armwrestle::Wrestler;
-        // P1 (side 0) beat the Settler: on a watcher's screen P1's puppet cheers, he is
-        // beaten.
-        let e = watched_end(7, [Wrestler::Player(0), Wrestler::Npc(0x104F08)], 0, Some(1)).unwrap();
-        assert_eq!(e.sides, vec![(Who::Peer(0), 0), (Who::Npc(0x104F08), 1)]);
-        assert_eq!((e.kind, e.table, e.winner), (Kind::ArmWrestle, 7, 0));
-        assert_eq!(mood(e.winner, 1), Mood::Defeat);
-        // A wrestler's own screen does not take its match for a watched one.
-        assert!(watched_end(7, [Wrestler::Player(0), Wrestler::Npc(0x104F08)], 0, Some(0)).is_none());
-    }
-
-    #[test]
-    fn a_watchers_end_view_frames_the_pair_and_keeps_itself_out() {
-        let seats = arm_seats();
-        // The laptop's ship15 close run: the player up south-west of its chair, the Settler
-        // south-east of his, the watcher (this screen's own body) 42 in front of them.
-        let (p1, settler, me) = ([305.0, 295.0, 3577.0], [395.0, 295.0, 3577.0], [350.0, 250.0, 3577.0]);
-        let heads = [(0xFE00_C000, p1), (0x104F08, settler), (0x14, me), (0x999, [350.0, 900.0, 3577.0])];
-        let (aim, base, pair, crowd) = watch_shot(&heads, [0xFE00_C000, 0x104F08], seats, 3577.0).unwrap();
-        assert_eq!(aim, [350.0, 295.0, 3577.0]);
-        assert_eq!(pair, [p1, settler]);
-        // The far head is not in the shot's crowd; the watcher is.
-        assert_eq!(crowd, vec![me]);
-        // Taken from the pair's side of the chairs (south), as the player's own.
-        let (at, _) = end_camera_of(arm_view(160.0), aim, base);
-        assert!(at[1] < 295.0, "camera at {at:?}");
-        // The pick leaves the watcher out of the pair's shot: a side clear of it, else the
-        // pair's own view with the watcher not drawn for it.
-        let (h, d, clear) = pick_arm(aim, base, pair, &crowd, |_, _| f32::INFINITY);
-        let (at, look) = end_camera_of(arm_view(d), aim, h);
-        if clear {
-            assert!(crowd_margin(at, look, pair, &crowd) >= 0.0);
-            assert!(h != base, "the square view has the watcher in front of the pair");
-        } else {
-            assert_eq!(blockers(at, look, pair, &crowd), vec![0]);
-        }
-        // c-ship15-fix close P2 play-68s: heading base + 0.9 (212 deg) at 160 had the
-        // watcher's back over the Settler, though no nearer than the player beside it.
-        let (pair2, me2) = ([[315.0, 300.0, 3577.0], [385.0, 300.0, 3577.0]], [350.0, 254.0, 3577.0]);
-        let aim2 = [350.0, 300.0, 3577.0];
-        let (at, look) = end_camera_of(arm_view(160.0), aim2, base + 0.9);
-        assert!(crowd_margin(at, look, pair2, &[me2]) < 0.0, "the watcher over the Settler counts");
-        let (h, d, clear) = pick_arm(aim2, base, pair2, &[me2], |_, _| f32::INFINITY);
-        let (at, look) = end_camera_of(arm_view(d), aim2, h);
-        if clear {
-            assert!(crowd_margin(at, look, pair2, &[me2]) >= 0.0);
-        } else {
-            assert_eq!(blockers(at, look, pair2, &[me2]), vec![0]);
-        }
-        // A missing body stands across the chairs' middle from the other.
-        let (_, _, pair, _) = watch_shot(&heads[..1], [0xFE00_C000, 0x104F08], seats, 3577.0).unwrap();
-        let mid = (seats[0][0] + seats[1][0]) * 0.5;
-        assert!((pair[1][0] - (2.0 * mid - p1[0])).abs() < 1e-3);
-    }
-
-    #[test]
-    fn an_arm_wrestling_peer_reacts_on_this_screen() {
-        // Lost to another player: this player beaten, the other player's puppet cheering.
-        let e = arm_end(&nvf_play::armwrestle::ArmEnded { table: 1, won: false, opponent: None, peer: Some(2) });
-        assert_eq!(e.sides, vec![(Who::Me, 0), (Who::Peer(2), 1)]);
-        assert_eq!(e.winner, 1);
-        let e = arm_end(&nvf_play::armwrestle::ArmEnded { table: 1, won: true, opponent: Some(0x104F08), peer: None });
-        assert_eq!(e.sides, vec![(Who::Me, 0), (Who::Npc(0x104F08), 1)]);
-        assert_eq!(e.winner, 0);
     }
 }

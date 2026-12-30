@@ -2060,8 +2060,8 @@ impl PhysState {
             None => objects,
         };
         // A created reference that does not move keeps its scale (a table made at 1.2,
-        // `fnv_game::drink_table`, `fnv_game::armwrestle_table`); a loose one is at 1, as
-        // its pose is read back from its body at 1 (`settle_created`).
+        // `fnv_game::drink_table`); a loose one is at 1, as its pose is read back from its
+        // body at 1 (`settle_created`).
         let still = !objects.iter().any(|o| o.motion == Motion::Dynamic);
         let scale = if still { s.scale.unwrap_or(1.0) } else { 1.0 };
         let pose = RefPose { form_id: id, position: s.pos, rotation: ref_rotation(s.rot), scale };

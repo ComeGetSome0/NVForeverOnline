@@ -15427,28 +15427,6 @@ expect = [
 ]
 
 [[scenario]]
-name = "armwrestle-end-view-first-person"
-source = "parity 2026-11-12 (armwrestle-199 c-night-4, NVGrinderWorkbench-dense-r9, play-55.5s.png): from first person the arm-wrestling end view showed the player's body headless, hunched, arms hanging (the body drawn first-person style under the end camera; the same cause as the slots defeat view and the PvP Caravan winner with no head). As armwrestle-solo without the third-person key: the end view counts as a third-person view (`PlayerControl::end_view`), the whole body with its head plays the cheer, first person again after the fade. Screenshots: the end view, every 2 s"
-areas = ["minigames", "match-end"]
-paths = ["engine/nvforever/src/match_end.rs", "engine/nvf-play/src/control.rs", "engine/nvforever/src/player_body.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_GOTO = "1:350:190:3457,3:308:222:3457", NVF_PLAY_TEST_LOOK = "1.2:0:-20,3.5:0:-45", NVF_PLAY_TEST_ACTIVATE = "5", NVF_PLAY_TEST_ARMWRESTLE = "9:2", NVF_PLAY_TEST_SHOTS = "40:armwrestle_first_end_00.png,42:armwrestle_first_end_01.png,44:armwrestle_first_end_02.png,46:armwrestle_first_end_03.png,48:armwrestle_first_end_04.png,50:armwrestle_first_end_05.png,52:armwrestle_first_end_06.png,54:armwrestle_first_end_07.png,56:armwrestle_first_end_08.png,58:armwrestle_first_end_09.png" }
-args = ["--cell", "GSProspectorSaloonInterior", "--play", "--hour", "12", "--no-voice", "--no-messages"]
-run_seconds = 62
-manual = "armwrestle_first_end_*.png: the end view frames the whole player with a head, cheering, no crosshair or prompt; the last ones first person again, no stray body"
-order = [[
-  { re = 'arm wrestle: won after', label = "the bout is won" },
-  "arm wrestle: up; closed",
-  "match end: the view counts as third person: true",
-  "match end: ArmWrestle at",
-  { re = 'match end: this player plays \S+cheeringbotharmsup\.kf', label = "the cheer" },
-  "match end: the view counts as third person: false",
-]]
-expect = [
-  { text = "hud: hidden: the match's end view has the view", label = "the whole HUD goes for the arm-wrestling table's end view" },
-  { text = "hud: back after the match's end view", label = "the HUD back after the arm-wrestling table's end view" },
-]
-
-[[scenario]]
 name = "caravan-end-view-first-person"
 source = "owner 2026-11-12 PvP Caravan playtest: after the match the winner had no head and an extra torso lay on the ground. As the caravan scenario (the game against Ringo plays itself out) from first person: the card table's end view counts as a third-person view (`PlayerControl::end_view`), the body drawn whole with its head and no first-person body left in the scene; first person again after the fade. Screenshots: the end view (the seed-7 game is over at about 37 s, the results close and the end view runs about 43 to 46.5 s) and after"
 areas = ["caravan", "match-end"]
@@ -33169,63 +33147,6 @@ expect = [
   { re = 'use weapon: FiendVioletRef 0x000F570B uses WeapHuntingRifle on .* \(a script\): 3 shots; no damage', label = "Violet uses her rifle on the marker: 3 shots, no damage" },
   { re = 'use weapon: FiendVioletRef 0x000F570B has fired its 3 shots at', label = "all 3 shots are fired" },
   { re = 'use weapon summary: 1 actors used a weapon .*?3 shots', label = "the summary counts them" },
-]
-
-[[scenario]]
-name = "armwrestle-solo"
-source = "Queue item 199 part A: the player sits on the west chair of the arm-wrestling table in the Prospector Saloon's back hall (armwrestle_table), the card waits for the Goodsprings Settler to walk over and sit, the test aid starts the bout 2 s later and taps 9 a second against his about 6, the bout is won, the Strength highlight shows, the player gets up and the end view plays"
-areas = ["minigames", "furniture"]
-paths = ["crates/fnv-game/src/armwrestle.rs", "engine/nvforever/src/armwrestle_arm.rs", "engine/nvf-play/src/armwrestle.rs", "engine/nvforever/src/match_end.rs", "engine/nvf-play/src/flourish.rs", "engine/nvforever/src/armwrestle_view.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_GOTO = "1:350:190:3457,3:315:260:3457", NVF_PLAY_TEST_LOOK = "1.2:0:-20,3.5:0:-45", NVF_PLAY_TEST_ACTIVATE = "5", NVF_PLAY_TEST_ARMWRESTLE = "9:2", NVF_PLAY_TEST_SHOTS = "8:armwrestle_card.png,20:armwrestle_coming.png,26:armwrestle_26.png,29:armwrestle_29.png,32:armwrestle_32.png,35:armwrestle_35.png,38:armwrestle_38.png,41:armwrestle_41.png,44:armwrestle_44.png,47:armwrestle_47.png,52:armwrestle_end.png" }
-args = ["--cell", "GSProspectorSaloonInterior", "--play", "--hour", "12", "--no-voice", "--no-messages"]
-run_seconds = 60
-manual = "third person on its own once seated (no KEYS: the match switches the view itself); armwrestle_2x-4x.png: elbows on the table, hands clasped over the middle, leaning towards the Settler as the meter goes the player's way, his hand flat on the table after the win; armwrestle_card.png: the card says the settler is coming over; armwrestle_bout*.png: the countdown or TAP SPACE prompt over the meter, the score panel with taps and STR; armwrestle_result.png: the leaderboard and the Strength highlight; armwrestle_end.png: the end view"
-expect = [
-  { re = 'arm wrestle: the table found: table Some', label = "the screen finds the table the game made" },
-  "arm wrestle: seated on stool 0",
-  { re = 'arm wrestle arm: posing the arms at', label = "the wrestlers' arms are posed from the bout" },
-  { re = 'arm wrestle arm: side 0 wins', label = "the loser's hand goes down" },
-  { re = 'arm wrestle: opponent .* \(00104F08\) Seated', label = "the card sees the settler on the other stool" },
-  { re = 'arm wrestle: won after (?P<s>[\d.]+)s', range = [3, 30], label = "the bout is won by tapping 9 a second (3-30 s)" },
-  "flourish: ArmWrestle",
-  "match end: ArmWrestle at",
-  "arm wrestle: up; closed",
-  { re = 'arm wrestle view: at the right hand', label = "the match camera looks at the clasped hands side on" },
-  { re = 'arm wrestle view: the win \(pinned away\), up over the table', label = "the win: the camera rises over the table, the pin (north, away from it) in view" },
-  { re = 'arm wrestle view: getting up; back and up over the table', label = "getting up: the match camera goes back and up, over the standing heads" },
-  { re = "arm wrestle view: the player's camera again", label = "the player's own camera comes back once the screen closes" },
-]
-
-[[scenario]]
-name = "armwrestle-space-stays"
-source = "Owner's night-pass bug (2026-11-11): pressing Space got the player up off the arm wrestling chair; only Tab should. Space is the tap (nvf-play armwrestle.rs TAP) and also Jump, which player.rs read_input took as a movement control asking to get up. The armwrestle-solo match with real Space presses through the card and the bout: the player stays seated, the bout is won, and gets up once, at the end"
-areas = ["minigames", "furniture"]
-paths = ["engine/nvf-play/src/player.rs", "engine/nvf-play/src/armwrestle.rs", "engine/nvf-play/src/furniture.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_GOTO = "1:350:190:3457,3:315:260:3457", NVF_PLAY_TEST_LOOK = "1.2:0:-20,3.5:0:-45", NVF_PLAY_TEST_ACTIVATE = "5", NVF_PLAY_TEST_ARMWRESTLE = "9:2", NVF_PLAY_TEST_KEYS = "9:space,14:space,20:space,24:space,26:space,28:space,30:space,32:space,34:space", NVF_PLAY_TEST_SHOTS = "10:armwrestle_space_card.png,30:armwrestle_space_bout.png" }
-args = ["--cell", "GSProspectorSaloonInterior", "--play", "--hour", "12", "--no-voice", "--no-messages"]
-run_seconds = 60
-manual = "armwrestle_space_card.png and armwrestle_space_bout.png: still seated at the table after Space was pressed"
-expect = [
-  "arm wrestle: seated on stool 0",
-  { re = 'arm wrestle: won after (?P<s>[\d.]+)s', range = [1, 30], label = "the bout is played out and won, not left" },
-  { text = "arm wrestle: getting up", count = 1, label = "the player gets up once, after the bout (Space never gets up)" },
-  "arm wrestle: up; closed",
-]
-
-[[scenario]]
-name = "armwrestle-table"
-source = "queue item 199 (owner 2026-11-10): an arm-wrestling table with two stools in the Prospector Saloon, new references in an unoccupied spot, not blocking NPC paths. fnv-game armwrestle_table.rs: a diner table (dinertable01NV) with a Chair01TableR and a Chair01TableL facing each other across its narrow side, the game's own pair at that table, made in the back hall (armwrestle-a's spot) when the saloon loads; the player sits on the west chair and the Goodsprings Settler (GSSettlerCM, 0x00104F08) walks over from the bar and sits on the east one (fnv-ai seat override, nvforever furniture.rs created furniture)"
-areas = ["minigames", "ai", "furniture"]
-paths = ["crates/fnv-game/src/armwrestle_table.rs", "crates/fnv-ai/src/goal.rs", "engine/nvforever/src/furniture.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOTO = "1:350:190:3457,3:315:260:3457", NVF_PLAY_TEST_LOOK = "1.2:0:-20,3.5:0:-45", NVF_PLAY_TEST_ACTIVATE = "5", NVF_PLAY_TEST_SHOTS = "2.5:armwrestle_table.png,30:armwrestle_seated.png" }
-args = ["--cell", "GSProspectorSaloonInterior", "--play", "--hour", "12", "--no-voice", "--no-messages"]
-run_seconds = 34
-manual = "armwrestle_table.png: the table and both chairs at the east end of the back hall, standing on the floor; armwrestle_seated.png: the settler on the far chair, facing the player across the table, his body on the chair (not in the table or the air)"
-expect = [
-  { re = 'armwrestle: made NVGrinderWorkbench ', label = "the table is made when the saloon loads" },
-  { re = 'furniture: the player uses FF[0-9A-F]{6}', label = "the player sits on a created chair" },
-  { re = 'armwrestle: GSSettlerCM is called to seat 1', label = "the settler is called to the other chair" },
-  { re = 'furniture: 00104F08 goes to FF[0-9A-F]{6}', label = "the settler gets onto the created chair" },
 ]
 
 [[scenario]]

@@ -35,7 +35,7 @@
 //!   them, so every screen shows the same caps.
 //!
 //! Every blob is little-endian ([`crate::online::minigames::tables::W`]); one that does not parse is
-//! ignored. No new net message: table views and actions carry it, as arm wrestling.
+//! ignored. No new net message: table views and actions carry it.
 //! The words are NVForever's own (LEGAL.md).
 
 use crate::online::minigames::tables::{R, W};

@@ -387,13 +387,10 @@ game]:
   never the inside of the body or the mattress. Before the view was adapted the picture
   lying down was the mattress or the inside of the body, in both modes.
 
-**Furniture the game created** [design: queue item 199]: the arm-wrestling chairs
-(`fnv_game::armwrestle_table`) are references the game makes, not placed in the plugins.
-`nvforever` furniture.rs plans a use of one from the simulation's state of it (base,
+**Furniture the game created** [design]: a reference the game or a server makes is in no
+plugin. `nvforever` furniture.rs plans a use of one from the simulation's state of it (base,
 position, angles, scale) when the plugins have no placement for it (`placed_at`); the
-player sits on one by activating it, an actor through its AI. An actor can be sent to a seat over its package
-(`RefExtra::seat_override`, read by `fnv_ai`: its package begins again with the seat as
-its goal and its furniture, and again when the override is cleared).
+player sits on one by activating it, an actor through its AI.
 
 ## 8. Fidgets on furniture (value 3 of §3)
 

@@ -57,9 +57,7 @@ pub mod game {
     /// Each player's Charisma and Ferocious Loyalty, for the others' companion perks
     /// (`crate::online::companions`).
     pub const PERKS: u8 = 14;
-    /// An arm wrestling match, as the game deciding it has it
-    /// (`crate::online::minigames::armwrestle::ArmView`; actions `ArmAction`).
-    pub const ARMWRESTLE: u8 = 15;
+    // 15 was an arm wrestling match (gone 2026-12-30, docs/design/online-server.md §26.313).
     /// A drinking contest at a bottle, as the game deciding it has it
     /// (`crate::online::minigames::drink::DrinkView`; actions `DrinkAction`).
     pub const DRINK: u8 = 16;
@@ -75,7 +73,6 @@ pub mod game {
             POKER => "poker",
             CARAVAN => "caravan",
             POOL => "pool",
-            ARMWRESTLE => "arm wrestling",
             DRINK => "the drinking contest",
             _ => "a table",
         }
@@ -1193,15 +1190,6 @@ pub fn summary(tables: &Tables, name: &str, game: u8, blob: &[u8]) -> Vec<String
             out.push(format!("{name} at five finger fillet{}: {state}{clock}", if v.stake > 0 { format!(" for {} caps", v.stake) } else { String::new() }));
         }
         game::POOL => return crate::pool::summary(tables, name, blob),
-        game::ARMWRESTLE => {
-            if let Some(v) = crate::online::minigames::armwrestle::ArmView::decode(blob) {
-                let who = |w: crate::online::minigames::armwrestle::Wrestler| match w {
-                    crate::online::minigames::armwrestle::Wrestler::Player(p) => tables.name(p),
-                    crate::online::minigames::armwrestle::Wrestler::Npc(_) => "the local".to_string(),
-                };
-                out.push(crate::online::minigames::armwrestle::summary(who, &v));
-            }
-        }
         game::DRINK => {
             // Not for a drinker in it: its own screen shows the contest, and nothing is
             // drawn over a game (owner, 2026-11-12).
@@ -1251,7 +1239,7 @@ pub(crate) fn publish(
     (bj, rl, sl): (Option<Res<crate::blackjack::BlackjackScreen>>, Option<Res<crate::roulette::RouletteScreen>>, Option<Res<crate::slots::SlotsScreen>>),
     (darts, fillet, poker): (Option<Res<crate::minigames::DartsScreen>>, Option<Res<crate::minigames::FilletScreen>>, Option<Res<crate::poker::PokerScreen>>),
     (pvp, foe): (Option<Res<crate::caravan::PvpWire>>, Option<Res<crate::darts_foes::DartsOpponent>>),
-    (pool, arm, arm_seat, drink): (Option<Res<crate::pool::PoolScreen>>, Option<Res<crate::online::minigames::armwrestle::ArmOut>>, Option<Res<crate::online::minigames::armwrestle::ArmSeat>>, Option<Res<crate::online::minigames::drink::DrinkOut>>),
+    (pool, drink): (Option<Res<crate::pool::PoolScreen>>, Option<Res<crate::online::minigames::drink::DrinkOut>>),
 ) {
     let now = time.elapsed_secs();
     let me = tables.me.unwrap_or(0);
@@ -1307,21 +1295,11 @@ pub(crate) fn publish(
     if let Some(mate) = pvp.and_then(|w| w.playing) {
         at = Some((game::CARAVAN, mate));
     }
-    // An arm wrestling match this game decides (`crate::online::minigames::armwrestle`), when no other
-    // table of this player's is open.
-    if let (None, Some((table, blob))) = (out.as_ref(), arm.as_deref().and_then(|a| a.0.clone())) {
-        at = at.or(Some((game::ARMWRESTLE, table)));
-        out = Some((table, game::ARMWRESTLE, blob));
-    }
     // A drinking contest this game decides (`crate::online::minigames::drink`), when no other table of
     // this player's is open.
     if let (None, Some((bottle, blob))) = (out.as_ref(), drink.as_deref().and_then(|d| d.0.clone())) {
         at = at.or(Some((game::DRINK, bottle)));
         out = Some((bottle, game::DRINK, blob));
-    }
-    // Seated at the arm wrestling table: its match is on this player's screen already.
-    if let Some((table, _, _)) = arm_seat.as_deref().and_then(|s| s.at) {
-        at = at.or(Some((game::ARMWRESTLE, table)));
     }
     open.set_if_neq(OpenTable(at));
     if tables.out != out {

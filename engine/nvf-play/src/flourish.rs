@@ -9,7 +9,6 @@
 //!   - triple (Splash Damage): three quick pulses, each with a ring;
 //!   - pool, several balls down (the very happy face): rolls in from the side and lands;
 //!   - a hand won (the Luck Implant's cards): the picture hops twice;
-//!   - an arm-wrestling bout won (Strength, item 199): slams down and jolts;
 //!   - a drinking contest won (Endurance): sways side to side as a drunk does, then
 //!     steadies.
 //!
@@ -22,8 +21,8 @@
 //!   - darts: a bullseye, a triple;
 //!   - pool: two or more balls down in one shot;
 //!   - blackjack and poker: a hand won;
-//!   - arm wrestling: a bout won (`crate::armwrestle`, which asks for it itself);
-//!   - the drinking contest: the last one conscious (`crate::drink_contest`, likewise).
+//!   - the drinking contest: the last one conscious (`crate::drink_contest`, which asks
+//!     for it itself).
 //! - **Everyone in the match sees and hears it.** No new online message is needed. Each
 //!   screen finds the moment in the state it already shows: the darts sides' hits, the
 //!   pool table's balls, the blackjack seats' settled rounds, the poker table's winners.
@@ -70,7 +69,6 @@ pub enum Highlight {
     Triple,
     MultiBall,
     HandWon,
-    ArmWrestle,
     DrinkContest,
 }
 
@@ -82,7 +80,6 @@ impl Highlight {
             Highlight::Triple => &["UIPopUpExperienceUp"],
             Highlight::MultiBall => &["AMBPittCrowdAhh01", "AMBPittCrowdAhh02", "AMBPittCrowdAhh03"],
             Highlight::HandWon => &["AMBCasinoChipsOS"],
-            Highlight::ArmWrestle => &["AMBPittCrowdCheer01", "AMBPittCrowdCheer02", "AMBPittCrowdCheer03"],
             Highlight::DrinkContest => &["AMBPittCrowdCheer01", "AMBPittCrowdCheer02", "AMBPittCrowdCheer03"],
         }
     }
@@ -95,7 +92,6 @@ impl Highlight {
             Highlight::MultiBall => [r"interface\icons\nvforever\highlight_multiball.dds", r"interface\icons\message icons\glow_message_vaultboy_very_happy.dds"],
             Highlight::HandWon => [r"interface\icons\nvforever\highlight_hand_won.dds", r"interface\icons\pipboyimages\perks\perk_probability_calculator.dds"],
             // The Strength picture [observed: Fallout - Textures.bsa].
-            Highlight::ArmWrestle => [r"interface\icons\nvforever\highlight_armwrestle.dds", r"interface\icons\pipboyimages\s.p.e.c.i.a.l\special_strength.dds"],
             // The Endurance picture [observed: Fallout - Textures2.bsa,
             // textures\interface\icons\pipboyimages\s.p.e.c.i.a.l\special_endurance.dds].
             Highlight::DrinkContest => [r"interface\icons\nvforever\highlight_drink.dds", r"interface\icons\pipboyimages\s.p.e.c.i.a.l\special_endurance.dds"],
@@ -109,7 +105,6 @@ impl Highlight {
             Highlight::Triple => &[IN, IN + PULSE, IN + 2.0 * PULSE],
             Highlight::MultiBall => &[ROLL],
             Highlight::HandWon => &[0.0],
-            Highlight::ArmWrestle => &[IN],
             Highlight::DrinkContest => &[IN],
         }
     }
@@ -120,7 +115,6 @@ impl Highlight {
             "triple" => Some(Highlight::Triple),
             "multiball" => Some(Highlight::MultiBall),
             "handwon" => Some(Highlight::HandWon),
-            "armwrestle" => Some(Highlight::ArmWrestle),
             "drinkcontest" => Some(Highlight::DrinkContest),
             _ => None,
         }
@@ -132,7 +126,6 @@ impl Highlight {
             Highlight::Triple => "TRIPLE 20",
             Highlight::MultiBall => "TRIPLE",
             Highlight::HandWon => "YOU WIN THE HAND",
-            Highlight::ArmWrestle => "YOU WIN",
             Highlight::DrinkContest => "LAST ONE STANDING",
         }
     }
@@ -228,18 +221,6 @@ pub fn pose(kind: Highlight, age: f32) -> Pose {
             let b = age - ROLL;
             if (0.0..0.3).contains(&b) {
                 dy = -14.0 * (b / 0.3 * PI).sin();
-            }
-        }
-        // Slams down as an arm is forced to the table: in from above, a jolt on landing.
-        Highlight::ArmWrestle => {
-            let r = ease_out(age / IN);
-            scale = 1.0;
-            dy = -120.0 * (1.0 - r);
-            turn = -18.0 * (1.0 - r);
-            if (0.0..0.5).contains(&after) {
-                let k = (-after * 8.0).exp() * (after * 36.0).sin();
-                dy += 10.0 * k;
-                turn += 3.0 * k;
             }
         }
         // Sways as a drunk does, wider then steadier, a little dip at each lean.
@@ -595,7 +576,7 @@ mod tests {
 
     #[test]
     fn a_stamp_comes_in_holds_and_goes() {
-        for kind in [Highlight::Bullseye, Highlight::Triple, Highlight::MultiBall, Highlight::HandWon, Highlight::ArmWrestle, Highlight::DrinkContest] {
+        for kind in [Highlight::Bullseye, Highlight::Triple, Highlight::MultiBall, Highlight::HandWon, Highlight::DrinkContest] {
             assert_eq!(pose(kind, 0.0).alpha, 0.0);
             // Still once in: a second after, or once the drinking contest's sway is over.
             let settled = if kind == Highlight::DrinkContest { IN + SWAY } else { IN + 1.0 };

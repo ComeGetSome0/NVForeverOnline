@@ -404,8 +404,7 @@ impl Furnishings {
 }
 
 /// Where `furniture` stands: its placement in the plugins, else, for a reference the game
-/// made at run time (the arm-wrestling table's stools, `nvf_play::armwrestle`), the
-/// simulation's own pose and base [design: created furniture is used as placed].
+/// made at run time, the simulation's own pose and base [design: created furniture is used as placed].
 fn placed_at(world: &WorldData, sim: Option<&nvf_play::sim::SimState>, furniture: u32) -> Option<fnv_world::placed::Placement> {
     if let Some(p) = world.index.placement(world.lo, world.schema, furniture) {
         return Some(p);
@@ -577,16 +576,6 @@ impl OnFurniture {
     /// On it (getting on, staying or getting off), not walking up to it.
     pub fn seated(&self) -> bool {
         matches!(self.stage, Stage::Using(_))
-    }
-
-    /// On it, neither getting on nor getting off.
-    pub fn on(&self) -> bool {
-        matches!(&self.stage, Stage::Using(u) if u.state() == state::ON)
-    }
-
-    /// Getting off it (its getting-off clip playing).
-    pub fn getting_off(&self) -> bool {
-        matches!(&self.stage, Stage::Using(u) if u.state() == state::GETTING_OFF)
     }
 
     /// Getting off it, or asked to while still getting on.
@@ -989,7 +978,7 @@ struct PlayerUsing {
 /// [design: the lead's request of 2026-11-12, the original game observed to pick an
 /// unobstructed exit (not in furniture.md); a body is about 40 across, but at about 50 the
 /// other's body filled each one's first-person view (c-ship15-fix close: P1 play-72.5s,
-/// P2 play-68s, P1 up from the arm-wrestling stool beside the watcher)].
+/// P2 play-68s, P1 up from a stool beside the watcher)].
 pub const EXIT_CLEAR: f32 = 80.0;
 
 /// Where an actor getting off furniture ends: `end` (game x and y) when every one of
@@ -1297,7 +1286,7 @@ mod tests {
         let from_seat = |p: [f32; 2]| (p[0] - seat[0]).hypot(p[1] - seat[1]);
         assert_eq!(clear_exit(end, &[seat], &[]), end);
         assert_eq!(clear_exit(end, &[seat], &[[315.0, 286.0 - EXIT_CLEAR - 1.0]]), end);
-        // The arm-wrestling stool's exit, the close watcher 50 away.
+        // A stool's exit, the close watcher 50 away.
         let watcher = [350.0, 250.0];
         let to = clear_exit(end, &[seat], &[watcher]);
         let gap = (to[0] - watcher[0]).hypot(to[1] - watcher[1]);
