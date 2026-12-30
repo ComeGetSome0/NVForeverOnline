@@ -16406,3 +16406,34 @@ The owner asked that quest items can be made in the editor. Until now a quest co
 
 **For the batch's live check**: the tests of `nvf-quests`, `nvf-editor` and `nvf-lua`. In the editor: an item made from a picker and one from "+ New", saved, opened again, copied, one in use not deleted; publish. In the game before the restart: the quest is not offered. After it: a client fetches the plugin,
 the item has its name, icon and model; it is given by an answer, cannot be dropped, sold, traded or put into the vault, stays after a death and a restart, and is taken at the end. One in a container and one on a killed NPC are taken by a client.
+
+### 26.311 Ash and goo piles go, and no body lies beside one (2026-12-30, claude/project-thread-guz4fj)
+
+(The number is provisional: sibling branches of the same day may have it too.)
+
+**Reported** (the owner, 2026-12-30): piles of ash are not removed. The same day, told that a body is still drawn beside its pile: where there is a pile, there must be no body.
+
+**Cause** [from the code]: the pile an energy weapon's critical kill leaves (`AttachAshPile`) had no time of its own. It went only when its NPC was made anew, so after `npc-hours` or `unique-hours` (72 game hours, 2.4 real ones at the server's time scale of 30), and never when
+the NPC does not come back: one of the `spawn` command, of a quest's farm or warehouse, of an event. There the body was taken away (`corpse-cleanup-hours`, a script's `despawn`, a place reset) and its pile stayed for good, in the world's snapshot too. Piles whose NPC an older
+build had brought back without them (26.258) stayed as well.
+
+**Change** (`respawn::clear_piles`, every 2 s with the respawn clocks; `Game::ash_piles_lying`, `Game::clear_ash_pile`). A pile goes, whoever stands by, as a dead player's bag does:
+
+- at once, when its NPC is alive again, was taken away or has another pile;
+- after a minute, when nothing is left on its NPC;
+- after **`ash-minutes`** real minutes (new in server.toml's `[respawn]`, `--respawn-ash-minutes`; 10 [design: as `corpse-minutes`]; 0: only by the two rules above). The minutes count from when this run first saw the pile, so after a restart they count again.
+
+A pile that no NPC is known of (an older build's leftover, one a script placed by hand) goes by its minutes; one placed in a plugin is never touched. The NPC's body and its respawn clock are not changed: it comes back when it would have. The command `respawn` tells how many piles lie and the
+oldest one's minutes. A server.toml without the key has 10.
+
+**No body beside a pile.** The server's world culls a body gone to ash or goo and links it with its pile, but a player's game was told neither, so it drew the body beside the pile. Now both are a component of the stream (`repl::Value::Ash`: culled, the pile's reference), sent for every shared NPC beside its lost limbs, so a player who comes later has it too. The player's game puts it on its own record (`ash_in`, `Game::set_ash`): the body is not drawn and has no collision, the pile says Search and opens what is on the body, as in single player (docs/spec-notes/ash-piles.md). The request to the server names the body as before, so its checks (dead, within reach) are the same. When the NPC is back, the component says so and it is drawn again.
+
+What was left on the NPC therefore goes with its pile: once the pile has gone, nothing there can be searched. So a pile whose NPC holds a quest item has no time of its own, and lies until the NPC is back or taken away, or the item is taken [design].
+
+Protocol **219** (218 before), database schema 17 as before. Server and players update together.
+
+**Checked**: clippy (`-D warnings`, all targets) of `fnv-game`, `nvf-net` and `nvforever`, but for `manual_range_contains` in `pool.rs` and `armwrestle_arm.rs`, there before. New unit tests, compiled and not run: `a_pile_goes_with_its_npc_once_emptied_or_after_its_minutes` (`nvforever`), `lying_piles_are_told_with_their_bodies_and_cleared` and `a_body_is_ash_as_the_server_says` (`fnv-game`); the new component is among the samples of `repl`'s tests. In `golden-packets.txt` only the version in each packet's header was changed, by hand: `packets_are_the_recorded_bytes` is still to be run. No build and no live check.
+
+**For the batch's live check**: with `ash-minutes = 1`, an NPC killed to ash by a laser's critical and one to goo by a plasma weapon's: both piles are gone for two players after a minute with both standing by (`respawn: ash pile ... cleared`), and `respawn` counts them before. One emptied goes
+after a minute with `ash-minutes = 10`. One of `spawn` killed to ash and a farm's: the pile goes at once with the body (`respawn now all`, the farm's reset). An NPC back alive after `time +73` has no pile, and with `ash-minutes = 0` it lies until then. A world saved by an older build with piles lying: they go 10 minutes
+after the start. No body: in both players' games the body is gone and only the pile lies (client log `is gone to ash`), its prompt says Search, and its things can be taken by the window and by Quick Loot; a player who comes, or joins, afterwards sees the pile alone; the NPC back after `time +73` is drawn whole. One with a quest item on it: its pile is still there after `ash-minutes`.

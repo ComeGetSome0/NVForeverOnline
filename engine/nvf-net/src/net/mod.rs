@@ -281,7 +281,10 @@ pub const OLD_MAGIC: [u8; 4] = *b"NVCO";
 /// shots at gas (`repl::Effect::MineLaid`, `Detonate`, `RigTouched`, `GasHit`), and is told
 /// the fuses, the trap's words and the harm (`MineLit`, `RigSays`, `Harmed`). A side of 217
 /// would drop them.
-pub const VERSION: u16 = 218;
+/// 219 (26.311, bodies gone to ash): an actor's body turned to ash or goo, and the pile
+/// that is searched in its stead, are a component of the stream (`repl::Value::Ash`). A
+/// game of 218 would drop the changes beside it.
+pub const VERSION: u16 = 219;
 /// A game's state sent for this long with none newer is its last again: it is behind a
 /// loading screen, or stalled ([`more_flag::STILL`]) [design: longer than a slow frame].
 const STATE_OLD: Duration = Duration::from_millis(500);

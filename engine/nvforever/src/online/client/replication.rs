@@ -65,6 +65,21 @@ pub(super) fn dismember_in(mut online_state: ResMut<OnlineState>, mut script: Op
     }
 }
 
+/// A guest's: the host's actors gone to ash or goo are so here (§26.311): the body is not
+/// drawn and has no collision (`fnv_game::Game::culled`), and its pile is searched in its
+/// stead (`Game::ash_pile_source`); one made whole again is drawn again.
+pub(super) fn ash_in(mut online_state: ResMut<OnlineState>, mut script: Option<ResMut<nvf_play::script::ScriptState>>) {
+    if online_state.repl.ash_in.is_empty() {
+        return;
+    }
+    let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) else { return };
+    for (actor, culled, pile) in std::mem::take(&mut online_state.repl.ash_in) {
+        if g.set_ash(FormId(actor), culled, (pile != 0).then_some(FormId(pile))) {
+            info!("replication: the host's {actor:#010X} is {}, its pile {}: so it is here", if culled { "gone to ash" } else { "not culled" }, if pile == 0 { "none".to_string() } else { format!("{pile:#010X}") });
+        }
+    }
+}
+
 /// A guest's: the destruction stages the host's things came to just now shown here, those in
 /// this player's area (`nvf_play::combat::show_destruction`), and how far each is destroyed
 /// put on this game's record, which its look and its collision follow (§26.284).
