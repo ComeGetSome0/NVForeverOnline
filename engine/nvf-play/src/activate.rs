@@ -1281,8 +1281,9 @@ pub(crate) fn activate(
             if t.action == Action::Drink {
                 info!("activate 0x{:08X} {}: the player drinks from it", t.form_id, t.name);
             }
-            // A locked one is used once it is open: it is activated again then.
-            if !matches!(a.outcome, Outcome::Locked { .. }) {
+            // A locked one is used once it is open: it is activated again then. A terminal
+            // says so itself, once its menu is on the screen (`crate::terminal`).
+            if !matches!(a.outcome, Outcome::Locked { .. }) && sim.base_of(t.form_id).and_then(|b| sim.forms.get(b)).is_none_or(|b| &b.sig != b"TERM") {
                 note_used(t.form_id);
             }
             a

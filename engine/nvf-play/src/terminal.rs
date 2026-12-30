@@ -717,6 +717,7 @@ fn open(
     // An online server's travel point (online-server.md §26.212): no screen, the World
     // Map with the other points (`crate::pipboy::data::travel`).
     if let Some(points) = points.as_mut().filter(|p| p.points.contains_key(&asked.reference)) {
+        crate::activate::note_used(asked.reference);
         info!("terminal: open {reference}: a server's travel point, the World Map opens with the other points");
         points.show = Some(asked.reference);
         return;
@@ -736,6 +737,7 @@ fn open(
     if remote.refs.contains(&asked.reference) || remote.shown.contains(&asked.reference) {
         info!("terminal: open {reference} {name}: a server's terminal, its pages asked of the server");
         stats.opened += 1;
+        crate::activate::note_used(asked.reference);
         remote.out.push(RemoteAsk::Open(asked.reference));
         rt.game.open_menu(MENU_TERMINAL);
         screen.0 = Some(Session { reference, base, page: Page::Remote(RemoteView::connecting()) });
@@ -751,6 +753,7 @@ fn open(
     let page = match opening {
         Opening::Menu => {
             let m = with_world(rt, &mut sim, |rt| menu_view(rt, reference, base, base));
+            crate::activate::note_used(asked.reference);
             info!("terminal: open {reference} {name}: its menu (unlocked, hacked before or the password is held)");
             log_menu(rt, &m);
             rt.game.open_menu(MENU_TERMINAL);
@@ -1280,6 +1283,7 @@ fn timers(time: AidTime, mut screen: ResMut<TerminalScreen>, mut sim: ResMut<Sim
     }
     if won {
         let (reference, base) = (s.reference, s.base);
+        crate::activate::note_used(reference.0);
         let m = with_world(rt, &mut sim, |rt| menu_view(rt, reference, base, base));
         log_menu(rt, &m);
         rt.game.open_menu(MENU_TERMINAL);
