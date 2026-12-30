@@ -471,10 +471,13 @@ pub(crate) fn online_loot() -> bool {
 
 /// The values of reference `r` that every game must agree on (no actor's Look, Life or
 /// Anim: those come from the drawn actors): from its state, or its placement when it has
-/// none. `None` for a reference neither has.
+/// none. `None` for a reference neither has, and for a temporary one (`RefState::shot`): a
+/// shot in flight and a blast are told as such, their references are for this game's
+/// scripts alone (online-server.md §26.316).
 fn world_values(world: &fnv_sim::World, r: FormId) -> Option<Vec<Value>> {
     let placed = world.placed.get(r);
     let (base, st) = match world.peek(r) {
+        Some(st) if st.shot => return None,
         Some(st) => (st.base, Some(st)),
         None => (placed?.base, None),
     };
@@ -501,8 +504,8 @@ fn world_values(world: &fnv_sim::World, r: FormId) -> Option<Vec<Value>> {
     // §26.50: before, its Enabled and Place went first and were dropped on a guest that
     // had no such reference yet).
     if let (false, Some((cell, pos, rot, _))) = (actor, at) {
-        // Not a round lying where it hit; a mine or a charge put down is one (§26.306).
-        if r.is_dynamic() && !item && !(matches!(data, Some(fnv_sim::forms::BaseData::Projectile { .. })) && st.is_some_and(|s| s.shot)) {
+        // A mine or a charge put down is one (§26.306).
+        if r.is_dynamic() && !item {
             out.push(Value::Exists { base: base.0, cell: cell.map_or(0, |c| c.0), pos, rot });
         }
     }
@@ -2329,6 +2332,25 @@ mod tests {
         assert!(!left_behind(&world, &shadow, made, there, [0.0; 3]), "never told of it");
         assert!(shadow.take(made.0, &at(inside)));
         assert!(left_behind(&world, &shadow, made, there, [0.0; 3]));
+    }
+
+    /// A shot's and an explosion's own reference is for this game's scripts alone: nothing
+    /// of it goes to a guest, there or over (online-server.md §26.316).
+    #[test]
+    fn a_temporary_reference_is_told_to_nobody() {
+        let (blast, round) = (FormId(0x900), FormId(0x901));
+        let mut forms = fnv_sim::FormStore::default();
+        forms.sigs.extend([(blast, *b"EXPL"), (round, *b"PROJ")]);
+        let (forms, refs): (&'static fnv_sim::FormStore, &'static fnv_sim::RefTable) = (Box::leak(Box::new(forms)), Box::leak(Box::default()));
+        let mut world = fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default());
+        for base in [blast, round] {
+            let r = world.place(base, Some(FormId(0x100)), [1.0, 2.0, 3.0], [0.0; 3], 1).expect("placed");
+            assert!(world_values(&world, r).is_some_and(|v| matches!(v[0], Value::Exists { .. })), "a thing of the world until it is marked");
+            world.get(r).expect("there").shot = true;
+            assert_eq!(world_values(&world, r), None);
+            world.set_deleted(r, true).expect("there");
+            assert_eq!(world_values(&world, r), None);
+        }
     }
 
     /// Made and deleted before a guest's first snapshot: nothing of it goes to that guest

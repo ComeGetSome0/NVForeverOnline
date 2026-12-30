@@ -429,7 +429,7 @@ fn live_explosion_overrides_reach_effect_pickpocket_radiation_placement_and_hit_
             "#
         ),
     );
-    let live_ref = g.explosion_placed(FormId(clone), Some(FormId::PLAYER_REF), [0.0; 3], 400.0).expect("placed live explosion from clone");
+    let live_ref = g.explosion_placed(FormId(clone), Some(FormId::PLAYER_REF), None, [0.0; 3], 400.0).expect("placed live explosion from clone");
     assert_eq!(g.explosion_radius(live_ref), Some(777.0), "live DATA/radius override wins over stale caller radius");
     let got_radius = g
         .run_query("Begin Function { }\nSetFunctionValue (GetExplosionRefRadius)\nEnd\n", RunCtx { self_ref: Some(live_ref), ..RunCtx::default() })

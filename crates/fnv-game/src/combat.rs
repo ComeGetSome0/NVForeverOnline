@@ -69,8 +69,9 @@ pub enum CombatRequest {
     /// (docs/spec-notes/dismemberment.md §5).
     Dismember { actor: FormId, location: i32, by: Option<FormId>, explode: Option<bool> },
     /// Set off an explosion placed by a script (PlaceAtMe of an EXPL) where it was placed,
-    /// nobody's; `cell`: the cell it was placed in.
-    Explode { explosion: FormId, at: [f32; 3], cell: Option<FormId> },
+    /// nobody's; `cell`: the cell it was placed in; `reference`: the one PlaceAtMe made, the
+    /// blast's live reference (`Game::is_live_explosion`).
+    Explode { explosion: FormId, at: [f32; 3], cell: Option<FormId>, reference: FormId },
 }
 
 /// What damage did to a destructible reference (step C7).

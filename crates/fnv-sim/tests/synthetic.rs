@@ -2661,6 +2661,53 @@ fn deleted_created_references_are_pruned_from_saves() {
     assert!(pruned * 4 < whole, "{pruned} vs {whole}");
 }
 
+/// A shot's and an explosion's reference (`RefState::shot`) leaves nothing behind
+/// (online-server.md §26.316): no save holds one, in flight or over, and once forgotten the
+/// world answers as if it had never been, but for its number. A mine put down is saved
+/// while it lies there, and leaves no note when it is gone.
+#[test]
+fn a_temporary_reference_is_in_no_save_and_is_forgotten_whole() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let cell = Some(id(CELL_A));
+    let shot = |w: &mut World| {
+        let r = w.place(id(MINE_PROJ), cell, [1.0, 2.0, 3.0], [0.0; 3], 1).unwrap();
+        w.get(r).unwrap().shot = true;
+        r
+    };
+    let (flying, over) = (shot(&mut w), shot(&mut w));
+    w.set_deleted(over, true).unwrap();
+    let mine = w.place(id(MINE_PROJ), cell, [0.0; 3], [0.0; 3], 1).unwrap();
+    let snap = w.snapshot();
+    assert_eq!(snap.refs.range(FormId::FIRST_DYNAMIC..).map(|(r, _)| *r).collect::<Vec<_>>(), [mine]);
+    assert!(snap.deleted_created.is_empty());
+
+    assert!(!w.forget_temporary(flying), "still in flight");
+    w.set_deleted(mine, true).unwrap();
+    assert!(!w.forget_temporary(mine), "no temporary one");
+    let presence = w.presence_serial();
+    assert!(w.forget_temporary(over));
+    assert!(!w.forget_temporary(over), "once");
+    assert_eq!(w.presence_serial(), presence, "it was gone before");
+    assert!(w.peek(over).is_none());
+    assert_eq!(w.get(over).err(), Some(SimError::UnknownRef(over)));
+    assert_eq!(w.created().map(|(r, _)| r).collect::<Vec<_>>(), [flying, mine]);
+    let next = w.place(id(STIMPAK), cell, [0.0; 3], [0.0; 3], 1).unwrap();
+    assert!(next.0 > mine.0, "its number is not given again");
+
+    // What a save of before 2026-12-31 still holds: a shot of its moment whole, those over
+    // and a mine gone as notes.
+    let mut old = w.snapshot();
+    assert!(old.deleted_created.is_empty(), "a mine gone leaves no note");
+    old.refs.insert(flying, w.peek(flying).unwrap().clone());
+    old.deleted_created.extend([(over, id(MINE_PROJ)), (mine, id(MINE_PROJ))]);
+    let mut back = World::restore(&f.forms, &f.refs, &old).unwrap();
+    assert_eq!(back.created().map(|(r, _)| r).collect::<Vec<_>>(), [next]);
+    assert_eq!((back.deleted_base(over), back.deleted_base(mine)), (None, None));
+    assert_eq!(back.snapshot(), w.snapshot());
+    assert!(back.place(id(STIMPAK), cell, [0.0; 3], [0.0; 3], 1).unwrap().0 > next.0);
+}
+
 #[test]
 fn rerolled_inventory_sources_replace_and_clear_the_created_source_without_changing_placed_lifetime() {
     let f = fixture();

@@ -246,9 +246,12 @@ pub struct RefState {
     /// on a load (`World::made_at_from_saved_place`, #3042).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub made_at: Option<(Option<FormId>, [f32; 3])>,
-    /// A shot's temporary reference for scripts (`fnv_game::nvse_proj`): the engine draws
-    /// the shot's flying model along its flight, so this reference is neither drawn nor
-    /// given collision as a dropped item (#2186).
+    /// A temporary reference for scripts: a shot's in flight (`fnv_game::nvse_proj`) or an
+    /// explosion's (`fnv_game::nvse_showoff5`). The engine draws the flying model and the
+    /// blast itself, so this reference is neither drawn nor given collision as a dropped
+    /// item (#2186). It is over with its shot or blast: a save does not hold it
+    /// ([`World::snapshot`]), and nothing is left of it a while after
+    /// ([`World::forget_temporary`]).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub shot: bool,
     /// A dropped item still at the place the drop put it: the point it was dropped from,
@@ -440,7 +443,9 @@ pub struct Snapshot {
     /// keep the whole entries in `refs`). It still grows by one small entry (about 26
     /// bytes of JSON against about 148 for a whole entry) per created reference deleted
     /// over a playthrough: the FormIDs are never given again, and a script variable may
-    /// still hold one [decision: kept rather than forgotten, #1002].
+    /// still hold one [decision: kept rather than forgotten, #1002]. Not a shot's, a mine's,
+    /// a charge's (PROJ) or an explosion's (EXPL): those are no forms once they are over,
+    /// and a fight makes dozens a second ([`RefState::shot`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub deleted_created: BTreeMap<FormId, FormId>,
     /// The inventory sources of references created at run time ([`World::give_items_of`]:
@@ -2794,6 +2799,30 @@ impl<'a> World<'a> {
         Ok(())
     }
 
+    /// Nothing is left of temporary reference `id` ([`RefState::shot`]), which is over
+    /// (deleted): neither its state nor a note that it was ([`World::deleted_base`]), so a
+    /// lookup of it answers as one of a reference that never was. Its FormID is still not
+    /// given again. `false`, and nothing done, for any other reference. An online server
+    /// runs for days, and every deleted reference it keeps is walked by all that reads the
+    /// created ones ([`World::created`]) (online-server.md §26.316).
+    pub fn forget_temporary(&mut self, id: FormId) -> bool {
+        if !id.is_dynamic() || !self.refs.get(&id).is_some_and(|s| s.shot && s.deleted) {
+            return false;
+        }
+        self.refs.remove(&id);
+        self.sorted_refs.remove(&id);
+        // Deleted already: no reader of what is drawn or present sees a change, so
+        // neither the presence serial nor the created ones' revision moves.
+        self.non_actor_created.remove(&id);
+        self.touched_refs.insert(id);
+        self.cell_index.get_mut().unwrap_or_else(|e| e.into_inner()).mark_dirty(id);
+        self.ref_levels.remove(&id);
+        self.default_open.remove(&id);
+        self.enable_parent_edits.remove(&id);
+        self.own_enable.remove(&id);
+        true
+    }
+
     pub fn lock(&mut self, id: FormId, level: Option<u8>) -> Result<(), SimError> {
         self.lock_serial += 1;
         let s = self.get(id)?;
@@ -3332,19 +3361,21 @@ impl<'a> World<'a> {
     /// shot that is over) is kept as its FormID and base form only, not its whole state,
     /// so saves do not grow with every item dropped and picked up (#1002) [hypothesis: the
     /// original drops them too; its save M held 574 created forms while its next created
-    /// FormID was 0xFF00155E, save-files.md §6.3].
+    /// FormID was 0xFF00155E, save-files.md §6.3]. A temporary one ([`RefState::shot`]) is
+    /// left out whole, over or not: no shot or explosion goes on after a load. So is a mine
+    /// or a charge that is gone ([`World::leaves_no_note`]).
     pub fn snapshot(&self) -> Snapshot {
-        let gone = |id: &FormId, s: &RefState| id.is_dynamic() && s.deleted();
+        let left_out = |id: &FormId, s: &RefState| id.is_dynamic() && (s.deleted() || s.shot);
         let mut deleted_created = self.deleted_created.clone();
-        deleted_created.extend(self.created().filter(|(id, s)| gone(id, s)).map(|(id, s)| (id, s.base)));
-        let kept = |id: &FormId| !deleted_created.contains_key(id);
+        deleted_created.extend(self.created().filter(|(_, s)| s.deleted() && !s.shot && !self.leaves_no_note(s.base)).map(|(id, s)| (id, s.base)));
+        let kept = |id: &FormId| !deleted_created.contains_key(id) && !self.refs.get(id).is_some_and(|s| left_out(id, s));
         let (clock_hour, clock_days_passed) = self.fine_clock.saved();
         Snapshot {
             format: SNAPSHOT_FORMAT.into(),
             config: self.cfg,
             rng_word_pos: self.rng.get_word_pos().to_string(),
             next_dynamic: self.next_dynamic,
-            refs: self.refs.iter().filter(|(id, s)| !gone(id, s)).map(|(&k, v)| (k, v.clone())).collect(),
+            refs: self.refs.iter().filter(|(id, s)| !left_out(id, s)).map(|(&k, v)| (k, v.clone())).collect(),
             globals: self.globals.clone(),
             clock_hour,
             clock_days_passed,
@@ -3393,10 +3424,10 @@ impl<'a> World<'a> {
         let mut w = World::new(forms, placed, s.config);
         w.rng.set_word_pos(pos);
         w.next_dynamic = s.next_dynamic;
-        w.refs = s.refs.iter().map(|(&k, v)| (k, v.clone())).collect();
-        w.sorted_refs = s.refs.keys().copied().collect();
+        w.refs = s.refs.iter().filter(|&(&id, r)| !w.left_of_temporary(id, r)).map(|(&k, v)| (k, v.clone())).collect();
+        w.sorted_refs = w.refs.keys().copied().collect();
         for (&id, r) in s.refs.range(FormId::FIRST_DYNAMIC..) {
-            if !w.is_actor_sig(r.base) {
+            if w.refs.contains_key(&id) && !w.is_actor_sig(r.base) {
                 w.non_actor_created.insert(id);
             }
         }
@@ -3411,7 +3442,8 @@ impl<'a> World<'a> {
         w.zone_respawns = s.zone_respawns.clone();
         w.ref_levels = s.ref_levels.clone();
         w.death_items = s.death_items.clone();
-        w.deleted_created = s.deleted_created.clone();
+        // A save of before 2026-12-31 noted every shot and explosion.
+        w.deleted_created = s.deleted_created.iter().filter(|(_, &base)| !w.leaves_no_note(base)).map(|(&id, &base)| (id, base)).collect();
         w.created_inventory_sources = s.created_inventory_sources.clone();
         w.power_armor_training = s.power_armor_training;
         w.carry_bonus = s.carry_bonus.clone();
@@ -3420,6 +3452,24 @@ impl<'a> World<'a> {
         w.respawn_clocks = s.respawn_clocks.clone();
         w.made_at_from_saved_place();
         Ok(w)
+    }
+
+    /// Whether a saved created reference is what is left of a shot or an explosion
+    /// ([`RefState::shot`]), which nothing takes away after the load: a save of before
+    /// 2026-12-31 held those of its moment, and every explosion a script had ever placed
+    /// (a glowing ghoul's aura is one each 3 seconds: the owner's online server had some
+    /// thousands, online-server.md §26.316). The restored world is without them.
+    fn left_of_temporary(&self, id: FormId, s: &RefState) -> bool {
+        id.is_dynamic() && (s.shot || self.forms.sig(s.base).as_ref() == Some(b"EXPL"))
+    }
+
+    /// Whether a created reference of `base` leaves no note in a save once it is gone
+    /// ([`Snapshot::deleted_created`]): a shot, a mine or a charge (PROJ), an explosion
+    /// (EXPL). Nothing asks after one, and most references an online server makes are
+    /// these: 3,900 of the 4,200 made in 80 minutes of the owner's were explosions
+    /// [observed: its log of 2026-12-23].
+    fn leaves_no_note(&self, base: FormId) -> bool {
+        matches!(self.forms.sig(base).as_ref(), Some(b"EXPL" | b"PROJ"))
     }
 
     /// A created actor of a save written before [`RefState::made_at`] existed (#2278

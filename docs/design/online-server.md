@@ -16527,3 +16527,32 @@ Older than the batch: `fnv-game`'s `player_ref_guard` and `save_pairs` (`care_li
 **Not checked**: the log's line about the table taken out (26.313), not seen at the first start either, though the table was gone; a dealer of the Tops that opened no game when used at his table (blackjack was opened by a test command; not compared with batch 47); a quest farm's reset with a pile lying; a world saved by an older build with piles in it; an item of one's own lying in the world; a heavy gun's hit on a player beyond 10,000 units (its spread is too wide to try for); the pictures of a dead one without its bar through the scope.
 
 **Open**, older than the batch: a member of the crew that puts on faction armour after it has joined leaves the notice open; the word "Search" of the prompt is English in a Russian game; a pile among rocks may fall through the ground or lie inside one, a killed one's blast throws it 100 to 200 units; one blast over more than six bodies loses the rest to the limit of hits a second.
+
+### 26.316 Shots and explosions leave nothing behind in the server's world (2026-12-31, claude/project-thread-zlucdq)
+
+The first of three tasks on the server's performance, taken up again by the owner. The review of the server's logs had found objects left by the glowing ghouls' radiation that nobody takes away.
+
+**What happened** [observed in the owner's logs of 2026-12-21, 12-23 and 12-30; the causes in the code]:
+
+- A glowing ghoul's aura is an explosion (0x00133032, `vGlowingOneRadiationAuraExplosion`) that a script sets off with PlaceAtMe about every 3.1 s. Each pulse made two references: PlaceAtMe's own, which nothing ever took away, and the engine's for the blast's frame (`Game::explosion_placed`), deleted after it but kept as a deleted one until the restart, and as a line in every save after that. 80 minutes: 1,941 pulses, some 4,200 new references.
+- A shot's reference was kept as a deleted one the same way, one for each pellet.
+- The world grew: 3,086 references made at run time were there at the start of 2026-12-30.
+- The players' games were told of each and made it too (2,876 in those 80 minutes), though no game draws anything for one. A shot in flight was told of as well, to games that have no such reference.
+
+**What it cost**: little in a frame so far, but it only grew. On a bare world in the cloud one walk over 3,000 such references takes 0.016 ms and over 12,000 0.13 ms, and some ten parts of the server walk them, a few each frame; copying them for the save every 5 minutes takes 1.1 and 3.8 ms on the main loop (0.2 without). Not measured on the server itself.
+
+**Now**:
+
+- An explosion a script places is its blast's one live reference (`Game::explosion_waits`; `CombatRequest::Explode` names it), for 5 s [design]. The engine makes no second one.
+- A shot's or an explosion's reference (`RefState::shot`) is deleted when it is over, as before, and forgotten 10 s later [design] (`Game::forget_temporaries`, `World::forget_temporary`): a hit still names what dealt it (GetHitProjectile). Its number is not given again. A script that holds one longer gets what it gets for a reference that never was: the call fails, reads 0, and the script goes on.
+- No save holds one, nor a line for one that is gone, nor for a mine or a charge that is gone. **A world saved before loses all it has of them at its first start**: the number in `load: restored ...: N changed references` falls.
+- No player's game is told of one (`world_values`).
+- A blast's live reference is made in the cell the blast went off in where that is known (a script's, a mine's, a trap's), not in its cause's. On an online server it never falls back to the start place.
+
+The same holds for a game without a server and its saves. No protocol or database change. The server alone needs the build; a player's game stops keeping its own shots once it has it too.
+
+**Found, not changed**: the radiation zone an explosion leaves takes its worldspace or interior from the start place (`Game::add_radiation_zone`), so on the server a glowing ghoul in an interior or another worldspace gives its players no radiation. The scripts' instances at the server's start went from 1,580 (12-23) to 3,012 (12-30); why was not looked at.
+
+**Checked**: Clippy (`-D warnings`, all targets) of `fnv-sim`, `fnv-game`, `nvf-play` and `nvforever`. Tests written, not run: `a_temporary_reference_is_in_no_save_and_is_forgotten_whole` (fnv-sim), `an_explosion_a_script_placed_leaves_nothing_behind` and `an_older_saves_placed_explosions_are_left_out_of_the_world` (fnv-game), `a_temporary_reference_is_told_to_nobody` (nvforever).
+
+**For the batch**: the server on a copy of the owner's world: `load: restored` names fewer references than the build before does. A player near a glowing ghoul for some minutes: the radiation still comes and the pulse is seen and heard, the number of changed references in `save: wrote ...` does not rise with the pulses. A fight with automatic weapons, a rocket, a mine and a thrown grenade: hits, blasts and blast damage as before, mines still lie for both players. A restart after it.

@@ -15,7 +15,12 @@
 use crate::game::Game;
 use fnv_script::vm::XVal;
 use fnv_sim::FormId;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+
+/// How long the reference of a shot or an explosion is still kept once it is over, as a
+/// deleted one, in seconds of [`Game::time`]: a hit names what dealt it for a while
+/// (GetHitProjectile). Then nothing is left of it ([`Game::forget_temporaries`]) [design].
+pub const OVER_SECONDS: f64 = 10.0;
 
 /// A shot in flight, by its temporary reference.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,8 +54,12 @@ pub struct ProjState {
     /// Successful script SetPos requests, consumed once by the actual flight.
     /// Engine projectile_moved publication must not queue its own writes.
     pub position_sets: HashMap<FormId, [f32; 3]>,
-    /// Shots over: their references are no longer valid forms (IsFormValid 0).
+    /// Shots over: their references are no longer valid forms (IsFormValid 0). For
+    /// [`OVER_SECONDS`]; then the world does not know them either.
     pub gone: std::collections::HashSet<FormId>,
+    /// The temporary references that are over, a shot's or an explosion's
+    /// (`crate::nvse_showoff5`), oldest first, each with the [`Game::time`] it is forgotten at.
+    pub over: VecDeque<(f64, FormId)>,
 }
 
 impl Game<'_> {
@@ -156,8 +165,33 @@ impl Game<'_> {
         // Its fuse goes with it (`crate::nvse_jip14`, #2018).
         self.other.jip14.fuses.remove(&r);
         self.other.jip14.fuse_sets.retain(|&(x, _)| x != r);
-        let _ = self.world.set_deleted(r, true);
+        self.temporary_over(r);
         self.gaps.projs.gone.insert(r);
+    }
+
+    /// Temporary reference `r` (`RefState::shot`: a shot's, an explosion's) is over: deleted
+    /// now, forgotten [`OVER_SECONDS`] later.
+    pub(crate) fn temporary_over(&mut self, r: FormId) {
+        let _ = self.world.set_deleted(r, true);
+        self.gaps.projs.over.push_back((self.time + OVER_SECONDS, r));
+    }
+
+    /// Each frame ([`Game::tick`]): the temporary references over for [`OVER_SECONDS`]
+    /// leave nothing behind. Kept as deleted ones for good, as every created reference was
+    /// until 2026-12-31, they were some thousands an hour on an online server with a fight
+    /// or a glowing ghoul in it, and each frame walked them all (online-server.md §26.316).
+    pub(crate) fn forget_temporaries(&mut self) {
+        while let Some(&(at, r)) = self.gaps.projs.over.front() {
+            if at > self.time {
+                break;
+            }
+            self.gaps.projs.over.pop_front();
+            self.gaps.projs.gone.remove(&r);
+            if self.world.forget_temporary(r) {
+                self.extra.remove(&r);
+                self.nx.0.remove(&r);
+            }
+        }
     }
 }
 

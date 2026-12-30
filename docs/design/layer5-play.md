@@ -218,7 +218,10 @@ drawn for (PlaceAtMe of an explosion), draws nothing. The reference stays in the
 simulation for scripts, and its collision still comes from its model
 (`phys::add_created`). That the original hides a marker made at run time as it hides a
 placed one is [hypothesis, as render streaming's `is_marker`]. An explosion's created
-reference is not removed after the blast (open).
+reference is a temporary one, as a shot's is (`RefState::shot`): the script's own is its
+blast's live reference for 5 s, then deleted, and nothing is left of it 10 s later; no save
+holds it (`fnv_game::nvse_showoff5`, `Game::forget_temporaries`; online-server.md §26.316)
+[design].
 
 **Placed NPCs** carry `RefVisual(reference)` on their root and every mesh entity
 (`engine/nvforever/src/actors.rs`, `spawn`), so a script's Disable hides them and Enable
