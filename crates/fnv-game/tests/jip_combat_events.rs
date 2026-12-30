@@ -584,7 +584,7 @@ fn jip_hit_info_queries_cover_projectile_melee_explosion_fatigue_base_and_3d_dat
     // 3. Explosion hit: live EXPL ref (GetType == 81, IsReference == 1), flag 8 = 1,
     // GetHit3DData returns all zeros (3 / 3 / 6).
     let expl_ref = g
-        .explosion_placed(FormId(BLAST), Some(FormId::PLAYER_REF), [5.0, 6.0, 7.0], 200.0)
+        .explosion_placed(FormId(BLAST), Some(FormId::PLAYER_REF), None, [5.0, 6.0, 7.0], 200.0)
         .expect("live explosion ref");
     g.hit(
         GUARD_REF,

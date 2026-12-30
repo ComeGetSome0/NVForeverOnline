@@ -158,7 +158,7 @@ fn the_level_up_menu_and_the_pause_menu_take_the_asks() {
 fn live_explosions_and_the_shot_switches() {
     let f = fixture();
     let mut g = game(&f);
-    let r = g.explosion_placed(FormId(BOOM), Some(FormId::PLAYER_REF), [0.0; 3], 256.0).expect("placed");
+    let r = g.explosion_placed(FormId(BOOM), Some(FormId::PLAYER_REF), None, [0.0; 3], 256.0).expect("placed");
     let on = |g: &mut Game, body: &str| {
         let ctx = RunCtx { self_ref: Some(r), ..RunCtx::default() };
         match g.run_query(&format!("Begin Function {{ }}\nSetFunctionValue ({body})\nEnd\n"), ctx).unwrap() {
@@ -179,6 +179,64 @@ fn live_explosions_and_the_shot_switches() {
     assert_eq!(g.showoff.b5.tracer_override, Some(false));
     assert_eq!(n(&mut g, "SetProjectileTracerChanceOverride -1"), 0.0);
     assert_eq!(g.showoff.b5.tracer_override, None);
+}
+
+/// PlaceAtMe of an explosion makes its blast's own live reference: the engine sets it off
+/// by it, it is over some seconds later, and then nothing is left of it, so a script that
+/// sets one off again and again (a glowing ghoul's aura) does not fill the world of an
+/// online server (online-server.md §26.316).
+#[test]
+fn an_explosion_a_script_placed_leaves_nothing_behind() {
+    use fnv_game::combat::CombatRequest;
+    use fnv_game::nvse_proj::OVER_SECONDS;
+    use fnv_game::nvse_showoff5::PLACED_SECONDS;
+    let f = fixture();
+    let mut g = game(&f);
+    let pass = |g: &mut Game, seconds: f64| {
+        let until = g.time + seconds;
+        while g.time < until {
+            g.tick();
+        }
+    };
+    let XVal::Ref(r) = q(&mut g, "SetFunctionValue (player.PlaceAtMe TestBoom)") else { panic!("a reference") };
+    let r = FormId(r);
+    let asked: Vec<(FormId, FormId)> = g
+        .combat_requests
+        .iter()
+        .filter_map(|c| match c {
+            CombatRequest::Explode { explosion, reference, .. } => Some((*explosion, *reference)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, [(FormId(BOOM), r)]);
+    assert!(g.is_live_explosion(r));
+    assert!(g.world.peek(r).is_some_and(|s| s.shot && !s.deleted()));
+    assert!(!g.snapshot().sim.refs.contains_key(&r), "no save holds it");
+    pass(&mut g, PLACED_SECONDS + 1.0);
+    assert!(!g.is_live_explosion(r));
+    assert!(g.world.peek(r).is_some_and(|s| s.deleted()), "over");
+    pass(&mut g, OVER_SECONDS + 1.0);
+    assert_eq!(g.world.created().count(), 0, "nothing is left");
+    assert!(g.snapshot().sim.deleted_created.is_empty());
+}
+
+/// The explosions a script placed before 2026-12-31 stayed in the world, and in its save,
+/// for good: the restored world is without them.
+#[test]
+fn an_older_saves_placed_explosions_are_left_out_of_the_world() {
+    let f = fixture();
+    let mut g = game(&f);
+    let kept = g.world.place(FormId(GUN), None, [0.0; 3], [0.0; 3], 1).unwrap();
+    let placed = g.world.place(FormId(BOOM), None, [0.0; 3], [0.0; 3], 1).unwrap();
+    let mut s = g.snapshot();
+    assert!(s.sim.refs.contains_key(&placed), "as PlaceAtMe left it");
+    let gone = FormId(s.sim.next_dynamic);
+    s.sim.next_dynamic += 1;
+    s.sim.deleted_created.insert(gone, FormId(BOOM));
+    let w = World::restore(&f.forms, &f.refs, &s.sim).unwrap();
+    assert_eq!(w.created().map(|(r, _)| r).collect::<Vec<_>>(), [kept]);
+    assert_eq!(w.deleted_base(gone), None);
+    assert!(w.next_created() > gone.0, "their numbers are not given again");
 }
 
 #[test]

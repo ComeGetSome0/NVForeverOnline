@@ -5297,6 +5297,7 @@ impl<'a> Game<'a> {
         let (dt, frame) = (self.cfg.frame_seconds, self.frame);
         self.gaps.sounds.tick(dt, frame);
         self.projectiles_tick(dt as f32);
+        self.forget_temporaries();
         // InsertNode's nodes in models drawn since (`crate::nvse_jippp`), before the
         // per-frame handlers that move them.
         self.insert_runtime_nodes();
@@ -8241,8 +8242,9 @@ script cost: functions (ms a second, calls): {}", top.join(", "), topf.join(", "
             ext: self.ext.clone(),
             lambdas: self.lambdas.iter().map(|d| SavedLambda { handle: Some(d.handle), unit: d.key.clone(), lambda: d.lambda.clone(), inst: d.inst }).collect(),
             // A created reference deleted since keeps no variables: its FormID is not
-            // used again, so they could never be read.
-            nx: crate::nvse_nx::NxVars(self.nx.0.iter().filter(|(id, _)| !sim.deleted_created.contains_key(id)).map(|(k, v)| (*k, v.clone())).collect()),
+            // used again, so they could never be read. Nor does a shot's or an explosion's,
+            // which the save does not hold.
+            nx: crate::nvse_nx::NxVars(self.nx.0.iter().filter(|(id, _)| !sim.deleted_created.contains_key(id) && !self.world.peek(**id).is_some_and(|s| s.shot)).map(|(k, v)| (*k, v.clone())).collect()),
             sim,
             quests: self.quests.clone(),
             instances: self.instances.iter().map(|(k, v)| (*k, v.clone())).collect(),

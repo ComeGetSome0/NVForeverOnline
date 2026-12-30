@@ -1661,6 +1661,9 @@ enum BlastIn {
     Space(u8),
     /// The place of a cell.
     Cell(Option<FormId>),
+    /// The place of the cell a script placed it in, with the reference PlaceAtMe made: the
+    /// blast's live one (`fnv_game::nvse_showoff5`).
+    Placed { cell: Option<FormId>, reference: FormId },
 }
 
 /// The cell reference `r` is in.
@@ -6534,8 +6537,8 @@ fn fly(
                     }
                     continue;
                 }
-                CombatRequest::Explode { explosion, at, cell } => {
-                    c.boom.push((explosion, at, None, None, BlastIn::Cell(cell)));
+                CombatRequest::Explode { explosion, at, cell, reference } => {
+                    c.boom.push((explosion, at, None, None, BlastIn::Placed { cell, reference }));
                     continue;
                 }
                 CombatRequest::Dismember { actor, location, by, explode } => {
@@ -6972,9 +6975,10 @@ fn fly(
             break;
         }
         // The place it goes off in: 0 but on an online server ([`BlastIn`]).
-        let space = match place {
-            BlastIn::Space(s) => s,
-            BlastIn::Cell(cell) => phys.space_of_place(&sim.world, cell),
+        let (space, cell, placed) = match place {
+            BlastIn::Space(s) => (s, None, None),
+            BlastIn::Cell(cell) => (phys.space_of_place(&sim.world, cell), cell, None),
+            BlastIn::Placed { cell, reference } => (phys.space_of_place(&sim.world, cell), cell, Some(reference)),
         };
         stats.explosions += 1;
         if c.sent_booms.len() < SENT_BOOMS_MAX {
@@ -7037,11 +7041,17 @@ fn fly(
         }
         // The blast's live reference for the scripts (ShowOff's GetExplosionRefRadius and
         // GetExplosionRefSource, and JIP's GetHitProjectile), gone after the frame
-        // (`fnv_game::nvse_showoff5`).
-        let expl_ref = script
-            .as_deref_mut()
-            .and_then(|s| s.rt.as_mut())
-            .and_then(|rt| crate::script::with_world(rt, &mut sim, |rt| rt.game.explosion_placed(id, cause.map(|c| c.actor), at, x.radius)));
+        // (`fnv_game::nvse_showoff5`): the one a script placed it with, if one did.
+        let expl_ref = script.as_deref_mut().and_then(|s| s.rt.as_mut()).and_then(|rt| {
+            crate::script::with_world(rt, &mut sim, |rt| {
+                let g = &mut rt.game;
+                placed.filter(|&r| g.is_live_explosion(r)).or_else(|| {
+                    let source = cause.map(|c| c.actor);
+                    let cell = g.blast_cell(cell, source);
+                    g.explosion_placed(id, source, cell, at, x.radius)
+                })
+            })
+        });
         let hits = {
             let world = view(&mut phys, script.as_deref(), Some(&sim));
             world.space.set(space);

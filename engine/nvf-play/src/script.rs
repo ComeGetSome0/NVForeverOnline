@@ -815,8 +815,10 @@ impl Runtime {
         }
         let world = World::restore(sim.forms, sim.refs, &s.sim)?;
         // Moves the save caught during their fade are made as the game restores: those
-        // references are redrawn too, changed by the save or not.
-        let changed: Vec<FormId> = s.sim.refs.keys().chain(s.fade_moves.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect();
+        // references are redrawn too, changed by the save or not. Not what an older save
+        // still holds of shots and explosions, which the world is restored without.
+        let there = |id: &&FormId| !id.is_dynamic() || world.peek(**id).is_some();
+        let changed: Vec<FormId> = s.sim.refs.keys().filter(there).chain(s.fade_moves.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect();
         let data = self.game.data;
         let cfg = self.game.cfg;
         // The game restores on the played world, so that what it does there stays (the

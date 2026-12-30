@@ -68,8 +68,15 @@ pub struct LevelUpAsk {
     pub page_request: Option<u8>,
 }
 
-/// A live explosion: a temporary reference of the EXPL base the engine places for each
-/// blast ([`Game::explosion_placed`]), gone after its frame.
+/// How long an explosion a script placed (PlaceAtMe of an EXPL) keeps its reference, in
+/// seconds of [`Game::time`] from its placing: the script may go on asking it things for a
+/// few frames [design; hypothesis: the original's goes when its effect has played]. The
+/// engine sets it off at its next frame.
+pub const PLACED_SECONDS: f64 = 5.0;
+
+/// A live explosion: a temporary reference of the EXPL base. The engine places one for each
+/// blast ([`Game::explosion_placed`]), gone after its frame; one a script placed is its
+/// blast's own ([`Game::explosion_waits`]), gone after [`PLACED_SECONDS`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveExplosion {
     pub source: Option<FormId>,
@@ -107,17 +114,46 @@ pub struct State {
 pub const DRINK_SECONDS: f64 = 1.0;
 
 impl Game<'_> {
-    /// A blast of `base` at `at`: its live reference, which GetExplosionRefRadius and
-    /// GetExplosionRefSource read until the next frame; `None` when none could be placed.
-    /// The engine reads [`Game::explosion_radius`] back before working out who it reaches.
-    pub fn explosion_placed(&mut self, base: FormId, source: Option<FormId>, at: [f32; 3], radius: f32) -> Option<FormId> {
-        let cell = source.and_then(|s| self.cell_of(s)).or_else(|| self.cell_of(FormId::PLAYER_REF));
+    /// The cell a blast goes off in: `cell` when that is known, else its source's, else the
+    /// player's, around whom explosions go off [design]. An online server has no player of
+    /// its own, so there it is in none.
+    pub fn blast_cell(&self, cell: Option<FormId>, source: Option<FormId>) -> Option<FormId> {
+        cell.or_else(|| source.and_then(|s| self.cell_of(s))).or_else(|| if self.online_server { None } else { self.cell_of(FormId::PLAYER_REF) })
+    }
+
+    /// A blast of `base` at `at` in `cell` ([`Game::blast_cell`]): its live reference,
+    /// which GetExplosionRefRadius and GetExplosionRefSource read until the next frame;
+    /// `None` when none could be placed. The engine reads [`Game::explosion_radius`] back
+    /// before working out who it reaches.
+    pub fn explosion_placed(&mut self, base: FormId, source: Option<FormId>, cell: Option<FormId>, at: [f32; 3], radius: f32) -> Option<FormId> {
         let place_base = self.unclone(base);
         let r = self.world.place(place_base, cell, at, [0.0; 3], 1).ok()?;
         let radius = self.explosion_radius_override(base).unwrap_or(radius);
-        let until = self.time + self.cfg.frame_seconds;
-        self.showoff.b5.explosions.insert(r, LiveExplosion { source, radius, until });
+        self.explosion_lives(r, LiveExplosion { source, radius, until: self.time + self.cfg.frame_seconds });
         Some(r)
+    }
+
+    /// PlaceAtMe made `r`, a reference of explosion `base`, for the engine to set off
+    /// (`CombatRequest::Explode`): it is the blast's live reference, nobody's, from now on.
+    /// Until 2026-12-31 it was an ordinary one that nothing took away: a glowing ghoul's
+    /// aura, an explosion each 3 seconds [observed: the owner's server log of 2026-12-23],
+    /// left some thousands of them in an online server's world (online-server.md §26.316).
+    pub(crate) fn explosion_waits(&mut self, r: FormId, base: FormId) {
+        let radius = self.explosion_traits(base).map_or(0.0, |t| t.radius);
+        self.explosion_lives(r, LiveExplosion { source: None, radius, until: self.time + PLACED_SECONDS });
+    }
+
+    fn explosion_lives(&mut self, r: FormId, e: LiveExplosion) {
+        // The engine draws the blast itself (`RefState::shot`).
+        if let Ok(st) = self.world.get(r) {
+            st.shot = true;
+        }
+        self.showoff.b5.explosions.insert(r, e);
+    }
+
+    /// Whether `r` is a live explosion.
+    pub fn is_live_explosion(&self, r: FormId) -> bool {
+        self.showoff.b5.explosions.contains_key(&r)
     }
 
     /// A live explosion's radius as a script left it.
@@ -130,14 +166,14 @@ impl Game<'_> {
         self.showoff.b5.explosions.get(&r).and_then(|e| e.source)
     }
 
-    /// Each frame (`Game::aux_timer_updates`): live explosions past their frame go, and
+    /// Each frame (`Game::aux_timer_updates`): live explosions past their time go, and
     /// whether the player turned since the last frame.
     pub(crate) fn showoff5_tick(&mut self) {
         let now = self.time;
         let gone: Vec<FormId> = self.showoff.b5.explosions.iter().filter(|(_, e)| e.until <= now).map(|(r, _)| *r).collect();
         for r in gone {
             self.showoff.b5.explosions.remove(&r);
-            let _ = self.world.set_deleted(r, true);
+            self.temporary_over(r);
         }
         let rot = self.world.peek(FormId::PLAYER_REF).map(|s| s.rot);
         self.showoff.b5.looking = rot.is_some() && self.showoff.b5.last_rot.is_some() && rot != self.showoff.b5.last_rot;
