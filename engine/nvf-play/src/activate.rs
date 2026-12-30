@@ -1218,6 +1218,10 @@ pub(crate) fn activate(
         let r = FormId(t.form_id);
         if t.action == Action::Disarm || crate::script::with_world(rt, &mut sim, |rt| rt.game.is_rigged(r)) {
             rt.game.rigs.asks.push((r, None));
+            // A trap may be a thing a server's quest asks to be used (§26.303).
+            if t.action != Action::Disarm {
+                note_used(t.form_id);
+            }
             info!("activate 0x{:08X} {} ({}): the server is asked", t.form_id, t.name, t.action.label());
             return;
         }
