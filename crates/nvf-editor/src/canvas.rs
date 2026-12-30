@@ -11,7 +11,7 @@ use crate::windows::{For, Picker, Window};
 use eframe::egui::epaint::CubicBezierShape;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
-use nvf_quests::graph::{Answer, Node, Step, ANSWERS_MAX, NODES_MAX, SKILLS};
+use nvf_quests::graph::{Answer, Node, Step, Use, ANSWERS_MAX, NODES_MAX, SKILLS, USES_MAX};
 use nvf_quests::model::{Book, Quest, Words};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -101,6 +101,7 @@ fn color(kind: Step) -> Color32 {
         Step::Fetch => Color32::from_rgb(150, 110, 40),
         Step::Kill => Color32::from_rgb(155, 60, 50),
         Step::Go => Color32::from_rgb(55, 125, 85),
+        Step::Use => Color32::from_rgb(40, 120, 130),
         Step::End => Color32::from_rgb(110, 80, 150),
     }
 }
@@ -156,6 +157,7 @@ impl App {
             Step::Fetch => self.t("Bring", "Принести"),
             Step::Kill => self.t("Kill", "Убить"),
             Step::Go => self.t("Go to a point", "Дойти до точки"),
+            Step::Use => self.t("Use", "Активировать"),
             Step::End => self.t("Ending", "Финал"),
         }
     }
@@ -233,6 +235,10 @@ impl App {
                 format!("{} x {whom}{place}", n.count)
             }
             Step::Go => self.point_name(&n.point),
+            Step::Use => {
+                let all: Vec<String> = n.uses.iter().map(|u| named(&u.name, u.called())).filter(|s| !s.is_empty()).collect();
+                if all.is_empty() { self.t("nothing chosen", "ничего не выбрано").into() } else { all.join(", ") }
+            }
             Step::End => {
                 let mut pay = Vec::new();
                 if n.caps > 0 {
@@ -311,6 +317,10 @@ impl App {
             put(&mut look, text(&self.goal_text(n), strong, 13.0, 3, inner), &mut y);
             if !n.text.is_empty() {
                 put(&mut look, text(n.text.shown(lang), weak, 11.5, 2, inner), &mut y);
+            }
+            let (needs, does) = self.marks(&n.asks());
+            for (t, tint) in [(needs, AMBER), (does, GREEN)].into_iter().filter(|(t, _)| !t.is_empty()) {
+                put(&mut look, text(&t, tint, 10.5, 1, inner), &mut y);
             }
             if n.kind != Step::End {
                 look.pins.push((None, top + vec2(WIDE * zoom, HEAD * zoom / 2.0)));
@@ -759,6 +769,7 @@ impl App {
                 self.point(ui, &mut n.point);
                 row(ui, self.t("How near", "Как близко"), |ui| ui.add(egui::DragValue::new(&mut n.radius).range(100..=10_000).speed(10.0))).on_hover_text(self.t("In the game's units: a step is some 70", "В единицах игры: шаг это примерно 70"));
             }
+            Step::Use => self.inspect_use(ui, q, &mut n),
         }
         if !matches!(n.kind, Step::End) {
             head(ui, "Pip-Boy");
@@ -868,35 +879,7 @@ impl App {
         });
         egui::CollapsingHeader::new(named(self.t("Conditions", "Условия"), &needs)).id_salt("needs").show(ui, |ui| {
             ui.label(RichText::new(self.t("The answer is not in the list of who does not meet them", "У кого они не выполнены, тот не увидит этот ответ")).weak().small());
-            row(ui, self.t("Skill", "Навык"), |ui| {
-                let none = self.t("any", "любой");
-                let name = |s: &(&'static str, &'static str)| self.t(s.0, s.1);
-                let now = SKILLS.iter().find(|s| s.0 == a.skill).map_or(none, name);
-                egui::ComboBox::from_id_salt("skill").width(150.0).selected_text(now).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut a.skill, String::new(), none);
-                    for s in &SKILLS {
-                        ui.selectable_value(&mut a.skill, s.0.into(), name(s));
-                    }
-                });
-                if a.skill.is_empty() {
-                    a.skill_min = 0;
-                } else {
-                    ui.add(egui::DragValue::new(&mut a.skill_min).range(1..=100).prefix(self.t("at least ", "от ")));
-                }
-            });
-            row(ui, self.t("Level", "Уровень"), |ui| ui.add(egui::DragValue::new(&mut a.level).range(0..=100).prefix(self.t("at least ", "от "))));
-            row(ui, self.t("Quest done", "Пройден квест"), |ui| {
-                let none = self.t("any", "любой");
-                let name = |o: &Quest| if o.name.is_empty() { o.id.clone() } else { o.name.shown(lang).to_string() };
-                let now = if a.after.is_empty() { none.to_string() } else { self.book.quests.get(&a.after).map_or_else(|| format!("{}?", a.after), name) };
-                egui::ComboBox::from_id_salt("after").width(200.0).selected_text(now).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut a.after, String::new(), none);
-                    for o in self.book.quests.values().filter(|o| o.id != q.id && o.terms.cooldown == 0 && !o.is_dialogue()) {
-                        ui.selectable_value(&mut a.after, o.id.clone(), name(o));
-                    }
-                });
-            });
-            self.things(ui, self.t("Has", "Есть при себе"), &mut a.has, For::Has(k));
+            self.asked_for(ui, q, k, a);
         });
         egui::CollapsingHeader::new(named(self.t("What it does", "Действия"), &does)).id_salt("does").show(ui, |ui| {
             self.things(ui, self.t("Take", "Забрать"), &mut a.take, For::Take(k));
@@ -907,6 +890,111 @@ impl App {
                 ui.add(egui::DragValue::new(&mut a.xp).range(0..=1_000_000));
             });
         });
+    }
+
+    /// What answer `k`, or a node's things to use, ask of the player.
+    fn asked_for(&mut self, ui: &mut egui::Ui, q: &Quest, k: usize, a: &mut Answer) {
+        let lang = self.text_lang;
+        row(ui, self.t("Skill", "Навык"), |ui| {
+            let none = self.t("any", "любой");
+            let name = |s: &(&'static str, &'static str)| self.t(s.0, s.1);
+            let now = SKILLS.iter().find(|s| s.0 == a.skill).map_or(none, name);
+            egui::ComboBox::from_id_salt("skill").width(150.0).selected_text(now).show_ui(ui, |ui| {
+                ui.selectable_value(&mut a.skill, String::new(), none);
+                for s in &SKILLS {
+                    ui.selectable_value(&mut a.skill, s.0.into(), name(s));
+                }
+            });
+            if a.skill.is_empty() {
+                a.skill_min = 0;
+            } else {
+                ui.add(egui::DragValue::new(&mut a.skill_min).range(1..=100).prefix(self.t("at least ", "от ")));
+            }
+        });
+        row(ui, self.t("Level", "Уровень"), |ui| ui.add(egui::DragValue::new(&mut a.level).range(0..=100).prefix(self.t("at least ", "от "))));
+        row(ui, self.t("Quest done", "Пройден квест"), |ui| {
+            let none = self.t("any", "любой");
+            let name = |o: &Quest| if o.name.is_empty() { o.id.clone() } else { o.name.shown(lang).to_string() };
+            let now = if a.after.is_empty() { none.to_string() } else { self.book.quests.get(&a.after).map_or_else(|| format!("{}?", a.after), name) };
+            egui::ComboBox::from_id_salt("after").width(200.0).selected_text(now).show_ui(ui, |ui| {
+                ui.selectable_value(&mut a.after, String::new(), none);
+                for o in self.book.quests.values().filter(|o| o.id != q.id && o.terms.cooldown == 0 && !o.is_dialogue()) {
+                    ui.selectable_value(&mut a.after, o.id.clone(), name(o));
+                }
+            });
+        });
+        self.things(ui, self.t("Has", "Есть при себе"), &mut a.has, For::Has(k));
+    }
+
+    /// The things to use, what they ask for and what each does.
+    fn inspect_use(&mut self, ui: &mut egui::Ui, q: &Quest, n: &mut Node) {
+        let lang = self.text_lang;
+        head(ui, self.t("What to use", "Что активировать"));
+        let mut out = None;
+        for (k, u) in n.uses.iter_mut().enumerate() {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.push_id(("use", k), |ui| {
+                    row(ui, self.t("Called", "Название"), |ui| {
+                        line(ui, &mut u.name, lang, 200.0);
+                        if ui.small_button("x").on_hover_text(self.t("Take it off the list", "Убрать из списка")).clicked() {
+                            out = Some(k);
+                        }
+                    });
+                    if u.put() {
+                        row(ui, self.t("Thing", "Предмет"), |ui| ui.label(&u.like.edid));
+                        row(ui, self.t("Point", "Точка"), |ui| {
+                            self.point_list(ui, "point", &mut u.point);
+                        });
+                    } else if u.thing.edid.is_empty() && !u.thing.plugin.is_empty() {
+                        row(ui, self.t("In the world", "В мире"), |ui| ui.label(u.called()).on_hover_text(self.t("Its plugin and its number there: it has no Editor ID", "Плагин и номер в нём: Editor ID у предмета нет")));
+                    } else {
+                        row(ui, self.t("In the world", "В мире"), |ui| {
+                            if ui.add(egui::TextEdit::singleline(&mut u.thing.edid).hint_text(self.t("Editor ID of the reference", "Editor ID (reference)")).desired_width(200.0)).changed() {
+                                (u.thing.plugin, u.thing.form) = Default::default();
+                            }
+                        });
+                    }
+                });
+            });
+        }
+        if let Some(k) = out {
+            n.uses.remove(k);
+        }
+        ui.add_enabled_ui(n.uses.len() < USES_MAX, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let hint = self.t("Opens the World tab: click a terminal, a door, a container or a switch", "Откроет вкладку «Мир»: кликни терминал, дверь, контейнер или рычаг");
+                if ui.button(self.t("+ Click it in the world", "+ Выбрать в мире")).on_hover_text(hint).clicked() {
+                    self.use_from_world(&q.id, &n.id);
+                }
+                let hint = self.t("The server keeps such a thing at your point", "Сервер поставит такой предмет в твою точку");
+                if ui.add_enabled(self.game.is_some(), egui::Button::new(self.t("+ Put at a point…", "+ Поставить в точку…"))).on_hover_text(hint).clicked() {
+                    self.window = Some(Window::Pick(Picker::new(For::Use)));
+                }
+                if ui.button(self.t("+ By hand", "+ Вручную")).clicked() {
+                    n.uses.push(Use::default());
+                }
+            });
+        });
+        let about = if n.uses.len() > 1 {
+            self.t("The step is done once each of them is used, in any order.", "Шаг выполнен, когда активирован каждый из них, в любом порядке.")
+        } else {
+            self.t("The step is done once the player uses it (E). A locked one counts once it is open.", "Шаг выполнен, когда игрок активировал предмет (E). Запертый засчитается, когда его откроют.")
+        };
+        ui.label(RichText::new(about).weak().small());
+        let mut a = n.asks();
+        head(ui, self.t("Conditions", "Условия"));
+        self.asked_for(ui, q, 0, &mut a);
+        // A field is known by its place: this one comes and goes.
+        ui.scope(|ui| {
+            if a.asks() || !n.refuse.is_empty() {
+                ui.label(self.t("Told to who does not meet them", "Что увидит тот, кто не подходит"));
+                line(ui, &mut n.refuse, lang, f32::INFINITY);
+            }
+        });
+        head(ui, self.t("What using each one does", "Что происходит при активации каждого"));
+        self.things(ui, self.t("Take", "Забрать"), &mut a.take, For::Take(0));
+        self.things(ui, self.t("Give", "Дать"), &mut a.give, For::Give(0));
+        n.ask_for(a);
     }
 
     /// A list of items and how many of each.
@@ -1058,6 +1146,13 @@ impl App {
             }
             Some(n) => {
                 ui.label(format!("{}: {}", self.kind_name(n.kind), self.goal_text(n)));
+                let (needs, does) = self.marks(&n.asks());
+                if !needs.is_empty() || !does.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(needs).color(AMBER).small());
+                        ui.label(RichText::new(does).color(GREEN).small());
+                    });
+                }
                 if ui.button(self.t("Done it", "Выполнить")).clicked() {
                     let what = format!("{}: {}", self.kind_name(n.kind), self.goal_text(n));
                     p.say(Said::Does, &Words::new(&what, &what));

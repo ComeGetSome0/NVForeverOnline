@@ -876,6 +876,10 @@ pub(crate) fn follow(
         None
     };
     let Some(cmd) = cmd else { return };
+    // The key is the list's now: a press on it is one on the container, empty or not.
+    if s.kind != Kind::Pocket {
+        crate::activate::note_used(s.target);
+    }
     if s.rows().is_empty() {
         return;
     }

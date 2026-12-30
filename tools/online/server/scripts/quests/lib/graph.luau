@@ -4,15 +4,17 @@
 -- keeps the rest: who may take one, its cooldown, the journal, the commands.
 --
 -- A character that has taken one is at one node, kept in its variable `q.<id>.n`:
---   { n = "n3", k = 2, p = { "n1", "n2" } }  (kills made there; the nodes left behind)
+--   { n = "n3", k = 2, p = { "n1", "n2" }, u = { 1 } }  (kills made there; the nodes left
+--   behind; which of a `use`'s things are used)
 -- Before that, and in a plain dialogue, the talk's place lasts as long as the conversation.
--- A node's kinds: `talk`, the goals `fetch`, `kill` and `go`, and `end`.
+-- A node's kinds: `talk`, the goals `fetch`, `kill`, `go` and `use`, and `end`.
 --
 -- Of a party's quest (`group`, lib/terms.luau) each member has its own place; those near
 -- each other and at the same node go on together, whoever of them met the goal or answered.
 
 local quest = require("lib/quest")
 local terms = require("lib/terms")
+local chests = require("lib/chests")
 local say = quest.say
 
 local G = {}
@@ -115,7 +117,7 @@ end
 
 -- A node's words for the Pip-Boy; `n`: how far a count is.
 local function words(def, node, n)
-	local count = if node.kind == "fetch" or node.kind == "kill" then node.count or 1 else nil
+	local count = if node.kind == "fetch" or node.kind == "kill" then node.count or 1 elseif node.kind == "use" then #node.uses else nil
 	local text
 	if node.text ~= nil then
 		text = node.text
@@ -140,6 +142,15 @@ local function words(def, node, n)
 		return say("goal_kill", count, whom) .. (if n then string.format(" (%d/%d)", n, count) else "")
 	elseif node.kind == "go" then
 		text = say("goal_go", (points[node.point or ""] or {}).name or node.point)
+	elseif node.kind == "use" then
+		-- Three valves are named once.
+		local list = {}
+		for _, u in node.uses do
+			if table.find(list, u.shown) == nil then
+				table.insert(list, u.shown)
+			end
+		end
+		text = say("goal_use", table.concat(list, ", "))
 	else
 		text = say("goal_end")
 	end
@@ -147,11 +158,22 @@ local function words(def, node, n)
 end
 
 -- Where a node's goal is, for the map (an objective's `at`); nil: nowhere in particular.
-local function goal_at(node)
+-- `used`: which of its things are used: the first of the others is where to go.
+local function goal_at(node, used)
 	if node.kind == "talk" then
 		return (people[node.npc] or {}).at
 	elseif node.kind == "go" or node.kind == "kill" then
 		return spot(node.point)
+	elseif node.kind == "use" then
+		for i, u in node.uses do
+			if table.find(used or {}, i) == nil then
+				local at = u.tag and spot(u.point)
+				if at then
+					at.tag = u.tag
+				end
+				return at or u.key
+			end
+		end
 	end
 	return nil
 end
@@ -161,6 +183,8 @@ local function far(p, def, node, at)
 		return math.min(quest.held(p, def, node.item), node.count or 1)
 	elseif node.kind == "kill" then
 		return math.min(at.k or 0, node.count or 1)
+	elseif node.kind == "use" then
+		return math.min(#(at.u or {}), #node.uses)
 	end
 	return nil
 end
@@ -191,7 +215,7 @@ function G.objectives(p, def)
 			table.insert(list, { text = words(def, node), done = true })
 		end
 	end
-	table.insert(list, { text = G.words(p, def), done = false, at = goal_at(def.by[at.n]) })
+	table.insert(list, { text = G.words(p, def), done = false, at = goal_at(def.by[at.n], at.u) })
 	return list
 end
 
@@ -279,7 +303,7 @@ local function at_node(p, def, npc)
 	return def.by[t.node[def.id] or def.start], t, false
 end
 
--- Whether the player may choose answer `a`: what it asks for.
+-- Whether the player may choose answer `a`, or use the things of node `a`: what it asks for.
 local function may(p, def, a)
 	if a.level and p.level < a.level then
 		return false
@@ -373,12 +397,43 @@ local function chosen(p, def, node, a, npc)
 	end)
 end
 
+-- What stands at a point for a `use` (lib/chests.luau keeps it there): by point, its record.
+local stood = {}
+
+-- A `use`'s things: `key`, a placed one as the server names it back; `tag`, one the quest
+-- puts at a point; `shown`, its name.
+local function things(def, node)
+	node.uses = node.uses or {}
+	assert(#node.uses > 0, "quest.define: " .. def.id .. ": " .. node.id .. " has nothing to use")
+	for _, u in node.uses do
+		local like, thing = u.like or {}, u.thing or {}
+		if (like.edid or "") ~= "" then
+			local id = "@" .. (u.point or "")
+			assert(points[u.point or ""] ~= nil, "quest.define: " .. def.id .. ": " .. node.id .. " has a thing at no point")
+			assert(stood[id] == nil or stood[id] == like.edid, "quest.define: " .. def.id .. ": " .. tostring(stood[id]) .. " stands at the point " .. u.point .. " already")
+			u.shown = u.name or like.edid
+			if stood[id] == nil then
+				stood[id] = like.edid
+				chests.define(id, { point = u.point, like = like, name = u.shown }, points)
+			end
+			u.tag = chests.tag_of(id)
+		else
+			local key = if (thing.edid or "") ~= "" then thing.edid else string.format("%s:%06X", thing.plugin or "", thing.form or 0)
+			u.key = string.lower(key)
+			u.shown = u.name or key
+			nvf.world.use(u.key)
+		end
+	end
+end
+
 function G.define(def)
 	assert(type(def.nodes) == "table" and #def.nodes > 0, "quest.define: " .. def.id .. " has no nodes")
 	def.by = {}
 	for _, node in def.nodes do
 		def.by[node.id] = node
-		if node.kind == "kill" then
+		if node.kind == "use" then
+			things(def, node)
+		elseif node.kind == "kill" then
 			node.count = node.count or 1
 			node.target = node.target or {}
 			node.match = node.match or {}
@@ -503,6 +558,10 @@ local function look()
 						if d ~= nil and d <= (node.radius or 600) then
 							go_on(p, def, node.next)
 						end
+					elseif node.kind == "use" then
+						if #(at.u or {}) >= #node.uses then
+							go_on(p, def, node.next)
+						end
 					elseif node.kind == "kill" then
 						if (at.k or 0) >= (node.count or 1) then
 							go_on(p, def, node.next)
@@ -581,10 +640,79 @@ local function killed(killer, victim)
 	end
 end
 
+-- The exchanges under way for a thing used, by character and quest.
+local paying = {}
+
+-- A player used thing `i` of its goal: what that takes and gives is one exchange, and it
+-- counts, for those who do the quest together, once the exchange is made.
+local function use(p, def, node, i)
+	local at, key = kept(p, def), came_key(p, def)
+	if at == nil or table.find(at.u or {}, i) ~= nil or paying[key] then
+		return
+	end
+	if not may(p, def, node) then
+		p:notify(def.name .. ": " .. (node.refuse or say("use_need")))
+		return
+	end
+	local function count()
+		for _, m in together(p, def) do
+			local on = kept(m, def)
+			local u = table.clone(on and on.u or {})
+			if on ~= nil and on.n == node.id and table.find(u, i) == nil then
+				table.insert(u, i)
+				on.u = u
+				keep(m, def, on)
+				-- The last one: the next step says so (`look`).
+				if #u < #node.uses then
+					m:notify(def.name .. ": " .. words(def, node, #u))
+				end
+			end
+		end
+	end
+	local takes, gains = {}, {}
+	for _, it in node.take or {} do
+		for _, held in quest.from_held(p, def, it[1], it[2]) do
+			table.insert(takes, held)
+		end
+	end
+	if #(node.give or {}) > 0 then
+		table.insert(gains, { p, { items = node.give } })
+	end
+	if #takes == 0 and #gains == 0 then
+		count()
+		return
+	end
+	paying[key] = true
+	quest.trade("quest " .. def.id, takes, gains, function(ok, why)
+		paying[key] = nil
+		if ok then
+			count()
+		else
+			nvf.warn("the quest " .. def.id .. ": what " .. p.name .. " used is not counted: " .. why)
+		end
+	end)
+end
+
+local function used(p, what)
+	for _, def in graphs do
+		local at = kept(p, def)
+		local node = at and def.by[at.n]
+		if node ~= nil and node.kind == "use" then
+			for i, u in node.uses do
+				if (u.tag ~= nil and u.tag == what.tag) or (u.key ~= nil and u.key == what.name) then
+					use(p, def, node, i)
+					break
+				end
+			end
+		end
+	end
+end
+
 function G.run()
 	if #graphs > 0 then
 		nvf.every(1, look)
 		nvf.on("kill", killed)
+		nvf.on("use", used)
 	end
 end
 

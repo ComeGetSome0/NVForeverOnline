@@ -30,7 +30,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// 10: a point's lean (§26.299).
 /// 11: a capture's one reward, how long it holds and its chest's lock (§26.300).
 /// 12: an answer that is a goodbye (§26.301).
-pub const VERSION: u32 = 12;
+/// 13: things to use in a diagram (§26.303).
+pub const VERSION: u32 = 13;
 pub const NONCE: &str = "/quests/nonce";
 pub const ALL: &str = "/quests/all";
 pub const PUT: &str = "/quests/put";

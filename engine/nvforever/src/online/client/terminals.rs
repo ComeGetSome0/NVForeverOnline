@@ -16,6 +16,7 @@ pub(in crate::online) fn terminals_client(mut online_state: ResMut<OnlineState>,
     if !online_state.server_heard() {
         remote.refs.clear();
         remote.out.clear();
+        nvf_play::activate::take_used(false);
         if !progress.talkers.is_empty() {
             progress.talkers.clear();
         }
@@ -64,6 +65,10 @@ pub(in crate::online) fn terminals_client(mut online_state: ResMut<OnlineState>,
             RemoteAsk::Close(reference) => Term::Close { reference },
         };
         link.send_reliable(None, repl::pack_term(&m));
+    }
+    // What the player used by hand (§26.303): the server's scripts know which of it matters.
+    for reference in nvf_play::activate::take_used(true) {
+        link.send_reliable(None, repl::pack_term(&Term::Used { reference }));
     }
     // The trips chosen on a travel point's map (§26.212): the server makes them.
     for (from, to) in points.as_mut().map(|p| std::mem::take(&mut p.out)).unwrap_or_default() {

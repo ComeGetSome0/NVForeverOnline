@@ -592,7 +592,7 @@ mod tests {
     fn what_the_game_has_there_is_taken() {
         let mut a = app("capture-take");
         let name = a.put_part(None, Part::Terminal, Vec3::ZERO, 0.0, None).unwrap();
-        let mut t = Thing { model: String::new(), at: Default::default(), reference: 0x0100_0A00, name: None, what: "Term".into(), sig: *b"TERM", alive: false };
+        let mut t = Thing { model: String::new(), at: Default::default(), reference: 0x0100_0A00, plugin: "Fake.esp".into(), name: None, what: "Term".into(), sig: *b"TERM", alive: false };
         assert!(!a.take_part(&name, Part::Chest, Some(&t)) && !a.take_part(&name, Part::Terminal, None));
         assert!(!a.take_part(&name, Part::Terminal, Some(&t)), "a plugin's, with no name");
         t.reference = 0x0001_0A00;

@@ -75,6 +75,7 @@ warns.
 `object_respawn(reference)`, `quest_start(p?, quest)`, `quest_refused(p?, quest, why)`, `party_join(p, party)`, `party_leave(p, party)`,
 `action_done(id, ok, why)` (every action returns an id), `ui(p, window, button, selected,
 input)`, `activate(p, reference)` (a player used one of the package's terminals, below),
+`use(p, what)` (a player used a thing the package named, or a spawn of its own, below),
 `capture_start(p, point, faction)`, `capture_broken(point, faction)`, `capture_done(point,
 faction, from?)` (the point by its short name in the captures' file, `from` who held it),
 `house_bought(p, house, how)` (`buy`, or `give` by the operator), `house_sold(p, house, how)`,
@@ -174,6 +175,8 @@ nil for a window without a list.
 
 **World** `nvf.world.terminal(reference)` (a placed terminal, by Editor ID: its use no
 longer opens its own screen but is heard as `activate`, within the player's reach),
+`nvf.world.use(reference)` (a placed switch, door, container, terminal: its use is heard as
+`use`, and it does what it does all the same; below),
 `nvf.world.spawn(form, count, place, tag?)`, `despawn(tag)`, `alive(tag)`,
 `reset_cell(cell)` (below), `lock(reference, level)`,
 `unlock(reference)`, `respawn(reference)`, `run(line, p?)`, `hour()`, `days()`;
@@ -194,6 +197,14 @@ most) they walk between, `wait` seconds at each, round and round. A route needs 
 package is near its editor location. `nvf.world.reset_cell("MPFarm01")` brings back, now, everything of
 that cell with a respawn clock running: emptied containers, taken items, the dead placed
 there; and takes away what was left lying there: dropped items, bodies, dead players' bags. A worldspace's Editor ID resets every cell of its grid.
+
+**Things used** `nvf.world.use("MyFuseBox")`, or `nvf.world.use("FalloutNV.esm:123456")` for one
+with no Editor ID (its plugin, and its number there in six hexadecimal digits): from then on
+`nvf.on("use", function(p, what) ... end)` hears each time a player uses it by hand within reach:
+`what.reference`, and `what.name`, the name it was given in lower case. What the package spawned
+under a tag is heard with no naming, with `what.tag`. A locked thing is heard once it opens. The
+hand is the player's game's word, and the server checks who and how far: 600 units. 1024 names a
+package; a place that takes a reference's Editor ID takes this form too.
 
 **Where things are** `nvf.world.where("TrudyRef")`: a placed reference as it stands now
 (`name`, `cell`, `cell_name`, `interior`, `pos`, and `there`: in the world, enabled and not
@@ -434,7 +445,10 @@ because others took it, is told so once every two minutes. `quest reset` clears 
 cooldown too.
 
 A quest of steps has `kind = "graph"`, `start` and `nodes`; its file is the editor's to write
-(the fields: `crates/nvf-quests/src/graph.rs`).
+(the fields: `crates/nvf-quests/src/graph.rs`). A step of `kind = "use"` is met once the player has
+used each of its `uses`: a placed `thing`, or one `like` a record that the server keeps at a
+`point`. It asks for what an answer may (`level`, `skill` with `skill_min`, `after`, `has`), each
+thing used takes `take` and gives `give`, and who does not meet it reads `refuse`.
 
 `offer` and `done` are dialogue topics, the editor's or a plugin's (DIAL Editor IDs): `offer` is among a
 player's choices while the quest can be taken, `done` while its goal is met; choosing them

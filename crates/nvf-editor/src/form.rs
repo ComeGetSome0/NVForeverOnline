@@ -2,8 +2,8 @@
 
 use crate::app::{App, AMBER};
 use nvf_quests::data::What;
-use nvf_quests::graph::{Answer, Node, Step};
-use nvf_quests::model::{good_folder, Kind, Lang, Npc, Part, Quest, Words, ID_MAX};
+use nvf_quests::graph::{Answer, Node, Step, Use, USES_MAX};
+use nvf_quests::model::{good_folder, Kind, Lang, Npc, Part, Quest, Record, Words, ID_MAX};
 use nvf_quests::terms::{Terms, ANY_FACTION, GROUP_MAX};
 use crate::windows::{For, Picker, Window};
 use eframe::egui::{self, RichText};
@@ -576,7 +576,12 @@ impl App {
             None => std::mem::take(whole),
         };
         let answer = |k: usize, whole: &mut Quest, list: fn(&mut Answer) -> &mut Vec<(String, i64)>| {
-            if let Some(a) = node.and_then(|i| whole.nodes[i].answers.get_mut(k)) {
+            let Some(n) = node.map(|i| &mut whole.nodes[i]) else { return };
+            if n.kind == Step::Use {
+                let mut a = n.asks();
+                list(&mut a).push((e.edid.clone(), 1));
+                n.ask_for(a);
+            } else if let Some(a) = n.answers.get_mut(k) {
                 list(a).push((e.edid.clone(), 1));
             }
         };
@@ -628,6 +633,11 @@ impl App {
             For::Has(k) => answer(k, whole, |a| &mut a.has),
             For::Take(k) => answer(k, whole, |a| &mut a.take),
             For::Give(k) => answer(k, whole, |a| &mut a.give),
+            For::Use => {
+                if let Some(n) = node.map(|i| &mut whole.nodes[i]).filter(|n| n.kind == Step::Use && n.uses.len() < USES_MAX) {
+                    n.uses.push(Use { like: Record { edid: e.edid.clone(), plugin: e.plugin.clone(), form: e.form }, name: words, ..Default::default() });
+                }
+            }
             // Taken above.
             _ => {}
         }
@@ -684,6 +694,7 @@ impl For {
             For::Giver | For::Receiver | For::Talk | For::NewNpc | For::Like => &[What::Npc],
             For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) | For::Wear | For::Arm | For::Carry => &[What::Item],
             For::Perk => &[What::Perk],
+            For::Use => &[What::Thing, What::Container],
             For::KillName | For::KillId | For::Spawn | For::Foe(..) => &[What::Creature, What::Npc],
             For::LootItem => &[What::Item],
             For::LootList => &[What::List],
@@ -732,6 +743,17 @@ mod tests {
             a.picked(For::KillName, &e(What::Creature, "NVCrGecko", "Gecko"));
         }
         assert_eq!(a.book.quests["quest"].names, ["Gecko"]);
+        // A thing to use, on the node that is open.
+        a.add_use();
+        let id = a.selected.clone().unwrap();
+        assert_eq!(a.book.quests[&id].nodes.iter().map(|n| n.kind).collect::<Vec<_>>(), [Step::Talk, Step::Use, Step::End]);
+        assert!(a.book.quests[&id].reached("n1").contains("n3"));
+        a.view.go(&id, "n2");
+        a.picked(For::Use, &e(What::Thing, "FakePump", "Pump"));
+        a.picked(For::Take(0), &e(What::Item, "SpareParts", "Scrap Metal"));
+        let n = a.book.quests[&id].node("n2").unwrap();
+        assert_eq!((n.uses[0].called(), &n.uses[0].name), ("FakePump".to_string(), &Words::new("Pump", "")));
+        assert_eq!((n.take.as_slice(), n.asks().asks()), (&[("SpareParts".to_string(), 1)][..], true));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

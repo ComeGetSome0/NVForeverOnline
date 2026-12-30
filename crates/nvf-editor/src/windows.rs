@@ -28,6 +28,8 @@ pub enum For {
     Has(usize),
     Take(usize),
     Give(usize),
+    /// A thing the server keeps at a point for the picked node's players to use.
+    Use,
     /// An own NPC's (`npc`): whom a new one looks like, or this one, and what it has.
     NewNpc,
     Like,
@@ -288,6 +290,7 @@ impl App {
             For::LootList => self.t("A list the game rolls items from", "Список, из которого игра выбирает предметы"),
             For::LootBox | For::EventBox | For::NewChest | For::ChestLike => self.t("A kind of container", "Вид контейнера"),
             For::Merchant => self.t("A merchant", "Торговец"),
+            For::Use => self.t("What to put there", "Что поставить"),
             For::LootItem | For::Item | For::Reward | For::Has(_) | For::Take(_) | For::Give(_) | For::Carry => self.t("An item", "Предмет"),
             For::Perk => self.t("A perk", "Перк"),
             For::KillName | For::KillId => self.t("Whom to kill", "Кого убить"),
@@ -305,6 +308,10 @@ impl App {
             p.found = self.game.as_ref().map(|g| g.search(p.to.whats(), &p.text).into_iter().cloned().collect()).unwrap_or_default();
             if let Some(sig) = p.to.sig() {
                 p.found.retain(|e| e.sig == *sig);
+            }
+            // One with no name may not be offered to the player.
+            if p.to == For::Use {
+                p.found.retain(|e| !e.name.trim().is_empty());
             }
             // By name each name once: it takes all who have it.
             if p.to == For::KillName {

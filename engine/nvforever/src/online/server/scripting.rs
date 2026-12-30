@@ -63,6 +63,9 @@ static COMMANDS: Mutex<Vec<(String, bool, String, String)>> = Mutex::new(Vec::ne
 /// gave it, its package). The bank's terminals' system (`server::terminals`) tells the
 /// players' games of them and sends their uses back as `activate`.
 static TERMINALS: Mutex<BTreeMap<u32, (String, String)>> = Mutex::new(BTreeMap::new());
+/// What the players say they activated by hand (`server::terminals`), for the packages that
+/// hear of it ([`uses`]).
+static PENDING_USES: Mutex<Vec<(SessionId, u32)>> = Mutex::new(Vec::new());
 /// The scripts' time in the last status line's second: most in a frame, on average (ms).
 static LAST_MS: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
 
@@ -109,6 +112,15 @@ pub fn emit(e: Event) {
     if on() {
         if let Ok(mut q) = INBOX.lock() {
             q.push(e);
+        }
+    }
+}
+
+/// Player `s` says it activated `reference` by hand (`Term::Used`, §26.303).
+pub(in crate::online) fn used(s: SessionId, reference: u32) {
+    if on() {
+        if let Ok(mut q) = PENDING_USES.lock() {
+            q.push((s, reference));
         }
     }
 }
@@ -272,6 +284,14 @@ const ZONES_AGAIN: f32 = 5.0;
 /// Real seconds between looks at who is in the zones, at most.
 const ZONES_EVERY: f32 = 0.5;
 
+/// The things whose use the packages hear of (`nvf.world.use`): as last named (name,
+/// package), and by reference who hears of it by which name.
+#[derive(Default)]
+struct UsesHeard {
+    named: Vec<(String, String)>,
+    by: BTreeMap<u32, Vec<(String, String)>>,
+}
+
 /// The scripts on the server (module notes): a non-`Send` resource.
 #[derive(Default)]
 pub struct Scripts {
@@ -293,6 +313,7 @@ pub struct Scripts {
     windows: BTreeMap<(SessionId, String), String>,
     /// The terminals the packages named, as last resolved.
     terminals_named: Vec<(String, String)>,
+    uses: UsesHeard,
     /// The ways between two watched references, as first reckoned: both are placed, and
     /// the doors between them are the data's.
     ways: BTreeMap<(String, String), Option<f32>>,
@@ -344,8 +365,15 @@ fn shown(sim: Option<&nvf_play::sim::SimState>, game: &fnv_game::Game<'_>, refer
     named.or_else(|| game.data.full_names.get(&base).filter(|n| !n.is_empty()).cloned()).unwrap_or_else(|| edid(game, base))
 }
 
-/// A form named by Editor ID or hex id.
+/// A form named by Editor ID, hex id, or its plugin and its number there
+/// (`FalloutNV.esm:104C0F`: most placed things have no Editor ID, and a hex id is another
+/// one in another load order).
 fn form(game: &fnv_game::Game<'_>, name: &str) -> Option<FormId> {
+    if let Some((plugin, hex)) = name.rsplit_once(':') {
+        let i = game.data.load_order.iter().position(|p| p.eq_ignore_ascii_case(plugin.trim()))?;
+        let low = u32::from_str_radix(hex.trim(), 16).ok().filter(|f| *f <= 0xFF_FFFF)?;
+        return Some(FormId((i as u32) << 24 | low));
+    }
     let hex = name.strip_prefix("0x").or_else(|| name.strip_prefix("0X")).or((name.len() == 8).then_some(name));
     if let Some(id) = hex.and_then(|h| u32::from_str_radix(h, 16).ok()) {
         return Some(FormId(id));
@@ -503,6 +531,7 @@ pub(in crate::online) fn scripts_server(
         let bet = nvf_lua::Bet { game: game.trim_start_matches("the ").to_string(), against: against.into(), item: edid(&rt.game, FormId(w.item)), stake: if change < 0 { -change } else { staked }, place };
         host.emit(Event::Casino { who, bet, won: (change > 0).then_some(change) });
     }
+    uses(host, &mut scripts.uses, online_state, &sessions, sim, rt);
     // Quest rules on the game, and what came of them.
     quests(host, &mut scripts.rules_set, online_state, &sessions, rt, real);
 
@@ -663,6 +692,44 @@ pub(in crate::online) fn scripts_server(
         let w = host.window(f64::from(now));
         if let Ok(mut l) = LAST_MS.lock() {
             *l = w;
+        }
+    }
+}
+
+/// What the players used by hand (§26.303): each package hears of the things it named
+/// (`nvf.world.use`) and of its own tagged spawns, once the server has seen that the
+/// player's body lives and is within reach of it.
+fn uses(host: &mut nvf_lua::Host, heard_by: &mut UsesHeard, online_state: &OnlineState, sessions: &Sessions, sim: &nvf_play::sim::SimState, rt: &nvf_play::script::Runtime) {
+    let heard = PENDING_USES.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+    if heard.is_empty() {
+        return;
+    }
+    let now = host.uses();
+    if now != heard_by.named {
+        heard_by.by.clear();
+        for (name, package) in &now {
+            match reference(rt, name) {
+                Ok(r) => heard_by.by.entry(r.0).or_default().push((package.clone(), name.clone())),
+                Err(e) => warn!("lua[{package}]: the use of {name}: {e}"),
+            }
+        }
+        heard_by.named = now;
+    }
+    for (s, r) in heard {
+        let mut hear: Vec<(String, String, String)> = heard_by.by.get(&r).into_iter().flatten().map(|(p, n)| (p.clone(), n.clone(), String::new())).collect();
+        hear.extend(host.spawns().into_iter().filter(|(_, _, refs)| refs.contains(&r)).map(|(p, t, _)| (p, String::new(), t)));
+        if hear.is_empty() {
+            continue;
+        }
+        let w = who(online_state, sessions, s);
+        let Some(actor) = sessions.if_live(s).and_then(|s| online_state.peers.stand_in(s)).filter(|a| !rt.game.is_dead(*a)) else { continue };
+        if let Some(why) = super::terminals::out_of_reach(&sim.world, actor, r) {
+            info!("lua: {} says it used {r:08X}, not taken: {why}", w.name);
+            continue;
+        }
+        info!("lua: {} used {r:08X} ({})", w.name, hear.iter().map(|(p, n, t)| format!("{p}: {n}{t}")).collect::<Vec<_>>().join(", "));
+        for (package, name, tag) in hear {
+            host.emit(Event::Use { who: w.clone(), package, reference: r, name, tag });
         }
     }
 }

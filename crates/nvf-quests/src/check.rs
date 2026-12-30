@@ -4,7 +4,7 @@
 use crate::data::{Game, What};
 use crate::dungeon::{Dungeon, FOES_MAX, LIMIT, PACKS_MAX, PLACES_MAX, TIERS_MAX};
 use crate::folder::Folder;
-use crate::graph::{Node, Step, ANSWERS_MAX, NODES_MAX, SKILLS};
+use crate::graph::{Answer, Node, Step, ANSWERS_MAX, NODES_MAX, SKILLS, USES_MAX};
 use crate::model::{Body, Book, Kind, Lang, Npc, Part, Quest, Words, CARRIED_MAX, HEALTH_MAX, LEVEL_MAX, ROUTE_MAX};
 use crate::rows::{self, Row, Sort};
 use crate::chests::{Chest, REFILL_MAX};
@@ -555,14 +555,13 @@ fn graph(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
                 out.warn("Nobody hears the NPC's line: write what the player opens the talk with", "Реплику NPC никто не услышит: напиши, с чего игрок начинает разговор");
             }
         }
+        after(out, q, &n.after, book);
         for (k, a) in n.answers.iter().enumerate() {
             let (en, ru) = (format!("Answer {}", k + 1), format!("Ответ {}", k + 1));
             things(out, &a.has, game, &en, &ru);
             things(out, &a.take, game, &en, &ru);
             things(out, &a.give, game, &en, &ru);
-            if !a.skill.is_empty() && !SKILLS.iter().any(|s| s.0 == a.skill) {
-                out.error(format!("{en}: no skill {}", a.skill), format!("{ru}: нет навыка {}", a.skill));
-            }
+            skill(out, &a.skill, &en, &ru);
             after(out, q, &a.after, book);
             if !a.next.is_empty() && q.node(&a.next).is_none() {
                 out.error(format!("{en}: there is no node {}", a.next), format!("{ru}: нет ноды {}", a.next));
@@ -590,6 +589,63 @@ fn graph(out: &mut Out, q: &Quest, book: &Book, lang: Lang, game: Option<&Game>)
     lines(out, q, lang);
 }
 
+fn skill(out: &mut Out, name: &str, en: &str, ru: &str) {
+    if !name.is_empty() && !SKILLS.iter().any(|s| s.0 == name) {
+        out.error(format!("{en}: no skill {name}"), format!("{ru}: нет навыка {name}"));
+    }
+}
+
+/// The things of a `use`, and what it asks for.
+fn uses(out: &mut Out, q: &Quest, n: &Node, book: &Book, game: Option<&Game>) {
+    if n.uses.is_empty() {
+        out.error("Nothing to use is chosen", "Не выбрано, что активировать");
+    } else if n.uses.len() > USES_MAX {
+        out.error(format!("{} things: {USES_MAX} at most", n.uses.len()), format!("Предметов {}, а можно не больше {USES_MAX}", n.uses.len()));
+    }
+    for (k, u) in n.uses.iter().enumerate() {
+        let (en, ru, called) = (format!("Thing {}", k + 1), format!("Предмет {}", k + 1), u.called());
+        if u.put() {
+            if u.point.is_empty() {
+                out.error(format!("{en}: no point chosen"), format!("{ru}: не выбрана точка"));
+            } else if !book.points.contains_key(&u.point) {
+                out.error(format!("{en}: there is no point {}", u.point), format!("{ru}: нет точки {}", u.point));
+            }
+            match game.map(|g| g.used(&u.like.plugin, u.like.form)) {
+                Some(None) => out.unknown(format!("{en}: {} has no {called}", u.like.plugin), format!("{ru}: в {} нет {called}", u.like.plugin)),
+                // The game shows no prompt on one with neither a name nor a prompt of its
+                // own (engine/nvf-play/src/activate.rs, `describe`).
+                Some(Some(e)) if e.name.is_empty() => out.warn(format!("{en}: {called} has no name in the game, players may not be offered to use it"), format!("{ru}: у {called} нет имени в игре, игроку могут не предложить его активировать")),
+                _ => {}
+            }
+            // One thing at a point, whoever's quest it is of.
+            let other = book.live().flat_map(|o| o.nodes.iter().map(move |m| (o, m))).flat_map(|(o, m)| m.uses.iter().map(move |v| (o, v))).find(|(_, v)| v.put() && v.point == u.point && !v.like.edid.eq_ignore_ascii_case(&u.like.edid));
+            if let Some((o, v)) = other.filter(|_| !u.point.is_empty()) {
+                out.error(format!("{en}: {} stands at this point already (quest {})", v.called(), o.id), format!("{ru}: в этой точке уже стоит {} (квест {})", v.called(), o.id));
+            }
+        } else if called.is_empty() {
+            out.error(format!("{en}: not chosen"), format!("{ru}: не выбран"));
+        } else if !u.thing.plugin.is_empty() && game.is_some_and(|g| !g.order.iter().any(|p| p.eq_ignore_ascii_case(&u.thing.plugin))) {
+            out.unknown(format!("{en}: there is no plugin {}", u.thing.plugin), format!("{ru}: нет плагина {}", u.thing.plugin));
+        }
+        if n.uses[..k].iter().any(|v| v.called().eq_ignore_ascii_case(&called) && v.point == u.point) && !called.is_empty() {
+            out.error(format!("{en}: it is in the list twice"), format!("{ru}: указан дважды"));
+        }
+        if u.name.is_empty() && n.text.is_empty() {
+            out.warn(format!("{en} has no name: the Pip-Boy shows {called}"), format!("{ru} без названия: в Pip-Boy будет {called}"));
+        }
+    }
+    for l in [&n.has, &n.take, &n.give] {
+        things(out, l, game, "Conditions", "Условия");
+    }
+    skill(out, &n.skill, "Conditions", "Условия");
+    if n.asks().asks() && n.refuse.is_empty() {
+        out.warn("It has conditions and no words for who does not meet them", "Есть условия, но не написано, что увидит тот, кто под них не подходит");
+    }
+    if !n.give.is_empty() && q.reached(&n.id).contains(n.id.as_str()) {
+        out.warn("It gives something, and the player can come back to it and have it again", "Даёт предметы, а игрок может вернуться сюда и получить их снова");
+    }
+}
+
 /// What a node asks for or gives.
 fn node(out: &mut Out, q: &Quest, n: &Node, book: &Book, game: Option<&Game>) {
     let points = &book.points;
@@ -600,7 +656,7 @@ fn node(out: &mut Out, q: &Quest, n: &Node, book: &Book, game: Option<&Game>) {
             out.error(format!("There is no point {}: put it on the World tab", n.point), format!("Нет точки {}: поставь её на вкладке «Мир»", n.point));
         }
     };
-    if matches!(n.kind, Step::Fetch | Step::Kill | Step::Go) && q.node(&n.next).is_none() {
+    if matches!(n.kind, Step::Fetch | Step::Kill | Step::Go | Step::Use) && q.node(&n.next).is_none() {
         out.error("It leads nowhere once it is done", "После выполнения идти некуда: протяни связь дальше");
     }
     match n.kind {
@@ -609,7 +665,7 @@ fn node(out: &mut Out, q: &Quest, n: &Node, book: &Book, game: Option<&Game>) {
                 out.error("The player has nothing to answer", "Игроку нечего ответить");
             } else if n.answers.len() > ANSWERS_MAX {
                 out.error(format!("{} answers: {ANSWERS_MAX} at most", n.answers.len()), format!("Ответов {}, а можно не больше {ANSWERS_MAX}", n.answers.len()));
-            } else if (!n.ask.is_empty() || q.comes(&n.id).0) && n.answers.iter().all(|a| a.level > 0 || !a.skill.is_empty() || !a.after.is_empty() || !a.has.is_empty() || !a.take.is_empty()) {
+            } else if (!n.ask.is_empty() || q.comes(&n.id).0) && n.answers.iter().all(Answer::asks) {
                 out.warn("Every answer has a condition: a player who meets none has nothing to say", "У каждого ответа есть условие: игроку, который не подходит ни под одно, нечего ответить");
             }
         }
@@ -632,6 +688,7 @@ fn node(out: &mut Out, q: &Quest, n: &Node, book: &Book, game: Option<&Game>) {
         }
         Step::Kill => victims(out, &n.target, &n.part, &n.names, game),
         Step::Go => point(out),
+        Step::Use => uses(out, q, n, book, game),
         Step::End => {
             things(out, &n.items, game, "Reward", "Награда");
             perks(out, &n.perks, q.terms.cooldown > 0, game);

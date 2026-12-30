@@ -1,0 +1,38 @@
+id = "power"
+name = { en = "Power" }
+kind = "graph"
+giver = "sunny"
+start = "n1"
+
+[[nodes]]
+id = "n1"
+kind = "talk"
+npc = "sunny"
+topic = "U0"
+ask = { en = "Any work?" }
+line = { en = "The pump is dead." }
+[[nodes.answers]]
+topic = "U1"
+next = "n2"
+say = { en = "I will mend it." }
+
+[[nodes]]
+id = "n2"
+kind = "use"
+next = "n3"
+skill = "Repair"
+skill_min = 30
+take = [["SpareParts", 1]]
+refuse = { en = "You do not know how." }
+[[nodes.uses]]
+name = { en = "Fuse box" }
+thing = { edid = "", plugin = "FalloutNV.esm", form = 1193046 }
+[[nodes.uses]]
+name = { en = "Pump" }
+point = "camp"
+like = { edid = "FakePump", plugin = "FalloutNV.esm", form = 7 }
+
+[[nodes]]
+id = "n3"
+kind = "end"
+caps = 100

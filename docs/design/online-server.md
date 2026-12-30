@@ -16144,3 +16144,30 @@ data and one with the English, the server restarted on the way:
 
 **Open**, all older than the batch: the smoke scenario `online-lua-scripts` fails on "the arena's damage hook" alone: the arena package lets players fight elsewhere since 26.158 (`pvp_elsewhere = true`), the scenario still
 expects a refusal. The words of a quest's reward and of the factions' window are the package's English in a Russian game. An admin's `/bounty clear` tells the giver that the bounty ran out. A point whose angle has more than one decimal counts as changed once it is picked in the editor.
+
+### 26.303 Quests: a goal to use a thing, with its conditions (2026-12-29, claude/project-thread-mdjlqa)
+
+The owner asked for conditions in quests "like the activation of something". Taken as: a goal met when the player activates a thing of the world (a switch, a terminal, a door, a container), which may ask for what an answer of a
+dialogue asks for. The quest editor's diagram has a new node for it, "Use" ("Активировать").
+
+- **What the node says**: up to 16 things, all of which are to be used, in any order; the Pip-Boy counts them ("Fuse box, Pump (1 of 2)") and marks the next one on the map. Conditions, the same as an answer's: level, a skill, a quest done, items had. Each
+  thing used can take items and give items, as one exchange. Who does not meet the conditions reads the author's own words, or "you cannot do that yet".
+- **The things**: one that stands in the game, picked by a click in the page "World" (the tool stays for one click, with Shift for more); or a record of the game's that the server keeps at a point of the editor's, by the means of the containers (26.295),
+  its name chosen from a list. One kind of thing stands at one point, whoever's quest names it. A placed thing with no Editor ID, as most are, is kept as its plugin and its number there (`FalloutNV.esm:123456`), so another load order finds it.
+- **How the server knows**: the player's game says which reference its hand activated (`repl::Term::Used`): in `nvf_play::activate`, where the thing does what it does, and at Quick Loot's list. A locked thing counts once it opens, a door that opens for
+  nobody counts as tried, a talk is not said. The server believes the hand and checks the rest (`scripting::uses`): the session, that the player lives, 600 units of reach (as a terminal's, `out_of_reach`), and whether any script asked. The conditions and the exchange are the server's.
+- **For any script**: `nvf.world.use(reference)` and the event `use(p, what)`; what a package spawned under a tag is heard with its `tag`. A reference may be named `Plugin.esm:HEX` wherever a form is named. 1024 names a package.
+- **A party's quest**: a thing one member uses counts for those near at the same node, the items are taken from all of them as for an answer; what the thing gives goes to who used it.
+- **Versions**: the game's protocol is **216** (`Term::Used`), the editor and the server speak version **13**, a quest file sent to another author is of version 7. The server, its `scripts\quests`, every client and every author's editor are updated together. The database's schema (17) is as it was.
+
+[design] The limits (16, 1024, 600 units) and the words are ours.
+
+**Not possible**: a thing with neither a name nor a prompt cannot be used in the game, and the editor warns of one the server is to put; an invisible trigger cannot be clicked in "World". An NPC and an item on the ground are no things to use: "Talk" and "Fetch" are for them.
+
+**Checked**: clippy (`-D warnings`, all targets, release) of `nvf-quests`, `nvf-editor`, `nvf-net`, `nvf-lua`, `nvf-play` and `nvforever`.
+**Not checked**: the new tests (`a_quest_s_things_are_used` in `nvf-lua`, `things_to_use_are_the_same_after_the_file` and `what_is_wrong_with_things_to_use_is_told` in `nvf-quests`) and the changed ones are written and not run (the owner: unit tests only in a
+batch); no game, server or editor was run.
+
+**For the batch's live check**: the tests of `nvf-net`, `nvf-quests`, `nvf-editor` and `nvf-lua`. In the editor "Quest: use a thing (nodes)": a terminal of the game's by a click in "World", a switch put at a point, a skill, a spare part taken for each; publish. In the game: the
+words of refusal below the skill; each thing counts once and takes its part once, pressed twice fast; the map's mark goes on to the next; a locked door before and after its lock; a container through Quick Loot and through its own window, empty too; the switch is there after a
+restart. A party of two. A client with the quest not taken uses them: nothing. A client of protocol 215 is turned away in words.
