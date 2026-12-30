@@ -270,8 +270,13 @@ pub struct WeaponHold {
     pub drawn: bool,
     /// Keep the pose (`--actor-pose-time`).
     pub hold: bool,
-    /// The node the `Weapon` node hangs from now.
-    pub parent: usize,
+    /// The node this hold hung the `Weapon` node from; `None` until [`reparent`] has done
+    /// it once. A new hold cannot know where the node is: the hold before it may have left
+    /// it on another bone. The fists' stance hangs it from `Bip01 R ForeTwist` and the `2hh`
+    /// stance from `Bip01 R Hand`, holstered and drawn [observed: the stances' log lines,
+    /// 2026-12-30]; taken for hanging from the hand already, a minigun taken up after the
+    /// fists stayed on the forearm, turned out of the hands.
+    pub parent: Option<usize>,
     /// Test aid: draw and holster every `period` seconds; the time into the cycle.
     pub test: Option<(f32, f32)>,
     /// [design, #2512] Model targets and the shapes whose visibility they control.
@@ -298,8 +303,8 @@ pub struct WeaponHold {
 }
 
 impl WeaponHold {
-    pub fn new(stance: Arc<Stance>, drawn: bool, skel_parent: usize) -> WeaponHold {
-        WeaponHold { stance, anim: WeaponAnim::new(drawn), drawn, hold: false, parent: skel_parent, test: None, visibility: WeaponVisibility::default(), visibility_stage: None, back: Vec::new(), parts: Vec::new(), parts_in_hand: None, crouched: false, prev_crouched: false, logged: Vec::new(), body: false }
+    pub fn new(stance: Arc<Stance>, drawn: bool) -> WeaponHold {
+        WeaponHold { stance, anim: WeaponAnim::new(drawn), drawn, hold: false, parent: None, test: None, visibility: WeaponVisibility::default(), visibility_stage: None, back: Vec::new(), parts: Vec::new(), parts_in_hand: None, crouched: false, prev_crouched: false, logged: Vec::new(), body: false }
     }
 
     /// Crouch with the weapon or stand up with it (the actor's locomotion sneaking,
@@ -709,9 +714,9 @@ pub fn reparent(mut commands: Commands, mut q: Query<ReparentItem>) {
         // Without a `Weapon` node the root stands in (`Stance::no_weapon_node`): it hangs
         // from nothing, or the root would become its own bone's child.
         let Some(p) = w.parent_node().filter(|_| !w.stance.no_weapon_node) else { continue };
-        if p != w.parent {
+        if w.parent != Some(p) {
             commands.entity(player.nodes[p]).add_child(player.nodes[w.stance.weapon_node]);
-            w.parent = p;
+            w.parent = Some(p);
         }
     }
 }
@@ -746,7 +751,7 @@ mod tests {
 
     #[test]
     fn test_aid_draws_and_holsters() {
-        let mut w = WeaponHold::new(stance(), false, 7);
+        let mut w = WeaponHold::new(stance(), false);
         w.test = Some((1.0, 0.0));
         assert_eq!(w.parent_node(), Some(3));
         let mut stages = vec![w.anim.stage];
@@ -760,7 +765,7 @@ mod tests {
         // (after the unequip clip), drawn again.
         assert_eq!(stages, [Stage::Holstered, Stage::Equipping, Stage::Drawn, Stage::Unequipping, Stage::Holstered, Stage::Equipping, Stage::Drawn]);
         // Repeatable: the same time gives the same state.
-        let (mut a, mut b) = (WeaponHold::new(stance(), false, 7), WeaponHold::new(stance(), false, 7));
+        let (mut a, mut b) = (WeaponHold::new(stance(), false), WeaponHold::new(stance(), false));
         a.test = Some((1.0, 0.0));
         b.test = Some((1.0, 0.0));
         a.simulate(1.1);
@@ -791,7 +796,7 @@ mod tests {
         for c in [EquipClip::Equip, EquipClip::Aim, EquipClip::Unequip] {
             st.sneak.insert(c, clip(st.facts[&c].duration));
         }
-        let mut w = WeaponHold::new(Arc::new(st), true, 7);
+        let mut w = WeaponHold::new(Arc::new(st), true);
         let mut player = BlendPlayer::new(vec![Entity::PLACEHOLDER; 10], Arc::new(vec![Transform::IDENTITY; 10]));
         let shown = |w: &WeaponHold, player: &mut BlendPlayer| {
             w.layers(player);
@@ -842,6 +847,32 @@ mod tests {
         assert_eq!(shown(&w, &mut player), (Some("sneak Equip".into()), Some("Equip".into())));
     }
 
+    /// A weapon whose stance hangs it from the right hand, holstered and drawn (`2hh`), taken
+    /// up after a hold that left the `Weapon` node on another bone (the fists: the forearm).
+    #[test]
+    fn a_new_hold_takes_the_weapon_node_from_the_bone_the_old_one_left_it_on() {
+        let on = |holster: &str, drawn: &str| {
+            let mut st = Arc::try_unwrap(stance()).ok().expect("one owner");
+            (st.facts, st.sneak_facts) = (StanceFacts::new(), StanceFacts::new());
+            (st.holster, st.drawn) = (holster.into(), drawn.into());
+            st.bones.insert("Bip01 R ForeTwist".into(), 5);
+            WeaponHold::new(Arc::new(st), false)
+        };
+        let mut app = App::new();
+        app.add_systems(Update, reparent);
+        let nodes: Vec<Entity> = (0..10).map(|_| app.world_mut().spawn_empty().id()).collect();
+        let (forearm, hand, weapon) = (nodes[5], nodes[7], nodes[8]);
+        app.world_mut().entity_mut(hand).add_child(weapon);
+        let hangs = |app: &App| app.world().get::<ChildOf>(weapon).map(|c| c.parent());
+        let fists = on("Bip01 R ForeTwist", "Bip01 R ForeTwist");
+        let actor = app.world_mut().spawn((fists, BlendPlayer::new(nodes, Arc::new(vec![Transform::IDENTITY; 10])))).id();
+        app.update();
+        assert_eq!(hangs(&app), Some(forearm));
+        app.world_mut().entity_mut(actor).insert(on("Bip01 R Hand", "Bip01 R Hand"));
+        app.update();
+        assert_eq!(hangs(&app), Some(hand));
+    }
+
     fn visibility_clip(start: f32, tracks: Vec<(&str, Vec<(f32, bool)>)>) -> Arc<BoundClip> {
         let mut c = nvf_assets::anim_play::Clip::from_controllers(Vec::new(), Vec::new(), Vec::new());
         c.start = start;
@@ -868,7 +899,7 @@ mod tests {
         let round = app.world_mut().spawn((place, Visibility::Inherited)).id();
         let round2 = app.world_mut().spawn((place, Visibility::Inherited)).id();
         let body = app.world_mut().spawn((place, Visibility::Inherited)).id();
-        let mut w = WeaponHold::new(stance(), true, 7);
+        let mut w = WeaponHold::new(stance(), true);
         w.visibility.add_shape(round, ["RoundShape", "##NifRound", "Cover"].into_iter());
         w.visibility.add_shape(round2, ["RoundShape2", "##NifRound", "Cover"].into_iter());
         w.visibility.add_shape(body, ["Body"].into_iter());
@@ -940,7 +971,7 @@ mod tests {
         let covered = app.world_mut().spawn((Visibility::Inherited, OnBack, ChildOf(nodes[6]))).id();
         let mut st = Arc::try_unwrap(stance()).ok().unwrap();
         st.clips.insert(EquipClip::Holster, visibility_clip(0.0, vec![("Cover", vec![(0.0, false)])]));
-        let mut w = WeaponHold::new(Arc::new(st), false, 3);
+        let mut w = WeaponHold::new(Arc::new(st), false);
         w.back = vec![back, covered];
         w.visibility.add_shape(back, ["Backpack"].into_iter());
         w.visibility.add_shape(covered, ["Cover"].into_iter());
@@ -967,7 +998,7 @@ mod tests {
 
     #[test]
     fn npc_weapon_visibility_logs_each_node_change_once() {
-        let mut w = WeaponHold::new(stance(), true, 7);
+        let mut w = WeaponHold::new(stance(), true);
         w.visibility.add_shape(Entity::PLACEHOLDER, ["##NifRound"].into_iter());
         w.visibility.add_shape(Entity::PLACEHOLDER, ["##NifRound"].into_iter());
         let clip = visibility_clip(0.0, vec![("##NifRound", vec![(0.0, false)])]);
@@ -999,7 +1030,7 @@ mod tests {
         st.clips.insert(EquipClip::Unequip, clip(0.5, vec![(0.0, true), (0.25, false)]));
         st.holstered_off = holstered_off(&st.clips[&EquipClip::Holster].clip);
         assert_eq!(st.holstered_off, ["##FlamerGun"]);
-        let mut w = WeaponHold::new(Arc::new(st), false, 7);
+        let mut w = WeaponHold::new(Arc::new(st), false);
         w.visibility.add_shape(Entity::PLACEHOLDER, ["##FlamerGun"].into_iter());
         let mut last = None;
         let mut seen = Vec::new();

@@ -384,8 +384,7 @@ fn take_up(commands: &mut Commands, e: Entity, rig: &ActorRig, player: &mut Blen
     let arm = to.and_then(|i| body.arms.get(i));
     match arm.and_then(|a| Some((a.weapon?, a.stance.clone()?))) {
         Some((weapon, stance)) => {
-            let parent = rig.skel.parents[stance.weapon_node].unwrap_or(0);
-            let mut hold = WeaponHold::new(stance, false, parent);
+            let mut hold = WeaponHold::new(stance, false);
             hold.body = true;
             hold.drawn = drawn;
             hold.layers(player);

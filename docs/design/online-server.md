@@ -16437,3 +16437,20 @@ Protocol **219** (218 before), database schema 17 as before. Server and players 
 **For the batch's live check**: with `ash-minutes = 1`, an NPC killed to ash by a laser's critical and one to goo by a plasma weapon's: both piles are gone for two players after a minute with both standing by (`respawn: ash pile ... cleared`), and `respawn` counts them before. One emptied goes
 after a minute with `ash-minutes = 10`. One of `spawn` killed to ash and a farm's: the pile goes at once with the body (`respawn now all`, the farm's reset). An NPC back alive after `time +73` has no pile, and with `ash-minutes = 0` it lies until then. A world saved by an older build with piles lying: they go 10 minutes
 after the start. No body: in both players' games the body is gone and only the pile lies (client log `is gone to ash`), its prompt says Search, and its things can be taken by the window and by Quick Loot; a player who comes, or joins, afterwards sees the pile alone; the NPC back after `time +73` is drawn whole. One with a quest item on it: its pile is still there after `ash-minutes`.
+
+### 26.312 A heavy gun taken up after the fists sits in the hands (2026-12-30, claude/project-thread-5avggm)
+
+The owner, 2026-12-30, with a picture: another player stands as if holding a heavy gun, and the gun goes up through the body, its muzzle over the head.
+
+**Why** [from the owner's client log of the same day and the code]: the bone a weapon hangs from is its stance's. The fists' stance hangs the skeleton's `Weapon` node from `Bip01 R ForeTwist` (the forearm), the heavy guns' stance (`2hh`: minigun, gatling laser, plasma caster, flamer) from
+`Bip01 R Hand`, holstered as well as drawn. A new hold (`WeaponHold`) took it for granted that the node hangs from the hand, as in the skeleton file, so for a heavy gun there was nothing to move, and the node stayed where the hold before had left it. Another player's body is first
+drawn with its fists and given its weapon after, so nearly every heavy gun of a player who came into view, or back from death, was held so. The log says it in numbers: the right hand always 10.4 or 12.2 units from the node, the left hand 33 to 40 units off its grip, the muzzle 109 degrees off the shot.
+After a pistol put away the gun hung from the hip in the same way. Other weapons were not touched: their holster is on another bone than the hand, so the node was moved at once.
+
+**What was done** (`nvforever/src/weapons.rs`): a new hold does not say where the node is until `reparent` has hung it once, so the first frame always puts it on the stance's own bone. It holds for NPCs and for a game without a server too. The player's own body was right already: it keeps
+the bone it really hung the weapon from. No change of the protocol or the schema; only the players' game needs the build.
+
+**Checked**: clippy (`-D warnings`, all targets, release) of `nvforever`. A test written and not run (it is the batch's): `a_new_hold_takes_the_weapon_node_from_the_bone_the_old_one_left_it_on`. Nothing was run live.
+
+**For the batch's live check**: a second player takes up a minigun, a gatling laser and a plasma caster after bare fists, after a holstered 9mm and after a rifle, and again after a death: seen from the first client the gun is in both hands, standing and crouched. In the first client's log
+`weapon grip` of those shots gives a left hand near its grip, and `muzzle flash` a few degrees off the shot. A 9mm, a rifle and the fists look as before.
