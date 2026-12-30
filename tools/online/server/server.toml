@@ -195,7 +195,8 @@ item-hours = ''
 dropped-minutes = 30
 # The ash or goo pile of an NPC killed by an energy weapon lies this many real minutes, then
 # goes, seen or not (0: as long as the NPC's body). One with nothing left in it goes after a
-# minute; one whose NPC is back or was taken away goes at once.
+# minute; one whose NPC is back or was taken away goes at once. What was left in a pile goes
+# with it; one with a quest item waits for its NPC.
 ash-minutes = 10
 # NPCs and creatures placed in the world whose plugin gives them no Respawn (Easy Pete,
 # the named ones) come back all the same after unique-hours game hours, at their place:

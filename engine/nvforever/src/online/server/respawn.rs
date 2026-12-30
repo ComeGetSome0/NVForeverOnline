@@ -36,7 +36,8 @@
 //!   saw it lying (10; 0 leaves it until its NPC is back or taken away), one whose NPC has
 //!   nothing left after [`EMPTY_PILE_AFTER`], and one whose NPC is alive again or was taken
 //!   away (its body cleared, a script's `despawn`, a place reset) at the next round. Whoever
-//!   stands by, as with players' bodies (`life`).
+//!   stands by, as with players' bodies (`life`). What is left on the NPC goes with its pile
+//!   (the body itself is not seen), so one with a quest item waits for its NPC.
 //! - **Zones' levels** (`zone-level`): `min` (the default) gives a zone entered for the
 //!   first time its minimum level, not that of the player whose area loaded it; `first`
 //!   keeps the original's rule (`fnv_game::Game::zone_level_min`).
@@ -204,6 +205,7 @@ fn pile_goes(of: PileOf, lain: f32, minutes: f32) -> Option<&'static str> {
     match of {
         PileOf::Gone(_) => Some("its NPC is alive again or gone"),
         PileOf::Body { empty: true, .. } if lain >= EMPTY_PILE_AFTER => Some("nothing is left in it"),
+        PileOf::Body { quest: true, .. } => None,
         _ if minutes > 0.0 && lain >= minutes * 60.0 => Some("its time is over"),
         _ => None,
     }
@@ -466,13 +468,14 @@ mod tests {
 
     #[test]
     fn a_pile_goes_with_its_npc_once_emptied_or_after_its_minutes() {
-        let body = |empty| PileOf::Body { actor: FormId(0x0010_0000), empty };
+        let body = |empty| PileOf::Body { actor: FormId(0x0010_0000), empty, quest: false };
         assert!(pile_goes(PileOf::Gone(FormId(0x0010_0000)), 0.0, 10.0).is_some());
         assert!(pile_goes(body(true), EMPTY_PILE_AFTER - 1.0, 10.0).is_none());
         assert!(pile_goes(body(true), EMPTY_PILE_AFTER, 10.0).is_some());
         assert!(pile_goes(body(false), 599.0, 10.0).is_none());
         assert!(pile_goes(body(false), 600.0, 10.0).is_some());
         assert!(pile_goes(PileOf::Unknown, 600.0, 10.0).is_some());
+        assert!(pile_goes(PileOf::Body { actor: FormId(0x0010_0000), empty: false, quest: true }, 1.0e6, 10.0).is_none());
         // 0: as long as the body lies.
         assert!(pile_goes(body(false), 1.0e6, 0.0).is_none());
         assert!(pile_goes(PileOf::Gone(FormId(0x0010_0000)), 0.0, 0.0).is_some());

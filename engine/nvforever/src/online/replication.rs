@@ -240,6 +240,9 @@ pub(super) struct Repl {
     /// A guest's: the gone body parts of the host's actors as they are (`Value::Limbs`), set
     /// here after the parts that go now ([`dismember_in`](super::client::replication)).
     pub(crate) limbs_in: Vec<(u32, Vec<(i32, bool)>)>,
+    /// A guest's: the host's actors gone to ash or goo, or no longer (`Value::Ash`: culled,
+    /// its pile), to set here ([`ash_in`](super::client::replication)).
+    pub(crate) ash_in: Vec<(u32, bool, u32)>,
     /// A guest's: the destruction of the host's things (`Value::Damage`), and the stages they
     /// came to just now (`Effect::Broke`: before, after), to show here.
     pub(crate) damage_in: Vec<(u32, Option<repl::Damage>)>,
@@ -524,6 +527,12 @@ fn world_values(world: &fnv_sim::World, r: FormId) -> Option<Vec<Value>> {
 /// An actor's gone body parts as the stream carries them.
 fn limbs_value(gone: &[(i32, bool)]) -> Value {
     Value::Limbs { gone: gone.iter().filter_map(|&(l, exploded)| Some((i8::try_from(l).ok()?, exploded))).collect() }
+}
+
+/// Whether an actor is gone to ash or goo, and its pile, as the stream carries them.
+fn ash_value(g: &fnv_game::Game, r: FormId) -> Value {
+    let pile = g.extra.get(&r).and_then(|e| e.ash_pile).map_or(0, |p| p.0);
+    Value::Ash { culled: g.culled(r), pile }
 }
 
 /// A thing's destruction as the stream carries it.
@@ -1099,12 +1108,14 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
     // What the game holds beside the world, read once too (online-server.md §26.284): the
     // gone body parts of the drawn actors, and how far each damaged thing is destroyed
     // (a stage, not its damage: a burning car's changes every frame).
-    let (limbs, wrecks) = match script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) {
+    // And who of them is gone to ash (§26.311).
+    let (limbs, wrecks, ashes) = match script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) {
         Some(g) => {
             h.damaged.extend(g.damaged_refs());
             let limbs: HashMap<u32, Value> = h.host_npcs.iter().map(|n| (n.reference, limbs_value(&g.limbs_gone(FormId(n.reference))))).collect();
             let wrecks: Vec<(FormId, Value)> = h.damaged.iter().map(|&r| (r, damage_value(g.destruction_reached(r)))).collect();
-            (limbs, wrecks)
+            let ashes: HashMap<u32, Value> = h.host_npcs.iter().map(|n| (n.reference, ash_value(g, FormId(n.reference)))).collect();
+            (limbs, wrecks, ashes)
         }
         None => Default::default(),
     };
@@ -1136,7 +1147,7 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
         let _span = info_span!("replicate::players").entered();
         let (world, dirty, host_npcs, host_rest, left) = (&sim.world, &h.dirty, &h.host_npcs, &r.host_rest, &h.left);
         let dirty_refs: Vec<FormId> = dirty.iter().copied().filter(|&k| k != FormId::PLAYER_REF).collect();
-        let (answer, dead, levels, rolls, limbs, wrecks, changed, dirty_refs) = (&answer, &dead, &levels, &rolls, &limbs, &wrecks, &changed, &dirty_refs);
+        let (answer, dead, levels, rolls, limbs, wrecks, ashes, changed, dirty_refs) = (&answer, &dead, &levels, &rolls, &limbs, &wrecks, &ashes, &changed, &dirty_refs);
         let tick = |g: &mut GuestTick| {
             let (id, place, feet, yaw) = (g.id, g.place, g.feet, g.yaw);
             let shadow = &mut g.shadow;
@@ -1198,6 +1209,7 @@ fn host_side(online_state: &mut OnlineState, srepl: &mut crate::online::ServerRe
                 }
                 // The parts it lost, for who was not there when they went.
                 vals.extend(limbs.get(&n.reference).cloned());
+                vals.extend(ashes.get(&n.reference).cloned());
                 // Its body as it lies at rest here ([`corpses_out`]).
                 if let Some(p) = host_rest.get(&n.reference) {
                     vals.push(p.clone());
@@ -1466,6 +1478,7 @@ fn guest_side(commands: &mut Commands, online_state: &mut OnlineState, talk: Tal
                         match &c.value {
                             Value::Limbs { gone } => r.limbs_in.push((c.reference, gone.iter().map(|&(l, x)| (i32::from(l), x)).collect())),
                             Value::Damage(d) => r.damage_in.push((c.reference, *d)),
+                            Value::Ash { culled, pile } => r.ash_in.push((c.reference, *culled, *pile)),
                             _ => {}
                         }
                         // Dead on the host before, alive now: it came back (§26.28).
@@ -1752,8 +1765,9 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
             s.hostile = *hostile;
             changed
         }
-        // Laid down by [`corpses_in`]; put on the game's record by `dismember_in`, `broken_in`.
-        Value::Pose { .. } | Value::Limbs { .. } | Value::Damage(_) => false,
+        // Laid down by [`corpses_in`]; put on the game's record by `dismember_in`, `broken_in`,
+        // `ash_in`.
+        Value::Pose { .. } | Value::Limbs { .. } | Value::Damage(_) | Value::Ash { .. } => false,
         Value::Look { base, level, all_levels, rolls, worn } => {
             let s = slow.entry(c.reference).or_default();
             (s.base, s.level, s.all_levels, s.rolls) = (*base, *level, *all_levels, *rolls);
@@ -1860,7 +1874,7 @@ pub(in crate::online) fn apply_world(w: &mut fnv_sim::World, rf: FormId, value: 
             }
         }
         // An actor's slow state: not the world's ([`apply`]).
-        Value::Life { .. } | Value::Anim { .. } | Value::Pose { .. } | Value::Look { .. } | Value::Limbs { .. } | Value::Damage(_) => false,
+        Value::Life { .. } | Value::Anim { .. } | Value::Pose { .. } | Value::Look { .. } | Value::Limbs { .. } | Value::Damage(_) | Value::Ash { .. } => false,
     }
 }
 
@@ -2179,6 +2193,7 @@ fn comp_name(c: u8) -> &'static str {
         comp::ITEM => "item",
         comp::LIMBS => "limbs",
         comp::DAMAGE => "damage",
+        comp::ASH => "ash",
         _ => "?",
     }
 }

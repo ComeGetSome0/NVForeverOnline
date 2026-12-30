@@ -40,8 +40,9 @@ pub enum CritEffect {
 /// What a lying pile is of ([`Game::ash_piles_lying`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PileOf {
-    /// A dead actor that is still in the world, with nothing left on it (`empty`) or not.
-    Body { actor: FormId, empty: bool },
+    /// A dead actor that is still in the world, with nothing left on it (`empty`) or not, or
+    /// with a quest item (`quest`).
+    Body { actor: FormId, empty: bool, quest: bool },
     /// An actor that is alive again, taken away, or has another pile.
     Gone(FormId),
     /// Nobody known: a script placed it, or its actor was made anew without it.
@@ -64,11 +65,39 @@ impl Game<'_> {
                 let body = self.world.peek(actor).filter(|b| !b.deleted());
                 let its = self.extra.get(&actor).and_then(|e| e.ash_pile) == Some(pile);
                 Some((pile, match body {
-                    Some(b) if its && self.is_dead(actor) => PileOf::Body { actor, empty: b.inventory.as_ref().is_some_and(|i| i.is_empty()) },
+                    Some(b) if its && self.is_dead(actor) => PileOf::Body { actor, empty: b.inventory.as_ref().is_some_and(|i| i.is_empty()), quest: self.holds_quest_item(actor) },
                     _ => PileOf::Gone(actor),
                 }))
             })
             .collect()
+    }
+
+    /// A player's game on a server: `actor` is gone to ash or goo as in the server's world
+    /// (`culled`) or not, and `pile` lies for it (online-server.md §26.311). Which of the two
+    /// it was is the pile's look alone; the stage kept is DisintegrateEnd. Whether it changed
+    /// anything.
+    pub fn set_ash(&mut self, actor: FormId, culled: bool, pile: Option<FormId>) -> bool {
+        let was = self.culled(actor);
+        let old = self.extra.get(&actor).and_then(|e| e.ash_pile);
+        if (was, old) == (culled, pile) {
+            return false;
+        }
+        let e = self.extra.entry(actor).or_default();
+        e.ash_pile = pile;
+        if was != culled {
+            e.critical_stage = if culled { crate::functions::CRITICAL_DISINTEGRATE_END } else { 0 };
+            self.script_looks.critical_changed.push(actor);
+        }
+        if old != pile {
+            // Its old pile's reference may be another's pile by now.
+            if let Some(e) = old.and_then(|o| self.extra.get_mut(&o)).filter(|e| e.ash_pile_source == Some(actor)) {
+                e.ash_pile_source = None;
+            }
+            if let Some(p) = pile {
+                self.extra.entry(p).or_default().ash_pile_source = Some(actor);
+            }
+        }
+        true
     }
 
     /// Take `pile` away, on the screen too. Its actor stays as it is, with no pile.

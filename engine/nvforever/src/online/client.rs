@@ -51,9 +51,9 @@ pub(super) fn add(app: &mut App) {
         // The server's NPCs' health, for the bars over their heads here (`world_marks`).
         .add_systems(Update, npc_health_heard.after(replication::replicate))
         // The server's NPCs that came back are made anew here (`respawned_npcs`, §26.28).
-        .add_systems(Update, respawned_npcs.after(replication::replicate))
+        .add_systems(Update, respawned_npcs.after(replication::replicate).after(replication::ash_in))
         .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
-        .add_systems(Update, (replication::dismember_in, replication::broken_in, replication::grass_fire_in).after(replication::replicate))
+        .add_systems(Update, (replication::dismember_in, replication::broken_in, replication::ash_in, replication::grass_fire_in).after(replication::replicate))
         // The bodies that fall in the server's world and in the other players' games fall
         // here as there, and lie as they lie there; this player's own is told
         // (`falls`, §26.305).

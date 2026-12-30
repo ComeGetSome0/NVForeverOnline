@@ -354,7 +354,8 @@ impl Game<'_> {
         self.world.peek(r).is_some_and(|s| !self.world.container_respawns(s.base)) && self.container_refills(r)
     }
 
-    fn holds_quest_item(&self, r: FormId) -> bool {
+    /// Whether `r` holds a quest item now.
+    pub(crate) fn holds_quest_item(&self, r: FormId) -> bool {
         self.world.peek(r).and_then(|s| s.inventory.as_ref()).is_some_and(|inv| inv.iter().any(|(f, n)| n > 0 && self.world.is_quest_item(f)))
     }
 

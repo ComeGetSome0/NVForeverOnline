@@ -221,3 +221,24 @@ fn lying_piles_are_told_with_their_bodies_and_cleared() {
     let lone = g.world.place(FormId(ASH), cell, pos, [0.0; 3], 1).unwrap();
     assert_eq!(g.ash_piles_lying(), vec![(lone, PileOf::Unknown)]);
 }
+
+/// A player's game is told by its server that a body is gone to ash (online-server.md
+/// §26.311): the body is culled and its pile opens it; told that it is not, both end.
+#[test]
+fn a_body_is_ash_as_the_server_says() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert!(g.kill(RAIDER_REF, None));
+    let pile = FormId(0xFF00_1234);
+    assert!(g.set_ash(RAIDER_REF, true, Some(pile)));
+    assert!(!g.set_ash(RAIDER_REF, true, Some(pile)), "once");
+    assert!(g.culled(RAIDER_REF));
+    assert_eq!(g.ash_pile_source(pile), Some(RAIDER_REF));
+    // The pile's time is over: the body stays unseen.
+    assert!(g.set_ash(RAIDER_REF, true, None));
+    assert!(g.culled(RAIDER_REF));
+    assert_eq!(g.ash_pile_source(pile), None);
+    assert!(g.set_ash(RAIDER_REF, false, None));
+    assert!(!g.culled(RAIDER_REF));
+    assert!(!g.set_ash(RAIDER_REF, false, None));
+}

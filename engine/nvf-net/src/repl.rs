@@ -1000,7 +1000,8 @@ pub mod comp {
     pub const POSE: u8 = 9;
     pub const LIMBS: u8 = 10;
     pub const DAMAGE: u8 = 11;
-    pub const COUNT: usize = 12;
+    pub const ASH: u8 = 12;
+    pub const COUNT: usize = 13;
 }
 
 /// A component's value.
@@ -1046,6 +1047,9 @@ pub enum Value {
     /// damaged above every stage), whether it is destroyed and whether it burns; `None`:
     /// whole (§26.284).
     Damage(Option<Damage>),
+    /// Whether an actor's body is gone to ash or goo (`culled`: not drawn, not solid), and
+    /// the pile that lies for it (0: none), which is searched in its stead (§26.311).
+    Ash { culled: bool, pile: u32 },
 }
 
 /// [`Value::Damage`] of a thing that has taken any.
@@ -1105,6 +1109,7 @@ impl Value {
             Value::Pose { .. } => comp::POSE,
             Value::Limbs { .. } => comp::LIMBS,
             Value::Damage(_) => comp::DAMAGE,
+            Value::Ash { .. } => comp::ASH,
         }
     }
 
@@ -1171,6 +1176,10 @@ impl Value {
                 None => b.push(0),
                 Some(d) => b.extend_from_slice(&[1 | u8::from(d.destroyed) << 1 | u8::from(d.burning) << 2, d.stages]),
             },
+            Value::Ash { culled, pile } => {
+                b.push(u8::from(*culled));
+                b.extend_from_slice(&pile.to_le_bytes());
+            }
             Value::Pose { bones } => {
                 let n = bones.len().min(MAX_POSE_BONES);
                 b.push(n as u8);
@@ -1245,6 +1254,7 @@ impl Value {
                 }
                 Value::Limbs { gone: (0..n).map(|_| Some((r.u8()? as i8, r.u8()? != 0))).collect::<Option<Vec<_>>>()? }
             }
+            comp::ASH => Value::Ash { culled: r.u8()? != 0, pile: r.u32()? },
             comp::DAMAGE => {
                 let f = r.u8()?;
                 Value::Damage(if f & 1 == 0 { None } else { Some(Damage { stages: r.u8()?, destroyed: f & 2 != 0, burning: f & 4 != 0 }) })
@@ -3479,6 +3489,8 @@ mod tests {
             Change { reference: 0xC, value: Value::Damage(Some(Damage { stages: 3, destroyed: true, burning: false })) },
             Change { reference: 0xC, value: Value::Damage(Some(Damage { stages: 0, destroyed: false, burning: true })) },
             Change { reference: 0xC, value: Value::Damage(None) },
+            Change { reference: 0xD, value: Value::Ash { culled: true, pile: 0xFF00_0004 } },
+            Change { reference: 0xD, value: Value::Ash { culled: false, pile: 0 } },
         ]
     }
 
