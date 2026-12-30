@@ -290,7 +290,13 @@ const ZONES_EVERY: f32 = 0.5;
 struct UsesHeard {
     named: Vec<(String, String)>,
     by: BTreeMap<u32, Vec<(String, String)>>,
+    /// Who used one lately, and when: what the use asks for reads their skills (`view`).
+    lately: Vec<(SessionId, f32)>,
 }
+
+/// Seconds a player's skills stay in the view after a thing was used: the event may wait
+/// for a later frame's turn.
+const USED_LATELY: f32 = 5.0;
 
 /// The scripts on the server (module notes): a non-`Send` resource.
 #[derive(Default)]
@@ -531,7 +537,7 @@ pub(in crate::online) fn scripts_server(
         let bet = nvf_lua::Bet { game: game.trim_start_matches("the ").to_string(), against: against.into(), item: edid(&rt.game, FormId(w.item)), stake: if change < 0 { -change } else { staked }, place };
         host.emit(Event::Casino { who, bet, won: (change > 0).then_some(change) });
     }
-    uses(host, &mut scripts.uses, online_state, &sessions, sim, rt);
+    uses(host, &mut scripts.uses, online_state, &sessions, sim, rt, now);
     // Quest rules on the game, and what came of them.
     quests(host, &mut scripts.rules_set, online_state, &sessions, rt, real);
 
@@ -543,7 +549,7 @@ pub(in crate::online) fn scripts_server(
     let hooked = gating || nvf_lua::HOOKS.iter().any(|h| host.hooks(h));
     if host.wants(&clock, game_hour) || (hooked && now - scripts.last_view >= VIEW_EVERY) || now - scripts.last_view >= if scripts.zones.named.is_empty() { 1.0 } else { ZONES_EVERY } {
         scripts.last_view = now;
-        let mut view = view(online_state, &sessions, chars, factions.as_deref(), sim, rt, game_hour);
+        let mut view = view(online_state, &sessions, chars, factions.as_deref(), sim, rt, (game_hour, &scripts.uses.lately));
         view.characters = chars.characters.banks.names_shared();
         if host.permitted("bank") {
             view.balances = chars.characters.banks.accounts().filter(|a| a.1 != 0 && chars.characters.banks.known(a.0)).collect();
@@ -699,7 +705,8 @@ pub(in crate::online) fn scripts_server(
 /// What the players used by hand (§26.303): each package hears of the things it named
 /// (`nvf.world.use`) and of its own tagged spawns, once the server has seen that the
 /// player's body lives and is within reach of it.
-fn uses(host: &mut nvf_lua::Host, heard_by: &mut UsesHeard, online_state: &OnlineState, sessions: &Sessions, sim: &nvf_play::sim::SimState, rt: &nvf_play::script::Runtime) {
+fn uses(host: &mut nvf_lua::Host, heard_by: &mut UsesHeard, online_state: &OnlineState, sessions: &Sessions, sim: &nvf_play::sim::SimState, rt: &nvf_play::script::Runtime, at: f32) {
+    heard_by.lately.retain(|(_, t)| at - t < USED_LATELY);
     let heard = PENDING_USES.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
     if heard.is_empty() {
         return;
@@ -727,6 +734,7 @@ fn uses(host: &mut nvf_lua::Host, heard_by: &mut UsesHeard, online_state: &Onlin
             info!("lua: {} says it used {r:08X}, not taken: {why}", w.name);
             continue;
         }
+        heard_by.lately.push((s, at));
         info!("lua: {} used {r:08X} ({})", w.name, hear.iter().map(|(p, n, t)| format!("{p}: {n}{t}")).collect::<Vec<_>>().join(", "));
         for (package, name, tag) in hear {
             host.emit(Event::Use { who: w.clone(), package, reference: r, name, tag });
@@ -934,7 +942,7 @@ const VALUES: [(&str, u16); 20] = {
 };
 
 /// The frame's view of the world (module notes).
-fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::online::ServerCharacters, factions: Option<&super::factions::Factions>, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, game_hour: f32) -> nvf_lua::View {
+fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::online::ServerCharacters, factions: Option<&super::factions::Factions>, sim: &mut nvf_play::sim::SimState, rt: &mut nvf_play::script::Runtime, (game_hour, lately): (f32, &[(SessionId, f32)])) -> nvf_lua::View {
     let mut players = Vec::new();
     let talking = rt.game.personal_talkers();
     for e in sessions.iter().filter(|e| e.closing.is_none() && e.name.is_some()) {
@@ -953,8 +961,8 @@ fn view(online_state: &OnlineState, sessions: &Sessions, chars: &mut crate::onli
             nvf_net::net::Place::Interior(c) => c,
             nvf_net::net::Place::Exterior(w) => w,
         });
-        // What a talk's answers may ask for (`p:av`).
-        let values: BTreeMap<String, f32> = match p.actor.filter(|a| talking.contains(a) && sim.world.peek(*a).is_some()) {
+        // What a talk's answers, and a thing used (§26.303), may ask for (`p:av`).
+        let values: BTreeMap<String, f32> = match p.actor.filter(|a| (talking.contains(a) || lately.iter().any(|(l, _)| *l == s)) && sim.world.peek(*a).is_some()) {
             Some(a) => nvf_play::script::with_world(rt, sim, |rt| VALUES.iter().filter_map(|(n, c)| Some((n.to_string(), fnv_game::functions::actor_value(&mut rt.game, a, *c).ok()? as f32))).collect()),
             None => BTreeMap::new(),
         };
