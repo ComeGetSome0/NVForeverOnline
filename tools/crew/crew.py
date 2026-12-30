@@ -66,7 +66,7 @@ class Member:
         self.name, self.calls = who["name"], [who["name"].lower()] + [c.lower() for c in who.get("calls", [])]
         self.female = who.get("female", False)
         self.wear = who.get("gives", [])
-        self.place = PLACES[i % len(PLACES)]
+        self.place = PLACES[(i + crew.cfg.get("first-place", 0)) % len(PLACES)]
         self.home = crew.homes / self.name
         self.b = self.proc = None
         self.o = {}
@@ -471,7 +471,9 @@ class Crew:
         self.cfg = tomllib.loads(Path(path).read_text(encoding="utf-8"))
         base = Path(path).resolve().parent
         self.game = Path(self.cfg.get("game") or base)
-        self.homes, self.orders = base / "members", base / "orders.txt"
+        self.homes, self.orders = base / "members", base / self.cfg.get("orders", "orders.txt")
+        # A second crew beside this one: its members' names, so their orders are not taken for everybody's.
+        self.others = [c.lower() for c in self.cfg.get("others", [])]
         self.bosses = [b.lower() for b in self.cfg["bosses"]]
         self.members = [Member(self, i, who, self.cfg.get("first-port", 7810) + i) for i, who in enumerate(self.cfg["member"])]
         self.lines, self.lock = {}, threading.Lock()
@@ -497,6 +499,8 @@ class Crew:
         t = text.lower()
         members = [m for m in self.members if m.ready]
         named = [m for m in members if any(re.search(rf"(?<!\w){re.escape(c)}(?!\w)", t) for c in m.calls)]
+        if not named and any(re.search(rf"(?<!\w){re.escape(c)}(?!\w)", t) for c in self.others):
+            return
         to = named or members
         if not to:
             return
@@ -567,6 +571,9 @@ class Crew:
                 if line.strip():
                     self.take(line.strip())
                 elif not line:
+                    # Emptied under us (another crew started beside it): from its start again.
+                    if path.stat().st_size < f.tell():
+                        f.seek(0)
                     time.sleep(0.2)
 
     def numpad(self):

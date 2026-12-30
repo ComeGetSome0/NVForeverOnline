@@ -16174,3 +16174,6 @@ made this way.
 
 **Open.** Near chat carries 3000 units, so a member farther off does not hear an order (the numpad and the console reach it). A walk ends as stuck when another player stands in a narrow gateway. A server registers three accounts an hour from one
 address, so five new members take two goes. Each member takes about 2 GB of memory.
+
+**The first filming** (2026-12-30, live server): four members and four agents for some 45 minutes. One who came later ran in a crew of their own beside the first (`orders`, `others` and `first-place` in the settings keep the two apart, `orders` of a member tells
+`play.py` which file). That start emptied the shared `orders.txt` under the first crew, which then heard no more lines from it: fixed, checked only on a file.

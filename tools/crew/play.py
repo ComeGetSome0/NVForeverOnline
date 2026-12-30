@@ -21,7 +21,7 @@ def main():
     members = tomllib.loads((HERE / "crew.toml").read_text(encoding="utf-8"))
     i = [m["name"].lower() for m in members["member"]].index(name.lower())
     if what == "order":
-        with open(HERE / "orders.txt", "a", encoding="utf-8") as f:
+        with open(HERE / members["member"][i].get("orders", "orders.txt"), "a", encoding="utf-8") as f:
             f.write(f"{members['member'][i]['name']} {rest[0]}\n")
         return
     b = Bridge(members.get("first-port", 7810) + i)
