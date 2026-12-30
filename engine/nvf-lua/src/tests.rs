@@ -1807,7 +1807,7 @@ fn a_quest_with_an_item_of_the_editor_s_waits_for_the_restart() {
     h.emit(Event::Dialogue { who: ann.clone(), topic: "MPFindDone".into(), speaker: sunny });
     h.tick(clock(4.0), 8.0);
     let a = acts(&mut h);
-    assert!(a.contains(&Action::Notify { session: 7, text: "Reward: Old key".into() }), "{a:?} {:?}", h.take_log());
+    assert!(a.contains(&Action::Tell { session: 7, text: "Reward: Old key".into() }), "{a:?} {:?}", h.take_log());
 }
 
 /// A quest drawn as nodes (§26.266) by lib/graph.luau: talked through before it is taken,

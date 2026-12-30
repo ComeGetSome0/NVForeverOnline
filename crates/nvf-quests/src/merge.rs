@@ -250,19 +250,19 @@ mod tests {
         theirs.npcs.get_mut(&k).unwrap().body.as_mut().unwrap().items = vec![crate::model::Carried { edid: edid.clone(), plugin: crate::plugin::NAME.into(), form: 0, count: 1 }];
         theirs.rows.insert((Sort::Loot, "box".into()), Row::with(&[("items", &["MPEItem_letter 1-2 50%", "Caps001 5"])]));
         assert_eq!(theirs.by_item(&id).count(), 3);
-        assert_eq!(theirs.rename_item(&id, "Старое письмо"), "staroe_pismo");
-        assert_eq!((theirs.by_item(&id).count(), theirs.by_item("staroe_pismo").count()), (0, 3));
-        assert_eq!(theirs.rows.values().next().unwrap().list("items"), ["MPEItem_staroe_pismo 1-2 50%", "Caps001 5"]);
+        assert_eq!(theirs.rename_item(&id, "Старое письмо"), "staroe_pis_mo");
+        assert_eq!((theirs.by_item(&id).count(), theirs.by_item("staroe_pis_mo").count()), (0, 3));
+        assert_eq!(theirs.rows.values().next().unwrap().list("items"), ["MPEItem_staroe_pis_mo 1-2 50%", "Caps001 5"]);
         // Sent in a file with the quest that asks for it.
         let sent = toml::to_string(&crate::model::Bundle::of(&theirs, ["a"])).unwrap();
         let mut third = Book::default();
         crate::model::Bundle::read(&sent).unwrap().put(&mut third, "a");
-        assert!(third.items["staroe_pismo"].same_as(&theirs.items["staroe_pismo"]));
+        assert!(third.items["staroe_pis_mo"].same_as(&theirs.items["staroe_pis_mo"]));
         // Two authors' items with one number get their own.
-        let form = third.items["staroe_pismo"].form;
+        let form = third.items["staroe_pis_mo"].form;
         third.quests.get_mut("a").unwrap().form = form;
-        assert_eq!(third.settle_forms(), ["staroe_pismo"]);
-        assert_ne!(third.items["staroe_pismo"].form, form);
+        assert_eq!(third.settle_forms(), ["staroe_pis_mo"]);
+        assert_ne!(third.items["staroe_pis_mo"].form, form);
     }
 
     #[test]

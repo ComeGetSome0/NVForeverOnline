@@ -230,9 +230,9 @@ mod tests {
         a.picked(For::Looks, &e("FakeNote", "Note", 7));
         let id = a.shown_item().unwrap();
         let q = &a.book.quests["quest"];
-        assert_eq!((id.as_str(), q.item.as_str(), &q.item_name), ("pismo", "MPEItem_pismo", &Words::new("", "Письмо")));
+        assert_eq!((id.as_str(), q.item.as_str(), &q.item_name), ("pis_mo", "MPEItem_pis_mo", &Words::new("", "Письмо")));
         a.rules.on = false;
-        a.book.rows.insert((Sort::Loot, "box".into()), Row::with(&[("items", &["MPEItem_pismo 1"])]));
+        a.book.rows.insert((Sort::Loot, "box".into()), Row::with(&[("items", &["MPEItem_pis_mo 1"])]));
         assert_eq!(a.item_users(&id).len(), 2);
         // It takes its name's id as it is saved, wherever it is used, and keeps it from then on.
         a.book.items.get_mut(&id).unwrap().name = Words::new("Old letter ", "");
