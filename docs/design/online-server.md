@@ -16171,3 +16171,34 @@ batch); no game, server or editor was run.
 **For the batch's live check**: the tests of `nvf-net`, `nvf-quests`, `nvf-editor` and `nvf-lua`. In the editor "Quest: use a thing (nodes)": a terminal of the game's by a click in "World", a switch put at a point, a skill, a spare part taken for each; publish. In the game: the
 words of refusal below the skill; each thing counts once and takes its part once, pressed twice fast; the map's mark goes on to the next; a locked door before and after its lock; a container through Quick Loot and through its own window, empty too; the switch is there after a
 restart. A party of two. A client with the quest not taken uses them: nothing. A client of protocol 215 is turned away in words.
+### 26.304 A place entered by using something: vault doors' panels, the lifts (2026-12-29, claude/project-thread-a7ls77)
+
+The owner, 2026-12-29: the places that ask for something to be activated cannot be entered, Vault 3 for one.
+
+**Why** [from the owner's client log of 2026-12-28, the code and FalloutNV.esm]: Vault 3's door says it is opened from elsewhere, and the panel beside it (0x00176AAE) opens it in two steps. Its OnActivate pulls the handle, and its GameMode waits for the handle and has the
+door activated by the player. A guest's game runs OnActivate of what its player uses, but no world reference's GameMode (`Game::world_logic_off`), and the server is not told of the use. The log has the first step and nothing after it: "its script's OnActivate ran", the
+handle's 0.67 s, and the player walks away. It is not the locks of 26.244: neither the door nor the panel has one.
+
+**What else is built so** [observed, by reading every placed script with an OnActivate and a GameMode in FalloutNV.esm and the DLCs]:
+
+- the panels of Vault 3 (outside, and the two inside: there was no way out either), of Vault 11 and of Vault 19 (gear doors in place);
+- the lifts of Vault 22, Gomorrah and the Lucky 38: OnActivate lists the floors, GameMode reads the button and moves the player;
+- in the DLCs the Sink's computer and jukebox, ED-E's commissary, the Sierra Madre vault's terminal and a gas valve of its suites.
+
+**What was done** (the players' game; `fnv_game::online::trips`)
+
+- A thing whose GameMode moves the player, or has something activated by the player, goes on running its script in the game of the player who used it by hand: 30 s, and as long as its list of floors is unanswered. Found from the scripts, not from a list, so a mod's lift works too.
+- Not if that GameMode also moves a quest on or kills someone (REPCONN's launch, the explosives of Vault 19, the way out of the Sierra Madre): that is the world's story, the server's. Nor an actor's script.
+- A gear door opened in place is told to the server as a door the player used, so it opens for everyone; the server checks its reach (600 units) and its lock as for any door.
+- In combat such a panel or lift says so and does nothing, as a door to another place does (26.223).
+
+The server needed no change: it takes the player's arrival by the door (`Passages::way`, unlocked and within 1200 units) or as a script's move to a marker some script moves the player to. Protocol **215** and schema **17** are unchanged. Only the players' game needs the build.
+
+**Known, not changed**: the Lucky 38's lifts still ask for the main quest's stage at every floor but the lounge, and the server's players have no such quest. Buttons that open something without moving the player stay as they were: the Bison Steve's lift, the junction
+box 0x001340E4, REPCONN headquarters' security doors. A lift used in combat by a changed game is not refused by the server, as before.
+
+**Checked**: clippy (`-D warnings`, all targets, release) of `fnv-script`, `fnv-game`, `nvf-play` and `nvforever`; the rule was tried on the compiled scripts of FalloutNV.esm and the DLCs and picks those listed above. Tests written and not run (they are the batch's): `fnv-game`'s `online_trips` (4).
+Nothing was run live.
+
+**For the batch's live check**: Vault 3 by its panel, in and out again; Vault 19's and Vault 11's gear doors, seen open by a second player; a lift of Vault 22 and one of Gomorrah to two floors, once with the list left open for a minute; the panel of Vault 3 within 10 s of a hit: refused in words.
+In the server's log no `move refused` and no "The server moved you back".

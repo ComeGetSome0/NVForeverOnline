@@ -284,10 +284,16 @@ impl Game<'_> {
             self.guest_own_refs.clear();
             return Vec::new();
         }
-        self.guest_own_refs.retain(|_, left| {
-            *left -= dt as f32;
+        // One whose list of choices is open waits for the answer (a lift's floors,
+        // `crate::online::trips`).
+        let mut own = std::mem::take(&mut self.guest_own_refs);
+        own.retain(|&r, left| {
+            if !self.box_waits_for(r) {
+                *left -= dt as f32;
+            }
             *left > 0.0
         });
+        self.guest_own_refs = own;
         self.guest_own_refs.keys().copied().filter(|&r| self.present(r)).collect()
     }
 

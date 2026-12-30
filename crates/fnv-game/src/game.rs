@@ -1934,7 +1934,8 @@ pub struct Game<'a> {
     /// FalloutNV.esm VUltraLuxeInteriorDoorSCRIPT, VGenericTimerSCRIPT nEvent 10].
     pub guest_own_quests: BTreeSet<FormId>,
     /// An online guest's: the references whose object script its own dialogue line set
-    /// going (a doctor's, `crate::online::services`), with the seconds left that it runs
+    /// going (a doctor's, `crate::online::services`) or that its player used (a lift, a
+    /// vault door's panel, `crate::online::trips`), with the seconds left that it runs
     /// here, as a world reference's script otherwise does not on a guest.
     pub guest_own_refs: BTreeMap<FormId, f32>,
     /// An online guest's: inside a script of its own dialogue line or of a reference in
@@ -1947,6 +1948,9 @@ pub struct Game<'a> {
     /// An online server's player's: the items of its own that took themselves away
     /// (`crate::online::unpack`).
     pub(crate) unpacked: Vec<FormId>,
+    /// An online guest's: the doors its player's device opened or closed in place
+    /// (`crate::online::trips`).
+    pub(crate) trip_doors: Vec<FormId>,
     /// The doctors of the load order, found once (`crate::online::services`).
     pub(crate) doctor_services: std::sync::OnceLock<crate::online::services::Services>,
     /// An online session: nothing this player opens holds the world (owner, 2026-11-10:
@@ -3181,6 +3185,7 @@ impl<'a> Game<'a> {
             guest_own_quests: BTreeSet::new(),
             guest_own_refs: BTreeMap::new(),
             guest_service: 0,
+            trip_doors: Vec::new(),
             care_line: None,
             cares: Vec::new(),
             unpacked: Vec::new(),
@@ -7086,6 +7091,10 @@ impl<'a> Game<'a> {
                 // OnActivate set was read on the next line of the script that called
                 // `Activate player 1`, `L5.quest.ref_activation`].
                 let ran = self.ref_event(target, event::ON_ACTIVATE, Some(Value::Ref(actor.0)), Some(actor));
+                // An online guest's lift or vault door panel (`crate::online::trips`).
+                if ran && mode == ActMode::Hand && actor == FormId::PLAYER_REF {
+                    self.note_trip(target);
+                }
                 Ok(serde_json::json!({"result": "script", "ran": ran}))
             }
             // DisableScriptedActivate holds the default action (`crate::nvse_jam`).
@@ -7301,6 +7310,7 @@ impl<'a> Game<'a> {
                 }
             }
             Outcome::Teleported { cell, pos, .. } => self.note_relocated(actor, cell, pos),
+            Outcome::DoorToggled { .. } if actor == FormId::PLAYER_REF => self.note_trip_door(target),
             // A placed mine disarmed by the player gives its XP (`crate::experience`).
             Outcome::Disarmed { .. } if actor == FormId::PLAYER_REF => {
                 self.count_stat(crate::misc_stats::MINES_DISARMED, 1.0);

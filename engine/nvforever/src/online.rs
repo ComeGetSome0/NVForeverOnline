@@ -3610,8 +3610,12 @@ fn share_doors(
     time: Res<Time>,
     doors: Option<Res<nvf_play::doors::Doors>>,
     sim: Option<ResMut<nvf_play::sim::SimState>>,
+    script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut used: MessageReader<nvf_play::world_sounds::Activated>,
 ) {
+    // The doors a vault door's panel its player used opened or closed in place
+    // (`fnv_game::online::trips`, §26.304): that player's doing too.
+    let by_panel = script.filter(|s| s.rt.as_ref().is_some_and(|rt| rt.game.is_remote_client)).and_then(|mut s| s.rt.as_mut().map(|rt| rt.game.take_trip_doors())).unwrap_or_default();
     let crepl = &mut *crepl;
     let vet = &mut *vet;
     let srepl = &mut *srepl;
@@ -3631,8 +3635,8 @@ fn share_doors(
         return;
     };
     let is_host = link.is_host();
-    for u in used.read() {
-        online_state.door_used.insert(u.reference, now);
+    for r in used.read().map(|u| u.reference).chain(by_panel.iter().map(|d| d.0)) {
+        online_state.door_used.insert(r, now);
     }
     online_state.door_used.retain(|_, at| now - *at < DOOR_HELD);
     let checked = is_host;
