@@ -7,7 +7,7 @@ use crate::common;
 
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
-use fnv_game::ash_piles::CritEffect;
+use fnv_game::ash_piles::{CritEffect, PileOf};
 use fnv_game::functions::Ctx;
 use fnv_game::game::{ActMode, Game, GameConfig};
 use fnv_game::trace::EventKind;
@@ -193,4 +193,31 @@ fn the_default_pile_is_ash() {
     let pile = g.extra[&RAIDER_REF].ash_pile.unwrap();
     assert_eq!(g.world.peek(pile).unwrap().base, FormId(ASH));
     assert_eq!(g.misc_stat(fnv_game::misc_stats::DISINTEGRATIONS), 0.0);
+}
+
+/// An online server clears piles (online-server.md §26.311): each is told with its body, and
+/// one whose body was taken away as gone.
+#[test]
+fn lying_piles_are_told_with_their_bodies_and_cleared() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert!(g.kill(RAIDER_REF, Some(P)));
+    let pile = g.attach_ash_pile(RAIDER_REF, 1).unwrap();
+    assert!(matches!(g.ash_piles_lying()[..], [(p, PileOf::Body { actor: RAIDER_REF, .. })] if p == pile));
+    // Cleared: the body stays, with no pile, and may leave another.
+    assert!(g.clear_ash_pile(pile));
+    assert!(g.world.peek(pile).unwrap().deleted());
+    assert_eq!(g.extra[&RAIDER_REF].ash_pile, None);
+    assert!(g.is_dead(RAIDER_REF));
+    assert!(g.ash_piles_lying().is_empty());
+    let next = g.attach_ash_pile(RAIDER_REF, 2).unwrap();
+    // The body taken away: its pile is nobody's.
+    g.world.set_deleted(RAIDER_REF, true).unwrap();
+    assert_eq!(g.ash_piles_lying(), vec![(next, PileOf::Gone(RAIDER_REF))]);
+    assert!(g.clear_ash_pile(next));
+    // One made by a script, of no actor.
+    let s = g.world.peek(next).unwrap();
+    let (cell, pos) = (s.cell, s.pos);
+    let lone = g.world.place(FormId(ASH), cell, pos, [0.0; 3], 1).unwrap();
+    assert_eq!(g.ash_piles_lying(), vec![(lone, PileOf::Unknown)]);
 }

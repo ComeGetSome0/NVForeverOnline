@@ -980,6 +980,10 @@ struct Args {
     /// before it goes, when no player sees it (0: never).
     #[arg(long, requires = "server", default_value_t = online::respawn::DEFAULT_DROPPED_MINUTES)]
     respawn_dropped_minutes: f32,
+    /// Online server (§26.311): real minutes the ash or goo pile of a disintegrated NPC lies
+    /// before it goes, seen or not (0: as long as the NPC's body).
+    #[arg(long, requires = "server", default_value_t = online::respawn::DEFAULT_ASH_MINUTES)]
+    respawn_ash_minutes: f32,
     /// Online server (§26.29): game hours the body of an NPC that will not come back lies
     /// before it goes with what it carries, when no player sees it (0: never).
     #[arg(long, requires = "server", value_parser = respawn_hours, default_value_t = online::respawn::DEFAULT_CORPSE_HOURS)]
@@ -2034,6 +2038,7 @@ fn main() -> AppExit {
             items: args.respawn_items == "on",
             item_hours: args.respawn_item_hours,
             dropped_minutes: args.respawn_dropped_minutes.max(0.0),
+            ash_minutes: args.respawn_ash_minutes.max(0.0),
             corpse_hours: args.respawn_corpse_hours,
             unique: args.respawn_unique == "on",
             unique_hours: args.respawn_unique_hours,
@@ -2051,10 +2056,11 @@ fn main() -> AppExit {
             if respawn.zone_min { "minimum" } else { "first player's" }
         );
         eprintln!(
-            "server: taken items come back: {}; NPCs without Respawn come back: {}; dropped items go after {} min (0: never); bodies that stay dead go after {} h (0: never)",
+            "server: taken items come back: {}; NPCs without Respawn come back: {}; dropped items go after {} min (0: never); ash piles after {} min (0: with their NPC); bodies that stay dead go after {} h (0: never)",
             if respawn.items { format!("on, after {} h", h(respawn.item_hours)) } else { "off".into() },
             if respawn.unique { format!("on, after {} h", respawn.unique_hours) } else { "off".into() },
             respawn.dropped_minutes,
+            respawn.ash_minutes,
             respawn.corpse_hours
         );
         std::env::set_var(online::UNLOCK_ENV, &args.unlock);

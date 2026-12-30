@@ -12,6 +12,9 @@
 //! - `AttachAshPile [type]` places the pile activator at the actor ([`Game::attach_ash_pile`]);
 //!   activating the pile opens the dead actor's inventory (the engine's activation,
 //!   [`Game::ash_pile_source`]; §3).
+//! - An online server takes the piles away again ([`Game::ash_piles_lying`],
+//!   [`Game::clear_ash_pile`]; online-server.md §26.311). In the original's rules here a pile
+//!   lies until its actor is alive again.
 
 use crate::game::Game;
 use fnv_sim::FormId;
@@ -34,7 +37,52 @@ pub enum CritEffect {
     NotApplied,
 }
 
+/// What a lying pile is of ([`Game::ash_piles_lying`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PileOf {
+    /// A dead actor that is still in the world, with nothing left on it (`empty`) or not.
+    Body { actor: FormId, empty: bool },
+    /// An actor that is alive again, taken away, or has another pile.
+    Gone(FormId),
+    /// Nobody known: a script placed it, or its actor was made anew without it.
+    Unknown,
+}
+
 impl Game<'_> {
+    /// The ash and goo piles made at run time that lie in the world, and what each is of:
+    /// those AttachAshPile left, by their link, and any other of the two pile activators.
+    /// One a plugin places is not among them.
+    pub fn ash_piles_lying(&self) -> Vec<(FormId, PileOf)> {
+        let bases = [self.ash_pile_base(1), self.ash_pile_base(2)];
+        self.world
+            .non_actor_created()
+            .filter(|(_, s)| !s.deleted())
+            .filter_map(|(pile, s)| {
+                let Some(actor) = self.ash_pile_source(pile) else {
+                    return bases.contains(&s.base).then_some((pile, PileOf::Unknown));
+                };
+                let body = self.world.peek(actor).filter(|b| !b.deleted());
+                let its = self.extra.get(&actor).and_then(|e| e.ash_pile) == Some(pile);
+                Some((pile, match body {
+                    Some(b) if its && self.is_dead(actor) => PileOf::Body { actor, empty: b.inventory.as_ref().is_some_and(|i| i.is_empty()) },
+                    _ => PileOf::Gone(actor),
+                }))
+            })
+            .collect()
+    }
+
+    /// Take `pile` away, on the screen too. Its actor stays as it is, with no pile.
+    pub fn clear_ash_pile(&mut self, pile: FormId) -> bool {
+        if self.world.set_deleted(pile, true).is_err() {
+            return false;
+        }
+        if let Some(e) = self.ash_pile_source(pile).and_then(|a| self.extra.get_mut(&a)).filter(|e| e.ash_pile == Some(pile)) {
+            e.ash_pile = None;
+        }
+        self.script_looks.critical_changed.push(pile);
+        true
+    }
+
     /// The pile base `AttachAshPile type` places: 2 the goo pile, anything else the ash
     /// pile [documented: GECK wiki AttachAshPile, 1 normal ash pile, 2 plasma goo pile;
     /// hypothesis: other numbers give the ash pile].

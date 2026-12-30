@@ -16369,3 +16369,32 @@ Two older bugs stood in the way of 26.306's rigged guns and are mended here:
 
 **Open**: `tools/terms/tests` finds 18 old names of online play, all from before the batch. The player's own C-4, mines and gas are the server's blasts now, so they no longer knock the player down. A crew member called with "ко мне" on ground its navmesh does not join takes the long way round. A client of an older protocol reads only "No answer from the server". Older than the batch: a
 destroyed thing's explosion is drawn twice by the clients (since 26.284); one blast over more than six bodies loses the rest to the limit of hits a second; a spawned ganger holds another gun on each client; the camera of a knocked-down player dips under the ground.
+
+### 26.311 Ash and goo piles go (2026-12-30, claude/project-thread-guz4fj)
+
+(The number is provisional: sibling branches of the same day may have it too.)
+
+**Reported** (the owner, 2026-12-30): piles of ash are not removed.
+
+**Cause** [from the code]: the pile an energy weapon's critical kill leaves (`AttachAshPile`) had no time of its own. It went only when its NPC was made anew, so after `npc-hours` or `unique-hours` (72 game hours, 2.4 real ones at the server's time scale of 30), and never when
+the NPC does not come back: one of the `spawn` command, of a quest's farm or warehouse, of an event. There the body was taken away (`corpse-cleanup-hours`, a script's `despawn`, a place reset) and its pile stayed for good, in the world's snapshot too. Piles whose NPC an older
+build had brought back without them (26.258) stayed as well.
+
+**Change** (`respawn::clear_piles`, every 2 s with the respawn clocks; `Game::ash_piles_lying`, `Game::clear_ash_pile`). A pile goes, whoever stands by, as a dead player's bag does:
+
+- at once, when its NPC is alive again, was taken away or has another pile;
+- after a minute, when nothing is left on its NPC;
+- after **`ash-minutes`** real minutes (new in server.toml's `[respawn]`, `--respawn-ash-minutes`; 10 [design: as `corpse-minutes`]; 0: only by the two rules above). The minutes count from when this run first saw the pile, so after a restart they count again.
+
+A pile that no NPC is known of (an older build's leftover, one a script placed by hand) goes by its minutes; one placed in a plugin is never touched. The NPC's body and its respawn clock are not changed: it comes back when it would have. The command `respawn` tells how many piles lie and the
+oldest one's minutes. Server only: no protocol or schema change, a player's game hears of the pile's going as of any thing's. A server.toml without the key has 10.
+
+**Seen, not changed** (26.258 has it too): a player's game is not told that the body turned to ash, so it draws the body beside the pile, where it can still be searched. So nothing a player could take is lost with the pile; but once the pile has gone, the body is still seen until its NPC
+is back. Should the body be hidden there one day, what is left on it would go with the pile.
+
+**Checked**: clippy (`-D warnings`, all targets) of `fnv-game` and `nvforever`, but for `manual_range_contains` in `pool.rs` and `armwrestle_arm.rs`, there before. New unit tests, compiled and not run: `a_pile_goes_with_its_npc_once_emptied_or_after_its_minutes` (`nvforever`) and
+`lying_piles_are_told_with_their_bodies_and_cleared` (`fnv-game`). No build and no live check.
+
+**For the batch's live check**: with `ash-minutes = 1`, an NPC killed to ash by a laser's critical and one to goo by a plasma weapon's: both piles are gone for two players after a minute with both standing by (`respawn: ash pile ... cleared`), and `respawn` counts them before. One emptied goes
+after a minute with `ash-minutes = 10`. One of `spawn` killed to ash and a farm's: the pile goes at once with the body (`respawn now all`, the farm's reset). An NPC back alive after `time +73` has no pile, and with `ash-minutes = 0` it lies until then. A world saved by an older build with piles lying: they go 10 minutes
+after the start.

@@ -1467,6 +1467,8 @@ fn respawn_lines(game: &fnv_game::Game<'_>, players: &[(nvf_net::net::Place, [f3
     }
     let (n, oldest) = crate::online::respawn::litter_summary();
     out.push(format!("{n} dropped items lying (the oldest {oldest:.0} min); they go after {} min unseen", crate::online::respawn::dropped_minutes()));
+    let (n, oldest) = crate::online::respawn::piles_summary();
+    out.push(format!("{n} ash piles lying (the oldest {oldest:.0} min); they go after {} min (0: with their NPC), emptied ones after 1", crate::online::respawn::ash_minutes()));
     out
 }
 

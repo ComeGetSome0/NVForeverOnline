@@ -32,6 +32,11 @@
 //!   or by the dead (`player_drop`, `dropped_by`) go after `dropped-minutes` real minutes
 //!   (30; 0 keeps them), unseen like the rest. The dropped items' minutes are counted from
 //!   when this run first saw them (not saved: a restart counts them again).
+//! - **Ash and goo piles** (§26.311): one goes `ash-minutes` real minutes after this run first
+//!   saw it lying (10; 0 leaves it until its NPC is back or taken away), one whose NPC has
+//!   nothing left after [`EMPTY_PILE_AFTER`], and one whose NPC is alive again or was taken
+//!   away (its body cleared, a script's `despawn`, a place reset) at the next round. Whoever
+//!   stands by, as with players' bodies (`life`).
 //! - **Zones' levels** (`zone-level`): `min` (the default) gives a zone entered for the
 //!   first time its minimum level, not that of the player whose area loaded it; `first`
 //!   keeps the original's rule (`fnv_game::Game::zone_level_min`).
@@ -45,6 +50,7 @@
 
 use crate::online::OnlineState;
 use bevy::prelude::*;
+use fnv_game::ash_piles::PileOf;
 use fnv_game::object_respawn::{ObjectReset, RespawnHours};
 use fnv_sim::respawn_clocks::ClockKind;
 use fnv_sim::FormId;
@@ -56,6 +62,10 @@ const EVERY: f32 = 2.0;
 /// Units within which a player outdoors sees an object, by default [design: one exterior
 /// cell's width].
 pub const DEFAULT_SEE_DISTANCE: f32 = 4096.0;
+
+/// Seconds the ash or goo pile of an NPC with nothing left on it lies [design: as an empty
+/// player's body, `life::EMPTY_AFTER`].
+const EMPTY_PILE_AFTER: f32 = super::life::EMPTY_AFTER;
 
 /// server.toml's `[respawn]` (main, at start).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -77,6 +87,8 @@ pub struct Settings {
     pub item_hours: Option<f64>,
     /// Real minutes a dropped item lies before it goes (0: never).
     pub dropped_minutes: f32,
+    /// Real minutes an ash or goo pile lies before it goes (0: as long as its NPC's body).
+    pub ash_minutes: f32,
     /// Game hours a body that will not come back lies before it goes (0: never).
     pub corpse_hours: f64,
     /// Placed actors without Respawn come back too (`unique = on`), after `unique_hours`.
@@ -86,6 +98,8 @@ pub struct Settings {
 
 /// `dropped-minutes` by default.
 pub const DEFAULT_DROPPED_MINUTES: f32 = 30.0;
+/// `ash-minutes` by default [design: as a player's body, `corpse-minutes`].
+pub const DEFAULT_ASH_MINUTES: f32 = 10.0;
 /// `unique-hours` by default.
 pub const DEFAULT_UNIQUE_HOURS: f64 = 72.0;
 /// `corpse-cleanup-hours` by default.
@@ -104,6 +118,7 @@ impl Default for Settings {
             items: false,
             item_hours: None,
             dropped_minutes: DEFAULT_DROPPED_MINUTES,
+            ash_minutes: DEFAULT_ASH_MINUTES,
             corpse_hours: DEFAULT_CORPSE_HOURS,
             unique: true,
             unique_hours: DEFAULT_UNIQUE_HOURS,
@@ -125,6 +140,11 @@ fn settings() -> Settings {
 /// `dropped-minutes`.
 pub(in crate::online) fn dropped_minutes() -> f32 {
     settings().dropped_minutes
+}
+
+/// `ash-minutes`.
+pub(in crate::online) fn ash_minutes() -> f32 {
+    settings().ash_minutes
 }
 
 /// Units within which a player outdoors sees an object.
@@ -168,6 +188,45 @@ static LITTER: std::sync::Mutex<std::collections::BTreeMap<FormId, std::time::In
 pub(in crate::online) fn litter_summary() -> (usize, f32) {
     let l = LITTER.lock().map(|l| l.clone()).unwrap_or_default();
     (l.len(), l.values().map(|t| t.elapsed().as_secs_f32() / 60.0).fold(0.0, f32::max))
+}
+
+/// The piles seen lying, by reference, with when each was first seen (module notes).
+static PILES: std::sync::Mutex<std::collections::BTreeMap<FormId, std::time::Instant>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The piles counted and the oldest one's minutes, for `respawn`.
+pub(in crate::online) fn piles_summary() -> (usize, f32) {
+    let l = PILES.lock().map(|l| l.clone()).unwrap_or_default();
+    (l.len(), l.values().map(|t| t.elapsed().as_secs_f32() / 60.0).fold(0.0, f32::max))
+}
+
+/// Why a pile that has lain `lain` seconds goes now, if it does (module notes).
+fn pile_goes(of: PileOf, lain: f32, minutes: f32) -> Option<&'static str> {
+    match of {
+        PileOf::Gone(_) => Some("its NPC is alive again or gone"),
+        PileOf::Body { empty: true, .. } if lain >= EMPTY_PILE_AFTER => Some("nothing is left in it"),
+        _ if minutes > 0.0 && lain >= minutes * 60.0 => Some("its time is over"),
+        _ => None,
+    }
+}
+
+/// Take away the ash and goo piles whose time is over (module notes).
+fn clear_piles(game: &mut fnv_game::Game<'_>) {
+    let Ok(mut seen_at) = PILES.lock() else { return };
+    let lying = game.ash_piles_lying();
+    let keep: std::collections::BTreeSet<FormId> = lying.iter().map(|x| x.0).collect();
+    seen_at.retain(|id, _| keep.contains(id));
+    for (pile, of) in lying {
+        let lain = seen_at.entry(pile).or_insert_with(std::time::Instant::now).elapsed().as_secs_f32();
+        let Some(why) = pile_goes(of, lain, settings().ash_minutes) else { continue };
+        if game.clear_ash_pile(pile) {
+            seen_at.remove(&pile);
+            let whose = match of {
+                PileOf::Body { actor, .. } | PileOf::Gone(actor) => format!(" of {actor}"),
+                PileOf::Unknown => String::new(),
+            };
+            info!("respawn: ash pile {pile}{whose} cleared, {:.1} min after it was first seen lying: {why}", lain / 60.0);
+        }
+    }
 }
 
 /// Whether `s` is a loose item a player or a dead actor dropped.
@@ -352,6 +411,8 @@ pub(in crate::online) fn world_respawn(time: Res<Time<Real>>, mut online_state: 
                 None => debug!("respawn: {r}'s {} clock stopped: nothing to reset", kind.word()),
             }
         }
+        // After the resets: a body taken away just now takes its pile with it.
+        clear_piles(game);
     });
     // A player who has it open sees the new contents, rolled now (a container made anew has
     // none until something reads it), not the old ones it could no longer take (§26.229).
@@ -400,5 +461,20 @@ mod tests {
         assert!(s.containers_all);
         assert!(s.zones_all);
         assert_eq!(s.see_distance, DEFAULT_SEE_DISTANCE);
+        assert_eq!(s.ash_minutes, DEFAULT_ASH_MINUTES);
+    }
+
+    #[test]
+    fn a_pile_goes_with_its_npc_once_emptied_or_after_its_minutes() {
+        let body = |empty| PileOf::Body { actor: FormId(0x0010_0000), empty };
+        assert!(pile_goes(PileOf::Gone(FormId(0x0010_0000)), 0.0, 10.0).is_some());
+        assert!(pile_goes(body(true), EMPTY_PILE_AFTER - 1.0, 10.0).is_none());
+        assert!(pile_goes(body(true), EMPTY_PILE_AFTER, 10.0).is_some());
+        assert!(pile_goes(body(false), 599.0, 10.0).is_none());
+        assert!(pile_goes(body(false), 600.0, 10.0).is_some());
+        assert!(pile_goes(PileOf::Unknown, 600.0, 10.0).is_some());
+        // 0: as long as the body lies.
+        assert!(pile_goes(body(false), 1.0e6, 0.0).is_none());
+        assert!(pile_goes(PileOf::Gone(FormId(0x0010_0000)), 0.0, 0.0).is_some());
     }
 }

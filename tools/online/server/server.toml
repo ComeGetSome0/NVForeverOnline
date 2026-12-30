@@ -193,6 +193,10 @@ item-hours = ''
 # Items dropped by players or by the dead lie this many real minutes, then go once no
 # player sees them (0: never). Players' bodies keep corpse-minutes below.
 dropped-minutes = 30
+# The ash or goo pile of an NPC killed by an energy weapon lies this many real minutes, then
+# goes, seen or not (0: as long as the NPC's body). One with nothing left in it goes after a
+# minute; one whose NPC is back or was taken away goes at once.
+ash-minutes = 10
 # NPCs and creatures placed in the world whose plugin gives them no Respawn (Easy Pete,
 # the named ones) come back all the same after unique-hours game hours, at their place:
 # on or off. Bodies the plugins lay out never come back.
