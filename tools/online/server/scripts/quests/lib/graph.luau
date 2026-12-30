@@ -657,7 +657,11 @@ local function use(p, def, node, i)
 	local function count()
 		for _, m in together(p, def) do
 			local on = kept(m, def)
-			local u = table.clone(on and on.u or {})
+			-- Copied by hand: a list out of the store cannot be cloned (its metatable is protected).
+			local u = {}
+			for _, k in on and on.u or {} do
+				table.insert(u, k)
+			end
 			if on ~= nil and on.n == node.id and table.find(u, i) == nil then
 				table.insert(u, i)
 				on.u = u
