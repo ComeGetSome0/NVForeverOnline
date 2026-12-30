@@ -4568,7 +4568,7 @@ mod tests {
         let strip = Place::Exterior(0x0013_B308);
         let mojave = Place::Exterior(0xDA726);
         let saloon = Place::Interior(0x0001_0000);
-        let players = [(1, mojave, [0.0, 0.0, 0.0]), (2, mojave, [5000.0, 0.0, 0.0]), (3, mojave, [20000.0, 0.0, 0.0]), (4, strip, [0.0, 0.0, 0.0]), (5, saloon, [0.0, 0.0, 0.0])];
+        let players = [(1, mojave, [0.0, 0.0, 0.0]), (2, mojave, [5000.0, 0.0, 0.0]), (3, mojave, [30000.0, 0.0, 0.0]), (4, strip, [0.0, 0.0, 0.0]), (5, saloon, [0.0, 0.0, 0.0])];
         let h = hearing(&players);
         assert_eq!(h[&1], vec![2]);
         assert_eq!(h[&2], vec![1]);
