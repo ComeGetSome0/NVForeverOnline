@@ -11,10 +11,10 @@ use fnv_esm::{LoadOrder, Plugin as EsmPlugin, Schema as EsmSchema};
 use fnv_world::imposter::ImposterRegions;
 use fnv_world::placed::{base_object, placement, BaseObject, Placement};
 use fnv_world::transform::ref_rotation;
-use fnv_world::alt_textures::AltTexture;
 use fnv_world::{cell_of, WorldIndex, CELL_SIZE};
 use nvf_assets::actor::{ActorCtx, ActorParts};
-use nvf_assets::model::{ModelCtx, PreparedModel};
+use nvf_assets::model::{ModelCtx, PreparedModel, ReadyKey};
+use nvf_assets::read_pool::{ReadClass, ReadPriority};
 use nvf_assets::{nif_material, NifMaterial};
 use nvf_play::{RefVisual, RenderCell};
 use std::collections::{HashMap, HashSet};
@@ -514,8 +514,7 @@ pub fn stream(
     let mut want: HashSet<(i32, i32)> =
         if own { (-r..=r).flat_map(|dx| (-r..=r).map(move |dy| (centre.0 + dx, centre.1 + dy))).collect() } else { HashSet::new() };
     // An online server draws its players' surroundings in this worldspace too, so their
-    // actors have rigs and bodies and fight for real there (P8; `online::areas`); they are
-    // read ahead as its own are.
+    // actors have rigs and bodies and fight for real there (P8; `online::areas`).
     let extra = server_centres(&streamer, world.world);
     if streamer.ahead.also != extra {
         streamer.ahead.also.clone_from(&extra);
@@ -567,14 +566,17 @@ pub fn stream(
         }
     }
 
-    // Read ahead the cells up to one step beyond the loaded ones (worker threads).
+    // Read ahead the cells up to one step beyond the loaded ones (worker threads). An online
+    // server reads only the squares its players want [design]: one step more would be 16
+    // more squares for each place with players, their models kept in memory unused, to have
+    // the far row of squares a fraction of a second sooner when somebody crosses into the
+    // next one.
     let now = time.elapsed_secs_f64();
     let tile = terrain.settings.tile;
     {
         let _span = info_span!("world::cell_read_ahead").entered();
-        if own {
-            read_ahead(&world, &mut streamer, centre, r + 1, tile, &mut models);
-        }
+        let (place, ring) = if own { (Some(centre), r + 1) } else { (None, SERVER_RADIUS) };
+        read_ahead(&world, &mut streamer, place, ring, tile, &mut models);
     }
 
     // Before the start square is in (or behind a loading screen) cells are drawn whole in
@@ -615,12 +617,13 @@ pub fn stream(
     let mut missing: Vec<(i32, i32)> =
         want.iter().filter(|c| !streamer.loaded.contains_key(c) && !streamer.spawning.contains_key(c)).copied().collect();
     missing.sort_by_key(|c| steps(c) * 1000 + (c.0 - centre.0).abs() + (c.1 - centre.1).abs());
-    for (started, c) in missing.into_iter().enumerate() {
+    let mut begun = 0;
+    for c in missing {
         // Behind a loading screen: as many cells as fit in the frame's loading time.
-        if !budgeted && started >= streamer.per_frame && !(behind_screen && frame_start.elapsed() < LOADING_SCREEN_FRAME) {
+        if !budgeted && begun >= streamer.per_frame && !(behind_screen && frame_start.elapsed() < LOADING_SCREEN_FRAME) {
             break;
         }
-        if budgeted && (started >= streamer.per_frame || std::time::Instant::now() >= deadline) {
+        if budgeted && (begun >= streamer.per_frame || std::time::Instant::now() >= deadline) {
             break;
         }
         // Drawn once its models are prepared (read ahead), or after waiting long enough.
@@ -629,9 +632,14 @@ pub fn stream(
         let pool_wait = (pool_start && !budgeted).then(|| streamer.ahead.start.waited(frame_start));
         let forced = !ready && wait_over(budgeted, now - since, pool_wait);
         if !ready && !forced {
-            // Nearer cells first: a farther one does not jump the queue.
-            break;
+            // Nearer cells first: a farther one does not jump the queue. A server's squares
+            // are its players', in different places: one still being read holds up no other.
+            if own {
+                break;
+            }
+            continue;
         }
+        begun += 1;
         if pool_wait.is_some() {
             streamer.ahead.start.drawn(ready);
         }
@@ -811,12 +819,6 @@ impl CellSpawn {
     /// loaded whole grows it here.
     #[allow(clippy::too_many_arguments)]
     fn start(&mut self, commands: &mut Commands, world: &WorldData, models: &mut ModelCtx, terrain: &mut TerrainMaterials, grass: &mut crate::grass::GrassCtx, over_frames: bool, stop: impl Fn() -> bool) -> bool {
-        // A headless server draws nothing: no terrain mesh, no grass (its collision is the
-        // physics' own, its land heights the world data's; P8).
-        if crate::stray_commands::HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
-            self.start = None;
-            return true;
-        }
         let steps = start_in_steps();
         let apart = over_frames && crate::stream_pace::on_read_threads();
         while let Some(start) = self.start.take() {
@@ -908,8 +910,10 @@ fn despawn_all_dying(commands: &mut Commands, dying: &mut Vec<Entity>) {
 /// What is read ahead for one exterior cell on a worker thread: the models its
 /// references draw, and its landscape.
 pub struct CellAhead {
-    /// (model path, alternate textures) of the references drawn as static models.
-    models: Vec<(String, Vec<AltTexture>)>,
+    /// The models of the references drawn as static models, asked for by key: a cell
+    /// waiting for them asks every frame.
+    models: Vec<ReadyKey>,
+    /// `None` without landscape, or where none is drawn ([`land_drawn`]).
     terrain: Option<TerrainPrep>,
     /// Its models were found all prepared.
     ready: bool,
@@ -1003,15 +1007,26 @@ fn loaded_models(_: &LoadOrder, _: &Placement, base: &BaseObject) -> bool {
     DRAWN.contains(&&base.sig) && !base.is_speedtree()
 }
 
-/// Start reading ahead the cells within `ring` steps of `centre` that are not drawn or
-/// The centres an online server draws besides its own player's (P8): its players' squares
-/// outdoors in `world` (`Streamer::online_areas`, set by `online::areas`); none elsewhere.
+/// Whether landscape is drawn at all: not by a headless game (an online server without a
+/// window, a bot). Its collision is the physics' own and its heights are the world data's
+/// (P8), so nothing asks for the meshes: building them took 14-23 ms of a server's frame for
+/// each square that came in, and they were thrown away [observed: the profile of 2026-12-31,
+/// docs/design/online-server.md §26.319].
+fn land_drawn() -> bool {
+    !crate::stray_commands::HEADLESS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The squares an online server's players stand in outdoors in `world`, each once
+/// (`Streamer::online_areas`, set by `online::areas`): the centres it draws and reads round
+/// (P8). None on any other game.
 fn server_centres(streamer: &Streamer, world: u32) -> Vec<(i32, i32)> {
-    if !crate::online::server() {
-        return Vec::new();
-    }
-    streamer
-        .online_areas
+    if crate::online::server() { area_centres(&streamer.online_areas, world) } else { Vec::new() }
+}
+
+/// The middle square of each of `areas` in worldspace `world`, each once: players in one
+/// square share it.
+fn area_centres(areas: &[fnv_ai::LoadedArea], world: u32) -> Vec<(i32, i32)> {
+    let mut centres: Vec<(i32, i32)> = areas
         .iter()
         .filter(|a| a.space == fnv_nav::Space::World(world))
         .filter_map(|a| {
@@ -1020,27 +1035,33 @@ fn server_centres(streamer: &Streamer, world: u32) -> Vec<(i32, i32)> {
             let (ylo, yhi) = (ys.clone().min()?, ys.max()?);
             Some(((lo.0 + hi.0) / 2, (ylo + yhi) / 2))
         })
-        .collect()
+        .collect();
+    centres.sort_unstable();
+    centres.dedup();
+    centres
 }
 
 /// Exterior cells drawn each way from an online server's player ([`server_centres`]): 3 x 3.
 const SERVER_RADIUS: i32 = 1;
 
-/// read yet; take in the readings done and send their models to be prepared; forget
-/// cells far beyond the ring.
-fn read_ahead(world: &WorldData, streamer: &mut Streamer, centre: (i32, i32), ring: i32, tile: f32, models: &mut ModelCtx) {
+/// Start reading ahead the cells within `ring` steps of `centre` (`None`: of an online
+/// server's players alone, [`AheadArea::centre`]) that are not drawn or read yet; take in
+/// the readings done and send their models to be prepared; forget cells far beyond the ring.
+fn read_ahead(world: &WorldData, streamer: &mut Streamer, centre: Option<(i32, i32)>, ring: i32, tile: f32, models: &mut ModelCtx) {
     let Streamer { ahead, loaded, spawning, hide, .. } = streamer;
     let area = AheadArea { centre, inner: 0, ring, start: true, deadline: None };
     read_ahead_cells(world, ahead, area, |c| loaded.contains_key(c) || spawning.contains_key(c), hide, loaded_models, tile, models);
 }
 
-/// The cells a read-ahead covers: those `inner` to `ring` steps from `centre`; `start`:
-/// new readings may begin (otherwise only finished ones are taken in); `deadline`: no new
-/// reading begins and no finished one is looked at past it (the rest wait for a later
-/// frame).
+/// The cells a read-ahead covers: those `inner` to `ring` steps from `centre` or from one
+/// of [`ReadAhead::also`]; `start`: new readings may begin (otherwise only finished ones are
+/// taken in); `deadline`: no new reading begins and no finished one is looked at past it
+/// (the rest wait for a later frame).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AheadArea {
-    pub centre: (i32, i32),
+    /// `None` on an online server that is up: it has no player of its own (phase G, §20),
+    /// its start place is nobody's, and only its players' squares (`also`) are read.
+    pub centre: Option<(i32, i32)>,
     pub inner: i32,
     pub ring: i32,
     pub start: bool,
@@ -1058,8 +1079,15 @@ pub(crate) fn read_ahead_cells(world: &WorldData, ahead: &mut ReadAhead, area: A
     if ahead.world != world.world {
         *ahead = ReadAhead { world: world.world, also: std::mem::take(&mut ahead.also), ..default() };
     }
-    let also = ahead.also.clone();
-    let steps = |c: &(i32, i32)| std::iter::once(centre).chain(also.iter().copied()).map(|e| (c.0 - e.0).abs().max((c.1 - e.1).abs())).min().unwrap_or(0);
+    let centres: Vec<(i32, i32)> = centre.into_iter().chain(ahead.also.iter().copied()).collect();
+    let steps = |c: &(i32, i32)| steps_from(&centres, *c);
+    // A server's players each wait for the square they stand in first: its models come
+    // before those of the squares round it, whoever's these are [design]. A game's own
+    // cells keep the order they are asked in.
+    let priority = |c: &(i32, i32)| match centre {
+        Some(_) => ReadPriority::default(),
+        None => ReadPriority::new(ReadClass::Near, steps(c).unsigned_abs()),
+    };
     ahead.listing.retain(|c, _| steps(c) <= ring + 1);
     // [design] #3082: what a cell left behind was read ahead for (its landscape, the
     // smoothed surface and every quadrant's meshes, all CPU data, no asset handles) is
@@ -1072,7 +1100,6 @@ pub(crate) fn read_ahead_cells(world: &WorldData, ahead: &mut ReadAhead, area: A
         nvf_assets::read_pool::read_pool().spawn(async move { drop(left) }).detach();
     }
     ahead.waiting.retain(|c, _| steps(c) <= ring);
-    let centres: Vec<(i32, i32)> = std::iter::once(centre).chain(also.iter().copied()).collect();
     for (e, dx) in centres.iter().flat_map(|e| (-ring..=ring).map(move |dx| (*e, dx))).filter(|_| start) {
         for dy in -ring..=ring {
             let c = (e.0 + dx, e.1 + dy);
@@ -1082,7 +1109,7 @@ pub(crate) fn read_ahead_cells(world: &WorldData, ahead: &mut ReadAhead, area: A
             let Some(cell) = world.grid_cell(c) else { continue };
             let mut refs = cell.refs.clone();
             refs.extend(world.persistent_by_grid.get(&c).into_iter().flatten());
-            let land = cell.land;
+            let land = cell.land.filter(|_| land_drawn());
             let around = world.land_ids(c);
             let (spec, draw) = (nvf_play::smooth_terrain::spec(), crate::terrain_lod::first_draw());
             let (lo, schema, index, hide) = (world.lo, world.schema, world.index, hide.to_vec());
@@ -1107,10 +1134,15 @@ pub(crate) fn read_ahead_cells(world: &WorldData, ahead: &mut ReadAhead, area: A
     for (c, mut a) in done {
         // Past the deadline its models are asked for when the cell is (`cell_ready`).
         if !late() {
-            a.ready = models.models_ready(a.models.iter().map(|(p, s)| (p.as_str(), s.as_slice())));
+            a.ready = models.models_ready_keyed_at(&a.models, priority(&c));
         }
         ahead.listed.insert(c, a);
     }
+}
+
+/// How many steps the square `c` is from the nearest of `centres` (`i32::MAX` with none).
+fn steps_from(centres: &[(i32, i32)], c: (i32, i32)) -> i32 {
+    centres.iter().map(|e| (c.0 - e.0).abs().max((c.1 - e.1).abs())).min().unwrap_or(i32::MAX)
 }
 
 /// Whether the cell `c`'s models are all prepared, so it can be drawn without reading a
@@ -1119,17 +1151,17 @@ pub(crate) fn cell_ready(world: &WorldData, ahead: &mut ReadAhead, c: (i32, i32)
     match ahead.listed.get_mut(&c) {
         Some(a) => {
             // Asked again: a model read ahead long ago may have been released since.
-            a.ready = models.models_ready(a.models.iter().map(|(p, s)| (p.as_str(), s.as_slice())));
+            a.ready = models.models_ready_keyed(&a.models);
             a.ready
         }
         None => !ahead.listing.contains_key(&c) && world.grid_cell(c).is_none(),
     }
 }
 
-/// The distinct models (path, alternate textures) the references `refs` draw as static
-/// models (`spawn_model`) as `filter` chooses them: what a cell's read-ahead prepares.
-/// Runs on a worker thread.
-fn cell_models(lo: &LoadOrder, schema: &EsmSchema, index: &WorldIndex, refs: &[u32], hide: &[String], filter: ModelFilter) -> Vec<(String, Vec<AltTexture>)> {
+/// The distinct models (by path and alternate textures) the references `refs` draw as
+/// static models (`spawn_model`) as `filter` chooses them: what a cell's read-ahead
+/// prepares. Runs on a worker thread.
+fn cell_models(lo: &LoadOrder, schema: &EsmSchema, index: &WorldIndex, refs: &[u32], hide: &[String], filter: ModelFilter) -> Vec<ReadyKey> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for &r in refs {
@@ -1146,7 +1178,7 @@ fn cell_models(lo: &LoadOrder, schema: &EsmSchema, index: &WorldIndex, refs: &[u
             continue;
         }
         if seen.insert((path.clone(), base.world_alt_textures.clone())) {
-            out.push((path, base.world_alt_textures));
+            out.push(ReadyKey::new(&path, base.world_alt_textures));
         }
     }
     out
@@ -1362,7 +1394,7 @@ pub fn read_ahead_under_hold(
     let g = bevy_to_game(cam.translation());
     let centre = streamer.arrival.unwrap_or_else(|| cell_of(g.x, g.y));
     let ring = streamer.radius + 1;
-    read_ahead(&world, &mut streamer, centre, ring, terrain.tile, &mut models);
+    read_ahead(&world, &mut streamer, Some(centre), ring, terrain.tile, &mut models);
     let ahead = &mut streamer.ahead;
     let cells = ahead.listing.len() + ahead.listed.len();
     if ahead.start.held == 0 && cells > 0 {
@@ -1843,7 +1875,7 @@ fn begin_cell(
     let mut refs: Vec<u32> = cell.map(|c| c.refs.clone()).unwrap_or_default();
     let mut start = None;
     if let CellKey::Exterior(g) = key {
-        if let Some((c, land_id)) = cell.and_then(|c| Some((c, c.land?))) {
+        if let Some((c, land_id)) = cell.filter(|_| land_drawn()).and_then(|c| Some((c, c.land?))) {
             let prep = prep.or_else(|| {
                 let _span = info_span!("world::cell_terrain_unprepared").entered();
                 prepare_terrain(world.lo, world.schema, land_id, g, tile, world.land_ids(g), nvf_play::smooth_terrain::spec(), crate::terrain_lod::first_draw())
@@ -2913,6 +2945,32 @@ pub(crate) mod tests {
         assert!(line.starts_with("world: the start's cells drawn: 2 with their models prepared on the read pool, 1 before"), "{line}");
         assert!(line.contains("34 cells read ahead under the picture hold"), "{line}");
         assert_eq!(s.settled_line(), None, "once");
+    }
+
+    /// The squares an online server reads and draws round: the middle one of each player's
+    /// area in its worldspace, once however many players share it; an interior and another
+    /// worldspace give none. Without players there is no centre, so no square is near
+    /// enough to be read or kept: the start place is nobody's.
+    #[test]
+    fn a_servers_squares_are_round_its_players_alone() {
+        use fnv_nav::Space;
+        let around = |x: i32, y: i32| (-2..=2).flat_map(|dx| (-2..=2).map(move |dy| (x + dx, y + dy))).collect::<std::collections::BTreeSet<_>>();
+        let area = |space, cells| fnv_ai::LoadedArea { space, cells, also: Vec::new() };
+        let areas = [
+            area(Space::World(1), around(5, -3)),
+            area(Space::World(1), around(-17, 1)),
+            area(Space::World(1), around(5, -3)),
+            area(Space::World(2), around(40, 40)),
+            area(Space::Interior(3), Default::default()),
+        ];
+        let centres = area_centres(&areas, 1);
+        assert_eq!(centres, [(-17, 1), (5, -3)]);
+        assert_eq!(steps_from(&centres, (-17, 1)), 0);
+        assert_eq!(steps_from(&centres, (-16, 2)), 1);
+        assert_eq!(steps_from(&centres, (3, -3)), 2, "from the nearest");
+        assert!(steps_from(&centres, (0, 0)) > SERVER_RADIUS + 1, "nobody is near the start place");
+        assert!(area_centres(&areas[3..], 1).is_empty());
+        assert_eq!(steps_from(&[], (0, 0)), i32::MAX);
     }
 
     /// Issue #1753: with a menu's own `Camera3d` beside the main view's (and the water

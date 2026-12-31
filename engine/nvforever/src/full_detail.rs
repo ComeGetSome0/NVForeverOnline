@@ -654,7 +654,7 @@ pub fn stream(
     let tile = terrain.settings.tile;
     {
         let FullDetailRing { cells, spawning, ahead, .. } = ring;
-        let area = AheadArea { centre, inner: loaded + 1, ring: outer, start: idle && !streamer.ahead.busy(), deadline: Some(deadline) };
+        let area = AheadArea { centre: Some(centre), inner: loaded + 1, ring: outer, start: idle && !streamer.ahead.busy(), deadline: Some(deadline) };
         world::read_ahead_cells(&world, ahead, area, |c| cells.contains_key(c) || spawning.contains_key(c), &streamer.hide, ring_models, tile, &mut models);
     }
     if !idle {

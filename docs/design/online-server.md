@@ -16527,3 +16527,24 @@ Older than the batch: `fnv-game`'s `player_ref_guard` and `save_pairs` (`care_li
 **Not checked**: the log's line about the table taken out (26.313), not seen at the first start either, though the table was gone; a dealer of the Tops that opened no game when used at his table (blackjack was opened by a test command; not compared with batch 47); a quest farm's reset with a pile lying; a world saved by an older build with piles in it; an item of one's own lying in the world; a heavy gun's hit on a player beyond 10,000 units (its spread is too wide to try for); the pictures of a dead one without its bar through the scope.
 
 **Open**, older than the batch: a member of the crew that puts on faction armour after it has joined leaves the notice open; the word "Search" of the prompt is English in a Russian game; a pile among rocks may fall through the ground or lie inside one, a killed one's blast throws it 100 to 200 units; one blast over more than six bodies loses the rest to the limit of hits a second.
+
+### 26.320 The squares round the players are read ahead again, and a server builds no landscape to draw (2026-12-31, claude/project-thread-zlucdq-squares)
+
+Causes 2 and 3 of the long frames in 26.319. Server only: no protocol or schema change, and a player's game loads its cells as before.
+
+**What was wrong.** Phase G (`fda2b6535`, 2026-11-30) stopped a server that is up from reading anything round its start place. The squares round its players were read by the same call and stopped with it. Each new square then waited out `MAX_WAIT_SECS` (1.5 s) with all the others behind it and had its models prepared on the main thread: about one square a second for all players together, 30 of 61 in at 41 s and the last at 75 s with 40 bots [observed, 26.319]. Until its square is in, an NPC has no body on the server and fights by numbers. On top of that `begin_cell` built each square's landscape for drawing, 14-23 ms of one frame [observed], before `CellSpawn::start` found that a server without a window draws none.
+
+**What it does now** (`world.rs`):
+
+- **Squares are read on worker threads again, round the players alone.** On a server that is up `AheadArea::centre` is `None`, so its players' squares (`ReadAhead::also`) are the only centres. Without players nothing is read and nothing read is kept. A square several players stand in counts once (`area_centres`).
+- **Only the 3 x 3 squares it wants**, not a row beyond them as in a player's game [design]. One row more is 16 more squares for each place with players, with their models in memory unused; it would bring the far row in a fraction of a second sooner.
+- **The square a player stands in comes first**: its models take their turn on the read threads before those of the squares round it, whoever's these are (`ReadPriority`) [design].
+- **A square still being read holds up no other.** In a player's game a farther cell waits for a nearer one. A server's squares belong to players in different places, so it goes on to the next. The limit of 1.5 s stays, for each square by itself. As before, one square at most is begun in a frame and 3 ms of a frame go into them (`SPAWN_BUDGET`).
+- **No landscape where none is drawn** (`land_drawn`): a game without a window (a server, a bot) neither reads nor builds it, at its start included. The collision is the physics' own and the heights are the world data's.
+- What a square waits for is asked by keys made on the worker thread (`ReadyKey`), so asking every frame builds no strings. A player's game asks this way too, for the same models in the same order.
+
+**What to expect** [hypothesis]: besides the landscape a square cost the main thread 3-9 ms with its models prepared there [observed, the 10 s windows of 26.319's run with 40 bots], so one to three frames of the 3 ms budget. The 61 squares of that run should then be in some seconds after their models are read, instead of 75 s, with no frame longer for it.
+
+**Seen beside it, not changed**: a player's *interior* is still loaded whole in one frame of the server's main thread (`load_cell`), its models with it. A game that draws needs 0.32 s for one on average, 0.76 s at most [observed by the parent, streaming-hitches.md]; how long a server without textures takes was not measured.
+
+**Checked**: Clippy (`-D warnings`, all targets) of `nvforever`. A test written, not run: `a_servers_squares_are_round_its_players_alone` (`world.rs`). **For the batch's live check**: with 40 netbots in batch 43's eight places `drawn_squares` reaches `physics_cells` within about 10 s of the last log-in; the log's `streaming summary` at the stop counts few squares "drawn before it was done"; a profile build shows no `world::cell_terrain_unprepared` and no long frame with `world::stream` in it; NPCs near a player who has just arrived have bodies (they are hit and fight at once), and doors there open; `memory_mb` is no higher than batch 48's at the same place.
