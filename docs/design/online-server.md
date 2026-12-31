@@ -16527,3 +16527,47 @@ Older than the batch: `fnv-game`'s `player_ref_guard` and `save_pairs` (`care_li
 **Not checked**: the log's line about the table taken out (26.313), not seen at the first start either, though the table was gone; a dealer of the Tops that opened no game when used at his table (blackjack was opened by a test command; not compared with batch 47); a quest farm's reset with a pile lying; a world saved by an older build with piles in it; an item of one's own lying in the world; a heavy gun's hit on a player beyond 10,000 units (its spread is too wide to try for); the pictures of a dead one without its bar through the scope.
 
 **Open**, older than the batch: a member of the crew that puts on faction armour after it has joined leaves the notice open; the word "Search" of the prompt is English in a Russian game; a pile among rocks may fall through the ground or lie inside one, a killed one's blast throws it 100 to 200 units; one blast over more than six bodies loses the rest to the limit of hits a second.
+
+### 26.321 A server leaves out what is only for a screen or for speakers (2026-12-31, claude/project-thread-zlucdq-lean)
+
+The third step of the order at the end of 26.319. Server only: no protocol or schema change. A player's game and a bot run every system as before; so does a server with a window (`--server-window`), but for the two under "Two more", which hold for every server.
+
+**What was there.** The server is the game's own program and adds the game's plugins, so its schedules hold 1,792 systems [observed: counted on a server started on a made-up plugin]. 26.55 leaves out whole plugins whose types nobody else reads, 26.21 single systems that need a player at the screen. What was left still laid out an interface, chose what the cameras and lights see, followed materials for a renderer that is not there and picked sounds near a listener nobody is.
+
+**What it does now** (`server_systems.rs`): a table, `LEFT_OUT`, names 268 of them, 159 of Bevy's and 109 of ours. Once every plugin has added its systems and before the first frame, each gets a run condition that is never met. Nothing is taken out: the plugins, resources and messages stay, and so do the order of the others and the points where commands are applied, so what is left runs as before.
+
+**The rule for the table** [design]. A system may be listed when all of this holds:
+
+- what it writes is read only by listed systems, or by none that the simulation, the scripts or the network has;
+- it empties no list, queue or component that another system fills: that would grow for as long as the server runs;
+- what it spawns or despawns is only its own drawing.
+
+How it was checked: every system's declared reads and writes were written out on that server, and for each listed one the systems left on that read or write the same were looked at, then its code. Some look like drawing and stay on for one of these reasons:
+
+- `play_vertex_morphs` drops the entries of meshes that are gone, `respecialize_late_meshes` empties a list severed limbs are put in, `overhead_health` the list of whom a shot struck.
+- `draw_marks`, `combat_text`, `corner_messages`, `quest_messages` and `update_shot_rings` each empty what the fight or the quests leave them.
+- `effect_shaders::play` ends what a script plays; the `release_*` sweeps and Bevy's `asset_events` and `track_assets` give memory back.
+- The sky's light, `emittance` and the lamps: how well an actor is seen depends on the light at it.
+- Bevy's `visibility_propagate_system` (the NPCs' fights ask whether a body is shown) and `calculate_bounds` (the hit volumes).
+
+**Two more** that ran for nobody:
+
+- `ensure_body` builds no body for 0x14 on a server without a player of its own (`no_own_player`), so `drive_body` no longer poses one every frame (0.10 ms [observed, 26.319]).
+- The placed objects' own sounds (`object_sources`) are not looked for on a server; the list of scripts' loops is still kept short there.
+
+**What changes beside the time**: `IsSoundPlaying` no longer finds the footsteps of NPCs near the start place, the only ones a server was ever told of; JIP's `GetEnemyHealthTarget` finds none where it found whom the start place's camera looked at. Neither had to do with a player. Cloth and hair with physics of their own (`smp_physics`) hang still on a server; each player's game swings them itself.
+
+**What it saves.** In 26.319's profile the systems now left out took 0.7 ms of a frame on the main thread and 1.1 ms on the pool's threads with 40 bots, besides what starting each costs. Measured on a made-up world without NPCs, on a 4-thread cloud machine, two servers of one build side by side [observed]:
+
+| | every system | without the 268 |
+| --- | --- | --- |
+| nobody on | 6.9 ms of work a frame, 0.30 cores | 5.1 ms, 0.22 cores |
+| 24 bots in eight places | 8.9 ms, 0.39 cores | 7.1 ms, 0.31 cores |
+
+The bots heard the same with both (24 of 24 in; 943 and 942 KB, 7,538 and 7,535 events each), and the two logs differ only in the lines of the systems left out. On the owner's PC 1 to 1.5 ms of the 16.2 with 40 bots are expected [hypothesis].
+
+**One thread for all schedules is worth measuring again.** With the 24 bots the server without the 268 took 7.4 ms a frame as it is and 4.7 with every schedule on one thread (0.32 and 0.21 cores) [observed, the same machine and world]. 26.319 found no difference with 40 bots on the owner's PC, but drawing and UI were then a third of what the pool shared. That world has no NPCs, whose bodies are what the pool still has to do, so nothing is changed by it here: the batch can tell, and best on the rented server, whose threads are a virtual machine's too.
+
+**The switch**: `NVF_SERVER_TEST_ALL_SYSTEMS=1` leaves nothing out; any other value is parts of names, by commas, that run all the same (to find which one something needs). The log says `server: 268 of 1792 systems left out`. After an update of Bevy or a renamed system a WARNING after it lists the entries that name no system any more: look for their new names, and at the new systems beside them.
+
+**Checked**: Clippy (`-D warnings`, all targets) of `nvforever` and `nvf-play`; the runs above. Tests written, not run (`server_systems.rs`): `what_is_listed_does_not_run_and_the_rest_keeps_its_order`, `the_test_aid_keeps_a_system_by_a_part_of_its_name`, `our_own_systems_in_the_table_exist`, `no_system_is_listed_twice`. **For the batch's live check**, with the game's own data: the same build with and without the switch, and with `NVF_SERVER_TEST_EXECUTOR=single` (26.319), with nobody on, 40 bots in eight places and a fight; NPCs fight, are hit, draw and holster; they notice a player by night, in the dark and by a lamp as before; doors open, limbs come off; `memory_mb` after half an hour is no higher than with the switch; no WARNING after the log's line.
