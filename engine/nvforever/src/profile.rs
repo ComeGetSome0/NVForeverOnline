@@ -551,6 +551,12 @@ fn slot<A: Asset>(e: &AssetEvent<A>) -> Option<usize> {
     }
 }
 
+/// The bytes of a mesh's vertices; 0 for a mesh whose data was dropped, as a headless game
+/// does with those made for the GPU alone (`headless_draw`): Bevy's own count panics there.
+fn vertex_bytes(m: &Mesh) -> u64 {
+    m.try_attributes().map_or(0, |a| a.map(|(_, values)| values.get_bytes().len() as u64).sum())
+}
+
 fn count_asset_changes(
     mut c: ResMut<AssetChanges>,
     mut by_asset: ResMut<ChangedAssets>,
@@ -568,9 +574,7 @@ fn count_asset_changes(
             by_asset.frame_meshes.push(*id);
         }
         if let AssetEvent::Added { id } | AssetEvent::Modified { id } = e {
-            if let Some(m) = meshes.get(*id) {
-                c.mesh_bytes += (m.count_vertices() * m.get_vertex_size() as usize) as u64;
-            }
+            c.mesh_bytes += meshes.get(*id).map_or(0, vertex_bytes);
         }
     }
     for e in image_events.read() {
@@ -1877,6 +1881,17 @@ fn task_stat(stat: &str) -> Option<(String, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mesh_whose_data_was_dropped_counts_no_bytes() {
+        use bevy::asset::RenderAssetUsages;
+        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32; 3]; 5])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0_f32; 2]; 5]);
+        assert_eq!(vertex_bytes(&mesh), 5 * (12 + 8));
+        mesh.take_gpu_data().unwrap();
+        assert_eq!(vertex_bytes(&mesh), 0);
+    }
 
     #[test]
     fn solver_spans_are_left_out_of_the_profile_build_only() {
