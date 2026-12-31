@@ -980,18 +980,6 @@ fn object_sources(
 ) {
     let (Some(player), Some(sfx)) = (player, sfx) else { return };
     let ws = &mut *ws;
-    if ws.sources.is_none() {
-        let mut by: HashMap<crate::music::Space, Vec<ObjectSource>> = HashMap::new();
-        for p in sim.refs.refs.values() {
-            let (Some(&(sound, kind)), Some(cell)) = (ws.forms.object_sounds.get(&p.base), p.cell) else { continue };
-            let space = sim.refs.cell_world.get(&cell).map_or(crate::music::Space::Interior(cell.0), |w| crate::music::Space::World(w.0));
-            by.entry(space).or_default().push((p.id.0, sound, kind, (kind == STATIC_KIND).then_some(p.pos)));
-        }
-        ws.stats.object_sources = by.values().map(Vec::len).sum();
-        info!("world sounds: {} placed objects with a sound of their own", ws.stats.object_sources);
-        ws.sources = Some(by);
-    }
-    let eye = player.eye();
     // Scripts' loops at references (`objects`): until the reference is gone.
     ws.script_loops.retain(|&(id, sound, at)| {
         let stands = match sim.world.peek(at) {
@@ -1007,6 +995,23 @@ fn object_sources(
         }
         true
     });
+    // An online server's listener is its start place, where nobody stands: it only keeps the
+    // loops' list short (docs/design/online-server.md §26.321).
+    if !crate::own_player() {
+        return;
+    }
+    if ws.sources.is_none() {
+        let mut by: HashMap<crate::music::Space, Vec<ObjectSource>> = HashMap::new();
+        for p in sim.refs.refs.values() {
+            let (Some(&(sound, kind)), Some(cell)) = (ws.forms.object_sounds.get(&p.base), p.cell) else { continue };
+            let space = sim.refs.cell_world.get(&cell).map_or(crate::music::Space::Interior(cell.0), |w| crate::music::Space::World(w.0));
+            by.entry(space).or_default().push((p.id.0, sound, kind, (kind == STATIC_KIND).then_some(p.pos)));
+        }
+        ws.stats.object_sources = by.values().map(Vec::len).sum();
+        info!("world sounds: {} placed objects with a sound of their own", ws.stats.object_sources);
+        ws.sources = Some(by);
+    }
+    let eye = player.eye();
     let space = crate::music::Space::of(&loc);
     let Some(list) = ws.sources.as_ref().and_then(|s| s.get(&space)) else { return };
     let sounds = sfx.forms.sounds.len();

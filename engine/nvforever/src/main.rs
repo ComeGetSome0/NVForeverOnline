@@ -214,6 +214,7 @@ mod appearance;
 mod script_look;
 mod script_sequences;
 mod ripples;
+mod server_systems;
 mod settings;
 mod iron_sights;
 mod head_bob;
@@ -2841,6 +2842,7 @@ fn main() -> AppExit {
     // its actors and their combat run as before, on a loop of its own at 60 frames a
     // second (docs/design/online-server.md §25).
     let headless = (args.server && !args.server_window) || args.headless;
+    let server_without_screen = args.server && headless;
     // What only a drawn frame shows is added to a game that draws (presentation.rs, §26.55).
     let drawn = !headless;
     // Bevy's `EnvironmentMapLight`, in every run (the reflection field's camera A included).
@@ -3733,6 +3735,11 @@ fn main() -> AppExit {
     }
     heap_stats::mark("app built");
     app.add_systems(Last, heap_stats::log_system);
+    // What is only for a screen or for speakers does not run on a server without them
+    // (server_systems.rs). The last plugin: it looks through the systems of all the others.
+    if server_without_screen {
+        app.add_plugins(server_systems::LeaveOut);
+    }
     let exit = app.run();
     // The App and its renderer are already gone here (the comment before `dlss::shutdown`), so
     // their driver calls happen before `exit_now`'s `_exit`, which skips only the driver's own

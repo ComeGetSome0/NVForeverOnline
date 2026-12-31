@@ -2035,6 +2035,11 @@ fn ensure_body(
         Some(rt) => (rt.game.take_update_player_3d(), rt.game.take_player_equipped_model_reload()),
         None => (false, 0),
     };
+    // An online server has no player of its own: no body is built for it, so none is posed,
+    // swayed and lit every frame (docs/design/online-server.md §26.321).
+    if nvf_play::no_own_player() {
+        return;
+    }
     // The dead or knocked-down player's body lies as its ragdoll left it: it is not
     // rebuilt.
     if state.failed.is_some() || death.down() || knock.holds_pose() {
