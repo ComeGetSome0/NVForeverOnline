@@ -16527,3 +16527,60 @@ Older than the batch: `fnv-game`'s `player_ref_guard` and `save_pairs` (`care_li
 **Not checked**: the log's line about the table taken out (26.313), not seen at the first start either, though the table was gone; a dealer of the Tops that opened no game when used at his table (blackjack was opened by a test command; not compared with batch 47); a quest farm's reset with a pile lying; a world saved by an older build with piles in it; an item of one's own lying in the world; a heavy gun's hit on a player beyond 10,000 units (its spread is too wide to try for); the pictures of a dead one without its bar through the scope.
 
 **Open**, older than the batch: a member of the crew that puts on faction armour after it has joined leaves the notice open; the word "Search" of the prompt is English in a Russian game; a pile among rocks may fall through the ground or lie inside one, a killed one's blast throws it 100 to 200 units; one blast over more than six bodies loses the rest to the limit of hits a second.
+
+### 26.319 Where a server's frame goes: the profile of batch 48 (2026-12-31, claude/project-thread-zlucdq-profile)
+
+The owner asked for a profile before anything more is moved to threads; the last were of 2026-12-10 and 11 (26.78, 26.98). Nothing changes in how a server runs: three switches for measuring and a repair of the profiler.
+
+**How it was measured**: batch 48's code (`cf34e762d`) with this branch's switches, `--release`, no window, 30 frames a second, on copies of the owner's world, on the owner's PC (Ryzen 5 5600, 6 cores). Netbots, no real client. 20 s to settle, then 60 s sampled (40 s for the fight). "Players' build" is the exe the players have, with no profiler in it; the profiler (`--features profile`) adds about 4 ms a frame and 10 in the last row. Cores are cycles by the cycle rate (26.78's trap: the `cpu` of a `profile:` line counts far too little).
+
+**Work a frame** [observed], of the 33.3 ms there are at 30 Hz; mean, p95 and the longest of the seconds' means:
+
+| load | players' build, ms | with the profiler | cores |
+| --- | --- | --- | --- |
+| nobody on | 4.7 / 4.9 / 5.3 | 8.7 | 0.23 |
+| 10 bots 4 cells apart (90 physics cells, 140 NPCs) | 12.2 / 16.5 / 18.6 | 16.1 | 0.51 |
+| 40 bots in batch 43's eight places (61 physics cells, 126 NPCs) | 16.2 / 19.3 / 26.7 | 20.2 | 0.80 |
+| 25 against 25 with 2 bots beside them | 18.8 / 20.8 / 21.9 | 22.8 | 0.86 |
+| those 40 bots and that fight, while both sides stood | 27.8 / 30.4 / 31.1 | 38.3 | 1.40 |
+
+- **Against December**: nobody on 5.5 -> 4.7 ms; the same 40 bots 20.7-22.5 (batch 43) -> 16.2-16.9; 25 against 25 21-26 -> 18-19.
+- **Four cores** (the process held to four, its pools made as for four): the 40 bots take 16.9 and 17.2 ms at 30 fps. These are this PC's cores; a rented server's may each be slower.
+- **One thread for every schedule** (`NVF_SERVER_TEST_EXECUTOR=single`): 0.5-0.7 ms less with nobody on, no difference with 40 bots (-0.3 and +0.15 ms in the two quiet pairs), 0.06-0.08 cores less.
+- **Path searches**: 8,527 in the four profiled minutes, none failed, 75 ms in all. A cache of failed ones has nothing to save.
+
+**The frame is flat.** Each span's own time on the main thread, ms a frame, with the profiler [observed]; the fight's columns while both sides stood. The first 20 s of each minute are not in it, so the last column is under the 38.3 above:
+
+| part | nobody | 10 bots | 40 bots | fight | both | the biggest, in "both" |
+| --- | --- | --- | --- | --- | --- | --- |
+| the schedules themselves: starting some 800 systems, waiting for the pool | 5.9 | 6.8 | 7.5 | 7.1 | 8.8 | most of the profiler's own cost is in here |
+| physics | 0.1 | 1.4 | 2.9 | 4.3 | 7.6 | `phys::refresh_detect` 2.5, `phys::rapier_step` 2.4 (0.5 once the fight is over), `phys::npc_plan` 1.2, `hitvol::sync_volumes` 0.5 |
+| AI | 0.7 | 2.4 | 3.0 | 5.0 | 6.9 | `ai::update_high` 1.4, `detection::measure` 0.8, `locomotion::drive` 0.8, `npc_combat::fight` 0.7, `ai::walk` 0.4 |
+| online | 0.3 | 1.4 | 2.8 | 2.1 | 4.9 | `replicate::players` 1.9, `online::stand_ins` 1.1 |
+| drawing, UI, sound, input | 0.9 | 1.3 | 1.4 | 1.6 | 2.1 | 209 systems, none over 0.4 |
+| scripts, quests, effects | 0.6 | 1.2 | 1.6 | 0.9 | 1.8 | `script::triggers` 0.3, `game::ref_scripts` 0.3 |
+| combat | 0.1 | 0.3 | 0.3 | 1.3 | 1.5 | `combat::fly` 0.4, `combat::actor_attacks` 0.4 |
+| squares coming in | 0.0 | 0.1 | 0.5 | 0.2 | 0.7 | `world::cell_terrain_unprepared` 0.3 |
+| the rest, each under 0.01 | 0.6 | 0.8 | 0.8 | 0.8 | 0.9 | |
+| beside it, all pool threads together | 1.5 | 2.5 | 3.4 | 3.0 | 4.9 | transform propagation 0.9, `limbs::publish_limbs` 0.6, drawing and UI 2.1 |
+
+**What makes single frames long** is a matter of its own; the means hide it. Slow below is a frame that comes 50 ms or more after the one before. Three causes:
+
+1. **A shoot-out: one frame a second, longer and longer.** The once-a-second sweep of `replicate::players` took 9 ms at first and 22 after 17 s; of those in slow frames half took more than 34 and the longest 52, with 2 players. It is in 35 of the 37 slow frames of the fight and in 40 of the 145 of the last row [observed]. It stayed after the fight. The sweep asks of every changed reference near a player whether the player was ever told of it, and for that walks the whole list of what that player holds (`repl::Shadow::of`). Every shot leaves a deleted reference that never went, and is asked about each second [read in the code; the time grows with the shots as it should; 4,000 of them against a list of 3,285 values take 10 ms a player in a small program]. **Pull request 100 (26.316) ends it**: `world_values` gives nothing for a shot, so none is looked up. It was written for the growth over days and matters more than it says.
+2. **Squares come in one at a time, about one a second for all players together**: 30 of 61 at 41 s, the last at 75 s [observed]. Until its square is in, an NPC there has no body on the server and fights by numbers (`far_combat`) [read in the code]. Since phase G (`fda2b6535`, 2026-11-30) a server that is up reads nothing ahead (`world::stream`: `if own`), the players' squares included, though the comment above it still says it does. So a new square waits out `MAX_WAIT_SECS` (1.5 s) with the others behind it (the players' own squares first, then those round them, the nearest to the start place before the rest), and is then prepared on the main thread.
+3. **The landscape of each such square is made on the main thread and thrown away**: 14-16 ms with the 40 bots, up to 23 in the last row, one long frame a square; it is in all 10 slow frames of the 40 bots [observed]. `begin_cell` prepares what is drawn of it before `CellSpawn::start` finds that a server without a window draws none; the collision is the physics' own.
+
+**Threads are not what is missing.** No part is left that is both large and free to go to another thread: what is large holds the game or the collision world for writing (26.98), and the rest is small. The pool is there already for the NPCs' moves, detection's rays, transforms and replication from 8 players on. The stand-ins' steps (about 1 ms for 40 players, growing with them) may be the next to go there [hypothesis: whether they are free of each other was not looked at].
+
+**What to do first** [design], in this order: 26.316 in a batch; the players' squares read ahead again, and no drawn landscape on a server (one small task, causes 2 and 3); then the drawing, UI, sound and input systems left out of a server, some 500 of the 800: 1.5-2.5 ms a frame [hypothesis], the most of any one step, a third to a half of the frame with nobody on; then fights, the hit volumes in the broad phase, the ragdolls and the NPCs' collision hull.
+
+**Seen beside it, not looked into**: `save::write_saves` 13.9 ms in one frame; `scripts_server` 5.6-7.7 and `respawn::world_respawn` 1.6-2.5 ms in some of the slow ones; `detection::measure` 11-14 ms in 44 of those of the last row; an audio output thread on a server without a window (0.015 cores).
+
+**The switches**:
+
+- `NVF_PLAY_TEST_PROFILE_SELF=<n>` beside `NVF_PLAY_TEST_PROFILE=<s>`: two more lines a window, the `n` heaviest spans by their own time (the spans inside taken off), the main thread's and the other threads' apart, and the work of the window's frames (mean, p50, p95, p99, longest, how many over 33.3 ms). Unlike the `profile:` line's, these can be added up.
+- `NVF_SERVER_TEST_EXECUTOR=single`: an online server runs every schedule on one thread.
+- `NVF_PLAY_TEST_POOL_THREADS=<n>`: the pools of a machine with `n` threads.
+- The profiler stopped a server without a window some 12 s after its start: it counted the vertices of meshes whose data such a server drops. It counts none for those now.
+
+**Checked**: Clippy (`-D warnings`, all targets) of `nvforever`; the profile build ran five servers to their end. Tests written, not run: `a_spans_own_time_leaves_out_what_ran_inside_it`, `the_own_lines_keep_the_main_thread_apart`, `a_mesh_whose_data_was_dropped_counts_no_bytes` (`profile.rs`). **Not checked**: the fight with 26.316 in it; a real client beside the bots; the rented server's own cores.
