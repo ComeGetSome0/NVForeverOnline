@@ -22,6 +22,16 @@
 //! means. A line lists the [`LISTED_HITCH`] heaviest; `NVF_PLAY_TEST_PROFILE_HITCH_SPANS=<n>`
 //! lists more, for the small spans inside a system (`tiles::write::<part>`, issue #1457).
 //!
+//! The spans of those lines hold the spans inside them (a schedule its systems, a system its
+//! parts), so they cannot be added up. `NVF_PLAY_TEST_PROFILE_SELF=<n>` logs two lines more
+//! a window that can, the `n` heaviest spans each: `profile self: <n> frames, work ms mean
+//! <m>, p50 <m>, …; main thread <sum> ms a frame: <span> <ms> (<entries>), …` and `profile
+//! self, other threads: <sum> ms a frame: …`, each span's **own** time with its inner spans'
+//! taken off, on the main thread and on the pools' threads apart. The main thread's are what
+//! a frame is made of (a schedule's own time is the executor's, or its wait for the pools);
+//! the others' ran beside it. Work is a frame's time from `First` to the report in `Last`,
+//! without the wait a paced server sleeps.
+//!
 //! Each window also logs `profile scene: <n> mesh entities (<v> visible, <c> moved this
 //! frame), <m> distinct meshes, <u> distinct materials in use (<a> material assets)`: what
 //! the renderer batches by, and how many entities it extracts again because their
@@ -170,9 +180,55 @@ pub fn ai_lock_serial(serial: u64) {
 struct Sums {
     totals: Option<HashMap<String, (f64, u64)>>,
     frame: Option<HashMap<String, (f64, u64)>>,
+    /// Each span's own time in the window (`NVF_PLAY_TEST_PROFILE_SELF`).
+    own: Option<HashMap<String, Own>>,
 }
 
-static SUMS: Mutex<Sums> = Mutex::new(Sums { totals: None, frame: None });
+static SUMS: Mutex<Sums> = Mutex::new(Sums { totals: None, frame: None, own: None });
+
+/// A span's own time, its inner spans' taken off: (seconds, entries) on the main thread, and
+/// on every other thread together.
+#[derive(Default, Clone, Copy)]
+struct Own {
+    main: (f64, u64),
+    other: (f64, u64),
+}
+
+/// How many spans the `profile self` lines list, when `NVF_PLAY_TEST_PROFILE_SELF` asks for them.
+fn own_listed() -> Option<usize> {
+    static N: OnceLock<Option<usize>> = OnceLock::new();
+    *N.get_or_init(|| std::env::var("NVF_PLAY_TEST_PROFILE_SELF").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| *n > 0))
+}
+
+/// The thread the log was set up on: the app's own, which runs the frames.
+static MAIN: OnceLock<std::thread::ThreadId> = OnceLock::new();
+
+/// The spans a thread is in, the innermost last: each one's id, and the seconds the spans
+/// that ended inside it took.
+#[derive(Default)]
+struct Nest(Vec<(u64, f64)>);
+
+impl Nest {
+    fn enter(&mut self, id: u64) {
+        self.0.push((id, 0.0));
+    }
+
+    /// Span `id` ends after `secs`: how many of them were its own. A span that ends before
+    /// one entered after it (two guards dropped in the order they were made) leaves that one
+    /// in, now inside the span around both.
+    fn exit(&mut self, id: u64, secs: f64) -> f64 {
+        let Some(at) = self.0.iter().rposition(|(i, _)| *i == id) else { return secs };
+        let (_, inner) = self.0.remove(at);
+        if let Some((_, outer)) = at.checked_sub(1).and_then(|k| self.0.get_mut(k)) {
+            *outer += secs;
+        }
+        (secs - inner).max(0.0)
+    }
+}
+
+thread_local! {
+    static NEST: std::cell::RefCell<Nest> = const { std::cell::RefCell::new(Nest(Vec::new())) };
+}
 
 /// Adds one exit of `key` to a map, allocating the key only the first time it is seen.
 fn add_exit(map: &mut Option<HashMap<String, (f64, u64)>>, key: &str, secs: f64) {
@@ -183,6 +239,18 @@ fn add_exit(map: &mut Option<HashMap<String, (f64, u64)>>, key: &str, secs: f64)
     };
     e.0 += secs;
     e.1 += 1;
+}
+
+/// Adds a span's own seconds to its thread's side of the map.
+fn add_own(map: &mut Option<HashMap<String, Own>>, key: &str, secs: f64, main: bool) {
+    let map = map.get_or_insert_with(HashMap::new);
+    let e = match map.get_mut(key) {
+        Some(e) => e,
+        None => map.entry(key.to_string()).or_default(),
+    };
+    let side = if main { &mut e.main } else { &mut e.other };
+    side.0 += secs;
+    side.1 += 1;
 }
 
 /// The filter directives the `profile` build adds to the log filter: rapier's own spans
@@ -256,6 +324,7 @@ static PIPELINES_WAITING: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 /// The layer, when the profile is asked for.
 pub fn layer() -> Option<BoxedLayer> {
     interval()?;
+    let _ = MAIN.set(std::thread::current().id());
     Some(Box::new(SpanTimes))
 }
 
@@ -322,6 +391,9 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SpanTimes {
     fn on_enter(&self, id: &Id, ctx: Context<'_, S>) {
         if let Some(span) = ctx.span(id) {
             if let Some(t) = span.extensions_mut().get_mut::<Timing>() {
+                if own_listed().is_some() {
+                    let _ = NEST.try_with(|n| n.borrow_mut().enter(id.into_u64()));
+                }
                 t.entered = Some(Instant::now());
             }
         }
@@ -333,9 +405,14 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SpanTimes {
         let Some(t) = ext.get_mut::<Timing>() else { return };
         let Some(at) = t.entered.take() else { return };
         let secs = at.elapsed().as_secs_f64();
+        let own = own_listed().and_then(|_| NEST.try_with(|n| n.borrow_mut().exit(id.into_u64(), secs)).ok());
         let mut sums = SUMS.lock().unwrap_or_else(|e| e.into_inner());
         add_exit(&mut sums.totals, &t.key, secs);
         add_exit(&mut sums.frame, &t.key, secs);
+        if let Some(own) = own {
+            let main = MAIN.get() == Some(&std::thread::current().id());
+            add_own(&mut sums.own, &t.key, own, main);
+        }
     }
 }
 
@@ -388,6 +465,10 @@ impl Plugin for ProfilePlugin {
             )
                 .chain(),
         );
+        if own_listed().is_some() {
+            info!("test aid NVF_PLAY_TEST_PROFILE_SELF: each span's own time, the main thread's apart");
+            app.insert_resource(OwnWindow { every, ..default() }).add_systems(First, own_frame_begins).add_systems(Last, report_own);
+        }
         // The particle builds count into it when it is there (`profile particles:`).
         app.insert_resource(ParticleCull { every, ..default() }).add_systems(Last, report_particles);
         // #7556: the mesh change sync and the occlusion layer pass count into these.
@@ -470,6 +551,12 @@ fn slot<A: Asset>(e: &AssetEvent<A>) -> Option<usize> {
     }
 }
 
+/// The bytes of a mesh's vertices; 0 for a mesh whose data was dropped, as a headless game
+/// does with those made for the GPU alone (`headless_draw`): Bevy's own count panics there.
+fn vertex_bytes(m: &Mesh) -> u64 {
+    m.try_attributes().map_or(0, |a| a.map(|(_, values)| values.get_bytes().len() as u64).sum())
+}
+
 fn count_asset_changes(
     mut c: ResMut<AssetChanges>,
     mut by_asset: ResMut<ChangedAssets>,
@@ -487,9 +574,7 @@ fn count_asset_changes(
             by_asset.frame_meshes.push(*id);
         }
         if let AssetEvent::Added { id } | AssetEvent::Modified { id } = e {
-            if let Some(m) = meshes.get(*id) {
-                c.mesh_bytes += (m.count_vertices() * m.get_vertex_size() as usize) as u64;
-            }
+            c.mesh_bytes += meshes.get(*id).map_or(0, vertex_bytes);
         }
     }
     for e in image_events.read() {
@@ -1251,6 +1336,67 @@ fn report(
     *w = ProfileWindow { every: w.every, cpu_at: cpu, reports: w.reports.wrapping_add(1), ..default() };
 }
 
+/// The window of the `profile self` lines (`NVF_PLAY_TEST_PROFILE_SELF`).
+#[derive(Resource, Default)]
+struct OwnWindow {
+    every: f32,
+    since: f32,
+    /// When this frame began (`First`).
+    began: Option<Instant>,
+    /// The work of each of the window's frames, milliseconds.
+    work: Vec<f32>,
+}
+
+fn own_frame_begins(mut w: ResMut<OwnWindow>) {
+    w.began = Some(Instant::now());
+}
+
+fn report_own(time: Res<Time<Real>>, mut w: ResMut<OwnWindow>) {
+    if let Some(at) = w.began.take() {
+        w.work.push(at.elapsed().as_secs_f32() * 1000.0);
+    }
+    w.since += time.delta_secs();
+    if w.since < w.every {
+        return;
+    }
+    let own = SUMS.lock().unwrap_or_else(|e| e.into_inner()).own.take().unwrap_or_default();
+    let mut work = std::mem::take(&mut w.work);
+    w.since = 0.0;
+    for l in own_lines(&own, &mut work, own_listed().unwrap_or(LISTED)) {
+        info!("{l}");
+    }
+}
+
+/// The two `profile self` lines of a window (module notes): `work` the milliseconds of each of
+/// its frames, `listed` how many spans a line names at most.
+fn own_lines(own: &HashMap<String, Own>, work: &mut [f32], listed: usize) -> [String; 2] {
+    work.sort_by(f32::total_cmp);
+    let frames = work.len().max(1);
+    let at = |part: f32| work.get(((frames as f32 * part) as usize).min(frames - 1)).copied().unwrap_or(0.0);
+    let mean = work.iter().sum::<f32>() / frames as f32;
+    let over = work.iter().filter(|ms| **ms > 1000.0 / 30.0).count();
+    let side = |of: fn(&Own) -> (f64, u64)| {
+        let mut spans: Vec<(&str, f64, u64)> = own.iter().map(|(k, o)| (k.as_str(), of(o).0, of(o).1)).filter(|(_, _, n)| *n > 0).collect();
+        spans.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let sum = spans.iter().map(|(_, s, _)| s).sum::<f64>() * 1000.0 / frames as f64;
+        let list: Vec<String> =
+            spans.iter().take(listed).map(|(k, s, n)| format!("{k} {:.3} ({:.1})", s * 1000.0 / frames as f64, *n as f64 / frames as f64)).collect();
+        format!("{sum:.2} ms a frame: {}", if list.is_empty() { "no spans seen (build with --features profile)".to_string() } else { list.join(", ") })
+    };
+    [
+        format!(
+            "profile self: {} frames, work ms mean {mean:.1}, p50 {:.1}, p95 {:.1}, p99 {:.1}, max {:.1}, {over} over 33.3; main thread {}",
+            work.len(),
+            at(0.5),
+            at(0.95),
+            at(0.99),
+            work.last().copied().unwrap_or(0.0),
+            side(|o| o.main)
+        ),
+        format!("profile self, other threads: {}", side(|o| o.other)),
+    ]
+}
+
 /// The counts at the start of a window (`report_counts`).
 #[derive(Default)]
 struct CountsWindow {
@@ -1737,6 +1883,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_mesh_whose_data_was_dropped_counts_no_bytes() {
+        use bevy::asset::RenderAssetUsages;
+        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32; 3]; 5])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0_f32; 2]; 5]);
+        assert_eq!(vertex_bytes(&mesh), 5 * (12 + 8));
+        mesh.take_gpu_data().unwrap();
+        assert_eq!(vertex_bytes(&mesh), 0);
+    }
+
+    #[test]
     fn solver_spans_are_left_out_of_the_profile_build_only() {
         assert_eq!(solver_span_directives(true, None), Some(SOLVER_SPAN_DIRECTIVES));
         assert_eq!(solver_span_directives(true, Some("0")), Some(SOLVER_SPAN_DIRECTIVES));
@@ -1759,6 +1916,47 @@ mod tests {
             // The engine's own spans around the step stay.
             assert!(!tracing::span!(target: "nvf_play::player", Level::INFO, "phys::world_step").is_disabled());
         });
+    }
+
+    #[test]
+    fn a_spans_own_time_leaves_out_what_ran_inside_it() {
+        let mut n = Nest::default();
+        // Update (1) runs a system (2) with two parts (3, 4), then another system (5).
+        n.enter(1);
+        n.enter(2);
+        n.enter(3);
+        assert_eq!(n.exit(3, 0.5), 0.5);
+        n.enter(4);
+        assert_eq!(n.exit(4, 0.25), 0.25);
+        assert_eq!(n.exit(2, 1.0), 0.25);
+        n.enter(5);
+        assert_eq!(n.exit(5, 2.0), 2.0);
+        assert_eq!(n.exit(1, 4.0), 1.0);
+        assert!(n.0.is_empty());
+        // Two guards dropped in the order they were made: the later one is still counted,
+        // in the span round both. One never entered here is all its own.
+        n.enter(1);
+        n.enter(2);
+        n.enter(3);
+        assert_eq!(n.exit(2, 1.0), 1.0);
+        assert_eq!(n.exit(3, 0.5), 0.5);
+        assert_eq!(n.exit(1, 2.0), 0.5);
+        assert_eq!(n.exit(9, 0.125), 0.125);
+    }
+
+    #[test]
+    fn the_own_lines_keep_the_main_thread_apart() {
+        let mut own = None;
+        for _ in 0..4 {
+            add_own(&mut own, "drive", 0.002, true);
+            add_own(&mut own, "tick", 0.004, true);
+            add_own(&mut own, "tick", 0.001, false);
+        }
+        let mut work = [40.0, 10.0, 12.0, 11.0];
+        let [main, other] = own_lines(&own.unwrap(), &mut work, 1);
+        assert_eq!(main, "profile self: 4 frames, work ms mean 18.2, p50 12.0, p95 40.0, p99 40.0, max 40.0, 1 over 33.3; main thread 6.00 ms a frame: tick 4.000 (1.0)");
+        assert_eq!(other, "profile self, other threads: 1.00 ms a frame: tick 1.000 (1.0)");
+        assert!(own_lines(&HashMap::new(), &mut [], 5)[1].ends_with("no spans seen (build with --features profile)"));
     }
 
     #[test]
