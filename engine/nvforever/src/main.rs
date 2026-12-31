@@ -1577,6 +1577,12 @@ fn task_pools(placed: Option<usize>) -> TaskPoolPlugin {
     if let Some(n) = placed {
         task_pool_options.max_total_threads = n;
     }
+    // As a machine of `n` threads would have them (the process held to as many cores from
+    // outside: what a rented server's few cores do; online-server.md §26.319).
+    if let Some(n) = std::env::var("NVF_PLAY_TEST_POOL_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|n| *n > 0) {
+        task_pool_options.max_total_threads = n;
+        eprintln!("test aid NVF_PLAY_TEST_POOL_THREADS: the pools of a machine of {n} threads");
+    }
     if let Some(n) = std::env::var("NVF_PLAY_TEST_ASYNC_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
         task_pool_options.async_compute.min_threads = n;
         task_pool_options.async_compute.max_threads = n;
@@ -3719,6 +3725,18 @@ fn main() -> AppExit {
         app.edit_schedule(Update, |s| {
             s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
         });
+    }
+    // `NVF_SERVER_TEST_EXECUTOR=single` (test aid): every schedule of an online server so, for
+    // measuring what handing the others' small systems to the pool's threads costs a frame that
+    // draws nothing (online-server.md §26.319).
+    if args.server && nvf_play::online_aid("NVF_SERVER_TEST_EXECUTOR").as_deref() == Some("single") {
+        let mut schedules = app.world_mut().resource_mut::<bevy::ecs::schedule::Schedules>();
+        let mut n = 0;
+        for (_, s) in schedules.iter_mut() {
+            s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+            n += 1;
+        }
+        eprintln!("test aid NVF_SERVER_TEST_EXECUTOR: {n} schedules run their systems one after another");
     }
     // A headless game's shapes are not drawn: their meshes and materials come off once their
     // bounds are known (P8, `headless_draw`).
